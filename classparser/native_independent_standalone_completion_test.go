@@ -3,7 +3,7 @@ package javaclassparser
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"os"
 	"strings"
 	"sync"
@@ -59,8 +59,8 @@ func TestAdversarialIndependentStandaloneCompletionPublishesOnceAcrossAliases(t 
 	if z.nativeMembersBytes != size || z.sourceOwnership.bytes != size || len(z.nativeMemberTransactions) != 0 {
 		t.Fatal("standalone source was not reserved exactly once", z.nativeMembersBytes, z.sourceOwnership.bytes)
 	}
-	policy, _ := json.Marshal(snapshotJDECEnv())
-	entry := z.nativeMembersCache["independent-static\x00GenericBoundary$Loaded\x00"+string(policy)]
+
+	entry := z.nativeMembersCache["independent-static\x00GenericBoundary$Loaded"]
 	if entry == nil || !entry.flatSourceCommitted || entry.standalone != results[0] || entry.transaction != nil {
 		t.Fatal("completed standalone partition was not pinned")
 	}
@@ -79,9 +79,9 @@ func TestAdversarialIndependentStandaloneCompletionRetainsNamespaceAndResourceGu
 			}
 			z := nativeArchive(t, input)
 			defer z.Close()
-			policy, _ := json.Marshal(snapshotJDECEnv())
-			ordinary := z.nativeMemberPolicyEntry("GenericBoundary$Loaded\x00" + string(policy))
-			independent := z.nativeMemberPolicyEntry("independent-static\x00GenericBoundary$Loaded\x00" + string(policy))
+
+			ordinary := z.nativeMemberPolicyEntry("GenericBoundary$Loaded")
+			independent := z.nativeMemberPolicyEntry("independent-static\x00GenericBoundary$Loaded")
 			switch variant {
 			case "ordinary flat pin":
 				ordinary.flatSourceCommitted = true

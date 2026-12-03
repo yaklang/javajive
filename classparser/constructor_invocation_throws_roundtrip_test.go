@@ -227,15 +227,8 @@ func TestAdversarialConstructorInvocationGenericThrowsOriginalRoundTrip(t *testi
 					for _, name := range children {
 						owned[name+".class"] = true
 					}
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							env := map[string]string{}
-							if policy == "no-source-rewrites" {
-								env["JDEC_NO_SOURCE_REWRITES"] = "1"
-							}
-							if policy == "no-core-cleanups" {
-								env["JDEC_NO_CORE_CLEANUPS"] = "1"
-							}
 							out := t.TempDir()
 							for name, raw := range files {
 								if !owned[name] {
@@ -246,7 +239,7 @@ func TestAdversarialConstructorInvocationGenericThrowsOriginalRoundTrip(t *testi
 							}
 							var paths []string
 							for _, name := range children {
-								result, err := DecompileWithOptions(bytes.Clone(files[name+".class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, Resolve: resolve, EnvSnapshot: env})
+								result, err := DecompileWithOptions(bytes.Clone(files[name+".class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, Resolve: resolve})
 								if err != nil || strings.Contains(result.Source, DecompileStubMarker) {
 									t.Errorf("generic throws binding %s: %v\n%s", name, err, result.Source)
 									continue

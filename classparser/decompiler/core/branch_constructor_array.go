@@ -11,7 +11,7 @@ import (
 // final throw can then escape its handler and both arrays can run eagerly.
 // Recover ownership before statement structuring, after initializer folding.
 func (d *Decompiler) inlineBranchConstructorArrays() {
-	if d == nil || d.getenv("JDEC_BRANCH_CONSTRUCTOR_ARRAY_OFF") != "" {
+	if d == nil {
 		return
 	}
 	seen := map[values.JavaValue]bool{}

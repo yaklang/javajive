@@ -66,15 +66,13 @@ func (f *FunctionCallExpression) PlanErasedResultChain(ctx *class_context.ClassC
 	return f.planErasedResultChain(ctx, result, 0)
 }
 func (f *FunctionCallExpression) planErasedResultChain(ctx *class_context.ClassContext, result string, depth int) (*FunctionCallExpression, bool) {
-	if f == nil || ctx == nil || depth > 32 || f.IsSpecialInvoke || f.FunctionName == "<init>" || f.Kind == InvokeDynamic || ctx.Getenv("JDEC_ERASED_RESULT_CHAIN_OFF") != "" {
+	if f == nil || ctx == nil || depth > 32 || f.IsSpecialInvoke || f.FunctionName == "<init>" || f.Kind == InvokeDynamic {
 		return nil, false
 	}
 	// Prefer the existing Signature-based functional view when its receiver
 	// instantiation is known. Erasing that receiver would discard a stronger
 	// proof and override the functional-feature diagnostic switches.
-	if ctx.Getenv("JDEC_FUNCTIONAL_ERASURE_RESOLVE_OFF") != "" || ctx.Getenv("JDEC_GENERIC_PARAM_RECV_METHOD_OFF") != "" {
-		return nil, false
-	}
+
 	strongerFunctionalView := false
 	for i, arg := range f.Arguments {
 		if f.nestedGenericErasureArgCast(i, arg, ctx) != "" {

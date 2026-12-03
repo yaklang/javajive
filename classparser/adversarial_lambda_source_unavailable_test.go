@@ -42,7 +42,7 @@ func TestAdversarialUnrepresentableLambdaSourceCannotPublishPlaceholder(t *testi
 			}
 			for _, mode := range []DecompileMode{Precision, Compatibility} {
 				t.Run(string(mode), func(t *testing.T) {
-					result, err := DecompileWithOptions(bytes.Clone(before), DecompileOptions{Mode: mode, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(n string) ([]byte, bool) { raw, known := files[n+".class"]; return bytes.Clone(raw), known }})
+					result, err := DecompileWithOptions(bytes.Clone(before), DecompileOptions{Mode: mode, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: func(n string) ([]byte, bool) { raw, known := files[n+".class"]; return bytes.Clone(raw), known }})
 					if err != nil || result.Status == "complete" {
 						t.Fatalf("valid unrepresentable source=%+v error=%v", result, err)
 					}

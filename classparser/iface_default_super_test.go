@@ -7,7 +7,7 @@ import (
 )
 
 // TestIfaceDefaultSuperIsLoadBearing pins the interface-default super-call fix
-// (JDEC_IFACE_DEFAULT_SUPER_OFF). A `super.m()` invokespecial whose target is a directly-implemented
+// (legacy option). A `super.m()` invokespecial whose target is a directly-implemented
 // interface's DEFAULT method must be spelled `Iface.super.m()`; a bare `super.m()` resolves against the
 // superclass, which does not declare it -> "cannot find symbol" (spring StandardAnnotationMetadata /
 // StandardMethodMetadata / SimpleAnnotationMetadata `super.getAnnotationTypes()` family). The seed
@@ -29,7 +29,6 @@ func TestIfaceDefaultSuperIsLoadBearing(t *testing.T) {
 		return b, true
 	}
 
-	os.Unsetenv("JDEC_IFACE_DEFAULT_SUPER_OFF")
 	on, err := DecompileWithResolver(seed, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -38,12 +37,4 @@ func TestIfaceDefaultSuperIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected `IfaceDefaultSuper.super.describe()`, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_IFACE_DEFAULT_SUPER_OFF", "1")
-	off, err := DecompileWithResolver(seed, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "IfaceDefaultSuper.super.describe()") || !strings.Contains(off, "super.describe()") {
-		t.Errorf("fix OFF: expected the broken bare `super.describe()` (kill-switch not load-bearing), got:\n%s", off)
-	}
 }

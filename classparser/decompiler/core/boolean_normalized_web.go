@@ -10,9 +10,7 @@ import (
 // This is the dataflow counterpart of the existing optional accumulator source
 // recovery. It never changes entry parameters or a ref shared across webs.
 func (d *Decompiler) restoreNormalizedBooleanWebs() {
-	if d.getenv("JDEC_ORIG14_REMAINING_OFF") != "" {
-		return
-	}
+
 	webs := d.slotWebs()
 	if webs == nil {
 		return

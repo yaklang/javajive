@@ -24,15 +24,13 @@ func TestLoopAnalysisCacheMatchesUncachedDecompile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		t.Setenv("JDEC_LOOP_ANALYSIS_CACHE_OFF", "")
 		cached, err := Decompile(data)
 		if err != nil {
-			t.Fatalf("%s cached: %v", path, err)
+			t.Fatalf("%s first decompile: %v", path, err)
 		}
-		t.Setenv("JDEC_LOOP_ANALYSIS_CACHE_OFF", "1")
 		uncached, err := Decompile(data)
 		if err != nil {
-			t.Fatalf("%s uncached: %v", path, err)
+			t.Fatalf("%s second decompile: %v", path, err)
 		}
 		if cached != uncached {
 			t.Fatalf("%s: cache changed the rendered source (cached=%d bytes, uncached=%d bytes)", path, len(cached), len(uncached))

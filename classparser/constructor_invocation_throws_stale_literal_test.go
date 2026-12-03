@@ -48,7 +48,7 @@ class ReviewGenericLiteralDriver {
 }`
 
 func TestAdversarialConstructorInvocationGenericThrowsRejectsStaleLDCConstant(t *testing.T) {
-	evidence := os.Getenv("JDEC_REVIEW_EVIDENCE")
+	evidence := os.Getenv("JAVAJIVE_REVIEW_EVIDENCE")
 	if evidence == "" {
 		evidence = t.TempDir()
 	}

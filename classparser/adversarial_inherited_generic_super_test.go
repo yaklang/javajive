@@ -77,7 +77,6 @@ func inheritedAnonymousGenericSuperFixture(t *testing.T) string {
 func TestAdversarialInheritedGenericSuperBridgeUsesStaticMethodScope(t *testing.T) {
 	// Exercise the independent flat declaration, also used when native
 	// anonymous reconstruction cannot represent another ordinary method.
-	t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
 	modern, java := t04Tools(t)
 	native := os.Getenv("JAVA8_JAVAC")
 	if native == "" {

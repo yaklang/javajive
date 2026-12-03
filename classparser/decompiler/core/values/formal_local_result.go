@@ -16,7 +16,6 @@ import (
 // No call, operand check, evaluation or mutable expression type is changed.
 func (f *FunctionCallExpression) SourceFormalLocalResult(ctx *class_context.ClassContext, consumer types.JavaType) types.JavaType {
 	if f == nil || ctx == nil || !f.HasOriginPC || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil || consumer == nil ||
-		ctx.Getenv("JDEC_SOURCE_FORMAL_LOCAL_RESULT_OFF") != "" ||
 		f.IsStatic && f.Kind != InvokeStatic || !f.IsStatic && f.Kind != InvokeVirtual && f.Kind != InvokeInterface ||
 		consumer.IsArray() || len(f.Arguments) > 255 || len(f.Descriptor)+len(ctx.ClassSig)+len(ctx.CurrentMethodSig) > 12288 {
 		return nil

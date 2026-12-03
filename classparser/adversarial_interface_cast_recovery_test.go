@@ -58,7 +58,7 @@ func TestAdversarialInterfaceViewsKeepOriginalChecksAndSelectedBinding(t *testin
 }
 
 func TestAdversarialInterfaceSourceWordsCannotEraseChecks(t *testing.T) {
-	t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", "")
+
 	for _, source := range []string{
 		`class C{String marker="assertj";Object isCloseTo(Object x){return selected((Temporal)(Narrow)x);}}`,
 		`class C{String marker="assertj";Object isCloseTo(Object x){return selected((TemporalOffset)(Specific)x);}}`,

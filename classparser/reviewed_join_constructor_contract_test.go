@@ -77,9 +77,9 @@ func testReviewedJoinConstructorContract(t *testing.T) {
 	if len(want) != 3 {
 		t.Fatal("original constructor declaration inventory", want)
 	}
-	for _, off := range []string{"", "1"} {
+	{
+		const off = ""
 		t.Run("legacy="+off, func(t *testing.T) {
-			t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", off)
 			dir := t.TempDir()
 			input := filepath.Join(dir, "source-subset.jar")
 			if err := os.WriteFile(input, t23Zip(t, map[string][]byte{owner + ".class": raw}), 0600); err != nil {

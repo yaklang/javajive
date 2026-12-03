@@ -443,22 +443,15 @@ class InferredHeader extends InferredHeaderBase {InferredHeader(boolean b,Throwa
 func TestAdversarialConstructorGenericInvocationThrowsReceiptPinsLegacyCastSourceBinding(t *testing.T) {
 	files := nativePrivateEnumCompile(t, `class ArgumentViewBase {<E extends Throwable>ArgumentViewBase(boolean b,E value)throws E{}}
 class ArgumentView extends ArgumentViewBase {ArgumentView(boolean b,java.io.IOException value)throws java.io.IOException{super(false,value);}}`, "ArgumentView", "none")
-	for _, flag := range []string{"normal", "JDEC_NO_ERASED_TYPEVAR_NOCAST", "JDEC_SIBLING_CTOR_SIG_OFF"} {
-		t.Run(flag, func(t *testing.T) {
-			object, err := Parse(bytes.Clone(files["ArgumentView.class"]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			d := NewClassObjectDumper(object)
-			d.options.TargetSourceVersion = 8
-			d.foldSiblingResolver = func(n string) ([]byte, bool) { raw, ok := files[n+".class"]; return bytes.Clone(raw), ok }
-			d.FuncCtx = &class_context.ClassContext{ClassName: "ArgumentView", SupperClassName: "ArgumentViewBase", FunctionName: "<init>", CurrentMethodDesc: "(ZLjava/io/IOException;)V", InvocationMetadata: d.buildInvocationMetadata(), Env: func(k string) string {
-				if k == flag {
-					return "1"
-				}
-				return ""
-			}}
-			var code *CodeAttribute
+	object, err := Parse(bytes.Clone(files["ArgumentView.class"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := NewClassObjectDumper(object)
+	d.options.TargetSourceVersion = 8
+	d.foldSiblingResolver = func(n string) ([]byte, bool) { raw, ok := files[n+".class"]; return bytes.Clone(raw), ok }
+	d.FuncCtx = &class_context.ClassContext{ClassName: "ArgumentView", SupperClassName: "ArgumentViewBase", FunctionName: "<init>", CurrentMethodDesc: "(ZLjava/io/IOException;)V", InvocationMetadata: d.buildInvocationMetadata()}
+	var code *CodeAttribute
 			for _, a := range object.Methods[0].Attributes {
 				if c, ok := a.(*CodeAttribute); ok {
 					code = c
@@ -510,8 +503,6 @@ class ArgumentView extends ArgumentViewBase {ArgumentView(boolean b,java.io.IOEx
 			if !known || !reflect.DeepEqual(widened, []string{"java/lang/Throwable"}) {
 				t.Fatal("explicit source cast did not constrain inference", widened, known)
 			}
-		})
-	}
 }
 
 func constructorThrowsTestParameter(slot int, typ types.JavaType, name string) *values.JavaRef {

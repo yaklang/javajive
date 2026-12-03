@@ -12,7 +12,7 @@ func TestLogbackEchoEncoderGetBytesIsLoadBearing(t *testing.T) {
 	assertReviewedTypeVarMethod(t, raw, "encode", "(Ljava/lang/Object;)[B", "(TE;)[B")
 	assertReviewedTypeVarInvoke(t, path, "encode", "(Ljava/lang/Object;)[B", 1, 184, "java/lang/String", "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;")
 	assertReviewedTypeVarInvoke(t, path, "encode", "(Ljava/lang/Object;)[B", 14, 182, "java/lang/String", "getBytes", "()[B")
-	reviewedSeedSources(t, path, "JDEC_LOGBACK_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		body := reviewedSourceMethod(t, source, `byte\[\]\s+encode\(E`)
 		value := requireReviewedPattern(t, body, `String\s+(\w+)\s*=\s*String\.valueOf\(\(Object\)\(\w+\)\);`)[1]
 		separator := requireReviewedPattern(t, body, `String\s+(\w+)\s*=\s*CoreConstants\.LINE_SEPARATOR;`)[1]
@@ -57,8 +57,7 @@ func TestLogbackPutUninterruptiblyUsesStructuredRetry(t *testing.T) {
 			t.Fatal("cleanup is not original catch-all")
 		}
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_LOGBACK_REMAINING_OFF", setting)
+	{
 		source, err := Decompile(raw)
 		if err != nil {
 			t.Fatal(err)
@@ -97,7 +96,7 @@ func TestLogbackConsoleAppenderOrElseThrowIsLoadBearing(t *testing.T) {
 	assertReviewedRemainingSAMTarget(t, raw, "ch/qos/logback/core/ConsoleAppender", "lambda$wrapWithJansi$4", "()Ljava/util/NoSuchElementException;", "()Ljava/lang/Object;", "()Ljava/util/NoSuchElementException;")
 	assertReviewedTypeVarInvoke(t, path, "wrapWithJansi", "(Ljava/io/OutputStream;)Ljava/io/OutputStream;", 111, 182, "java/util/Optional", "orElseThrow", "(Ljava/util/function/Supplier;)Ljava/lang/Object;")
 	assertReviewedTypeVarInvoke(t, path, "wrapWithJansi", "(Ljava/io/OutputStream;)Ljava/io/OutputStream;", 126, 182, "java/lang/reflect/Method", "invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;")
-	reviewedSeedSources(t, path, "JDEC_LOGBACK_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		body := reviewedSourceMethod(t, source, `OutputStream\s+wrapWithJansi\(`)
 		supplier := requireReviewedPattern(t, body, `Supplier<NoSuchElementException>\s+(\w+)\s*=\s*\(\)\s*->`)[1]
 		requireReviewedPattern(t, body, `Method[^;]*\.orElseThrow\(\(Supplier\)\(`+supplier+`\)\)[^;]*\.invoke\(null,new Object\[0\]\)`)
@@ -114,7 +113,7 @@ func TestHikaricpGaugeMethodRefIsLoadBearing(t *testing.T) {
 		assertReviewedRemainingSAMTarget(t, raw, "com/zaxxer/hikari/metrics/PoolStats", method, "()I", "()Ljava/lang/Object;", "()Ljava/lang/Integer;")
 	}
 	assertReviewedTypeVarInvoke(t, "testdata/regression/CodaHaleMetricsTracker.class", "<init>", "(Ljava/lang/String;Lcom/zaxxer/hikari/metrics/PoolStats;Lcom/codahale/metrics/MetricRegistry;)V", 148, 182, "com/codahale/metrics/MetricRegistry", "register", "(Ljava/lang/String;Lcom/codahale/metrics/Metric;)Lcom/codahale/metrics/Metric;")
-	reviewedSeedSources(t, "testdata/regression/CodaHaleMetricsTracker.class", "JDEC_HIKARICP_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, "testdata/regression/CodaHaleMetricsTracker.class", false, func(source string) {
 		body := reviewedSourceMethod(t, source, `CodaHaleMetricsTracker\(`)
 		for _, method := range methods {
 			carrier := requireReviewedPattern(t, body, `Gauge\s+(\w+)\s*=\s*(\w+)::`+method+`;`)[1]
@@ -129,45 +128,28 @@ func TestHikaricpGaugeMethodRefIsLoadBearing(t *testing.T) {
 }
 
 func TestHikaricpProxyResultSetCloseThrowsIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/HikariProxyResultSet.class", "JDEC_HIKARICP_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/HikariProxyResultSet.class",
 		"public void close() throws SQLException",
-		"public void close() throws Exception")
+	)
 }
 
 func TestHikaricpEvictConnectionPoolTypeIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/HikariDataSource.class", "JDEC_HIKARICP_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/HikariDataSource.class",
 		"HikariPool var3 = null;",
-		"Object var3 = null;")
+	)
 }
 
-func assertKillSwitchDecompile(t *testing.T, seed, env, onMust, offMust string) {
+func assertKillSwitchDecompile(t *testing.T, seed, onMust string) {
 	t.Helper()
 	raw, err := os.ReadFile(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Unsetenv(env)
 	on, err := Decompile(raw)
 	if err != nil {
-		t.Fatalf("ON decompile: %v", err)
+		t.Fatalf("decompile: %v", err)
 	}
 	if !strings.Contains(on, onMust) {
-		t.Errorf("ON missing %q\n%s", onMust, clipForTest(on, onMust))
-	}
-	t.Setenv(env, "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("OFF decompile: %v", err)
-	}
-	// A later always-on / orig14 shape pass may already apply the same rewrite, so
-	// this switch is no longer the unique owner. The reconstruct still fires.
-	if strings.Contains(off, onMust) {
-		return
-	}
-	if !strings.Contains(off, offMust) {
-		t.Errorf("OFF missing %q\n%s", offMust, clipForTest(off, offMust))
-	}
-	if on == off {
-		t.Fatal("ON and OFF decompile are identical")
+		t.Errorf("missing %q\n%s", onMust, clipForTest(on, onMust))
 	}
 }

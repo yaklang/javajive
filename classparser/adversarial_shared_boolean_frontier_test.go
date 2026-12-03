@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialSharedBooleanWordKeepsBothFrontiers(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class WordDecision {
  public static char initial(String text,StringBuilder trace,boolean fail,RuntimeException marker){trace.append('c');if(fail)throw marker;return text.charAt(0);}

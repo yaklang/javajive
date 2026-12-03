@@ -96,7 +96,7 @@ func assertDefaultCompilerRegistrationOracleAtReleases(t *testing.T, fixture, or
 				}
 				for _, mode := range []DecompileMode{Precision, Compatibility} {
 					t.Run(name+"/"+string(mode), func(t *testing.T) {
-						result, err := DecompileWithOptions(files["DefaultCompilerCases.class"], DecompileOptions{Mode: mode, TargetSourceVersion: sourceRelease, SourceCompiler: profile, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return raw, found }})
+						result, err := DecompileWithOptions(files["DefaultCompilerCases.class"], DecompileOptions{Mode: mode, TargetSourceVersion: sourceRelease, SourceCompiler: profile, Resolve: func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return raw, found }})
 						if err != nil || result.Status != "complete" || len(result.StubMethods) != 0 {
 							t.Fatalf("original source scope did not close: %s %v %v", result.Status, err, result.Diagnostics)
 						}

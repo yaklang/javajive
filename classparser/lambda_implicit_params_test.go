@@ -19,7 +19,7 @@ func TestLambdaImplicitParamsIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): implicit lambda parameters.
-	os.Unsetenv("JDEC_LAMBDA_IMPLICIT_PARAMS_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -32,12 +32,5 @@ func TestLambdaImplicitParamsIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the explicit erased parameter type reappears, proving the fix is load-bearing.
-	t.Setenv("JDEC_LAMBDA_IMPLICIT_PARAMS_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "(Predicate l0)") {
-		t.Errorf("fix OFF: expected explicit `(Predicate l0)` to reappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

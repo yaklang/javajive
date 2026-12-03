@@ -1,8 +1,6 @@
 package javaclassparser
 
 import (
-	"encoding/json"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"testing"
 )
 
@@ -19,13 +17,9 @@ func TestNativeSourceTransactionRespectsCompletedParticipantAdmission(t *testing
 			t.Run(name, func(t *testing.T) {
 				archive := nativeArchive(t, files)
 				defer archive.Close()
-				snapshot := snapshotJDECEnv()
-				policy, err := json.Marshal(snapshot)
-				if err != nil {
-					t.Fatal(err)
-				}
+
 				if refused {
-					entry := archive.nativeMemberPolicyEntry("CycleScopeB\x00" + string(policy))
+					entry := archive.nativeMemberPolicyEntry("CycleScopeB")
 					if entry == nil {
 						t.Fatal("original participant cache")
 					}
@@ -40,8 +34,7 @@ func TestNativeSourceTransactionRespectsCompletedParticipantAdmission(t *testing
 					if err != nil {
 						t.Fatal(err)
 					}
-					var owned bool
-					jdecenv.Run(snapshot, func() error { _, owned = archive.nativeMemberSource(root); return nil })
+					_, owned := archive.nativeMemberSource(root)
 					if owned == refused {
 						t.Fatalf("source ownership %s=%v, completed participant refusal=%v", name, owned, refused)
 					}

@@ -165,10 +165,10 @@ func TestAdversarialDependencyAdmissionKeepsOwnTransactionLimit(t *testing.T) {
 				files := nativeCompileClasses(t, source.String())
 				z := nativeArchive(t, files)
 				defer z.Close()
-				snap := snapshotJDECEnv()
+
 				for _, suffix := range []string{"Entry", "Left", "0"} {
 					owner := prefix + suffix
-					members, cyclic, known := z.nativeMemberDependencyAdmission(owner, nil, snap)
+					members, cyclic, known := z.nativeMemberDependencyAdmission(owner, nil)
 					if suffix == "0" && count > nativeMemberDependencyComponentLimit {
 						if known || cyclic || len(members) != 0 {
 							t.Fatal("oversized requested transaction admitted")

@@ -1,8 +1,6 @@
 package rewriter
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
-
 	"github.com/samber/lo"
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -148,11 +146,9 @@ func replaceNextInPlace(node, oldNext, newNext *core.Node) {
 // enclosing loop shares that exit. "Outermost" = the one that dominates the others, so a break that
 // escapes several stacked loops with the same exit target jumps all the way out. Used to turn a bare
 // `break` (which would only leave the innermost loop) into a labeled `break LOOP_n` when the exit
-// actually lies outside an enclosing loop. Setting JDEC_NO_LOOP_BREAK_LABEL_FIX is the kill-switch.
+// actually lies outside an enclosing loop. Setting legacy optionis the kill-switch.
 func outermostEnclosingLoopWithExit(manager *RewriteManager, preWhileNodes []*core.Node, preWhileNodeEnds map[*core.Node]*core.Node, circleNode, exitNode *core.Node) *core.Node {
-	if jdecenv.Get("JDEC_NO_LOOP_BREAK_LABEL_FIX") != "" {
-		return nil
-	}
+
 	var best *core.Node
 	for _, m := range preWhileNodes {
 		if m == circleNode {
@@ -199,9 +195,7 @@ func asLatchIncExpr(n *core.Node) (*values.JavaExpression, bool) {
 // Require at least two bypass predecessors and one normal predecessor, with
 // all copied edges owned by this loop; other loop shapes retain their proofs.
 func convertSplitContinueToLatch(manager *RewriteManager, circleNode *core.Node) bool {
-	if jdecenv.Get("JDEC_SPLIT_CONTINUE_LATCH_OFF") != "" {
-		return false
-	}
+
 	changed := false
 	for _, latch := range slices.Clone(circleNode.Source) {
 		if latch == circleNode {
@@ -307,8 +301,8 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 			// body in try/catch - the handler is emitted as dangling post-loop code and the
 			// caught-exception placeholder leaks as a bare `Exception` token. Keep that entry edge;
 			// traverse the handler's normal flow only when this loop dominates its entry.
-			// Kill-switch: JDEC_LOOP_KEEP_CATCH_EDGE_OFF=1.
-			if next.IsCatchStart && jdecenv.Get("JDEC_LOOP_KEEP_CATCH_EDGE_OFF") == "" {
+			//=1.
+			if next.IsCatchStart {
 				// Keep the exceptional entry edge intact, but a handler entered
 				// only from inside this loop still owns normal break/continue
 				// edges. Materialize those before a catch/if consumes its body.
@@ -327,60 +321,18 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 				continue
 			}
 
-			if false && !utils.IsDominate(manager.DominatorMap, node, next) && node != circleNode {
-				if node != circleNode {
-					breakNode := manager.NewNode(statements.NewSourceTransferStatement("break", ""))
-					breakNode.HideNext = next
-					breakNode.IsJmp = true
-					node.RemoveNext(next)
-					node.AddNext(breakNode)
-					breakNode.AddNext(circleNode)
-					circleNode.AddNext(next)
-					continue
-				}
-				breakNode := manager.NewNode(statements.NewSourceTransferStatement("break", ""))
-				breakNode.HideNext = next
-				breakNode.IsJmp = true
+			//} else {
+			//	return nil, errors.New("loop end node conflict")
+			//}
 
-				matched := utils.NodeFilter(manager.WhileNode, func(node *core.Node) bool {
-					return node == next
-				})
-				if len(matched) > 0 {
-					if utils.IsDominate(manager.DominatorMap, matched[0], circleNode) {
-						loopNode := matched[0].Statement.(*statements.DoWhileStatement)
-						if loopNode.Label == "" {
-							label := manager.NewLoopLabel()
-							loopNode.Label = label
-						}
-						breakNode.Statement = statements.NewSourceTransferStatement("continue", loopNode.Label)
-					}
-					//} else {
-					//	return nil, errors.New("loop end node conflict")
-					//}
-				} else {
-					//var ok bool
-					for _, n := range manager.WhileNode {
-						if loopEnd == next && utils.IsDominate(manager.DominatorMap, n, circleNode) {
-							loopNode := n.Statement.(*statements.DoWhileStatement)
-							if loopNode.Label == "" {
-								label := manager.NewLoopLabel()
-								loopNode.Label = label
-							}
-							breakNode.Statement = statements.NewSourceTransferStatement("break", loopNode.Label)
-							//ok = true
-							break
-						}
-					}
-					//if !ok {
-					//	return nil, errors.New("loop end node conflict")
-					//}
-				}
+			//var ok bool
 
-				node.RemoveNext(next)
-				node.AddNext(breakNode)
-				breakNode.AddNext(next)
-				continue
-			}
+			//ok = true
+
+			//if !ok {
+			//	return nil, errors.New("loop end node conflict")
+			//}
+
 			// When the tight loop-exit search returns an ENCLOSING loop's header (a while-node that
 			// dominates circleNode), the edge node->next is a back edge to that outer loop, i.e. a
 			// `continue LOOP_n`, never a break. This only became reachable once the reducible-method exit
@@ -470,7 +422,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 						// before it) was dropped, leaving the inner loop spinning forever. Relax the guard for
 						// reducible methods (preWhileNodeEnds is only populated for genuine enclosing loops, so
 						// non-enclosing while-nodes still cannot match). Irreducible methods keep the guard.
-						relaxLabelGuard := manager.LoopRegionReducible && jdecenv.Get("JDEC_NO_LOOP_BREAK_LABEL_FIX") == ""
+						relaxLabelGuard := manager.LoopRegionReducible
 						if len(n.Next) < 2 && !relaxLabelGuard {
 							continue
 						}
@@ -564,7 +516,7 @@ func LoopRewriter(manager *RewriteManager, node *core.Node) error {
 	// exits, so without the loop label the body would spin forever and the
 	// post-loop continuation would be unreachable. Retarget only top-level
 	// case-body breaks; a nested switch or loop owns its own breaks.
-	if len(doWhileSt.Body) == 1 && len(endNodes) > 0 && jdecenv.Get("JDEC_SWITCH_LOOP_BREAK_OFF") == "" {
+	if len(doWhileSt.Body) == 1 && len(endNodes) > 0 {
 		if sw, ok := doWhileSt.Body[0].(*statements.SwitchStatement); ok {
 			if doWhileSt.Label == "" {
 				doWhileSt.Label = manager.NewLoopLabel()
@@ -650,9 +602,7 @@ func (s *RewriteManager) loopCacheSafe() bool {
 	if s == nil || s.DominatorMap == nil || len(s.TryNodes) != 0 || len(s.originalHandlers) != 0 {
 		return false
 	}
-	if jdecenv.Get("JDEC_LOOP_ANALYSIS_CACHE_OFF") == "1" {
-		return false
-	}
+
 	dirty := func(n *core.Node) bool {
 		return n != nil && (n.HasProtectedRange || n.SharedProtectedHandler ||
 			n.ProtectedEnd != nil || len(n.SharedProtectedRanges) != 0)
@@ -991,7 +941,7 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 		if !slices.Contains(loopAnalysisSuccessors(node), circleNode) {
 			continue
 		}
-		if excludePreHeader && jdecenv.Get("JDEC_NO_LOOP_BACKEDGE_DOM_FILTER") == "" && !utils.IsDominate(domTree, circleNode, node) {
+		if excludePreHeader && !utils.IsDominate(domTree, circleNode, node) {
 			// Drop forward pre-header entry edges. The caller only sets excludePreHeader for a
 			// method whose ORIGINAL CFG is reducible (see RewriteManager.LoopRegionReducible), so a
 			// forward, non-dominated predecessor is a genuine pre-header rather than an alternate
@@ -1494,8 +1444,8 @@ func searchCircleEndNodeInBody(circleNode *core.Node, loopStart *core.Node, elem
 				// loopEnd is wrong, the normal exit edge never becomes a `break`, and the loop degrades to
 				// a non-terminating do-while(true) with the post-loop continuation absorbed into the body
 				// (Bug U second form: try-with-resources + finally whose body is a loop). Exclude handler
-				// edges so the tight fall-out exit is found. Kill-switch: JDEC_LOOP_KEEP_CATCH_EDGE_OFF=1.
-				if n.IsCatchStart && jdecenv.Get("JDEC_LOOP_KEEP_CATCH_EDGE_OFF") == "" {
+				// edges so the tight fall-out exit is found.=1.
+				if n.IsCatchStart {
 					continue
 				}
 				outNodes = append(outNodes, n)
@@ -1525,7 +1475,7 @@ func searchCircleEndNodeInBody(circleNode *core.Node, loopStart *core.Node, elem
 	// exit, and the remaining out-edges are then correctly classified as labeled break/continue by
 	// LoopJmpRewriter. Gated on a reducible method (the header is well-defined) and only when there is
 	// genuine multi-exit ambiguity, so single-exit loops are byte-for-byte unchanged.
-	if reducible && jdecenv.Get("JDEC_NO_LOOP_HEADER_EXIT") == "" {
+	if reducible {
 		// Exit-specific effects precede a shared continuation. The
 		// header's first effect is not the loop boundary: lifting it after
 		// the loop imposes that effect on the other successful exit too.
@@ -1534,7 +1484,7 @@ func searchCircleEndNodeInBody(circleNode *core.Node, loopStart *core.Node, elem
 		}
 		var headerOut []*core.Node
 		for _, n := range loopStart.Next {
-			if n.IsCatchStart && jdecenv.Get("JDEC_LOOP_KEEP_CATCH_EDGE_OFF") == "" {
+			if n.IsCatchStart {
 				continue
 			}
 			if !elementSet.Has(n) {

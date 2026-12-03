@@ -13,7 +13,6 @@ import (
 // consumer's seven stores include a branch allocation and a final cloned array
 // operand: all must complete in bytecode order before the first delegation.
 func TestAdversarialSevenElementSuperArrayRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_HTTPCLIENT_REMAINING_OFF", "1")
 	roundTripGenericFlow(t, "CtorArrayReview", `import java.io.*;import java.util.*;
 interface CtorHandler{int id();}
 class CtorEvents{static String trace="";static int fail=-1;static final IOException failure=new IOException("original");static String[] defaults={"default"};static void seen(int id)throws IOException{trace+=id+":";if(fail==id)throw failure;}static String[] fallback(){trace+="D:";return defaults;}}

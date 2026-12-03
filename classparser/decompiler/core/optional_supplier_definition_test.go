@@ -10,7 +10,7 @@ import (
 )
 
 func TestOptionalSupplierViewNeedsUniqueDominatingRecordedFactory(t *testing.T) {
-	for _, kind := range []string{"valid", "typed receiver", "reassigned", "shared identity", "parameter", "empty identity", "stale ref definition", "unknown rhs", "missing origin", "wrong origin", "missing factory map", "missing signature", "wrong payload type", "parameterized supplier", "missing graph", "normal bypass", "exception bypass", "disabled"} {
+	for _, kind := range []string{"valid", "typed receiver", "reassigned", "shared identity", "parameter", "empty identity", "stale ref definition", "unknown rhs", "missing origin", "wrong origin", "missing factory map", "missing signature", "wrong payload type", "parameterized supplier", "missing graph", "normal bypass", "exception bypass"} {
 		t.Run(kind, func(t *testing.T) {
 			factoryOp := &OpCode{Instr: &Instruction{OpCode: OP_INVOKESTATIC}, CurrentOffset: 0}
 			store := &OpCode{Instr: &Instruction{OpCode: OP_ASTORE_1}, CurrentOffset: 3}
@@ -66,8 +66,6 @@ func TestOptionalSupplierViewNeedsUniqueDominatingRecordedFactory(t *testing.T) 
 					edgeKind = EdgeException
 				}
 				g.Edges = append(g.Edges, SemanticEdge{From: factoryOp, To: use, Kind: edgeKind})
-			case "disabled":
-				t.Setenv("JDEC_OPTIONAL_SUPPLIER_DEFINITION_OFF", "1")
 			}
 			d.restoreOptionalSupplierDefinitionViews()
 			cast, changed := call.Arguments[0].(*values.CastExpression)

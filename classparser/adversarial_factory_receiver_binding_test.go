@@ -149,7 +149,7 @@ func TestAdversarialGenericFactoryReceiverKeepsIndependentBinders(t *testing.T) 
 									t.Log("independent original factory-receiver JVM: " + strings.TrimSpace(want))
 									for _, mode := range []DecompileMode{Precision, Compatibility} {
 										t.Run(string(mode), func(t *testing.T) {
-											result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { data, known := files[name+".class"]; return bytes.Clone(data), known }})
+											result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { data, known := files[name+".class"]; return bytes.Clone(data), known }})
 											if err != nil || strings.Contains(result.Source, DecompileStubMarker) || len(result.StubMethods) != 0 {
 												t.Fatalf("source status=%s: %v diagnostics=%+v\n%s", result.Status, err, result.Diagnostics, result.Source)
 											}

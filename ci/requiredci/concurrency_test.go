@@ -26,7 +26,6 @@ func concurrentFingerprint(data []byte) string {
 			MaxDiagnostics: 64,
 			MaxRequestWork: 4 << 20,
 		},
-		EnvSnapshot: map[string]string{},
 	})
 	if err != nil {
 		return "error:" + err.Error()

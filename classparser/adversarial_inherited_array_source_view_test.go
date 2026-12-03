@@ -126,7 +126,7 @@ func inheritedArraySourceViewRoundTrip(t *testing.T, originalFixture, want strin
 							t.Log("independent original inherited-array JVM: " + strings.TrimSpace(want))
 							for _, mode := range []DecompileMode{Precision, Compatibility} {
 								t.Run(string(mode), func(t *testing.T) {
-									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { data, known := files[name+".class"]; return bytes.Clone(data), known }})
+									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { data, known := files[name+".class"]; return bytes.Clone(data), known }})
 									if err != nil || result.Status != "complete" || strings.Contains(result.Source, DecompileStubMarker) {
 										t.Fatalf("source status=%s: %v\n%s", result.Status, err, result.Source)
 									}

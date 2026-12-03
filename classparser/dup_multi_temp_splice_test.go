@@ -9,7 +9,7 @@ package javaclassparser
 // "int[] cannot be converted to int")。这是 gson JsonReader pathIndices[stackSize-1]++ 的根因。
 // 实现要点: 图连边后做 dup-family 多临时拼接 (code_analyser.go), 把同 id 的孤儿赋值节点按发射顺序
 // 重新拼回主节点之前: preds -> 下标 -> 数组 -> store。
-// kill-switch JDEC_DUP_MULTI_TEMP_SPLICE_OFF 置位后回退到丢弃孤儿 (复现 var1[var1]), 证明承重。
+// 置位后回退到丢弃孤儿 (复现 var1[var1]), 证明承重。
 // 关键: 该治本是纯结构 (单类即触发), 无需 resolver。
 
 import (
@@ -43,7 +43,7 @@ func TestDupMultiTempSpliceIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the index materialization is spliced back in, so the compound store reads
 	// `arrTmp[idxTmp]` with two distinct temps (no `var[var]` self-index).
-	os.Unsetenv("JDEC_DUP_MULTI_TEMP_SPLICE_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -57,12 +57,5 @@ func TestDupMultiTempSpliceIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the index assignment node is dropped again and the array temp collides
 	// with the index name, reproducing `var1[var1]`. Proves THIS splice is what fixes it.
-	t.Setenv("JDEC_DUP_MULTI_TEMP_SPLICE_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !hasSelfIndexedArray(off) {
-		t.Errorf("fix OFF: expected the legacy `varN[varN]` self-index bug to reappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

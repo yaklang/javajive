@@ -13,7 +13,6 @@ import (
 )
 
 func TestAdversarialOwnMemberReferenceCompletionPreservesFreshCode(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	old, raw, artifact := constructorSuffixFamilyRoundTrip(t, ownMemberReferenceFixture, "none", []string{"SuffixOwner", "SuffixOwner$Cell"}, "30:own:member:owner:binding:overflow\n")
 	base := artifact.source.jar.sourceConstructorLowering
 	prepared, err := restoreReconstructionSyntheticFlags(old, raw, nil)

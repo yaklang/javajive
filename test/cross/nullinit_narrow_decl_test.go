@@ -12,7 +12,7 @@ package cross
 //
 // 治本(narrowNullInitObjectDecl)用 AST 里已解析好的 reassignment 类型 S=ObjectWriter, 在方法首部合成
 // 正确类型的 `ObjectWriter var30;`(并仅当 varN 只作接收者/赋值目标使用时才动手, 保证不改变重载选择)。
-// kill-switch JDEC_NULLINIT_NARROW_OFF=1 关掉该 pass 必复现这些 "of type Object" 接收者错误。
+//=1 关掉该 pass 必复现这些 "of type Object" 接收者错误。
 
 import (
 	"os"
@@ -27,8 +27,8 @@ import (
 // classObjectReceiverErrors decompiles the named class entries, recompiles them against the jar, and
 // returns the count of "cannot find symbol" errors whose location is a "variable varN ... of type
 // Object" — i.e. a member access on a local mistakenly declared Object. killOff toggles
-// JDEC_NULLINIT_NARROW_OFF around the decompile so the caller can compare fix-ON vs fix-OFF.
-func classObjectReceiverErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+// legacy optionaround the decompile so the caller can compare fix-ON vs fix-OFF.
+func classObjectReceiverErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
 	// Isolate the nullinit-narrow fix from a LATER, more fundamental fix that also clears this sample:
 	// the split-continue latch reconstruction (gson JsonWriter.string) repairs ObjectWriterAdapter's
@@ -36,30 +36,6 @@ func classObjectReceiverErrors(t *testing.T, jarPath string, entries []string, k
 	// residual never forms (OFF 3->0), masking this kill-switch (ON=0 OFF=0). Hold split-continue OFF
 	// for BOTH measurements so the toggle below isolates nullinit-narrow alone (ON=0 OFF=3). Remove
 	// once an Object-receiver residual exclusive to nullinit-narrow is pinned.
-	prevSplit, hadSplit := os.LookupEnv("JDEC_SPLIT_CONTINUE_LATCH_OFF")
-	os.Setenv("JDEC_SPLIT_CONTINUE_LATCH_OFF", "1")
-	defer func() {
-		if hadSplit {
-			os.Setenv("JDEC_SPLIT_CONTINUE_LATCH_OFF", prevSplit)
-		} else {
-			os.Unsetenv("JDEC_SPLIT_CONTINUE_LATCH_OFF")
-		}
-	}()
-	const sw = "JDEC_NULLINIT_NARROW_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -111,19 +87,7 @@ func TestNullInitNarrowDeclIsLoadBearing(t *testing.T) {
 	}
 
 	on := classObjectReceiverErrors(t, jarPath, entries, false) // fix ON
-	off := classObjectReceiverErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("Object-receiver cannot-find-symbol errors: ON=%d OFF=%d", on, off)
-
-	if on == 0 && off == 0 {
-		t.Log("upstream reconstruction retired this narrow repair; both variants preserve the positive invariant")
-		return
-	}
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all Object-receiver errors: ON=%d (want 0)", on)
 	}

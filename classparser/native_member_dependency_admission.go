@@ -1,8 +1,6 @@
 package javaclassparser
 
 import (
-	"encoding/json"
-
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -12,29 +10,25 @@ import (
 // Retain only admission facts and this owner's SCC, rather than every parsed
 // class or a quadratic dependency graph. No source/private scope is published
 // by discovery. A failed work budget remains failed and cannot certify source.
-func (z *JarFS) nativeMemberDependencyAdmission(owner string, work *workbudget.Budget, snap map[string]string) ([]string, bool, bool) {
+func (z *JarFS) nativeMemberDependencyAdmission(owner string, work *workbudget.Budget) ([]string, bool, bool) {
 	if z == nil || owner == "" || !nativeProofWork(work, 1) {
 		return nil, false, false
 	}
-	policy, err := json.Marshal(snap)
-	if err != nil {
-		return nil, false, false
-	}
-	entry := z.nativeMemberPolicyEntry(owner + "\x00" + string(policy))
+	entry := z.nativeMemberPolicyEntry(owner)
 	if entry == nil {
 		return nil, false, false
 	}
 	entry.dependenciesOnce.Do(func() {
 		fact := z.nativeMemberDependencyHint(entry)
 		if fact == nil {
-			fact = z.findNativeMemberDependencyHint(owner, string(policy), work)
+			fact = z.findNativeMemberDependencyHint(owner, work)
 		}
 		if fact != nil {
 			nativeMemberAdoptDependencyFact(owner, entry, fact, work)
 			return
 		}
 		mode := &nativeMemberDependencyRootMode{}
-		graph, known := z.nativeMemberCompletionDependencyGraphWithMode(owner, work, snap, mode)
+		graph, known := z.nativeMemberCompletionDependencyGraphWithMode(owner, work, mode)
 		if !known {
 			return
 		}
@@ -70,7 +64,7 @@ func (z *JarFS) nativeMemberDependencyAdmission(owner string, work *workbudget.B
 		entry.dependenciesCyclic = fact.cyclic
 		entry.dependenciesKnown = true
 		if mode.wholeOwner && len(participants) > 1 {
-			z.hintNativeMemberDependencyComponent(fact, string(policy))
+			z.hintNativeMemberDependencyComponent(fact)
 		}
 	})
 	if work != nil && (work.Check() != nil || work.CheckAlloc(nativeMemberDependencyRetainedBytes(entry.dependencyParticipants)) != nil) {

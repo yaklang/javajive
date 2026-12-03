@@ -2,7 +2,7 @@ package javaclassparser
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"os"
 	"regexp"
 	"strings"
@@ -170,15 +170,13 @@ func validateJavaSyntax(src string) error {
 // neutralizeStandaloneDollarForValidation), retries on a '$'-neutralized copy and accepts the body
 // when that copy parses. This keeps faithfully-decompiled, javac-valid output (obfuscated members
 // literally named "$") from being false-degraded to stubs. The neutralization is validation-only;
-// the emitted source is never altered. Kill-switch: JDEC_NO_DOLLAR_IDENT_VALIDATE=1.
+// the emitted source is never altered.=1.
 func validateJavaSyntaxWithBudget(src string, budget time.Duration) error {
 	err := validateJavaSyntaxOnce(src, budget)
 	if err == nil {
 		return nil
 	}
-	if jdecenv.Get("JDEC_NO_DOLLAR_IDENT_VALIDATE") != "" {
-		return err
-	}
+
 	if neutral, changed := neutralizeStandaloneDollarForValidation(src); changed {
 		if validateJavaSyntaxOnce(neutral, budget) == nil {
 			return nil

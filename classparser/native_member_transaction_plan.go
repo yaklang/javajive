@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
@@ -10,15 +9,14 @@ import (
 // source. Each participant still performs the same original ownership, bridge,
 // allocation and final source certificates as a single family.
 type nativeMemberPrepared struct {
-	root     *ClassObject
-	reader   *ClassObjectDumper
-	family   *nativeMemberFamily
-	objects  map[string]*ClassObject
-	snapshot map[string]string
+	root    *ClassObject
+	reader  *ClassObjectDumper
+	family  *nativeMemberFamily
+	objects map[string]*ClassObject
 }
 
-func (z *JarFS) prepareNativeMemberFamily(root *ClassObject, snap map[string]string) *nativeMemberPrepared {
-	prepared := z.prepareNativeMemberFamilyUnpublished(root, snap)
+func (z *JarFS) prepareNativeMemberFamily(root *ClassObject) *nativeMemberPrepared {
+	prepared := z.prepareNativeMemberFamilyUnpublished(root)
 	if prepared == nil || !z.nativeMemberAccessRepresentable(prepared.family, z.originalMemberIndex(), prepared.reader.Work) {
 		return nil
 	}
@@ -28,17 +26,16 @@ func (z *JarFS) prepareNativeMemberFamily(root *ClassObject, snap map[string]str
 // A local plan is not a source accessibility certificate. Keep every original
 // ownership/allocation proof, but let an atomic dependency transaction establish
 // its lexical peers before checking the original protected type users.
-func (z *JarFS) prepareNativeMemberFamilyUnpublished(root *ClassObject, snap map[string]string) *nativeMemberPrepared {
-	return z.prepareNativeMemberFamilyFromRoot(root, snap, nil)
+func (z *JarFS) prepareNativeMemberFamilyUnpublished(root *ClassObject) *nativeMemberPrepared {
+	return z.prepareNativeMemberFamilyFromRoot(root, nil)
 }
 
-func (z *JarFS) prepareNativeMemberFamilyFromRoot(root *ClassObject, snap map[string]string, independent *nativeMemberIndependentRoot) *nativeMemberPrepared {
+func (z *JarFS) prepareNativeMemberFamilyFromRoot(root *ClassObject, independent *nativeMemberIndependentRoot) *nativeMemberPrepared {
 	if root == nil {
 		return nil
 	}
 	owner := root.GetClassName()
 	d := z.nativeMemberReader(root)
-	d.options.EnvSnapshot = snap
 	p := d.planNativeMemberFamilyFromRoot(independent)
 	if p == nil {
 		return nil
@@ -204,14 +201,14 @@ func (z *JarFS) prepareNativeMemberFamilyFromRoot(root *ClassObject, snap map[st
 		return nil
 	}
 
-	return &nativeMemberPrepared{root: root, reader: d, family: p, objects: objects, snapshot: snap}
+	return &nativeMemberPrepared{root: root, reader: d, family: p, objects: objects}
 }
 
 func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup func(string) *nativeMemberClass, dependencyGraphClosed bool, peers ...map[string]*nativeMemberPrepared) *nativeMemberCacheEntry {
 	if prepared == nil || lookup == nil || len(peers) != 0 && !dependencyGraphClosed {
 		return nil
 	}
-	root, d, p, objects, snap := prepared.root, prepared.reader, prepared.family, prepared.objects, prepared.snapshot
+	root, d, p, objects := prepared.root, prepared.reader, prepared.family, prepared.objects
 	owner := p.owner
 	if p.independentRoot != nil && (!p.independentRoot.validFor(d) || !p.independentRoot.familyClosed(p, d.Work)) {
 		return nil
@@ -285,7 +282,7 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 				}
 				if !staticDependenciesChecked {
 					if !dependencyGraphClosed {
-						_, cyclic, known := z.nativeMemberDependencyAdmission(owner, d.Work, snap)
+						_, cyclic, known := z.nativeMemberDependencyAdmission(owner, d.Work)
 						if !known || cyclic {
 							return nil
 						}
@@ -372,19 +369,14 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 			continue
 		}
 		reader := z.nativeMemberReader(object)
-		reader.options.EnvSnapshot = snap
 		reader.nativeMemberRoot = p
-		var err error
-		jdecenv.Run(snap, func() error { _, err = reader.DumpClass(); return err })
-		if err != nil || p.failed {
+		if _, err := reader.DumpClass(); err != nil || p.failed {
 			return nil
 		}
 	}
 	d.nativeMemberRoot = p
 	d.nativeAnonymousRoot = p.anonymous
-	var src string
-	var e error
-	jdecenv.Run(snap, func() error { src, e = d.DumpClass(); return e })
+	src, e := d.DumpClass()
 	if p.rootHandleSource != nil && !nativeMemberLambdaSourceClosed(p.rootHandleSource, d, d.Work) {
 		return nil
 	}

@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: okhttp ExchangeFinder 的 synchronized 体被 CFG 掏空, findConnection /
-// hasRouteToTry 缺 return。kill-switch: JDEC_EXCHANGEFINDER_SYNC_OFF。
+// hasRouteToTry 缺 return。。
 
 import (
 	"os"
@@ -15,7 +15,6 @@ func TestExchangeFinderEmptySyncIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_EXCHANGEFINDER_SYNC_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -30,12 +29,4 @@ func TestExchangeFinderEmptySyncIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: empty synchronized findConnection body still present, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_EXCHANGEFINDER_SYNC_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "this.routeSelector.hasNext()") {
-		t.Errorf("OFF dump lost hasRouteToTry body (CFG regression):\n%s", off)
-	}
 }

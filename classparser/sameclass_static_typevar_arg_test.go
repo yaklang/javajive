@@ -21,7 +21,7 @@ func TestSameClassStaticMethodTypeVarArgCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): the `(T)` cast is present on the between(...) arguments.
-	os.Unsetenv("JDEC_SAMECLASS_STATIC_TYPEVAR_ARG_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -31,12 +31,5 @@ func TestSameClassStaticMethodTypeVarArgCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the cast disappears (the uncompilable bare argument), proving it is load-bearing.
-	t.Setenv("JDEC_SAMECLASS_STATIC_TYPEVAR_ARG_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "between((T)") {
-		t.Errorf("fix OFF: expected NO `(T)` cast (kill-switch load-bearing), got:\n%s", off)
-	}
+
 }

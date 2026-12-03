@@ -84,8 +84,6 @@ func TestAdversarialConstructorParameterNamesKeepPhysicalEntryAndDeferredBinding
 					for _, policy := range []string{"precision", "compatibility"} {
 						t.Run(policy, func(t *testing.T) {
 							if policy == "compatibility" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
 							}
 							jar := filepath.Join(t.TempDir(), "original.jar")
 							if err := os.WriteFile(jar, t23Zip(t, files), 0600); err != nil {

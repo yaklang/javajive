@@ -2,7 +2,7 @@ package javaclassparser
 
 import (
 	"context"
-	"encoding/json"
+
 	"strconv"
 	"testing"
 
@@ -12,7 +12,7 @@ import (
 
 func TestAdversarialIndependentSourceTransactionRequiresExactOriginalProtocol(t *testing.T) {
 	files := independentTransactionFixture(t)
-	for _, variant := range []string{"original", "nil root", "nil policy", "native off", "duplicate", "singleton", "foreign root", "foreign participant", "too many", "normal conflict", "independent conflict", "independent flat", "cache limit", "scan limit", "memory limit", "canceled", "retained source", "shared source"} {
+	for _, variant := range []string{"original", "nil root", "duplicate", "singleton", "foreign root", "foreign participant", "too many", "normal conflict", "independent conflict", "independent flat", "cache limit", "scan limit", "memory limit", "canceled", "retained source", "shared source"} {
 		t.Run(variant, func(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
@@ -20,8 +20,7 @@ func TestAdversarialIndependentSourceTransactionRequiresExactOriginalProtocol(t 
 			if err != nil {
 				t.Fatal(err)
 			}
-			snap := snapshotJDECEnv()
-			policy, _ := json.Marshal(snap)
+
 			names := []string{"CyclicB$Capsule", "CyclicA$Capsule"}
 			ctx := context.Background()
 			limits := workbudget.Limits{}
@@ -30,10 +29,6 @@ func TestAdversarialIndependentSourceTransactionRequiresExactOriginalProtocol(t 
 			switch variant {
 			case "nil root":
 				root = nil
-			case "nil policy":
-				snap = nil
-			case "native off":
-				snap["JDEC_NATIVE_MEMBER_OFF"] = "1"
 			case "duplicate":
 				names = []string{"CyclicA$Capsule", "CyclicA$Capsule"}
 			case "singleton":
@@ -51,7 +46,7 @@ func TestAdversarialIndependentSourceTransactionRequiresExactOriginalProtocol(t 
 				if variant != "normal conflict" {
 					prefix = "independent-static\x00"
 				}
-				conflict = z.nativeMemberPolicyEntry(prefix + "CyclicB$Capsule\x00" + string(policy))
+				conflict = z.nativeMemberPolicyEntry(prefix + "CyclicB$Capsule")
 				if variant == "independent flat" {
 					conflict.flatSourceCommitted = true
 				} else {
@@ -77,7 +72,7 @@ func TestAdversarialIndependentSourceTransactionRequiresExactOriginalProtocol(t 
 			}
 			z.archive = &archiveFSState{ctx: ctx, budget: filesys.WrapWorkBudget(workbudget.New(ctx, limits), filesys.ArchiveLimits{})}
 			memberBytes, sharedBytes := z.nativeMembersBytes, z.sourceOwnership.bytes
-			entry := z.nativeIndependentTransactionEntry(root, names, snap)
+			entry := z.nativeIndependentTransactionEntry(root, names)
 			if variant == "original" {
 				if entry == nil || entry.family == nil || len(z.nativeMemberTransactions) != 1 {
 					t.Fatal("original complete component refused")
@@ -111,7 +106,7 @@ func TestAdversarialIndependentSourceTransactionRequiresExactOriginalProtocol(t 
 	}
 }
 
-func TestAdversarialIndependentSourceTransactionRetainsPolicyAndOneReservation(t *testing.T) {
+func TestAdversarialIndependentSourceTransactionRetainsOneReservation(t *testing.T) {
 	files := independentTransactionFixture(t)
 	z := nativeArchive(t, files)
 	defer z.Close()
@@ -119,22 +114,15 @@ func TestAdversarialIndependentSourceTransactionRetainsPolicyAndOneReservation(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap := snapshotJDECEnv()
+
 	names := []string{"CyclicB$Capsule", "CyclicA$Capsule"}
-	first := z.nativeIndependentTransactionEntry(root, names, snap)
+	first := z.nativeIndependentTransactionEntry(root, names)
 	if first == nil || first.family == nil {
 		t.Fatal("original complete component")
 	}
 	bytes := z.nativeMembersBytes
-	for _, tx := range z.nativeMemberTransactions {
-		snap["JDEC_NATIVE_MEMBER_OFF"] = "1"
-		if tx.snapshot["JDEC_NATIVE_MEMBER_OFF"] != "" {
-			t.Fatal("retained policy aliases caller map")
-		}
-		delete(snap, "JDEC_NATIVE_MEMBER_OFF")
-	}
 	names[0], names[1] = names[1], names[0]
-	if again := z.nativeIndependentTransactionEntry(root, names, snap); again != first || len(z.nativeMemberTransactions) != 1 || z.nativeMembersBytes != bytes || z.sourceOwnership.bytes != bytes {
+	if again := z.nativeIndependentTransactionEntry(root, names); again != first || len(z.nativeMemberTransactions) != 1 || z.nativeMembersBytes != bytes || z.sourceOwnership.bytes != bytes {
 		t.Fatal("read order duplicated transaction/reservation")
 	}
 }

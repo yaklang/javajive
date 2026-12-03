@@ -14,13 +14,57 @@ Java 源码后，能否被 `javac` 重新编译回去、重新打包、并且**�
 3. **§7 · 三方同口径横向对照**：把 JavaJive 放到与 CFR 0.152、Vineflower 1.10.1 的同机、同 jar、
    同 `javac --release 8` 对照下，用「缺陷外层类数 / 总数」这一可跨工具比较的口径直接 PK。
 
-> ## 一句话结论（抗阶段遮蔽的类级口径）
+> ## 一句话结论（v0.13.0 + 历史基线）
 >
-> 34 个真实 jar、合计 **18,759** 个摊平单元：**单元干净率 100%（18759/18759，0 个缺陷单元）**，
-> **全集 0 语法错**（证明无 javac 阶段遮蔽、数字诚实）。**34 个库全部达成完整往返**
-> （反编译 → 重编译 0 错 → 重打包 → 外部 JVM `-Xverify:all` 全类通过，锁进 `provenClean`）。
-> 自托管算法往返 **14/14 逐字节一致**。三方横评（§7，原 8 jar 对照集）里 JavaJive 的
-> **类级干净率 位列第一**（100% vs Vineflower 90.8%、CFR 79.8%）。JavaJive 数字测于 2026-09-05（v0.3.0）；CFR / Vineflower 列仍为 2026-07-02 同机对照。
+> - **v0.13.0（已移除全部 `JDEC_*` 开关与 `internal/jdecenv` 汇编的纯 Go 版本）**：
+>   - **13 个开源算法/编译器/数值/密码 JAR（7,326 单元）**：全集 **0 语法错**、**0 stub**，单元干净率 **99.1%（7,261 / 7,326）**；其中 **8 / 13**（`xz-1.9`、`jheaps-0.14`、`asm-9.7`、`asm-tree-9.7`、`asm-analysis-9.7`、`asm-commons-9.7`、`antlr4-runtime-4.13.1`、`RoaringBitmap-1.0.6`）整树重编译 100.0% 干净并通过 `java -Xverify:all`（0 校验错误）。
+>   - **8 个真实生产 Android APK（55,390 类，12 个 DEX v035–v039）**：`dex2jar` 阶段产出 **0 类壳（`StubC=0`）、0 方法 stub（`StubM=0`）、0 例 JVM `VerifyError`/`ClassFormatError`**；反编译阶段产出 **55,390/55,390** 个 `.java` 文件（0 整类 stub）、**99.72% 实体方法体结构化完成**（290,163 / 290,978），全集 `javac` **0 语法错**。
+> - **历史 v0.3.0 34-JAR 基线（2026-09-05）**：合计 **18,759** 个摊平单元，单元干净率 **100%（18759/18759）**、全集 **0 语法错**、**34/34 库完整往返**、自托管算法 **14/14 逐字节一致**；三方横评（§7，原 8 jar 对照集）**第一**（100% vs Vineflower 90.8%、CFR 79.8%）。
+
+---
+
+## v0.13.0 · 开源算法/编译器/密码学 JAR 与真实生产 APK 评测
+
+本节记录 `v0.13.0` 在彻底删除所有 `JDEC_*` 环境变量开关与 `internal/jdecenv` 汇编代码、`CGO_ENABLED=0` 纯 Go 构建（OpenJDK 21.0.2 + `android-34.jar`）下的全量挑战结果。
+
+### v0.13.0 表 A · 13 个开源算法、编译器、数值与密码 JAR（7,326 单元）
+
+| JAR | 输入类 | 摊平单元 | 干净率 | 缺陷单元 | 错误行 | 语法错 | 反编译 stub | JVM `-Xverify:all` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `xz-1.9` | 116 | 116 | **100.0%** | 0 | 0 | 0 | 0 | 116 / 0 ✅ |
+| `jheaps-0.14` | 88 | 88 | **100.0%** | 0 | 0 | 0 | 0 | 88 / 0 ✅ |
+| `asm-9.7` | 38 | 38 | **100.0%** | 0 | 0 | 0 | 0 | 38 / 0 ✅ |
+| `asm-tree-9.7` | 38 | 38 | **100.0%** | 0 | 0 | 0 | 0 | 38 / 0 ✅ |
+| `asm-analysis-9.7` | 14 | 14 | **100.0%** | 0 | 0 | 0 | 0 | 14 / 0 ✅ |
+| `asm-commons-9.7` | 27 | 27 | **100.0%** | 0 | 0 | 0 | 0 | 27 / 0 ✅ |
+| `antlr4-runtime-4.13.1` | 215 | 215 | **100.0%** | 0 | 0 | 0 | 0 | 215 / 0 ✅ |
+| `RoaringBitmap-1.0.6` | 174 | 174 | **100.0%** | 0 | 0 | 0 | 0 | 174 / 0 ✅ |
+| `bcprov-jdk18on-1.78.1` | 4,245 | 4,245 | 99.9% | 6 | 7 | 0 | 0 | — |
+| `apfloat-1.10.1` | 340 | 340 | 99.4% | 2 | 14 | 0 | 0 | — |
+| `javaparser-core-3.25.10` | 666 | 666 | 98.0% | 13 | 31 | 0 | 0 | — |
+| `jgrapht-core-1.5.2`（`--release 11`） | 689 | 689 | 97.5% | 17 | 28 | 0 | 0 | — |
+| `hipparchus-core-3.1` | 676 | 676 | 96.0% | 27 | 136 | 0 | 0 | — |
+| **合计** | — | **7,326** | **99.1%（7,261/7,326）** | **65** | **216** | **0** | **0** | **8 / 13 全通过** |
+
+> 全部 13 个包语法错均为 0、反编译 stub 为 0。其余 5 个重泛型/数值/AST 库的主要残留桶为：深层泛型方法签名与 method-reference witness 推导（`hipparchus-core`、`jgrapht-core`、`javaparser-core`）、扁平枚举常量体构造器与自引用匿名类（`apfloat` 的 `IncompleteGammaHelper$ContinuedFraction`），以及跨包访问修饰符边界（`jgrapht-core`）。
+
+### v0.13.0 表 B · 8 个真实生产 Android APK 还原（55,390 类）
+
+链路：`dex2jar --best-effort` → `VerifyJar`（JVM `-Xverify:all`，对照 `android-34.jar`）→ `javajive decompile --best-effort` → `javac` 全树语法/类型检查。
+
+| APK | DEX（版本） | 总类数 | DEX Stub (类/方法) | JVM `VerifyError`（`ok` / `missing_dep`） | 输出 `.java` | 反编译方法 stub | `javac` 语法错 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `Camera-94.apk` | 1 (039) | 2,622 | 0 / 0 | **0**（2,616 / 6） | 2,622 | 36 | 0 |
+| `Magisk-v31.1.apk` | 2 (037) | 4,803 | 0 / 0 | **0**（4,773 / 30） | 4,803 | 91 | 0 |
+| `PdfViewer-33.apk` | 1 (038) | 3,092 | 0 / 0 | **0**（3,084 / 8） | 3,092 | 52 | 0 |
+| `Seal-1.13.1-arm64-v8a-release.apk` | 1 (035) | 6,124 | 0 / 0 | **0**（6,113 / 11） | 6,124 | 102 | 0 |
+| `mihon-v0.21.3-foss.apk` | 3 (038) | 18,505 | 0 / 0 | **0**（18,476 / 29） | 18,505 | 280 | 0 |
+| `aegis-v3.4.3.apk` | 2 (035) | 4,405 | 0 / 0 | **0**（4,404 / 1） | 4,405 | 32 | 0 |
+| `breezy-weather-v6.2.2.apk` | 1 (035) | 8,602 | 0 / 0 | **0**（8,592 / 10） | 8,602 | 125 | 0 |
+| `gallery-foss-1.14.3.apk` | 1 (038) | 7,237 | 0 / 0 | **0**（7,228 / 9） | 7,237 | 97 | 0 |
+| **合计** | **12（035–039）** | **55,390** | **0 / 0** | **0**（55,286 / 104） | **55,390** | **815（99.72% 干净）** | **0** |
+
+> 8 个 APK 合计含 304,754 个方法声明、290,978 个实体方法体。Stage A 实现 **0 类壳、0 DEX 方法 stub、0 JVM 校验错误**（仅 104 个类因引用厂商扩展或外部 SDK 不在 `android-34.jar` 中而记 `missing_dep`）；Stage B 反编译输出 **55,390 个 `.java`（0 个整类 stub 文件）**，99.72% 实体方法完成结构化还原且全集 **0 `javac` 语法错**。全包 Stage C `javac` 编译报错主要来自 R8 重打包丢失外包符号/重命名、Kotlin 擦除重写冲突及未打包的第三方 SDK 依赖（`javac` 在 10,000 错误上限处截断统计）。
 
 > **度量口径说明：以「类级干净率 / 往返能力 / syntax=0 自证」为主口径，而非「错误行数」。**
 > `javac` 是分阶段编译器——只要编译集合里**任一文件**有语法/词法错（parse 阶段），它就在 attribution（类型检查）
@@ -336,8 +380,7 @@ BENCHMARK=1 BENCHMARK_JARS=codec,gson,guava go test -run TestBenchmarkSelfRecomp
 - **真实样例**：一个字节码 local 槽在**互不相交的活跃区间**里先后承载**不兼容类型**的值，反编译却合成了**单一
   变量名 + 单一声明类型**。
 - **现状**：已治本多族 disjoint 槽（数组协变父臂合并、Object 超类臂合并、布尔字段 sink 拆分、boolean 返回槽拆分、
-  跨作用域孤儿读全方法重放等，见 `CODEC_TODO.md` §4）。残余须在变量定型/分裂核（`JDEC_LIVEINTERVAL_*`）上按
-  「区间+类型」更激进地拆分同槽，风险高、改动核心，留专项。
+  跨作用域孤儿读全方法重放等，见 `CODEC_TODO.md` §4）。活跃区间 web 读/写重定向修复已在主流程默认启用（历史调试用的 `JDEC_*` 环境变量开关已于 v0.13.0 全部移除）；残余须在变量定型/分裂核上按「区间+类型」更激进地拆分同槽，风险高、改动核心，留专项。
 
 ### D3 · 扁平嵌套泛型类丢外层类型参数（`cannot find symbol: class K/V/E/S`）
 
@@ -349,8 +392,7 @@ BENCHMARK=1 BENCHMARK_JARS=codec,gson,guava go test -run TestBenchmarkSelfRecomp
   （字段 `K key`、`E nextEntry`、具体方法 `advanceTo(E)`）现渲染其 JVM 擦除（有界取首 bound 原始类如
   `InternalEntry`，无界取 `Object`），修好 `HashIterator` 整类与 `Itr` 字段（guava 28 行）。**残余**：`Itr` 的
   **抽象方法参数** `out(K,V)` 若擦成 Object 会与自带 K,V 的无形参兄弟子类重写产生 name-clash，故保留裸变量
-  （2 行），需 `Iterator<K,V,T>` 跨类协同重写引用点方能根除，深且高风险，留专项。kill-switch
-  `JDEC_INNER_STANDALONE_ERASE_OFF`。
+  （2 行），需 `Iterator<K,V,T>` 跨类协同重写引用点方能根除，深且高风险，留专项。
 
 ### D4 · 三元 LUB（`bad type in conditional expression`）
 
@@ -361,13 +403,12 @@ BENCHMARK=1 BENCHMARK_JARS=codec,gson,guava go test -run TestBenchmarkSelfRecomp
   是 `java.lang.Class` 值，但 class 字面量臂的 `Type()` 报的是**被引类** `Foo`（为驱动裸 `Foo.class` 渲染），故朴素臂合并
   塌成两臂 LUB（`Object.class` vs `Class` 取 `Object`），捕获局部被声明成 `Object c`，后续 `c.getModifiers()/getName()`
   重编译失败。修法：三元臂合并把 class 字面量臂计为 `java.lang.Class`（`TernaryArmRValueType`），并在声明处优先取槽位
-  ref 的已定型（`Class`），因 ref 是从新鲜臂合并铸出的权威槽位类型。Kill-switch `JDEC_NO_CLASSLIT_SLOT_TYPE`（与直接
-  存储 class 字面量定型共用）。
+  ref 的已定型（`Class`），因 ref 是从新鲜臂合并铸出的权威槽位类型（现统一随默认 `Compatibility` 模式启用，不再使用环境变量开关）。
 - **已治本 · 懒初始化自守卫三元**（spring-core `StringDecoder`，57→55 行）：`x = (x != null) ? x : new Concrete()` 经
   javac 编成条件存储，控制流合流把槽位 x 定型为 null-init 臂（`Object`）与 `new` 臂的 LUB（即 `Object`），重建的三元把 x
   读回 `Object`，后续 `x.add(..)` 报「cannot find symbol」。因该槽位**唯一**持有的具体值就是 `new` 臂（另一臂是 null 守卫
   的自身），把声明**收窄**到该臂类型是安全的（null 可赋给它、合流上不会调任何臂特有成员）。仅在「一臂为槽位自身、另一臂
-  为具体非 Object 引用」形状触发, 只收窄不放宽。Kill-switch `JDEC_LAZY_INIT_SELF_TERNARY_OFF`。
+  为具体非 Object 引用」形状触发，只收窄不放宽（v0.13.0 起已移除旧环境开关，改为随模式直接生效）。
 
 ### D5 · 循环-continue 结构化（gson `JsonWriter.string` 等）
 

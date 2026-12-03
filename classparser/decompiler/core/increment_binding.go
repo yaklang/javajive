@@ -17,7 +17,7 @@ import (
 // load operands, signed delta and evaluation point are untouched. Folded
 // pre/post updates own embedded operands and require a separate proof.
 func (d *Decompiler) restoreStandaloneIncrementBindings() {
-	if d == nil || d.getenv("JDEC_LIVEINTERVAL_OFF") != "" || d.semanticCFG == nil || d.semanticCFG.Err != nil || len(d.semanticCFG.Nodes) > 8192 || len(d.opCodes) > 8192 {
+	if d == nil || d.semanticCFG == nil || d.semanticCFG.Err != nil || len(d.semanticCFG.Nodes) > 8192 || len(d.opCodes) > 8192 {
 		return
 	}
 	g := d.semanticCFG

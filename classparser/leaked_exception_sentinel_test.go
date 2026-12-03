@@ -30,7 +30,6 @@ func TestLeakedCatchFromSiblingIsLoadBearing(t *testing.T) {
 		"\t\t\t}\n" +
 		"\t\t}\n"
 
-	os.Unsetenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF")
 	on := fixLeakedExceptionSentinel(in)
 	if strings.Contains(on, "= Exception") {
 		t.Errorf("fix ON: leaked sentinel survived:\n%s", on)
@@ -39,11 +38,6 @@ func TestLeakedCatchFromSiblingIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected sibling try copied into leaked arm, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF", "1")
-	off := fixLeakedExceptionSentinel(in)
-	if !strings.Contains(off, "= Exception") {
-		t.Errorf("fix OFF: expected leaked sentinel to remain, got:\n%s", off)
-	}
 }
 
 func TestLeakedTryLockFinallyIsLoadBearing(t *testing.T) {
@@ -78,7 +72,6 @@ func TestLeakedTryLockFinallyIsLoadBearing(t *testing.T) {
 		"\t\t\t}\n" +
 		"\t\t}\n"
 
-	os.Unsetenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF")
 	on := fixLeakedExceptionSentinel(in)
 	if strings.Contains(on, "= Exception") {
 		t.Errorf("fix ON: leaked sentinel survived:\n%s", on)
@@ -93,11 +86,6 @@ func TestLeakedTryLockFinallyIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: missing throw var10_1/var11_1:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF", "1")
-	off := fixLeakedExceptionSentinel(in)
-	if !strings.Contains(off, "= Exception") {
-		t.Errorf("fix OFF: expected leaked sentinel to remain, got:\n%s", off)
-	}
 }
 
 // A printed Exception token cannot identify a caught value. Actual handler
@@ -121,7 +109,6 @@ func TestAssertThrowsExceptionSentinelIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -131,18 +118,6 @@ func TestAssertThrowsExceptionSentinelIsLoadBearing(t *testing.T) {
 	}
 	assertCatchReturnIdentity(t, on)
 
-	t.Setenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "(Exception)") {
-		t.Fatal("retired rule exposed exception sentinel")
-	}
-	assertCatchReturnIdentity(t, off)
-	if on == off {
-		t.Log("legacy sentinel patch retired")
-	}
 }
 
 func TestLeakedExceptionSentinelDecompileIsLoadBearing(t *testing.T) {
@@ -151,8 +126,6 @@ func TestLeakedExceptionSentinelDecompileIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF")
-	os.Unsetenv("JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -164,15 +137,6 @@ func TestLeakedExceptionSentinelDecompileIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected reconstructed enterWhen body with awaitNanos/tryLock, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF", "1")
-	t.Setenv("JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if !strings.Contains(off, "= Exception;") {
-		t.Errorf("fix OFF: expected leaked `= Exception;` to reappear, got:\n%s", off)
-	}
 }
 
 func assertCatchReturnIdentity(t *testing.T, source string) {

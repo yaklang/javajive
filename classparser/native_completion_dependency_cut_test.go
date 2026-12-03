@@ -3,7 +3,7 @@ package javaclassparser
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +75,7 @@ func TestNativeCompletionDependencySeparatesTerminalNamesFromLexicalParticipants
 	if !known || len(parts["ResidualLeft"]) != 3 {
 		t.Fatal("original dependency component", parts["ResidualLeft"])
 	}
-	participants, cyclic, known := z.nativeMemberDependencyAdmission("ResidualLeft", nil, snapshotJDECEnv())
+	participants, cyclic, known := z.nativeMemberDependencyAdmission("ResidualLeft", nil)
 	if !known || !cyclic || !slices.Equal(participants, []string{"ResidualLeft", "ResidualRight"}) {
 		t.Fatalf("completion participants include a separately proved terminal declaration: known=%v cyclic=%v participants=%v", known, cyclic, participants)
 	}
@@ -106,16 +106,13 @@ func TestNativeCompletionDependencyKeepsUnprovedAndNonstaticEdges(t *testing.T) 
 			}
 			z := nativeArchive(t, files)
 			defer z.Close()
-			snap := snapshotJDECEnv()
+
 			if variant == "bare cached false" {
-				policy, err := json.Marshal(snap)
-				if err != nil {
-					t.Fatal(err)
-				}
-				entry := z.nativeMemberPolicyEntry("OpaqueScope\x00" + string(policy))
+
+				entry := z.nativeMemberPolicyEntry("OpaqueScope")
 				entry.planOnce.Do(func() {})
 			}
-			participants, cyclic, known := z.nativeMemberDependencyAdmission("ResidualLeft", nil, snap)
+			participants, cyclic, known := z.nativeMemberDependencyAdmission("ResidualLeft", nil)
 			if !known || !cyclic || !slices.Equal(participants, []string{"OpaqueScope", "ResidualLeft", "ResidualRight"}) {
 				t.Fatalf("a nonterminal or nonstatic declaration cut a dependency: known=%v cyclic=%v participants=%v", known, cyclic, participants)
 			}
@@ -133,19 +130,15 @@ func TestAdversarialCompletionCutKeepsIndependentLexicalCycles(t *testing.T) {
 func TestNativeCompletionDependencyRespectsCurrentPolicyAndResources(t *testing.T) {
 	files := nativeCompileClasses(t, nativeCompletionCutFixture)
 	nativeTestForeignSourceProtocolUnproved(t, files, "OpaqueScope")
-	for _, variant := range []string{"original", "disabled policy", "nil policy", "nil archive", "missing root", "scan limit", "memory limit", "canceled"} {
+	for _, variant := range []string{"original", "nil archive", "missing root", "scan limit", "memory limit", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
 			archive := z
-			snapshot := snapshotJDECEnv()
+
 			root := "ResidualLeft"
 			var work *workbudget.Budget
 			switch variant {
-			case "disabled policy":
-				snapshot["JDEC_NATIVE_MEMBER_OFF"] = "1"
-			case "nil policy":
-				snapshot = nil
 			case "nil archive":
 				archive = nil
 			case "missing root":
@@ -163,13 +156,13 @@ func TestNativeCompletionDependencyRespectsCurrentPolicyAndResources(t *testing.
 			for name, raw := range files {
 				before[name] = bytes.Clone(raw)
 			}
-			graph, known := archive.nativeMemberCompletionDependencyGraph(root, work, snapshot)
-			wantKnown := variant == "original" || variant == "disabled policy"
+			graph, known := archive.nativeMemberCompletionDependencyGraph(root, work)
+			wantKnown := variant == "original"
 			if known != wantKnown {
 				t.Fatalf("current graph proof=%v", known)
 			}
-			if known && graph[root]["OpaqueScope"] != (variant == "disabled policy") {
-				t.Fatal("a foreign policy granted a terminal type projection")
+			if known && graph[root]["OpaqueScope"] {
+				t.Fatal("completion graph failed to prune terminal foreign type")
 			}
 			if z.nativeMembersBytes != 0 || z.sourceOwnership.bytes != 0 || len(z.nativeMemberTransactions) != 0 {
 				t.Fatal("source discovery reserved or published ownership")
@@ -232,77 +225,67 @@ func testCompletionCutRoundTrip(t *testing.T, native8 bool) {
 					if got := t04RunJava(t, java, original, prefix+"Driver"); got != want {
 						t.Fatal("original independent oracle", got)
 					}
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
-						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
+					for _, reverse := range []bool{false, true} {
+						t.Run(map[bool]string{false: "forward", true: "reverse"}[reverse], func(t *testing.T) {
+							z := nativeTerminalFlatCycleArchive(t, files, native8)
+							defer z.Close()
+							out := t.TempDir()
+							order := slices.Clone(names)
+							if reverse {
+								slices.Reverse(order)
 							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
+							var paths []string
+							for _, name := range order {
+								if retained(name) {
+									write(out, name, files[name])
+									continue
+								}
+								source, err := z.ReadFile(name)
+								if err != nil || strings.Contains(string(source), DecompileStubMarker) || strings.HasPrefix(string(source), "// decompile dump failed") {
+									t.Fatalf("source %s: %v\n%s", name, err, source)
+								}
+								unit := strings.TrimSuffix(name, ".class") + ".java"
+								write(out, unit, source)
+								paths = append(paths, filepath.Join(out, unit))
 							}
-							for _, reverse := range []bool{false, true} {
-								t.Run(map[bool]string{false: "forward", true: "reverse"}[reverse], func(t *testing.T) {
-									z := nativeTerminalFlatCycleArchive(t, files, native8)
-									defer z.Close()
-									out := t.TempDir()
-									order := slices.Clone(names)
-									if reverse {
-										slices.Reverse(order)
+							args := []string{"-proc:none", "--release", "8"}
+							if native8 {
+								args = []string{"-proc:none", "-source", "8", "-target", "8"}
+							}
+							args = append(args, "-g:"+debug, "-cp", out, "-d", out)
+							if log, err := exec.Command(javac, append(args, paths...)...).CombinedOutput(); err != nil {
+								t.Fatalf("rebuilt source with owned originals absent: %v\n%s", err, log)
+							}
+							if got := t04RunJava(t, java, out, prefix+"Driver"); got != want {
+								t.Fatal("unchanged binary caller", got)
+							}
+							entries, err := os.ReadDir(out)
+							if err != nil {
+								t.Fatal(err)
+							}
+							var inventory []string
+							for _, item := range entries {
+								if strings.HasSuffix(item.Name(), ".class") {
+									inventory = append(inventory, item.Name())
+								}
+							}
+							if !slices.Equal(inventory, names) {
+								t.Fatalf("complete binary inventory changed: %v want %v", inventory, names)
+							}
+							for name, raw := range files {
+								got, err := os.ReadFile(filepath.Join(out, name))
+								if err != nil {
+									t.Fatal(err)
+								}
+								if retained(name) && !bytes.Equal(got, raw) {
+									t.Fatal("binary caller/producer changed", name)
+								}
+								if strings.HasPrefix(name, prefix+"Left") || strings.HasPrefix(name, prefix+"Right") {
+									if nativeBinaryShape(t, raw) != nativeBinaryShape(t, got) || constructorInvocationThrowsDeclarations(t, raw) != constructorInvocationThrowsDeclarations(t, got) {
+										t.Fatal("owned full ABI changed", name)
 									}
-									var paths []string
-									for _, name := range order {
-										if retained(name) {
-											write(out, name, files[name])
-											continue
-										}
-										source, err := z.ReadFile(name)
-										if err != nil || strings.Contains(string(source), DecompileStubMarker) || strings.HasPrefix(string(source), "// decompile dump failed") {
-											t.Fatalf("source %s: %v\n%s", name, err, source)
-										}
-										unit := strings.TrimSuffix(name, ".class") + ".java"
-										write(out, unit, source)
-										paths = append(paths, filepath.Join(out, unit))
-									}
-									args := []string{"-proc:none", "--release", "8"}
-									if native8 {
-										args = []string{"-proc:none", "-source", "8", "-target", "8"}
-									}
-									args = append(args, "-g:"+debug, "-cp", out, "-d", out)
-									if log, err := exec.Command(javac, append(args, paths...)...).CombinedOutput(); err != nil {
-										t.Fatalf("rebuilt source with owned originals absent: %v\n%s", err, log)
-									}
-									if got := t04RunJava(t, java, out, prefix+"Driver"); got != want {
-										t.Fatal("unchanged binary caller", got)
-									}
-									entries, err := os.ReadDir(out)
-									if err != nil {
-										t.Fatal(err)
-									}
-									var inventory []string
-									for _, item := range entries {
-										if strings.HasSuffix(item.Name(), ".class") {
-											inventory = append(inventory, item.Name())
-										}
-									}
-									if !slices.Equal(inventory, names) {
-										t.Fatalf("complete binary inventory changed: %v want %v", inventory, names)
-									}
-									for name, raw := range files {
-										got, err := os.ReadFile(filepath.Join(out, name))
-										if err != nil {
-											t.Fatal(err)
-										}
-										if retained(name) && !bytes.Equal(got, raw) {
-											t.Fatal("binary caller/producer changed", name)
-										}
-										if strings.HasPrefix(name, prefix+"Left") || strings.HasPrefix(name, prefix+"Right") {
-											if nativeBinaryShape(t, raw) != nativeBinaryShape(t, got) || constructorInvocationThrowsDeclarations(t, raw) != constructorInvocationThrowsDeclarations(t, got) {
-												t.Fatal("owned full ABI changed", name)
-											}
-											nativeLexicalExactSignatures(t, name, raw, got)
-										}
-									}
-								})
+									nativeLexicalExactSignatures(t, name, raw, got)
+								}
 							}
 						})
 					}

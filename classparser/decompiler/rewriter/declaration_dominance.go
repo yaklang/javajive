@@ -7,7 +7,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // topLevelDeclDominatesAllUses checks lexical coverage by declaration identity.
@@ -174,9 +173,9 @@ func opaqueReferencesIdentity(render func(*class_context.ClassContext) string, i
 			uses = true
 		}
 	}()
-	ctx := &class_context.ClassContext{Env: jdecenv.Lookup()}
+	ctx := &class_context.ClassContext{}
 	original := render(ctx)
-	probe := "__jdec_dom_probe__"
+	probe := "__javajive_dom_probe__"
 	for strings.Contains(original, probe) {
 		probe += "_"
 	}

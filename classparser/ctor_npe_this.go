@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"regexp"
 	"sort"
 	"strconv"
@@ -13,11 +12,9 @@ import (
 // `Objects.requireNonNull(ident);`). Those statements make `this()` not the
 // first constructor call (illegal before Java 22). Lucene Analyzer$TokenStreamComponents
 // is `var1.getClass(); this(var1::setReader,…)`.
-// Kill-switch: JDEC_CTOR_NPE_THIS_OFF=1.
+//=1.
 func fixCtorNPECheckBeforeThis(body string) string {
-	if jdecenv.Get("JDEC_CTOR_NPE_THIS_OFF") == "1" {
-		return body
-	}
+
 	body = stripPreludeBeforeCtorCall(body, "this(")
 	body = stripPreludeBeforeCtorCall(body, "super(")
 	return body
@@ -31,11 +28,9 @@ func fixCtorNPECheckBeforeThis(body string) string {
 // Substitution keeps every expression at its original argument index, so Java
 // still evaluates direct calls and restored initializer expressions left to
 // right in the same order.
-// Kill-switch: JDEC_CTOR_DELEGATION_SPILLS_OFF=1.
+//=1.
 func fixCtorDelegationArgumentSpills(body string) string {
-	if jdecenv.Get("JDEC_CTOR_DELEGATION_SPILLS_OFF") == "1" {
-		return body
-	}
+
 	searchEnd := len(body)
 	for searchEnd > 0 {
 		at := strings.LastIndex(body[:searchEnd], "this(")
@@ -877,15 +872,13 @@ func stripPreludeBeforeCtorCall(body, call string) string {
 // is insufficient: the source constant must receive the source arguments,
 // with any proven one-use local initializer substituted at that argument's
 // original position so allocation and side effects keep their order.
-// Kill-switch: JDEC_ENUM_CLINIT_NEW_OFF=1.
+//=1.
 var enumClinitNewRe = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_$][A-Za-z0-9_$]*) = new [A-Za-z0-9_.$]+\("([A-Za-z_$][A-Za-z0-9_$]*)",\d+(?:,(.*))?\);\r?\n`)
 
 type enumSourceRange struct{ start, end int }
 
 func fixEnumClinitIllegalNew(body string) string {
-	if jdecenv.Get("JDEC_ENUM_CLINIT_NEW_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "enum ") || !strings.Contains(body, " = new ") {
 		return body
 	}
@@ -1496,7 +1489,18 @@ func resolveSpilledEnumOrdinal(arg string, pureVal map[string]string) bool {
 	return dexEnumIntLitRe.MatchString(a)
 }
 
+var enumPureClassLitRe = regexp.MustCompile(`^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\[\])*\.class$`)
+var enumPureBoxValueOfRe = regexp.MustCompile(`^(?:Byte|Short|Integer|Long|Float|Double|Boolean|Character)\.valueOf\((.+)\)$`)
+var enumPureCastPrefixRe = regexp.MustCompile(`^\(\s*[A-Za-z_$][\w$.\[\]]*\s*\)\s*\((.+)\)$`)
+
 func isEnumPureLiteral(rhs string) bool {
+	return isEnumPureLiteralDepth(rhs, 0)
+}
+
+func isEnumPureLiteralDepth(rhs string, depth int) bool {
+	if depth > 4 {
+		return false
+	}
 	s := strings.TrimSpace(rhs)
 	if s == "" {
 		return false
@@ -1504,6 +1508,17 @@ func isEnumPureLiteral(rhs string) bool {
 	if s == "null" || s == "true" || s == "false" || enumMovedNumber.MatchString(s) {
 		return true
 	}
+
+	if s == "Boolean.TRUE" || s == "Boolean.FALSE" || enumPureClassLitRe.MatchString(s) {
+		return true
+	}
+	if m := enumPureBoxValueOfRe.FindStringSubmatch(s); m != nil && isEnumPureLiteralDepth(m[1], depth+1) {
+		return true
+	}
+	if m := enumPureCastPrefixRe.FindStringSubmatch(s); m != nil && isEnumPureLiteralDepth(m[1], depth+1) {
+		return true
+	}
+
 	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
 		quote := s[0]
 		for i := 1; i < len(s)-1; i++ {
@@ -1610,7 +1625,7 @@ var enumValuesAssignRe = regexp.MustCompile(`(?m)^[ \t]*\$VALUES[ \t]*=[ \t]*[^;
 // proved name too -- and only inside a static initializer, so a method's local
 // or parameter that happens to share the name is never touched.
 func stripEnumBackingAssignment(body, name string) string {
-	if name == "" || jdecenv.Get("JDEC_ENUM_CLINIT_NEW_OFF") == "1" {
+	if name == "" {
 		return body
 	}
 	// Reads of the proved field render as values(). Its clinit store renders
@@ -2082,13 +2097,11 @@ func enumMatchingDelimiter(source string, start int, open, close byte) int {
 // starts with an uppercase letter. Those are dotted nested types missing their
 // package (`import Advice.OnMethodEnter` instead of `import net.bytebuddy.asm.Advice`).
 // Real packages are lowercase. Mockito MockMethodAdvice$ForEquals.
-// Kill-switch: JDEC_BARE_NESTED_IMPORT_OFF=1.
+//=1.
 var bareNestedImportRe = regexp.MustCompile(`(?m)^import [A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)+;\n`)
 
 func fixBareNestedImports(body string) string {
-	if jdecenv.Get("JDEC_BARE_NESTED_IMPORT_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "import ") {
 		return body
 	}

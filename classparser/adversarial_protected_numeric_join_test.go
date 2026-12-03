@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialProtectedNumericBranchesKeepJoinedValue(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class GuardedNumber {
  public static int reads,after;

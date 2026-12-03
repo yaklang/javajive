@@ -62,7 +62,7 @@ func TestJodaTwoDigitYearIntCmpIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 104, core.OP_IINC, 7, 1)
 	assertReviewedOpcode(t, code, 158, core.OP_ICONST_2)
 	assertReviewedOpcode(t, code, 159, core.OP_IF_ICMPEQ)
-	assertReviewedSources(t, raw, "JDEC_INT_CMP_BOOL_LIT_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public int parseInto\(`)
 		comparison := requireReviewedPattern(t, body, `\((\w+)\)\s*==\s*\(2\)`)
 		requireReviewedPattern(t, body, `int\s+`+regexp.QuoteMeta(comparison[1])+`\s*=`)
@@ -93,7 +93,7 @@ func TestJsoupTokeniserBoolExprCmpZeroIsLoadBearing(t *testing.T) {
 	// TestAdversarialThreePredicateCanonicalWordTwoConsumersRoundTrip and
 	// TestAdversarialNoncanonicalBooleanWordsRoundTrip independently exercise
 	// ordered/effectful predicates and distinguish word consumers from Z sinks.
-	assertReviewedSources(t, raw, "JDEC_BOOL_EXPR_CMP_ZERO_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `int\[\] consumeCharacterReference\(`)
 		name := requireReviewedPattern(t, body, `String\s+(\w+)\s*=\s*this\.reader\.consumeLetterThenDigitSequence\(\);`)[1]
 		suffix := requireReviewedPattern(t, body, `boolean\s+(\w+)\s*=\s*this\.reader\.matches\(\(char\)\(59\)\);`)[1]
@@ -142,7 +142,7 @@ func TestAsmFrameBoolAssignOneIsLoadBearing(t *testing.T) {
 	for _, pc := range []uint16{137, 179, 217, 307, 380} {
 		assertReviewedTypeVarInvoke(t, path, "merge", descriptor, pc, core.OP_INVOKESTATIC, "org/objectweb/asm/Frame", "merge", "(Lorg/objectweb/asm/SymbolTable;I[II)Z")
 	}
-	assertReviewedSources(t, raw, "JDEC_BOOL_ZERO_LITERAL_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `final boolean merge\(SymbolTable [^,]+, Frame [^,]+, int [^)]+\)`)
 		decl := requireReviewedPattern(t, body, `\b(int|boolean)\s+(\w+)\s*=\s*(?:0|false);\s*int\s+\w+\s*=\s*this\.inputLocals\.length;`)
 		carrier := decl[2]

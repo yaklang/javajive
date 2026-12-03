@@ -65,10 +65,7 @@ func reviewedFunctionalCarrier(t *testing.T, source, declaration, initializer st
 func TestAdversarialReviewedFunctionalCarriersRoundTrip(t *testing.T) {
 	// Five old inline-spelling switches are now superseded by materialization
 	// and bootstrap binding. Keep the still-active instantiated-type gate ON.
-	t.Setenv("JDEC_METHODREF_INSTANTIATED_TYPE_OFF", "")
-	for _, key := range []string{"JDEC_CTOR_RAWFI_METHODREF_CAST_OFF", "JDEC_DOPRIVILEGED_LAMBDA_CAST_OFF", "JDEC_LAMBDA_ASSIGN_CAST_OFF", "JDEC_LAMBDA_RAW_JDK_RECV_CAST_OFF", "JDEC_LAMBDA_RAWRECV_CAST_OFF"} {
-		t.Setenv(key, "1")
-	}
+
 	roundTripGenericFlow(t, "ReviewedCarriers", `import java.util.*;import java.util.function.*;import java.util.stream.*;import java.security.*;
 class FIPayload{final String name;final boolean flag;FIPayload(String name,boolean flag){this.name=name;this.flag=flag;}Object val(){FIHelpers.trace.append("M");return name;}}
 class FIHelpers {

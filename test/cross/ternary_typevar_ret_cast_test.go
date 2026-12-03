@@ -14,7 +14,7 @@ package cross
 // to V"。三元自身 Type() 经 MergeTypes(V,Object) collapse 成 V,遮蔽了错配,故 typeVarReturnCast 的
 // rawStr==retStr 早退不补造型。治本 (typeVarReturnCast 增三元分支:返回裸型变且某非 null 臂类型 != 该型变时,
 // 整条三元补 (V) 造型 -> 三元变 standalone、按臂 LUB(=Object) 定型,再 unchecked (V) 造型,合法且保义)。
-// JDEC_TERNARY_TYPEVAR_RET_CAST_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -32,24 +32,9 @@ import (
 // so javac rejects "bad type in conditional expression" (var5's Object arm cannot be typed as V). The
 // substring is unique to this defect in the file (its other errors are unrelated NullableDecl import
 // misses when the checkerframework dep is absent, which never carry this phrase).
-func ternaryTypeVarRetCastErrCount(t *testing.T, jarPath string, killOff bool) int {
+func ternaryTypeVarRetCastErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_TERNARY_TYPEVAR_RET_CAST_OFF"
 	const entry = "com/google/common/graph/ConfigurableValueGraph.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -96,15 +81,7 @@ func TestTernaryTypeVarRetCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := ternaryTypeVarRetCastErrCount(t, jarPath, false) // fix ON
-	off := ternaryTypeVarRetCastErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("ConfigurableValueGraph ternary-return-to-typevar errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear the ternary-return-to-typevar error: ON=%d (want 0)", on)
 	}

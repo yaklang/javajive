@@ -71,12 +71,6 @@ func assertReviewedTypeVarInvoke(t *testing.T, path, method, descriptor string, 
 }
 
 func TestAdversarialReviewedTypeVariableMutationRoundTrip(t *testing.T) {
-	for _, key := range []string{"JDEC_TYPEVAR_ARRAY_REASSIGN_OFF", "JDEC_TYPEVAR_ARRAY_ELEM_STORE_CAST_OFF", "JDEC_TYPEVAR_LOCAL_REASSIGN_OFF", "JDEC_SUPER_CTOR_TYPEVAR_ARG_OFF", "JDEC_GENERIC_SUPERWILDCARD_OFF"} {
-		t.Setenv(key, "1")
-	}
-	for _, key := range []string{"JDEC_THIS_REPARAM_CAST_OFF", "JDEC_WILDCARD_RET_CAST_OFF"} {
-		t.Setenv(key, "")
-	}
 	roundTripGenericFlow(t, "ReviewedMutations", `import java.util.*;
 import java.lang.reflect.Array;
 interface MutationSink<A>{boolean apply(A value);}

@@ -71,7 +71,6 @@ func TestAdversarialConstructorReceiverAndCheckcastSourceEvidence(t *testing.T) 
 }
 
 func TestAdversarialMemberEntryRejectsFreshReceiverAndCastChanges(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	_, fresh, artifact := constructorSuffixFamilyRoundTrip(t, memberEntrySignatureFixture, "source,lines,vars", []string{"EntryOwner$Entry", "EntryOwner"}, "16:member-entry:lexical:bridge:identity\n")
 	for _, mutation := range []string{"control", "call target", "interface count", "interface reserved", "wrong call kind", "cast target", "cast removed", "receiver slot", "stack limit"} {
 		t.Run(mutation, func(t *testing.T) {

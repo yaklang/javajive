@@ -92,7 +92,7 @@ func memberBindingPrepared(t *testing.T, files map[string][]byte) (*JarFS, *nati
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := archive.prepareNativeMemberFamilyUnpublished(root, snapshotJDECEnv())
+	prepared := archive.prepareNativeMemberFamilyUnpublished(root)
 	if prepared == nil || prepared.family.children["MemberBindingOuter$Inner"] == nil {
 		t.Fatal("authored original member family must be proved before mutation")
 	}

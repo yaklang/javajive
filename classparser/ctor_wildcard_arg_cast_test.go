@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: 同类 `this(...)` 构造器自调用的通配符实参造型 (ctorWildcardArgCast, kill-switch
-// JDEC_CTOR_WILDCARD_CAST_OFF)。
+// legacy option)。
 //
 // 无参构造器委派 `this((Comparator<? super K>) NATURAL_ORDER)`。NATURAL_ORDER 是 `Comparator<Comparable>`,
 // 目标构造器形参是 `Comparator<? super K>`。泛型把两者都擦除成裸 `Comparator` 且不发 checkcast, 源码造型从
@@ -30,7 +30,7 @@ func TestCtorWildcardArgCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): the `this(...)` self-call argument is cast `(Comparator<? super K>)`.
-	os.Unsetenv("JDEC_CTOR_WILDCARD_CAST_OFF")
+
 	on, err := Decompile(seed)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -42,15 +42,5 @@ func TestCtorWildcardArgCastIsLoadBearing(t *testing.T) {
 	// Fix OFF (kill-switch): the cast disappears, leaving the bare `this(NATURAL_ORDER)` self-call -- the
 	// exact "Comparator<Comparable> cannot be converted to Comparator<? super K>" recompile blocker the fix
 	// removes -- proving it is load-bearing.
-	t.Setenv("JDEC_CTOR_WILDCARD_CAST_OFF", "1")
-	off, err := Decompile(seed)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if ctorWildcardOnRe.MatchString(off) {
-		t.Errorf("fix OFF: cast must NOT appear (kill-switch not load-bearing), got:\n%s", off)
-	}
-	if !ctorWildcardOffRe.MatchString(off) {
-		t.Errorf("fix OFF: expected bare `this(NATURAL_ORDER)` fallback, got:\n%s", off)
-	}
+
 }

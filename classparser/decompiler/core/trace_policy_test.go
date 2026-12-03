@@ -1,48 +1,30 @@
 package core
 
-import (
-	"testing"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
-)
+import "testing"
 
 func TestRewriteTraceKeepsRequestGateAndFilters(t *testing.T) {
-	t.Setenv("JDEC_TRACE_REWRITE_VAR", "1")
-	for _, scenario := range []string{"closed unset", "unrelated trace", "enabled", "class miss", "method miss", "matching filters"} {
+	for _, scenario := range []string{"nil config", "unrelated trace", "enabled", "class miss", "method miss", "matching filters"} {
 		t.Run(scenario, func(t *testing.T) {
-			snap := map[string]string{}
-			if scenario != "closed unset" && scenario != "unrelated trace" {
-				snap["JDEC_TRACE_REWRITE_VAR"] = "1"
+			var cfg *TraceConfig
+			switch scenario {
+			case "unrelated trace":
+				cfg = &TraceConfig{VarTable: true}
+			case "enabled":
+				cfg = &TraceConfig{RewriteVar: true}
+			case "class miss":
+				cfg = &TraceConfig{RewriteVar: true, ClassFilter: "missing"}
+			case "method miss":
+				cfg = &TraceConfig{RewriteVar: true, MethodFilter: "missing"}
+			case "matching filters":
+				cfg = &TraceConfig{RewriteVar: true, ClassFilter: "Example", MethodFilter: "run"}
 			}
-			if scenario == "unrelated trace" {
-				snap["JDEC_TRACE_VAR_TABLE"] = "1"
+			want := scenario == "enabled" || scenario == "matching filters"
+			if got := TraceRewriteVarEnabled(cfg, "probe.Example", "run"); got != want {
+				t.Fatalf("got=%v want=%v", got, want)
 			}
-			if scenario == "class miss" {
-				snap["JDEC_TRACE_CLASS"] = "missing"
+			if TraceRewriteVarEnabled(&TraceConfig{}, "probe.Example", "run") {
+				t.Fatal("empty config should not enable trace")
 			}
-			if scenario == "method miss" {
-				snap["JDEC_TRACE_METHOD"] = "missing"
-			}
-			if scenario == "matching filters" {
-				snap["JDEC_TRACE_CLASS"] = "Example"
-				snap["JDEC_TRACE_METHOD"] = "run"
-			}
-			_ = jdecenv.Run(snap, func() error {
-				want := scenario == "enabled" || scenario == "matching filters"
-				if got := TraceRewriteVarEnabled("probe.Example", "run"); got != want {
-					t.Fatalf("got=%v want=%v", got, want)
-				}
-				_ = jdecenv.Run(map[string]string{}, func() error {
-					if TraceRewriteVarEnabled("probe.Example", "run") {
-						t.Fatal("inner request inherited outer trace")
-					}
-					return nil
-				})
-				if got := TraceRewriteVarEnabled("probe.Example", "run"); got != want {
-					t.Fatal("inner request changed outer filter")
-				}
-				return nil
-			})
 		})
 	}
 }

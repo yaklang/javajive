@@ -29,7 +29,7 @@ func TestNativeAccessorAncestorSourceChoicesStaySeparate(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			prepared := z.prepareNativeMemberFamilyUnpublished(originalRoot, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamilyUnpublished(originalRoot)
 			if prepared == nil || len(prepared.family.getters) != 1 {
 				t.Fatal("original accessor family missing")
 			}

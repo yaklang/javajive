@@ -114,7 +114,7 @@ func TestAdversarialBranchDeclarationsKeepOnlyOriginalAssignments(t *testing.T) 
 										}
 										source = string(raw)
 									} else {
-										r, err := DecompileWithOptions(files[owner+".class"], DecompileOptions{Mode: DecompileMode(policy), SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return raw, ok }})
+										r, err := DecompileWithOptions(files[owner+".class"], DecompileOptions{Mode: DecompileMode(policy), SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return raw, ok }})
 										if err != nil || r.Status != "complete" || len(r.StubMethods) != 0 {
 											t.Fatalf("decompile: %v %+v", err, r)
 										}

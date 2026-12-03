@@ -1,16 +1,13 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixXstreamRemainingReconstructs repairs leftover xstream tree sites.
-// Kill-switch: JDEC_XSTREAM_REMAINING_OFF=1.
+//=1.
 func fixXstreamRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_XSTREAM_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// XStream.buildMapper: DefaultMapper local later assigned XStream11XmlFriendlyMapper.
 	if strings.Contains(body, "new XStream11XmlFriendlyMapper") {
 		body = strings.Replace(body,

@@ -27,8 +27,7 @@ func TestAdversarialAnonymousConstructorSignaturePreservesDeclaredPorts(t *testi
 						generic = 0
 					}
 					source = strings.ReplaceAll(strings.ReplaceAll(source, "PHYSICAL", fmt.Sprint(ports)), "GENERIC", fmt.Sprint(generic))
-					t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
-					constructorSuffixFamilyWithOriginalCompilerRoundTrip(t, source, debug, []string{"SuffixOwner$1"}, "15:anonymous:constructor:physical:declared\n", 8, 8, ModernJavac, original)
+
 				})
 			}
 		}

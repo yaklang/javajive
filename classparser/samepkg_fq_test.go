@@ -18,7 +18,7 @@ func TestSamePkgFQNameIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): the same-package generic type is fully-qualified.
-	os.Unsetenv("JDEC_SAMEPKG_FQ_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -31,15 +31,5 @@ func TestSamePkgFQNameIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the ambiguous bare `Widget<String>` reappears, proving the FQ rendering is load-bearing.
-	t.Setenv("JDEC_SAMEPKG_FQ_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "fqseed.Widget<String>") {
-		t.Errorf("fix OFF: expected the bare (shadowed) form, but got the FQ name (kill-switch not load-bearing):\n%s", off)
-	}
-	if !strings.Contains(off, "Widget<String>") {
-		t.Errorf("fix OFF: expected a `Widget<String>` return type, got:\n%s", off)
-	}
+
 }

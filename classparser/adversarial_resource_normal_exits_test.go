@@ -9,7 +9,6 @@ import (
 // fall-through. Neither tail may become unconditional or protected by the
 // body's handler. Assert independent results, effects and exception identity.
 func TestAdversarialResourceBranchKeepsReturnAndNormalExit(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class LeaseSelector {
  public static int closes,body,after,events;
@@ -45,7 +44,6 @@ class LeaseSelectorDriver{public static void main(String[]args){int count=0;
 }
 
 func TestAdversarialProtectedConstructorKeepsAbruptAndNormalExits(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 import java.io.IOException;
 public class GuardedConstruction {

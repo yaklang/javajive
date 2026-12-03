@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -19,7 +18,7 @@ func TestNativeLambdaRenderedPacketRequiresLiveOriginalReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := NewClassObjectDumper(object)
-			if err := jdecenv.Run(map[string]string{}, func() error { _, err := d.DumpClass(); return err }); err != nil || len(d.lambdaMethodSourceBodies) != 1 {
+			if _, err := d.DumpClass(); err != nil || len(d.lambdaMethodSourceBodies) != 1 {
 				t.Fatal("original body/factory receipt", err)
 			}
 			var receipt *lambdaMethodSourceReceipt

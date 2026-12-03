@@ -2,7 +2,7 @@ package javaclassparser
 
 // 承重测试: UnmodifiableBoundedCollection 构造器 `super(BoundedCollection<? extends E>)`
 // 喂给 AbstractCollectionDecorator(Collection<E>) 时擦除不同, 仍需 raw `(Collection)` 造型。
-// kill-switch: JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF。
+//。
 
 import (
 	"os"
@@ -36,7 +36,6 @@ func TestUnmodifiableBoundedCollectionSuperCastIsLoadBearing(t *testing.T) {
 		}
 	}
 
-	os.Unsetenv("JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF")
 	on, err := DecompileWithResolver(seed, resolver)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -45,12 +44,4 @@ func TestUnmodifiableBoundedCollectionSuperCastIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected super((Collection)(var1)), got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF", "1")
-	off, err := DecompileWithResolver(seed, resolver)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "super((Collection)(var1))") || strings.Contains(off, "super((Collection) (var1))") {
-		t.Errorf("fix OFF: expected bare super(var1), got:\n%s", off)
-	}
 }

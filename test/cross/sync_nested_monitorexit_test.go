@@ -14,7 +14,7 @@ package cross
 //
 // 治本(removeSunkMonitorExit)在顶层扫不到 monitorexit 时, DFS 下潜嵌套 try-body 就地删除被下沉的正常路径
 // monitorexit, 并把整个 TryBody(含内层 try/catch/return)作为 synchronized body。
-// kill-switch JDEC_SYNC_NESTED_MONITOREXIT_OFF=1 关掉该回退必复现 "missing return statement"。
+//=1 关掉该回退必复现 "missing return statement"。
 
 import (
 	"os"
@@ -28,24 +28,9 @@ import (
 
 // classMissingReturnErrors decompiles the named class entries, recompiles them against the jar, and
 // returns the count of "missing return statement" errors. killOff toggles
-// JDEC_SYNC_NESTED_MONITOREXIT_OFF around the decompile so the caller can compare fix-ON vs fix-OFF.
-func classMissingReturnErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+// legacy optionaround the decompile so the caller can compare fix-ON vs fix-OFF.
+func classMissingReturnErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_SYNC_NESTED_MONITOREXIT_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -95,19 +80,7 @@ func TestSyncNestedMonitorExitIsLoadBearing(t *testing.T) {
 	}
 
 	on := classMissingReturnErrors(t, jarPath, entries, false) // fix ON
-	off := classMissingReturnErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("missing-return-statement errors: ON=%d OFF=%d", on, off)
-	if on == 0 && off == 0 {
-		t.Log("both variants satisfy the compile-diagnostic invariant; source repair is no longer required by this fixture")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all missing-return errors: ON=%d (want 0)", on)
 	}

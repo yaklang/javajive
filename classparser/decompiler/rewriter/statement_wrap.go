@@ -3,7 +3,7 @@ package rewriter
 import (
 	"errors"
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"sort"
 	"strings"
 
@@ -493,8 +493,8 @@ func (s *RewriteManager) mergeIf() bool {
 				// guarding `return new char[]{prev}/{curr}` materialized with the `!` dropped and the
 				// leaves swapped, truncating every encode). Reset JmpNode + the closures to the freshly
 				// built order so downstream readers see the correct branches. No-op for the common
-				// trueIndex=1 node (the closures already pointed there). Kill-switch: JDEC_MERGEIF_PIN_OFF=1.
-				if jdecenv.Get("JDEC_MERGEIF_PIN_OFF") == "" && len(parentNode.Next) >= 2 {
+				// trueIndex=1 node (the closures already pointed there).=1.
+				if len(parentNode.Next) >= 2 {
 					pn := parentNode
 					pn.JmpNode = pn.Next[1]
 					pn.TrueNode = func() *core.Node {
@@ -1110,12 +1110,12 @@ func (s *RewriteManager) Rewrite() error {
 	// normalization; this loop cannot introduce one into a method that had
 	// none. Check once instead of scanning the graph at every container.
 	loopCacheAllowed := s.loopCacheSafe()
-	if jdecenv.Get("JDEC_LOOP_ANALYSIS_CACHE_OFF") != "1" {
-		// Topology-only loop bodies survive across rewrite steps; the snapshot
-		// diff keeps entries whose loop region was untouched.
-		s.loopBases = map[loopBodyKey]loopBaseEntry{}
-		defer func() { s.loopBases = nil }()
-	}
+
+	// Topology-only loop bodies survive across rewrite steps; the snapshot
+	// diff keeps entries whose loop region was untouched.
+	s.loopBases = map[loopBodyKey]loopBaseEntry{}
+	defer func() { s.loopBases = nil }()
+
 	for i := 0; i < len(order); i++ {
 		s.refreshDominatorsShared()
 		node := order[i]
@@ -1199,7 +1199,7 @@ func (s *RewriteManager) Rewrite() error {
 		// methods catastrophically when applied globally (5->318), so it is gated behind aggressive
 		// mode: only a method that already failed conservatively takes the if-container path.
 		isAggrIf := s.Aggressive && inSet(ifSet, node)
-		preStructureTries := isTry && jdecenv.Get("JDEC_PRE_STRUCTURE_INNER_TRY_OFF") == ""
+		preStructureTries := isTry
 		if isTry || isAggrIf {
 			var preStructureInner func(owner *core.Node, ownerIsTry bool, depth int) error
 			preStructureInner = func(owner *core.Node, ownerIsTry bool, depth int) error {

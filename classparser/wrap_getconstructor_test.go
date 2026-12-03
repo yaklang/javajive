@@ -9,7 +9,7 @@ import (
 // TestWrapUncaughtGetConstructorIsLoadBearing pins wrapUncaughtGetConstructor on a fixture
 // matching spring cglib AddDelegateTransformer: a constructor body with a bare
 // `cls.getConstructor(...)` and no subsequent this()/super(). Kill-switch:
-// JDEC_WRAP_GETCONSTRUCTOR_OFF. The dump pipeline applies this only when the call is not
+// legacy option. The dump pipeline applies this only when the call is not
 // followed by this()/super() and is not a return.
 func TestWrapUncaughtGetConstructorIsLoadBearing(t *testing.T) {
 	in := "" +
@@ -20,17 +20,11 @@ func TestWrapUncaughtGetConstructorIsLoadBearing(t *testing.T) {
 		"\t}\n" +
 		"}\n"
 
-	os.Unsetenv("JDEC_WRAP_GETCONSTRUCTOR_OFF")
 	on := wrapUncaughtGetConstructor(in)
 	if !strings.Contains(on, "catch(NoSuchMethodException") {
 		t.Errorf("fix ON: expected try/catch(NoSuchMethodException), got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_WRAP_GETCONSTRUCTOR_OFF", "1")
-	off := wrapUncaughtGetConstructor(in)
-	if strings.Contains(off, "catch(NoSuchMethodException") {
-		t.Errorf("fix OFF: expected no wrap, got:\n%s", off)
-	}
 }
 
 func TestWrapUncaughtGetConstructorInstantiatorIsLoadBearing(t *testing.T) {
@@ -42,16 +36,12 @@ func TestWrapUncaughtGetConstructorInstantiatorIsLoadBearing(t *testing.T) {
 		"\t\tthis.constructor = var1.getDeclaredConstructor(((Class[])(null)));\n" +
 		"\t}\n" +
 		"}\n"
-	os.Unsetenv("JDEC_WRAP_GETCONSTRUCTOR_OFF")
+
 	on := wrapUncaughtGetConstructor(in)
 	if !strings.Contains(on, "catch(NoSuchMethodException") {
 		t.Errorf("fix ON: expected try/catch around getDeclaredConstructor, got:\n%s", on)
 	}
-	t.Setenv("JDEC_WRAP_GETCONSTRUCTOR_OFF", "1")
-	off := wrapUncaughtGetConstructor(in)
-	if strings.Contains(off, "catch(NoSuchMethodException") {
-		t.Errorf("fix OFF: expected no wrap, got:\n%s", off)
-	}
+
 }
 
 func TestWrapUncaughtGetConstructorGenericCtorIsLoadBearing(t *testing.T) {
@@ -62,16 +52,12 @@ func TestWrapUncaughtGetConstructorGenericCtorIsLoadBearing(t *testing.T) {
 		"\t\tthis.constructor = var1.getConstructor(new Class[]{Class.class});\n" +
 		"\t}\n" +
 		"}\n"
-	os.Unsetenv("JDEC_WRAP_GETCONSTRUCTOR_OFF")
+
 	on := wrapUncaughtGetConstructor(in)
 	if !strings.Contains(on, "catch(NoSuchMethodException") {
 		t.Errorf("fix ON: expected wrap of generic-ctor getConstructor, got:\n%s", on)
 	}
-	t.Setenv("JDEC_WRAP_GETCONSTRUCTOR_OFF", "1")
-	off := wrapUncaughtGetConstructor(in)
-	if strings.Contains(off, "catch(NoSuchMethodException") {
-		t.Errorf("fix OFF: expected no wrap, got:\n%s", off)
-	}
+
 }
 
 func TestWrapUncaughtGetConstructorDecompileIsLoadBearing(t *testing.T) {
@@ -81,16 +67,13 @@ func TestWrapUncaughtGetConstructorDecompileIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReviewedHandlerMultiplicity(t, raw, "JDEC_WRAP_GETCONSTRUCTOR_OFF")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_WRAP_GETCONSTRUCTOR_OFF", setting)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !ctorGetConstructorWrapped(source) || !strings.Contains(source, "throw new CodeGenerationException(") {
-			t.Fatalf("switch=%q: original constructor handler lost:\n%s", setting, source)
-		}
+	assertReviewedHandlerMultiplicity(t, raw)
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ctorGetConstructorWrapped(source) || !strings.Contains(source, "throw new CodeGenerationException(") {
+		t.Fatalf("original constructor handler lost:\n%s", source)
 	}
 }
 
@@ -114,7 +97,7 @@ func TestWrapUncaughtGetConstructorSkipsThisCall(t *testing.T) {
 		"\t\tvar1.getConstructor(new Class[]{Object.class});\n" +
 		"\t\tthis(var1, true);\n" +
 		"\t}\n"
-	os.Unsetenv("JDEC_WRAP_GETCONSTRUCTOR_OFF")
+
 	got := wrapUncaughtGetConstructor(in)
 	if strings.Contains(got, "try{") {
 		t.Errorf("must not wrap getConstructor before this(...):\n%s", got)
@@ -123,7 +106,7 @@ func TestWrapUncaughtGetConstructorSkipsThisCall(t *testing.T) {
 
 func TestWrapUncaughtGetConstructorSkipsReturn(t *testing.T) {
 	in := "\t\treturn var1.getConstructor(new Class[]{Object.class});\n"
-	os.Unsetenv("JDEC_WRAP_GETCONSTRUCTOR_OFF")
+
 	got := wrapUncaughtGetConstructor(in)
 	if strings.Contains(got, "try{") {
 		t.Errorf("must not wrap return getConstructor:\n%s", got)

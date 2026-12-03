@@ -366,7 +366,7 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	if c == nil || p == nil || p.delegate == nil || method == nil {
 		return false
 	}
-	if !c.options.RetainUnprovedSource || c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") != "" {
+	if !c.options.RetainUnprovedSource {
 		return false
 	}
 	if c.isGenuineEnum() || c.hasPackCarrierCtorCollision(method) {
@@ -394,7 +394,8 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	}
 
 	escaped, escapedSet, ok := c.collectPackedEscapedVars(p, p.prefix, p.delegate.Arguments, postSuper, paramIndexByID, mt.FunctionType().ParamTypes)
-	if !ok || len(escaped) != 0 {
+	allowEscaped := c.options.Mode != Precision && c.options.RetainUnprovedSource
+	if !ok || (!allowEscaped && len(escaped) != 0) || len(escaped) > 16 {
 		return false
 	}
 	if hasOutOfOrderPrefixDelegateBarriers(p.prefix, p.delegate.Arguments, c.FuncCtx) {
@@ -415,7 +416,7 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 		}
 	}
 	for _, ev := range escaped {
-		if ctorTypeMentionsTypeParams(ev.typ, c.FuncCtx.TypeParams, 0) {
+		if (ev.typ != nil && ev.typ.IsArray()) || ctorTypeMentionsTypeParams(ev.typ, c.FuncCtx.TypeParams, 0) {
 			return false
 		}
 	}
@@ -423,6 +424,11 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	// Dry-run hoisting and statement rendering now so any unsupported statement
 	// in p.prefix fails closed before committing to packCarrier.
 	dryDeclared := cloneDeclaredMap(declared)
+	for _, ev := range escaped {
+		if !ev.isParam && ev.name != "" {
+			dryDeclared[ev.name] = true
+		}
+	}
 	for _, arg := range p.delegate.Arguments {
 		if _, okH := collectRetainedPrefixHoistedDecls(p.prefix, arg, c.FuncCtx, dryDeclared); !okH {
 			return false
@@ -647,7 +653,7 @@ func renderPackArmPostStmts(sts []statements.Statement, hasReturn, emitReturn bo
 // `this(...)` call appears inside a switch/if decision (e.g. R8 horizontally-merged ctors)
 // targeting one uniform `(ClassName, Descriptor)` signature across every arm.
 func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSourceBoundary, body []statements.Statement, code *CodeAttribute, method *MemberInfo) bool {
-	if c == nil || p == nil || method == nil || !c.options.RetainUnprovedSource || c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") != "" || c.isGenuineEnum() || c.hasPackCarrierCtorCollision(method) {
+	if c == nil || p == nil || method == nil || !c.options.RetainUnprovedSource || c.isGenuineEnum() || c.hasPackCarrierCtorCollision(method) {
 		return false
 	}
 	isCtorThisCall := func(st statements.Statement) (*values.FunctionCallExpression, bool) {
@@ -660,7 +666,7 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 			return nil, false
 		}
 		ref, ok := values.UnpackSoltValue(call.Object).(*values.JavaRef)
-		isThisRecv := ok && ref != nil && (ref.IsThis || (c.getenv("JDEC_THIS_ALIAS_SUPER_OFF") == "" && ref.IsThisAlias))
+		isThisRecv := ok && ref != nil && (ref.IsThis || ref.IsThisAlias)
 		return call, isThisRecv
 	}
 
@@ -668,6 +674,7 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 	var armPosts []packBranchArmPost
 	armIDByCall := map[*values.FunctionCallExpression]int{}
 	aliasAssigns := map[statements.Statement]*coreutils.VariableId{}
+	thisAliasIDs := map[*coreutils.VariableId]bool{}
 	isThisAliasAssign := func(st statements.Statement) (*coreutils.VariableId, bool) {
 		as, _ := unwrapAssignStmtSimple(st)
 		if as == nil || as.ArrayMember != nil || as.LeftValue == nil || as.JavaValue == nil {
@@ -675,9 +682,13 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 		}
 		lref, okL := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef)
 		rref, okR := values.UnpackSoltValue(as.JavaValue).(*values.JavaRef)
-		if !okL || !okR || lref == nil || rref == nil || lref.IsThis || lref.Id == nil || !rref.IsThis {
+		if !okL || !okR || lref == nil || rref == nil || lref.IsThis || lref.Id == nil {
 			return nil, false
 		}
+		if !rref.IsThis && !thisAliasIDs[rref.Id] {
+			return nil, false
+		}
+		thisAliasIDs[lref.Id] = true
 		return lref.Id, true
 	}
 	var splitBranch func(sts []statements.Statement, depth int) (renderTree []statements.Statement, pureTree []statements.Statement, ok bool)
@@ -906,7 +917,7 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 		}
 	}
 	for _, ev := range escaped {
-		if ctorTypeMentionsTypeParams(ev.typ, c.FuncCtx.TypeParams, 0) {
+		if (ev.typ != nil && ev.typ.IsArray()) || ctorTypeMentionsTypeParams(ev.typ, c.FuncCtx.TypeParams, 0) {
 			return false
 		}
 	}
@@ -1159,10 +1170,10 @@ func (p *constructorSourceBoundary) buildPackHelper(c *ClassObjectDumper, funcCt
 			}
 			escInit.WriteString(c.GetTabString() + ev.typ.String(funcCtx) + " " + finalName + " = " + unpacked + ";\n")
 			carrierDeclared[finalName] = true
-			if p.packBranchDelegate {
-				declared[finalName] = true
-				hoistPackEscaped.WriteString(ev.typ.String(funcCtx) + " " + finalName + " = " + ctorDefaultInitializer(ev.typ) + ";\n")
-			}
+
+			declared[finalName] = true
+			hoistPackEscaped.WriteString(ev.typ.String(funcCtx) + " " + finalName + " = " + ctorDefaultInitializer(ev.typ) + ";\n")
+
 		}
 	}
 	if len(p.packArmPosts) > 0 {
@@ -1215,7 +1226,7 @@ func (p *constructorSourceBoundary) buildPackHelper(c *ClassObjectDumper, funcCt
 				return nil, false
 			}
 			ref, ok := values.UnpackSoltValue(call.Object).(*values.JavaRef)
-			isThisRecv := ok && ref != nil && (ref.IsThis || (c.getenv("JDEC_THIS_ALIAS_SUPER_OFF") == "" && ref.IsThisAlias))
+			isThisRecv := ok && ref != nil && (ref.IsThis || ref.IsThisAlias)
 			return call, isThisRecv
 		}
 		armSeq := 0
@@ -1357,7 +1368,7 @@ func (p *constructorSourceBoundary) buildPackHelper(c *ClassObjectDumper, funcCt
 			}
 			elems = append(elems, nm)
 		}
-		bodyStr = hoists.String() + pCode + "return new Object[]{ " + strings.Join(elems, ", ") + " };"
+		bodyStr = hoistPackEscaped.String() + hoists.String() + pCode + "return new Object[]{ " + strings.Join(elems, ", ") + " };"
 	}
 
 	wrappedBody := c.wrapCheckedEscapeBody(bodyStr)

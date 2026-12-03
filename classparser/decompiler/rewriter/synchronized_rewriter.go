@@ -1,8 +1,6 @@
 package rewriter
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
-
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -111,7 +109,7 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 			break
 		}
 	}
-	if !foundTop && jdecenv.Get("JDEC_SYNC_NESTED_MONITOREXIT_OFF") == "" {
+	if !foundTop {
 		// monitor_exit was sunk into a nested try body (synchronized body is itself a try/catch).
 		// Strip it in place and keep the entire TryBody as the synchronized body; there is no
 		// post-synchronized continuation to hoist out in this shape.

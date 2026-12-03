@@ -1,16 +1,13 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixJavassistRemainingReconstructs repairs leftover javassist tree sites.
-// Kill-switch: JDEC_JAVASSIST_REMAINING_OFF=1.
+//=1.
 func fixJavassistRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_JAVASSIST_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// Lex.get: Object-typed copy of lookAheadTokens; Token.tokenId is the field.
 	if strings.Contains(body, "this.currentToken = var2 = this.lookAheadTokens") {
 		body = strings.Replace(body, "Object var2 = null;", "Token var2 = null;", 1)

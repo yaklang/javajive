@@ -313,18 +313,6 @@ func TestPolyLambdaReturnTargetUsesGenericSAMResult(t *testing.T) {
 		}
 	})
 
-	t.Run("kill switch", func(t *testing.T) {
-		t.Setenv("JDEC_POLY_LAMBDA_RETURN_CAST_OFF", "1")
-		lambda := values.NewCustomValue(func(*class_context.ClassContext) string { return "" }, func() types.JavaType {
-			return function(types.NewJavaClass("java.lang.Object"))
-		})
-		lambda.Flag = "lambda"
-		lambda.InstantiatedMtdDesc = "(Ljava/lang/Object;)Ljava/lang/Object;"
-		applyPolyLambdaReturnTarget(lambda, function(types.NewJavaClass("V")))
-		if lambda.LambdaReturnTarget != nil {
-			t.Fatal("kill switch retained return target")
-		}
-	})
 }
 
 func TestLambdaReturnParameterizedRawBridge(t *testing.T) {

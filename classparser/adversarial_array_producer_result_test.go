@@ -167,7 +167,7 @@ func TestAdversarialArrayProducerResultCannotBorrowInputArrayType(t *testing.T) 
 							t.Log("independent original array-result JVM: " + strings.TrimSpace(want))
 							for _, mode := range []DecompileMode{Precision, Compatibility} {
 								t.Run(string(mode), func(t *testing.T) {
-									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }})
+									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }})
 									if err != nil || result.Status != "complete" || len(result.StubMethods) != 0 || strings.Contains(result.Source, DecompileStubMarker) {
 										t.Fatalf("source status=%s: %v diagnostics=%+v\n%s", result.Status, err, result.Diagnostics, result.Source)
 									}

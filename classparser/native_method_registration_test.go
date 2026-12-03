@@ -19,7 +19,7 @@ func TestNativeMovableMethodRegistrationRequiresOriginalCompletedDeclaration(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared := archive.prepareNativeMemberFamilyUnpublished(object, map[string]string{})
+			prepared := archive.prepareNativeMemberFamilyUnpublished(object)
 			if prepared == nil {
 				t.Fatal("original local family preparation")
 			}

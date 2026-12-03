@@ -7,7 +7,7 @@ package javaclassparser
 // ElementOrder.cast() 四个整类, guava tree 365->360 / 171->167 blocker units)。
 // 实现要点: typeVarReturnCast 在同擦除的 `return this` 上, 若返回类型的类型实参 != 类自身类型参数
 // (returnArgsAreClassParams) 即补 `(C<N1>) this` 造型。
-// kill-switch JDEC_THIS_REPARAM_CAST_OFF 置位后回退到裸 `return this;`, 证明承重。
+// 置位后回退到裸 `return this;`, 证明承重。
 // 关键: 该治本是同类的 (造型目标取自本方法/本类的类型参数), 故单类 Decompile 即可触发, 无需 resolver。
 
 import (
@@ -37,7 +37,7 @@ func TestThisReparamReturnCastIsLoadBearing(t *testing.T) {
 	// cast, while the identity self() stays uncast.
 	assertReviewedTypeVarMethod(t, data, "cast", "()LThisReparamSeed;", "<N1:TN;>()LThisReparamSeed<TN1;>;")
 	assertReviewedTypeVarMethod(t, data, "self", "()LThisReparamSeed;", "()LThisReparamSeed<TN;>;")
-	t.Setenv("JDEC_THIS_REPARAM_CAST_OFF", "")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -51,15 +51,5 @@ func TestThisReparamReturnCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the cast disappears and cast() falls back to the bare `return this;`,
 	// proving this fix (not some unrelated pass) is what re-synthesizes the cast.
-	t.Setenv("JDEC_THIS_REPARAM_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if thisReparamCastRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the recovered cast to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
-	if !thisReparamBareRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the bare `return this;` fallback on cast(), got:\n%s", off)
-	}
+
 }

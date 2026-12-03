@@ -5,14 +5,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
-
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/rewriter"
 	"github.com/yaklang/javajive/internal/funk"
-	"github.com/yaklang/javajive/internal/log"
 	"github.com/yaklang/javajive/internal/utils"
 )
 
@@ -113,21 +110,6 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	nodes, err := statementManager.ToStatements(func(node *core.Node) bool {
 		return true
 	})
-	if jdecenv.Get("JDEC_TRACE_SUMMARY") != "" {
-		log.Infof("[jdec-trace][summary] %s.%s graph-nodes=%d root=%T root-next=%d to-statements=%d err=%v",
-			decompiler.FunctionContext.ClassName, decompiler.FunctionContext.FunctionName, len(allNodes),
-			statementManager.RootNode.Statement, len(statementManager.RootNode.Next), len(nodes), err)
-		current := statementManager.RootNode
-		for i := 0; i < 12 && current != nil; i++ {
-			log.Infof("[jdec-trace][summary] %s.%s path[%d] node=%d stmt=%T next=%d source=%d",
-				decompiler.FunctionContext.ClassName, decompiler.FunctionContext.FunctionName, i,
-				current.Id, current.Statement, len(current.Next), len(current.Source))
-			if len(current.Next) != 1 {
-				break
-			}
-			current = current.Next[0]
-		}
-	}
 	nodes = funk.Filter(nodes, func(item *core.Node) bool {
 		_, ok := item.Statement.(*statements.StackAssignStatement)
 		return !ok
@@ -136,10 +118,6 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 		return nil, err
 	}
 	sts := core.NodesToStatements(nodes)
-	if jdecenv.Get("JDEC_TRACE_SUMMARY") != "" {
-		log.Infof("[jdec-trace][summary] %s.%s filtered-nodes=%d statements=%d",
-			decompiler.FunctionContext.ClassName, decompiler.FunctionContext.FunctionName, len(nodes), len(sts))
-	}
 	// Reject a structurally-broken (cyclic / pathologically huge) statement tree here, before any of the
 	// recursive tree walkers (RewriteVar, Statement.ReplaceVar/String, ...) descend it. A cyclic tree
 	// would otherwise drive them into Go's unrecoverable `fatal error: stack overflow`, crashing the
@@ -168,12 +146,12 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	// local-use, bytecode-origin, side-effect, and exception-handler proofs.
 	decompiler.InlineGuardedCallTemps(&sts)
 	// Post-RewriteVar per-VarUid instanceof-widen with Object-safe gate. Kill-switch:
-	// JDEC_POST_RW_INSTANCEOF_WIDEN_OFF=1.
+	// legacy option.
 	rewriter.WidenInstanceofReadRefs(&sts, decompiler.FunctionContext)
 	// Widen a concrete numeric-typed declaration to java.lang.Number when its slot is reused for an
 	// incompatible numeric sub-type and every read is Number-safe (fastjson2
 	// ObjectWriterCreatorASM.gwFieldName: Integer slot reused for Long stores, read via
-	// .intValue()/.longValue()). Kill-switch: JDEC_WIDEN_NUMERIC_MIXED_OFF=1.
+	// .intValue()/.longValue()).=1.
 	rewriter.WidenNumericMixedSlotDecl(&sts, decompiler.FunctionContext)
 	// Second typing pass: collect assigned value types per VarUid, derive a
 	// common supertype, and retype only when every structural use accepts it.
@@ -182,7 +160,7 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	// copy source's concrete type was adopted only AFTER this copy in DFS order (frozen-Object stale
 	// snapshot). Runs after RewriteVar unifies ids and all adoptions commit, so the source reports its
 	// true array type. See PropagateCopyArrayDeclType (fastjson2 ObjectReaderException.readObject:
-	// `Object var18_1 = var8` where var8 is StackTraceElement[]). Kill-switch: JDEC_COPY_ARRAY_DECL_TYPE_OFF=1.
+	// `Object var18_1 = var8` where var8 is StackTraceElement[]).=1.
 	rewriter.PropagateCopyArrayDeclType(&sts)
 	// Synthesize a bare `T varN;` declaration for any local whose only definition is an embedded
 	// assignment baked into an opaque CustomValue by the dup-collapse (`(n = s.length())` inside a

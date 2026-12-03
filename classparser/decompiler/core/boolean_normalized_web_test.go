@@ -10,7 +10,7 @@ import (
 )
 
 func TestNormalizedBooleanWebRequiresClosedDefinitionsAndBooleanUses(t *testing.T) {
-	for _, kind := range []string{"proved", "nonboolean seed", "numeric consumer", "no boolean consumer", "increment", "wide increment", "parameter", "entry", "foreign owner", "missing definition", "nonboolean operand", "diagnostic off"} {
+	for _, kind := range []string{"proved", "nonboolean seed", "numeric consumer", "no boolean consumer", "increment", "wide increment", "parameter", "entry", "foreign owner", "missing definition", "nonboolean operand"} {
 		t.Run(kind, func(t *testing.T) {
 			ref := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaPrimer(types.JavaInteger))
 			zero := values.NewJavaLiteral(0, types.NewJavaPrimer(types.JavaInteger))
@@ -48,8 +48,6 @@ func TestNormalizedBooleanWebRequiresClosedDefinitionsAndBooleanUses(t *testing.
 				store.stackConsumed = nil
 			case "nonboolean operand":
 				expr.Values[1] = values.NewJavaLiteral(2, types.NewJavaPrimer(types.JavaInteger))
-			case "diagnostic off":
-				d.Env = func(string) string { return "1" }
 			}
 			d.FunctionContext = &class_context.ClassContext{FunctionType: d.FunctionType}
 			d.restoreNormalizedBooleanWebs()

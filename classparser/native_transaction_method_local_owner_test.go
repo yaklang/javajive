@@ -134,7 +134,6 @@ func TestNativeSourceTransactionLocalRoutingNeedsCorroboratedOriginalMethod(t *t
 					}
 				}
 			case "disabled publication":
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			}
 			files[local+".class"] = object.Bytes()
 			archive := nativeArchive(t, files)

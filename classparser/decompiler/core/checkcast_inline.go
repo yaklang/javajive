@@ -113,7 +113,7 @@ func (d *Decompiler) canInlineCheckcastArgument(op *OpCode) bool {
 // This preserves branch-local evaluation across a CFG merge (for example, a Boolean checkcast in
 // one arm of a ternary) without inventing a local whose definition is scoped to only one arm.
 func (d *Decompiler) canInlineImmediateZeroArgCheckcast(op *OpCode, castType types.JavaType) bool {
-	if d == nil || d.getenv("JDEC_CHECKCAST_IMMEDIATE_INVOKE_OFF") != "" || op == nil || len(op.Target) != 1 {
+	if d == nil || op == nil || len(op.Target) != 1 {
 		return false
 	}
 	consumer := op.Target[0]

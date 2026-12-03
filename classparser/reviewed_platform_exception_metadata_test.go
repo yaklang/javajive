@@ -29,7 +29,7 @@ func TestOriginalAssertjUncheckedPrefixAndDeclaredReflectionBoundary(t *testing.
 	if !found {
 		t.Fatal("original generic prefix declaration absent")
 	}
-	reviewedOriginalFamilySources(t, raw, jar, "JDEC_ASSERTJ_REMAINING_OFF", func(source string) {
+	reviewedOriginalFamilySources(t, raw, jar, func(source string) {
 		body := reviewedControlBody(t, source, `public\s+(?:<V>\s+)?ThrowableAssert\(Callable(?:<[^>]+>)?\s+\w+\)`)
 		if strings.Contains(body, DecompileStubMarker) {
 			t.Fatal("canonical unchecked prefix rejected", body)
@@ -37,7 +37,7 @@ func TestOriginalAssertjUncheckedPrefixAndDeclaredReflectionBoundary(t *testing.
 		requireReviewedPattern(t, body, `super\([^;]*buildThrowableAssertFromCallable\(`)
 	})
 	raw = originalJarClassForReview(t, jar, "org/assertj/core/api/junit/jupiter/SoftlyExtension.class")
-	reviewedOriginalFamilySources(t, raw, jar, "JDEC_ASSERTJ_REMAINING_OFF", func(source string) {
+	reviewedOriginalFamilySources(t, raw, jar, func(source string) {
 		body := reviewedControlBody(t, source, `public\s+void\s+postProcessTestInstance\(`)
 		if strings.Contains(body, DecompileStubMarker) {
 			t.Fatal("declared Exception did not cover original reflective subclasses", body)
@@ -49,7 +49,7 @@ func TestOriginalAssertjUncheckedPrefixAndDeclaredReflectionBoundary(t *testing.
 func TestOriginalByteBuddyUncheckedHandlerAbsorbsCheckedBody(t *testing.T) {
 	const jar = "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar"
 	raw := originalJarClassForReview(t, jar, "net/bytebuddy/asm/ClassVisitorFactory$CreateClassVisitorFactory.class")
-	reviewedOriginalFamilySources(t, raw, jar, "JDEC_HARDJAR_SHAPE_OFF", func(source string) {
+	reviewedOriginalFamilySources(t, raw, jar, func(source string) {
 		body := reviewedControlBody(t, source, `public\s+ClassVisitorFactory<S>\s+run\(\)`)
 		if strings.Contains(body, DecompileStubMarker) {
 			t.Fatal("original unchecked handler forced unnecessary helper", body)

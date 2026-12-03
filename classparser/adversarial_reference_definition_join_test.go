@@ -55,14 +55,8 @@ class CacheDriver{public static void main(String[]args){for(boolean configured:n
 			if oracle != "2:external:cache:identity:overflow\n" {
 				t.Fatal(oracle)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					z := nativeArchive(t, map[string][]byte{"CacheOwner.class": files["CacheOwner.class"]})
 					defer z.Close()
 					z.declarationResolver = func(n string) ([]byte, bool) { b, ok := files[n+".class"]; return b, ok }

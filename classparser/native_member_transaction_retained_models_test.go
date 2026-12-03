@@ -69,8 +69,8 @@ func TestAdversarialSourceComponentBuildersBoundRetainedForeignCallerModels(t *t
 					}
 					z := nativeArchive(t, input)
 					defer z.Close()
-					snap := snapshotJDECEnv()
-					parts, cyclic, known := z.nativeMemberDependencyAdmission(names[0], nil, snap)
+
+					parts, cyclic, known := z.nativeMemberDependencyAdmission(names[0], nil)
 					if !known || !cyclic || len(parts) != count {
 						t.Fatal("original component not established", known, cyclic, len(parts))
 					}
@@ -78,9 +78,9 @@ func TestAdversarialSourceComponentBuildersBoundRetainedForeignCallerModels(t *t
 					z.archive = &archiveFSState{ctx: context.Background(), budget: filesys.WrapWorkBudget(work, filesys.ArchiveLimits{})}
 					var results map[string]*nativeMemberCacheEntry
 					if independent {
-						results = z.buildNativeIndependentTransaction(parts, snap)
+						results = z.buildNativeIndependentTransaction(parts)
 					} else {
-						results = z.buildNativeMemberTransaction(parts, snap)
+						results = z.buildNativeMemberTransaction(parts)
 					}
 					if !padding {
 						if len(results) != count || z.nativeMembersBytes == 0 || z.sourceOwnership.bytes != z.nativeMembersBytes {

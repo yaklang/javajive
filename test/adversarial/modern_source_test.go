@@ -278,9 +278,9 @@ func modernDecompile(raw []byte, resolve func(string) ([]byte, bool)) (classpars
 		result, err = classparser.DecompileWithOptions(raw, classparser.DecompileOptions{
 			Mode:                classparser.Precision,
 			TargetSourceVersion: 21,
-			EnvSnapshot:         map[string]string{},
-			Resolve:             resolve,
-			Context:             ctx,
+
+			Resolve: resolve,
+			Context: ctx,
 			Limits: classparser.Limits{
 				MaxInputBytes: 1 << 20, MaxReadBytes: 1 << 20, MaxParseItems: 1_000_000,
 				MaxGraphScans: 1_000_000, MaxGraphEdges: 1_000_000, MaxSetElementWork: 10_000_000,

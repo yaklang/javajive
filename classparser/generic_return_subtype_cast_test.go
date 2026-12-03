@@ -10,7 +10,7 @@ package javaclassparser
 // 关键护栏: `ident()` 里 `new GenRetInner<K,V>()`(泛型子类, 与 `GenRetBase<K>` 同擦除 GenRetBase) 走
 // 恒等/unchecked, 绝不能被过度造型 -- 正是历史 InnerNode 过度造型回归的样本。该治本依赖跨类 resolver 读
 // 子类自身 Signature, 故用 DecompileWithResolver 喂入 GenRetBase/GenRetConcrete/GenRetInner 三个 sibling。
-// kill-switch JDEC_GENERIC_RET_SUBTYPE_CAST_OFF 关掉后造型消失, 证明承重。
+// 关掉后造型消失, 证明承重。
 
 import (
 	"os"
@@ -51,8 +51,8 @@ func TestGenericReturnSubtypeCastIsLoadBearing(t *testing.T) {
 	}
 	assertReviewedGenericMethod(t, data, "create", "()LGenRetBase;", "<T:Ljava/lang/Object;>()LGenRetBase<TT;>;")
 	assertReviewedGenericMethod(t, data, "ident", "()LGenRetBase;", "<K:Ljava/lang/Object;V:Ljava/lang/Object;>()LGenRetBase<TK;>;")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_GENERIC_RET_SUBTYPE_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := DecompileWithResolver(data, genRetResolver())
 		if err != nil {
 			t.Fatal(err)

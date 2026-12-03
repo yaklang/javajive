@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"sort"
 	"strings"
 
@@ -12,99 +11,72 @@ import (
 	"github.com/yaklang/javajive/internal/log"
 )
 
-type decompileTraceConfig struct {
-	classFilter  string
-	methodFilter string
-	varTable     bool
-	varFold      bool
-	rewriteVar   bool
-	slotVersion  bool
-	ctorArray    bool
+// TraceConfig controls structured internal decompiler diagnostics.
+type TraceConfig struct {
+	ClassFilter     string
+	MethodFilter    string
+	VarTable        bool
+	VarFold         bool
+	RewriteVar      bool
+	SlotVersion     bool
+	CtorArrayInline bool
 }
 
-func currentTraceConfig() decompileTraceConfig {
-	getenv := jdecenv.Lookup()
-	return decompileTraceConfig{
-		classFilter:  getenv("JDEC_TRACE_CLASS"),
-		methodFilter: getenv("JDEC_TRACE_METHOD"),
-		varTable:     getenv("JDEC_TRACE_VAR_TABLE") != "",
-		varFold:      getenv("JDEC_TRACE_VAR_FOLD") != "",
-		rewriteVar:   getenv("JDEC_TRACE_REWRITE_VAR") != "",
-		slotVersion:  getenv("JDEC_TRACE_SLOT_VERSION") != "",
-		ctorArray:    getenv("JDEC_TRACE_CTOR_ARRAY_INLINE") != "",
+func (d *Decompiler) currentTraceConfig() TraceConfig {
+	if d == nil || d.Trace == nil {
+		return TraceConfig{}
 	}
-}
-
-func (d *Decompiler) currentTraceConfig() decompileTraceConfig {
-	if d == nil {
-		return currentTraceConfig()
-	}
-	if d.traceCfgLoaded {
-		return d.traceCfg
-	}
-	d.traceCfg = decompileTraceConfig{
-		classFilter:  d.getenv("JDEC_TRACE_CLASS"),
-		methodFilter: d.getenv("JDEC_TRACE_METHOD"),
-		varTable:     d.getenv("JDEC_TRACE_VAR_TABLE") != "",
-		varFold:      d.getenv("JDEC_TRACE_VAR_FOLD") != "",
-		rewriteVar:   d.getenv("JDEC_TRACE_REWRITE_VAR") != "",
-		slotVersion:  d.getenv("JDEC_TRACE_SLOT_VERSION") != "",
-		ctorArray:    d.getenv("JDEC_TRACE_CTOR_ARRAY_INLINE") != "",
-	}
-	d.traceCfgLoaded = true
-	return d.traceCfg
+	return *d.Trace
 }
 
 func (d *Decompiler) traceEnabled(kind string) bool {
 	cfg := d.currentTraceConfig()
 	switch kind {
 	case "var-table":
-		if !cfg.varTable {
+		if !cfg.VarTable {
 			return false
 		}
 	case "var-fold":
-		if !cfg.varFold {
+		if !cfg.VarFold {
 			return false
 		}
 	case "slot-version":
-		if !cfg.slotVersion {
+		if !cfg.SlotVersion {
 			return false
 		}
 	case "ctor-array-inline":
-		if !cfg.ctorArray {
+		if !cfg.CtorArrayInline {
 			return false
 		}
 	default:
 		return false
 	}
-	if cfg.classFilter != "" && !strings.Contains(d.FunctionContext.ClassName, cfg.classFilter) {
+	if cfg.ClassFilter != "" && !strings.Contains(d.FunctionContext.ClassName, cfg.ClassFilter) {
 		return false
 	}
-	if cfg.methodFilter != "" && !strings.Contains(d.traceMethodName(), cfg.methodFilter) {
-		return false
-	}
-	return true
-}
-
-func TraceRewriteVarEnabled(className, methodName string) bool {
-	// Trace is normally disabled. Resolve the ambient request once and read
-	// only the relevant gate before filters; unrelated trace knobs must not
-	// force seven goroutine-stack lookups for every variable visit.
-	getenv := jdecenv.Lookup()
-	if getenv("JDEC_TRACE_REWRITE_VAR") == "" {
-		return false
-	}
-	if filter := getenv("JDEC_TRACE_CLASS"); filter != "" && !strings.Contains(className, filter) {
-		return false
-	}
-	if filter := getenv("JDEC_TRACE_METHOD"); filter != "" && !strings.Contains(methodName, filter) {
+	if cfg.MethodFilter != "" && !strings.Contains(d.traceMethodName(), cfg.MethodFilter) {
 		return false
 	}
 	return true
 }
 
-func TraceRewriteVar(className, methodName, format string, args ...any) {
-	if !TraceRewriteVarEnabled(className, methodName) {
+// TraceRewriteVarEnabled reports whether variable-rewriting traces are enabled for this method.
+func TraceRewriteVarEnabled(cfg *TraceConfig, className, methodName string) bool {
+	if cfg == nil || !cfg.RewriteVar {
+		return false
+	}
+	if cfg.ClassFilter != "" && !strings.Contains(className, cfg.ClassFilter) {
+		return false
+	}
+	if cfg.MethodFilter != "" && !strings.Contains(methodName, cfg.MethodFilter) {
+		return false
+	}
+	return true
+}
+
+// TraceRewriteVar emits a variable-rewriting trace log when enabled in cfg.
+func TraceRewriteVar(cfg *TraceConfig, className, methodName, format string, args ...any) {
+	if !TraceRewriteVarEnabled(cfg, className, methodName) {
 		return
 	}
 	log.Infof("[jdec-trace][rewrite-var] %s.%s "+format, append([]any{className, methodName}, args...)...)

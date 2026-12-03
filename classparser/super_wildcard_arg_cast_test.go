@@ -40,8 +40,6 @@ func TestSuperWildcardArgCastIsLoadBearing(t *testing.T) {
 	assertReviewedTypeVarMethod(t, bytesByName["SuperWildcardSink"], "apply", "(Ljava/lang/Object;)Z", "(TT;)Z")
 	assertReviewedTypeVarInvoke(t, "testdata/regression/SuperWildcardSeed.class", "check", "(Ljava/lang/Object;)Z", 5, core.OP_INVOKEINTERFACE, "SuperWildcardSink", "apply", "(Ljava/lang/Object;)Z")
 
-	t.Setenv("JDEC_GENERIC_SUPERWILDCARD_OFF", "")
-	t.Setenv("JDEC_GENERIC_RESOLVE_OFF", "")
 	on, err := DecompileWithResolver(implBytes, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -50,12 +48,4 @@ func TestSuperWildcardArgCastIsLoadBearing(t *testing.T) {
 		t.Errorf("expected original erased receiver and Object argument consumer view, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_GENERIC_SUPERWILDCARD_OFF", "1")
-	off, err := DecompileWithResolver(implBytes, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if off != on {
-		t.Fatal("retired wildcard spelling gate must not change the exact erased consumer binding")
-	}
 }

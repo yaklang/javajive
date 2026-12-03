@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialSharedFailureAllocationRetainsBothGuards(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 class First extends Exception{} class Second extends Exception{}
 class Failure extends RuntimeException{static int created;int tag;Failure(String text,Throwable cause){super(text,cause);created++;}}

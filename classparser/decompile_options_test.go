@@ -80,24 +80,21 @@ func TestSourceRewriteCycle(t *testing.T) {
 	}
 }
 
-// Retirement checks keep positive behavior-bearing structure on both sides of
-// a legacy source switch; equality alone cannot make an empty/stub output pass.
-func assertDecompileBothPreserve(t *testing.T, path, flag string, needles ...string) {
+// Retirement checks keep positive behavior-bearing structure on decompiled
+// output; equality alone cannot make an empty/stub output pass.
+func assertDecompileBothPreserve(t *testing.T, path string, needles ...string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"", "1"} {
-		t.Setenv(flag, value)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, needle := range needles {
-			if !strings.Contains(source, needle) {
-				t.Errorf("%s=%q missing %q", flag, value, needle)
-			}
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range needles {
+		if !strings.Contains(source, needle) {
+			t.Errorf("missing %q", needle)
 		}
 	}
 }

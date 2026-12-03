@@ -5,7 +5,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // rebuildRefDefinition is the collected first-pass evidence for one source
@@ -28,7 +27,7 @@ type rebuildRefDefinition struct {
 // answer a fixed candidate question, while this pass derives the candidate from
 // the actual definition set and hierarchy.
 func RebuildRefDeclarationTypes(sts *[]statements.Statement, funcCtx *class_context.ClassContext) {
-	if sts == nil || len(*sts) == 0 || jdecenv.Get("JDEC_REF_TYPE_REBUILD_OFF") != "" {
+	if sts == nil || len(*sts) == 0 {
 		return
 	}
 	definitions := collectRebuildDefinitions(*sts)

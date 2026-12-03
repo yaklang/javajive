@@ -33,7 +33,6 @@ func TestAdversarialProjectedOverrideRetainsOriginalParameterBindings(t *testing
 			// supplementary characters in paths before loading even original code.
 			// The compiled class names still exercise supplementary MUTF-8.
 			t.Run(label+"/"+debug, func(t *testing.T) {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 				constructorSuffixFamilyRoundTrip(t, source, debug, []string{name, name + "$Pair", name + "$Task", name + "$Sub"}, "12:projected:override:identity:binding\n")
 			})
 		}

@@ -308,3 +308,107 @@ func TestLowerInvokeSuperInterfacesAndBridgeVerify(t *testing.T) {
 		t.Fatalf("java -Xverify:all failed: %v\n%s", err, output)
 	}
 }
+
+func TestLowerVirtualObjectCloneRetargetsReceiver(t *testing.T) {
+	const subDesc = "Ldex/clone/Sub;"
+	file := &model.File{
+		Entry: "classes.dex",
+		Types: []model.Type{
+			{Descriptor: "[I"},
+			{Descriptor: subDesc},
+			{Descriptor: "Ljava/lang/Object;"},
+		},
+		Protos: []model.Proto{
+			{ReturnType: "Ljava/lang/Object;"},                                                                     // 0: ()Object
+			{ReturnType: "Ljava/lang/Object;", Parameters: []string{"[I"}, ParameterTypes: []uint32{0}},             // 1: ([I)Object
+			{ReturnType: "Ljava/lang/Object;", Parameters: []string{subDesc}, ParameterTypes: []uint32{1}},          // 2: (Sub)Object
+			{ReturnType: "Ljava/lang/Object;", Parameters: []string{"Ljava/lang/Object;"}, ParameterTypes: []uint32{2}}, // 3: (Object)Object
+		},
+		Methods: []model.MethodID{
+			{Class: "Ljava/lang/Object;", Name: "clone", ProtoIndex: 0}, // 0
+			{Class: subDesc, Name: "cloneArr", ProtoIndex: 1},           // 1
+			{Class: subDesc, Name: "cloneSub", ProtoIndex: 2},           // 2
+			{Class: subDesc, Name: "cloneObj", ProtoIndex: 3},           // 3
+		},
+	}
+	subClass := model.Class{
+		Descriptor:  subDesc,
+		Superclass:  "Ljava/lang/Object;",
+		Interfaces:  []string{"Ljava/lang/Cloneable;"},
+		AccessFlags: dexPublic,
+		DirectMethods: []model.EncodedMethod{
+			{
+				AccessFlags: dexPublic | dexStatic,
+				Method:      file.Methods[1],
+				Code: &model.Code{RegistersSize: 1, InsSize: 1, OutsSize: 1, Instructions: []uint16{
+					0x106e, 0x0000, 0x0000, // invoke-virtual {v0}, Object.clone()Object
+					0x000c,                 // move-result-object v0
+					0x0011,                 // return-object v0
+				}},
+			},
+			{
+				AccessFlags: dexPublic | dexStatic,
+				Method:      file.Methods[2],
+				Code: &model.Code{RegistersSize: 1, InsSize: 1, OutsSize: 1, Instructions: []uint16{
+					0x106e, 0x0000, 0x0000,
+					0x000c,
+					0x0011,
+				}},
+			},
+			{
+				AccessFlags: dexPublic | dexStatic,
+				Method:      file.Methods[3],
+				Code: &model.Code{RegistersSize: 1, InsSize: 1, OutsSize: 1, Instructions: []uint16{
+					0x106e, 0x0000, 0x0000,
+					0x000c,
+					0x0011,
+				}},
+			},
+		},
+	}
+	file.Classes = []model.Class{subClass}
+	opts := ClassOptions{Hierarchy: map[string]*model.Class{subDesc: &file.Classes[0]}}
+
+	inspectCloneOwner := func(raw []byte, methodName string) string {
+		parsed, err := javaclassparser.Parse(raw)
+		if err != nil {
+			t.Fatalf("Parse class: %v", err)
+		}
+		for _, m := range parsed.Methods {
+			utf8 := parsed.ConstantPoolManager.GetUtf8(int(m.NameIndex))
+			if utf8 == nil || utf8.Value != methodName {
+				continue
+			}
+			for _, attr := range m.Attributes {
+				ca, ok := attr.(*javaclassparser.CodeAttribute)
+				if !ok {
+					continue
+				}
+				for i := 0; i+2 < len(ca.Code); i++ {
+					if ca.Code[i] == 0xb6 { // INVOKEVIRTUAL
+						cpIdx := int(ca.Code[i+1])<<8 | int(ca.Code[i+2])
+						if ref, ok := parsed.ConstantPool[cpIdx-1].(*javaclassparser.ConstantMethodrefInfo); ok {
+							return parsed.ConstantPoolManager.GetClassName(int(ref.ClassIndex))
+						}
+					}
+				}
+			}
+		}
+		t.Fatalf("method %q did not emit INVOKEVIRTUAL", methodName)
+		return ""
+	}
+
+	raw, err := ClassWithOptions(file, &file.Classes[0], opts)
+	if err != nil {
+		t.Fatalf("ClassWithOptions ON: %v", err)
+	}
+	if got := inspectCloneOwner(raw, "cloneArr"); got != "[I" {
+		t.Fatalf("cloneArr owner = %q, want [I", got)
+	}
+	if got := inspectCloneOwner(raw, "cloneSub"); got != "dex/clone/Sub" {
+		t.Fatalf("cloneSub owner = %q, want dex/clone/Sub", got)
+	}
+	if got := inspectCloneOwner(raw, "cloneObj"); got != "java/lang/Object" {
+		t.Fatalf("cloneObj owner = %q, want java/lang/Object", got)
+	}
+}

@@ -87,11 +87,11 @@ func TestAdversarialShadowLDCPoolKindsRoundTrip(t *testing.T) {
 				}
 				for _, mode := range []DecompileMode{Precision, Compatibility} {
 					t.Run(string(mode), func(t *testing.T) {
-						off, err := DecompileWithOptions(raw, DecompileOptions{Mode: mode, EnvSnapshot: map[string]string{}})
+						off, err := DecompileWithOptions(raw, DecompileOptions{Mode: mode})
 						if err != nil {
 							t.Fatal(err)
 						}
-						on, err := DecompileWithOptions(raw, DecompileOptions{Mode: mode, EnableShadowIR: true, EnvSnapshot: map[string]string{}})
+						on, err := DecompileWithOptions(raw, DecompileOptions{Mode: mode, EnableShadowIR: true})
 						if err != nil {
 							t.Fatal(err)
 						}

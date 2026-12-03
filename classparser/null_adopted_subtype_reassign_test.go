@@ -14,8 +14,7 @@ func TestNullAdoptedSubtypeReassignIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_NULL_ADOPTED_SUBTYPE_REASSIGN_OFF", setting)
+	{
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

@@ -21,7 +21,7 @@ func TestParameterReferenceSlotReuse(t *testing.T) {
 		{"same type", "java.io.File", "java.io.File", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("JDEC_PARAM_REASSIGN_SPLIT", "")
+
 			param := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass(tc.parameter))
 			param.IsParam = true
 			sim := NewStackSimulation(nil, map[int]*values.JavaRef{0: param}, utils.NewRootVariableId())

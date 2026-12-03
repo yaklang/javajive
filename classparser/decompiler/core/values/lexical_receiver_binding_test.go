@@ -9,7 +9,7 @@ import (
 )
 
 func TestLexicalReceiverFieldDoesNotBorrowShadowingMethodBinder(t *testing.T) {
-	for _, variant := range []string{"field", "typed field", "method shadow", "typed field method shadow", "parameter", "method parameter", "raw field", "field disabled", "foreign field", "nil receiver"} {
+	for _, variant := range []string{"field", "typed field", "method shadow", "typed field method shadow", "parameter", "method parameter", "raw field", "foreign field", "nil receiver"} {
 		t.Run(variant, func(t *testing.T) {
 			ctx := &class_context.ClassContext{ClassName: "scope.Reader", ClassSig: "<K:Ljava/lang/Object;>Ljava/lang/Object;", TypeParams: []string{"K"}, FieldSignatures: map[string]string{"gate": "Lscope/Owner<TK;>.Gate;"}}
 			raw := types.NewJavaClass("scope.Owner$Gate")
@@ -30,13 +30,6 @@ func TestLexicalReceiverFieldDoesNotBorrowShadowingMethodBinder(t *testing.T) {
 				ctx.CurrentMethodSig = "<K:Ljava/lang/Number;>(TK;)V"
 			case "raw field":
 				ctx.FieldSignatures = nil
-			case "field disabled":
-				ctx.Env = func(k string) string {
-					if k == "JDEC_GENERIC_PARAM_FIELD_OFF" {
-						return "1"
-					}
-					return ""
-				}
 			case "foreign field":
 				receiver = NewRefMember(NewJavaRef(nil, nil, types.NewJavaClass("scope.Other")), "gate", raw)
 			case "nil receiver":

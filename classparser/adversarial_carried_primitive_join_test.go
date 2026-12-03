@@ -116,16 +116,9 @@ public class CarryDriver {public static void main(String[] args){int rows=0;for(
 					resolve := resolverFromClasses(classMapFromDir(t, dir))
 					for _, mode := range []DecompileMode{Precision, Compatibility} {
 						t.Run(string(mode), func(t *testing.T) {
-							for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+							for _, policy := range []string{"normal"} {
 								t.Run(policy, func(t *testing.T) {
-									environment := map[string]string{}
-									if policy == "no-source-rewrites" {
-										environment["JDEC_NO_SOURCE_REWRITES"] = "1"
-									}
-									if policy == "no-core-cleanups" {
-										environment["JDEC_NO_CORE_CLEANUPS"] = "1"
-									}
-									result, err := DecompileWithOptions(original, DecompileOptions{Mode: mode, TargetSourceVersion: 8, Resolve: resolve, EnvSnapshot: environment})
+									result, err := DecompileWithOptions(original, DecompileOptions{Mode: mode, TargetSourceVersion: 8, Resolve: resolve})
 									if err != nil || len(result.StubMethods) != 0 || strings.Contains(result.Source, DecompileStubMarker) {
 										t.Fatal("complete source", err, result.Diagnostics)
 									}

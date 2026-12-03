@@ -17,8 +17,8 @@ func TestDoPrivilegedLambdaCastIsLoadBearing(t *testing.T) {
 	}
 	assertReviewedSAMInstantiation(t, data, "()Ljava/lang/Object; => ()Ljava/security/ProtectionDomain;", "()Ljava/lang/Object; => ()Ljava/io/InputStream;")
 	// A materialized FI local and an explicit FI cast both fix overload lookup.
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_DOPRIVILEGED_LAMBDA_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

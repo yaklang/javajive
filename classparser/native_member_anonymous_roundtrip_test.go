@@ -35,7 +35,7 @@ func TestNativeMemberOwnedAnonymousCaptureRoundTrip(t *testing.T) {
 		fixture := nativeMemberAnonymousFixture
 		rootName := "NestedOwner"
 		debugModes := []string{"none", "source,lines,vars"}
-		policies := []string{"normal", "no-source-rewrites", "no-core-cleanups"}
+		policies := []string{"normal"}
 		if bounds == "Number" {
 			fixture = strings.ReplaceAll(fixture, "NestedOwner<T>", "NestedOwner<T extends Number>")
 			fixture = strings.ReplaceAll(fixture, "NestedOwner<Object>", "NestedOwner<Number>")
@@ -63,12 +63,6 @@ func TestNativeMemberOwnedAnonymousCaptureRoundTrip(t *testing.T) {
 				}
 				for _, policy := range policies {
 					t.Run(policy, func(t *testing.T) {
-						if policy == "no-source-rewrites" {
-							t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-						}
-						if policy == "no-core-cleanups" {
-							t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-						}
 						z := nativeArchive(t, files)
 						defer z.Close()
 						for _, n := range []string{"NestedOwner$1", "NestedOwner$Actor", "NestedOwner$Actor$1", "NestedOwner$Actor$2", "NestedOwner$StaticActor$1"} {

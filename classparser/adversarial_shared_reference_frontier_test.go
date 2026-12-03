@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialSharedReferenceFrontierKeepsBothStores(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class ReferenceFrontier {
  public static void event(StringBuilder trace,int n,int fail,RuntimeException marker){trace.append(n).append(';');if(n==fail)throw marker;}

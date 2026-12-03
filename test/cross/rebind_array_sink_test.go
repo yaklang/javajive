@@ -13,7 +13,7 @@ package cross
 // 治本 2 (var-user 注册): rebind 到正确 ref 后, 在 varUserMap 注册该 ref 的新 user (sink opcode),
 // 使 var-fold 的用户计数反映该 phase-2 读。否则被 rebind 的 ref 看起来 single-use (phase-1 计数
 // 不含该 sink), 会被 single-use-fold 折掉声明, sink 读到未声明变量。
-// Kill-switch: JDEC_REBIND_INCOMPATIBLE_LOAD_OFF=1。
+//=1。
 
 import (
 	"os"
@@ -23,23 +23,8 @@ import (
 
 // rebindArraySinkErrCount decompiles the WHOLE fastjson2 jar under the kill-switch, then tree-compiles
 // (deps-only cp) and counts "Class[] cannot be converted to Field" errors in TypeUtils.java.
-func rebindArraySinkErrCount(t *testing.T, killOff bool) int {
+func rebindArraySinkErrCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_REBIND_INCOMPATIBLE_LOAD_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec, ok := jarSpecs["fastjson2"]
 	if !ok {
 		t.Fatal("fastjson2 spec missing")
@@ -70,9 +55,8 @@ func rebindArraySinkErrCount(t *testing.T, killOff bool) int {
 func TestRebindArraySinkIsLoadBearing(t *testing.T) {
 	lookJavac(t)
 	on := rebindArraySinkErrCount(t, false) // fix ON
-	off := rebindArraySinkErrCount(t, true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 tree TypeUtils 'cannot be converted to Field': ON=%d OFF=%d", on, off)
-	if off <= on {
-		t.Fatalf("rebindIncompatibleLoadForSink array relaxation is NOT load-bearing: ON=%d OFF=%d (OFF must be strictly greater)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

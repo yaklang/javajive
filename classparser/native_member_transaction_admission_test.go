@@ -115,7 +115,7 @@ func TestNativeSourceTransactionMemoizesBoundedNegativeDependencyDiscovery(t *te
 			if z.nativeMemberTransactionEntry(root) != nil {
 				t.Fatal("unbounded dependency component admitted")
 			}
-			if _, _, known := z.nativeMemberDependencyAdmission("Family0", work, snapshotJDECEnv()); known {
+			if _, _, known := z.nativeMemberDependencyAdmission("Family0", work); known {
 				t.Fatal("fixture must exercise a cached negative SCC admission")
 			}
 			before := work.Used(workbudget.CounterGraphScans)

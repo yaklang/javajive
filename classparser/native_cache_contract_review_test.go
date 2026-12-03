@@ -75,29 +75,26 @@ func assertReviewedCachedJarField(t *testing.T, entry, field, descriptor, method
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_HARDJAR_SHAPE_OFF", setting)
-		fs, err := NewJarFSFromLocal(filepath.Join(home, ".m2/repository", reviewedByteBuddyJar))
-		if err != nil {
-			t.Fatal(err)
-		}
-		generated, readErr := fs.ReadFile(entry)
-		fs.Close()
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		body := reviewedSourceMethod(t, string(generated), regexp.QuoteMeta(sourceType)+`\s+`+method+`\(\)`)
-		write := requireReviewedPattern(t, body, `this\.`+field+`\s*=\s*(\w+)\s*;`)
-		local := regexp.QuoteMeta(write[1])
-		typ := regexp.QuoteMeta(sourceType)
-		requireReviewedPattern(t, body, typ+`\s+`+local+`\s*=`)
-		requireReviewedPattern(t, body, `return\s+`+local+`\s*;`)
-		requireReviewedPattern(t, body, `if\s*\(\s*\(?`+local+`\)?\s*==\s*\(?null\)?\s*\)`)
-		requireReviewedPattern(t, body, local+`\s*=\s*[^;\n]*this\.`+field+`[^;\n]*;`)
-		requireReviewedPattern(t, body, `this\.`+field+`\)?\s*!=\s*\(?null`)
-		if checkCalls && strings.Contains(body, "Class.forName(") {
-			t.Fatalf("%s=%q: original checked load catch gained an extra Class.forName effect:\n%s", "JDEC_HARDJAR_SHAPE_OFF", setting, body)
-		}
+	fs, err := NewJarFSFromLocal(filepath.Join(home, ".m2/repository", reviewedByteBuddyJar))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated, readErr := fs.ReadFile(entry)
+	fs.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	body := reviewedSourceMethod(t, string(generated), regexp.QuoteMeta(sourceType)+`\s+`+method+`\(\)`)
+	write := requireReviewedPattern(t, body, `this\.`+field+`\s*=\s*(\w+)\s*;`)
+	local := regexp.QuoteMeta(write[1])
+	typ := regexp.QuoteMeta(sourceType)
+	requireReviewedPattern(t, body, typ+`\s+`+local+`\s*=`)
+	requireReviewedPattern(t, body, `return\s+`+local+`\s*;`)
+	requireReviewedPattern(t, body, `if\s*\(\s*\(?`+local+`\)?\s*==\s*\(?null\)?\s*\)`)
+	requireReviewedPattern(t, body, local+`\s*=\s*[^;\n]*this\.`+field+`[^;\n]*;`)
+	requireReviewedPattern(t, body, `this\.`+field+`\)?\s*!=\s*\(?null`)
+	if checkCalls && strings.Contains(body, "Class.forName(") {
+		t.Fatalf("original checked load catch gained an extra Class.forName effect:\n%s", body)
 	}
 }
 

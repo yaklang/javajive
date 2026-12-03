@@ -2,7 +2,7 @@ package statements
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 	"reflect"
 	"strings"
@@ -258,7 +258,7 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		// (`ImmutableMap.of()`, `ImmutableMap.of(k,v)` with erased keys): a direct
 		// `(ImmutableMap<K,V>)` is inconvertible when K is bounded; the raw-erasure bridge
 		// `(ImmutableMap<K,V>) (ImmutableMap) of()` is an unchecked conversion. See
-		// factoryReturnRawBridge. Kill-switch: JDEC_FACTORY_RETURN_RAW_BRIDGE_OFF.
+		// factoryReturnRawBridge..
 		if bridge, target := factoryReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
@@ -266,7 +266,7 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		// raw `Foo`: javac captures the wildcard to CAP#1 and rejects the conversion. A raw-erasure
 		// bridge `(Foo<Object>)(Foo) expr` is an unchecked conversion. Real hit: jackson
 		// SerializerProvider.handleSecondaryContextualization → JsonSerializer<Object>.
-		// Kill-switch: JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF.
+		//.
 		if bridge, target := wildcardObjectReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
@@ -341,9 +341,9 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 // ("",""). Tightly gated so it never fires on a bare poly factory (which infers from the return target on
 // its own) or a value that is not fully erased to X<Object>: since an `X<Object>`-from-chained-call value
 // returned into `X<Concrete>` never compiles as-is, a match is always a genuine, safe repair. Kill-switch
-// JDEC_ERASED_GENERIC_CHAIN_RET_BRIDGE_OFF.
+// legacy option.
 func erasedGenericChainReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
-	if funcCtx == nil || v == nil || funcCtx.Getenv("JDEC_ERASED_GENERIC_CHAIN_RET_BRIDGE_OFF") != "" {
+	if funcCtx == nil || v == nil {
 		return "", ""
 	}
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
@@ -413,14 +413,12 @@ func erasedGenericChainReturnRawBridge(funcCtx *class_context.ClassContext, v va
 // and when it shares the declared erasure but differs in args, emit the raw-erasure bridge
 // `(RetType) (RawErasure) value`. The areturn verifier guarantees `value <: RawErasure`, so the bridge
 // cast is always legal. Returns (rawErasure, retStr) or ("",""). Kill-switch
-// JDEC_PARAM_RETURN_RAW_BRIDGE_OFF.
+// legacy option.
 func parameterizedReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
 	}
-	if funcCtx.Getenv("JDEC_PARAM_RETURN_RAW_BRIDGE_OFF") != "" {
-		return "", ""
-	}
+
 	if funcCtx.SiblingClassSig == nil {
 		return "", ""
 	}
@@ -466,14 +464,12 @@ func parameterizedReturnRawBridge(funcCtx *class_context.ClassContext, v values.
 // concrete). Direct `(ImmutableMap<K,V>)` is inconvertible for bounded K; `(Ret)(Raw) call`
 // is an unchecked conversion. Includes 0-arg `of()` which parameterizedReturnCast excludes
 // as a poly expression (poly inference fails once a type arg is bounded). Kill-switch:
-// JDEC_FACTORY_RETURN_RAW_BRIDGE_OFF.
+// legacy option.
 func factoryReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
 	}
-	if funcCtx.Getenv("JDEC_FACTORY_RETURN_RAW_BRIDGE_OFF") != "" {
-		return "", ""
-	}
+
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
 	if !ok || ft == nil || ft.ReturnType == nil {
 		return "", ""
@@ -580,9 +576,9 @@ func isGenericFactoryCall(call *values.FunctionCallExpression) bool {
 // wildcardObjectReturnRawBridge wraps a returned value whose static type is a WILDCARD or RAW
 // parameterization of the same raw class as a concrete declared return (`JsonSerializer<Object>`
 // vs `JsonSerializer<?>` / raw `JsonSerializer`). Direct conversion is rejected as CAP#1;
-// `(Ret)(Raw) expr` is unchecked. Kill-switch: JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF.
+// `(Ret)(Raw) expr` is unchecked..
 func wildcardObjectReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
-	if funcCtx == nil || v == nil || funcCtx.Getenv("JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF") != "" {
+	if funcCtx == nil || v == nil {
 		return "", ""
 	}
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
@@ -649,14 +645,12 @@ func factoryReturnRawBridgeTarget(raw string) bool {
 // `ImmutableMap<K, Collection<V>>` -- javac captures the wildcard to CAP#1 and rejects the
 // assignment; inheritedFieldReturnCast deliberately bails (a direct parameterization cast is
 // inconvertible). `(Ret) (Raw) this.field` is an unchecked conversion. Kill-switch:
-// JDEC_PARAM_FIELD_RET_RAW_BRIDGE_OFF.
+// legacy option.
 func parameterizedFieldReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
 	}
-	if funcCtx.Getenv("JDEC_PARAM_FIELD_RET_RAW_BRIDGE_OFF") != "" {
-		return "", ""
-	}
+
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
 	if !ok || ft == nil || ft.ReturnType == nil {
 		return "", ""
@@ -686,9 +680,9 @@ func parameterizedFieldReturnRawBridge(funcCtx *class_context.ClassContext, v va
 // this is safe. Restricted to the exact `Class.forName` shape (a wildcard-returning JDK method that the
 // decompiler renders raw) so it never touches a poly factory whose return javac independently infers to a
 // concrete parameterization (the guava `ImmutableMap.of()` / "incompatible bounds" family). Kill-switch
-// JDEC_CLASS_FORNAME_RET_CAST_OFF.
+// legacy option.
 func classForNameReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
-	if funcCtx == nil || v == nil || funcCtx.Getenv("JDEC_CLASS_FORNAME_RET_CAST_OFF") != "" {
+	if funcCtx == nil || v == nil {
 		return ""
 	}
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
@@ -740,9 +734,9 @@ func classForNameReturnCast(funcCtx *class_context.ClassContext, v values.JavaVa
 // this recovers the callee's return through the cross-class sibling resolver
 // (ResolveInstantiatedReturnType), so a call on a field/local receiver of a different class is covered.
 // The wildcard-source same-erasure cast is an unchecked conversion javac accepts. Returns the cast target
-// or "". Kill-switch JDEC_CROSS_RECV_WILDCARD_RET_CAST_OFF.
+// or ""..
 func crossRecvWildcardReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
-	if funcCtx == nil || v == nil || funcCtx.Getenv("JDEC_CROSS_RECV_WILDCARD_RET_CAST_OFF") != "" {
+	if funcCtx == nil || v == nil {
 		return ""
 	}
 	if funcCtx.SiblingClassSig == nil {
@@ -812,14 +806,12 @@ func crossRecvWildcardReturnCast(funcCtx *class_context.ClassContext, v values.J
 // Returns "" unless the initializer is an instance call on a jar-internal parameterized receiver (so
 // the sibling hierarchy walk can recover the instantiated return) and the recovered return is a bare
 // in-scope type variable distinct from the current (erased) declaration type. Kill-switch
-// JDEC_TYPEVAR_LOCAL_DECL_OFF.
+// legacy option.
 func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaValue, value values.JavaValue, declType types.JavaType) string {
 	if funcCtx == nil || value == nil || declType == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_TYPEVAR_LOCAL_DECL_OFF") != "" {
-		return ""
-	}
+
 	if funcCtx.SiblingClassSig == nil {
 		return ""
 	}
@@ -952,14 +944,12 @@ func uncheckedInvocation(funcCtx *class_context.ClassContext, params []types.Jav
 // (inconvertible: its only Cut-supertype is Cut<Comparable<?>>); unchecked conversion likewise does not
 // apply. The raw-erasure bridge `(Cut<C>) (Cut) value` is the only legal form, and the areturn verifier
 // guarantees `value <: Cut`, so `(Cut) value` can never be inconvertible. Returns (rawErasure,
-// targetRetStr) or ("",""). Kill-switch JDEC_GENERIC_SUBTYPE_RET_BRIDGE_OFF.
+// targetRetStr) or ("","")..
 func genericSubtypeReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
 	}
-	if funcCtx.Getenv("JDEC_GENERIC_SUBTYPE_RET_BRIDGE_OFF") != "" {
-		return "", ""
-	}
+
 	// Only method-call values reach this helper unhandled (New/ternary go through typeVarReturnCast's
 	// genericReturnSubtypeCastNeeded wiring; field singletons go through its JavaClassMember/RefMember
 	// case). Restricting to calls prevents any double-cast with the earlier chain.
@@ -1041,14 +1031,12 @@ func nestedGenericRawBridge(funcCtx *class_context.ClassContext, v values.JavaVa
 	// values so the this-reparam / new / ternary cases typeVarReturnCast handles with a legal direct cast
 	// are never touched, and to fields whose declared type carries NON-bare-wildcard top-level args (a bare
 	// `X<?>` converts to `X<C>` by the unchecked conversion the direct cast already allows -- no bridge).
-	// Kill-switch JDEC_SAME_ERASURE_FIELD_RET_BRIDGE_OFF.
-	if funcCtx.Getenv("JDEC_SAME_ERASURE_FIELD_RET_BRIDGE_OFF") != "" {
-		return ""
-	}
+	//.
+
 	var sig string
 	if fieldName := sameClassFieldName(funcCtx, v); fieldName != "" {
 		sig = funcCtx.FieldSignature(fieldName)
-	} else if funcCtx.Getenv("JDEC_XCLASS_FIELD_RET_BRIDGE_OFF") == "" {
+	} else if true {
 		// A CROSS-CLASS static field singleton (`OtherClass.INSTANCE`): its generic Signature lives in the
 		// declaring class, recovered via SiblingFieldSig (the same cross-class field resolver that powers
 		// inherited-field receiver typing). guava Range.rangeLexOrdering `Range$RangeLexOrdering.INSTANCE`.
@@ -1163,14 +1151,12 @@ func ternaryArmNeedsTypeVarCast(t *values.TernaryExpression, typeVar string, fun
 // types: Comparable cannot be converted to T"). An explicit `(T)` cast is an unchecked but
 // behavior-preserving rendering fix, matching what CFR/Fernflower emit. Returns "" when the
 // return type is not a type variable, the value is a primitive, or the value already renders as
-// that type variable. Kill-switch JDEC_TYPEVAR_RET_CAST_OFF disables it.
+// that type variable. disables it.
 func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_TYPEVAR_RET_CAST_OFF") != "" {
-		return ""
-	}
+
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
 	if !ok || ft == nil || ft.ReturnType == nil {
 		return ""
@@ -1199,8 +1185,8 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 	// ConfigurableValueGraph.edgeValueOrDefault_internal `return (val == null) ? dflt : val;` where
 	// `val` was read Object off a raw GraphConnections.get(). Only fires when at least one non-null arm
 	// is NOT already the type variable (both-arms-T identity is left alone). Kill-switch
-	// JDEC_TERNARY_TYPEVAR_RET_CAST_OFF.
-	if bareTypeVar && funcCtx.Getenv("JDEC_TERNARY_TYPEVAR_RET_CAST_OFF") == "" {
+	// legacy option.
+	if bareTypeVar {
 		if tern, ok := values.UnpackSoltValue(v).(*values.TernaryExpression); ok &&
 			ternaryArmNeedsTypeVarCast(tern, retStr, funcCtx) {
 			return retStr
@@ -1261,41 +1247,41 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 			// and the declared return is `ImmutableMap<K, Collection<V>>`: javac captures to
 			// ImmutableMap<K, CAP#1> and the (ImmutableMap<K,Collection<V>>) cast is inconvertible). The
 			// bare field read converts by unchecked conversion (legal, warning-only), mirroring the source's
-			// @SuppressWarnings -- so suppress the cast. Kill-switch JDEC_TYPEVAR_FIELD_WILDCARD_NOCAST_OFF
+			// @SuppressWarnings -- so suppress the cast.
 			// restores the legacy always-cast behavior for A/B.
-			if funcCtx.Getenv("JDEC_TYPEVAR_FIELD_WILDCARD_NOCAST_OFF") == "" {
-				if fieldType := values.RecoverThisFieldInstantiatedType(funcCtx, v); fieldType != nil {
-					realStr := fieldType.String(funcCtx)
-					if realArgs, okRA := topLevelTypeArgs(realStr); okRA {
-						hasWild := false
-						for _, a := range realArgs {
-							if strings.HasPrefix(a, "?") {
-								hasWild = true
-								break
-							}
+
+			if fieldType := values.RecoverThisFieldInstantiatedType(funcCtx, v); fieldType != nil {
+				realStr := fieldType.String(funcCtx)
+				if realArgs, okRA := topLevelTypeArgs(realStr); okRA {
+					hasWild := false
+					for _, a := range realArgs {
+						if strings.HasPrefix(a, "?") {
+							hasWild = true
+							break
 						}
-						if hasWild && erasureName(realStr) == erasureName(retStr) {
-							if retArgs, okRT := topLevelTypeArgs(retStr); okRT && len(retArgs) == len(realArgs) {
-								blockCast := false
-								for i, ra := range realArgs {
-									if !strings.HasPrefix(ra, "?") {
-										continue
-									}
-									boundErasure := wildcardExtendsBoundErasure(ra)
-									targetErasure := erasureName(retArgs[i])
-									if boundErasure != "" && targetErasure != "" && boundErasure != targetErasure {
-										blockCast = true
-										break
-									}
+					}
+					if hasWild && erasureName(realStr) == erasureName(retStr) {
+						if retArgs, okRT := topLevelTypeArgs(retStr); okRT && len(retArgs) == len(realArgs) {
+							blockCast := false
+							for i, ra := range realArgs {
+								if !strings.HasPrefix(ra, "?") {
+									continue
 								}
-								if blockCast {
-									return ""
+								boundErasure := wildcardExtendsBoundErasure(ra)
+								targetErasure := erasureName(retArgs[i])
+								if boundErasure != "" && targetErasure != "" && boundErasure != targetErasure {
+									blockCast = true
+									break
 								}
+							}
+							if blockCast {
+								return ""
 							}
 						}
 					}
 				}
 			}
+
 		case *values.JavaRef:
 			if !uv.IsThis {
 				return ""
@@ -1314,11 +1300,9 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 			// Same erasure AND the return type's args ARE exactly the class's own params (identity
 			// `return this`, e.g. `InnerNode<K,V>` in class `InnerNode<K,V>`) converts by identity and
 			// must NOT be cast (the InnerNode over-cast regression). Kill-switch
-			// JDEC_THIS_REPARAM_CAST_OFF restores the legacy "no cast on any same-erasure return this".
+			// legacy optionrestores the legacy "no cast on any same-erasure return this".
 			if erasureName(retStr) == erasureName(raw.String(funcCtx)) {
-				if funcCtx.Getenv("JDEC_THIS_REPARAM_CAST_OFF") != "" {
-					return ""
-				}
+
 				if returnArgsAreClassParams(retStr, funcCtx.ClassTypeParams) {
 					return ""
 				}
@@ -1331,10 +1315,8 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 			// `Integer.TYPE` (a field) already gets the cast via the JavaClassMember case; the class-literal
 			// value-kind was simply missing here. Reaching this branch already guarantees the return type
 			// mentions a type variable, and a literal can never be `T.class`, so this never over-casts.
-			// Kill-switch JDEC_CLASSLIT_RET_CAST_OFF.
-			if funcCtx.Getenv("JDEC_CLASSLIT_RET_CAST_OFF") != "" {
-				return ""
-			}
+			//.
+
 		case *values.NewExpression, *values.TernaryExpression:
 			// A concrete NON-GENERIC subtype constructed (`new ObjectTypeAdapter(...)`) or selected by a
 			// ternary (`cond ? this.val$adapter : null`, val$adapter a NumberTypeAdapter) and returned as
@@ -1357,10 +1339,8 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 			// fresh CAP#1 and rejects `TypeAdapter<CAP#1>` -> `TypeAdapter<T>`, so the source carried an
 			// unchecked `(TypeAdapter<T>)` cast. Tightly gated (this-receiver, same-class method, return
 			// is a wildcard parameterization of the SAME erasure) so an ordinary call recovering its OWN
-			// concrete generic signature is never over-cast. Kill-switch JDEC_WILDCARD_RET_CAST_OFF.
-			if funcCtx.Getenv("JDEC_WILDCARD_RET_CAST_OFF") != "" {
-				return ""
-			}
+			// concrete generic signature is never over-cast..
+
 			if uv.IsStatic {
 				return ""
 			}
@@ -1399,11 +1379,9 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 // (`new ArrayList()` -> List<T>) converts by unchecked conversion and must NOT be over-cast. The
 // bytecode's areturn guarantees jc is assignable to R's erasure, so the cast is always legal (never
 // inconvertible). Requires the cross-class resolver (jar-internal class); JDK / unknown classes are
-// skipped conservatively. Kill-switch JDEC_GENERIC_RET_SUBTYPE_CAST_OFF.
+// skipped conservatively..
 func genericReturnSubtypeCastNeeded(funcCtx *class_context.ClassContext, jc *types.JavaClass, retStr string) bool {
-	if funcCtx.Getenv("JDEC_GENERIC_RET_SUBTYPE_CAST_OFF") != "" {
-		return false
-	}
+
 	if funcCtx == nil || funcCtx.SiblingClassSig == nil || jc == nil {
 		return false
 	}
@@ -1446,9 +1424,9 @@ var jdkNonGenericParamSubtypes = map[string]bool{
 // cast is always legal (never inconvertible), and raw `Map` -> `Map<String,Object>` is an unchecked
 // conversion javac accepts. A generic subtype (`ArrayList` -> `List<E>`, or a jar-internal generic
 // class) converts implicitly and is deliberately excluded so no covariant return is over-cast.
-// Kill-switch JDEC_CONCRETE_PARAM_RET_SUBTYPE_RAW_CAST_OFF.
+//.
 func concreteParamReturnSubtypeRawCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
-	if funcCtx == nil || v == nil || funcCtx.Getenv("JDEC_CONCRETE_PARAM_RET_SUBTYPE_RAW_CAST_OFF") != "" {
+	if funcCtx == nil || v == nil {
 		return ""
 	}
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
@@ -1567,14 +1545,12 @@ func concreteParamReturnSubtypeRawCast(funcCtx *class_context.ClassContext, v va
 // CFR/Fernflower emit. Conservative guards: fires only when the value is statically Object and the
 // return type is a different, non-primitive, non-bare-type-variable reference type. Parameterized
 // targets (`List<T>`) are allowed -- `(List<T>) obj` is a legal unchecked cast. Kill-switch
-// JDEC_OBJECT_RET_DOWNCAST_OFF restores the legacy uncast emission.
+// legacy optionrestores the legacy uncast emission.
 func objectReturnDowncast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_OBJECT_RET_DOWNCAST_OFF") != "" {
-		return ""
-	}
+
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
 	if !ok || ft == nil || ft.ReturnType == nil {
 		return ""
@@ -1742,14 +1718,12 @@ func parameterizedReturnCastValueEligible(v values.JavaValue) bool {
 // unchecked cast is legal (a concrete type argument would be provably distinct = inconvertible, so those
 // are excluded). Behavior-preserving, matches CFR/Fernflower. Ordered AFTER objectReturnDowncast (whose
 // Object-erased value it never overlaps, since Object's erasure differs from the parameterized target).
-// Kill-switch JDEC_PARAM_RETURN_CAST_OFF.
+//.
 func parameterizedReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_PARAM_RETURN_CAST_OFF") != "" {
-		return ""
-	}
+
 	// Only wrap a returned value whose type variable CANNOT be recovered by javac's own return-target
 	// inference (otherwise the cast is at best redundant and at worst BREAKS a working poly expression --
 	// wrapping strips target typing, and if the return-type erasure is an unresolved dependency type the
@@ -1836,14 +1810,12 @@ func parameterizedReturnCast(funcCtx *class_context.ClassContext, v values.JavaV
 // conversion (always legal), whereas a fully-CONCRETE source (`List<Integer>` -> `List<String>`) would
 // be inconvertible and is excluded. Complements parameterizedReturnCast (which handles a type-variable /
 // wildcard RETURN target and bails on a concrete one like `Comparator<Object>`). Kill-switch
-// JDEC_INHERITED_FIELD_RET_CAST_OFF.
+// legacy option.
 func inheritedFieldReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_INHERITED_FIELD_RET_CAST_OFF") != "" {
-		return ""
-	}
+
 	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
 	if !ok || ft == nil || ft.ReturnType == nil {
 		return ""
@@ -1943,14 +1915,12 @@ func wildcardExtendsBoundErasure(wildcardArg string) string {
 // Only same-class fields qualify because their declared type variable is only known for the class
 // being rendered (funcCtx.FieldTypeVars). Returns "" for non-field LHS, foreign fields, non-type-var
 // fields, primitive/nil values, null literals, or values already rendering as the type variable.
-// Kill-switch JDEC_NO_TYPEVAR_FIELD_CAST disables it.
+// disables it.
 func typeVarFieldStoreCast(funcCtx *class_context.ClassContext, left values.JavaValue, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_NO_TYPEVAR_FIELD_CAST") != "" {
-		return ""
-	}
+
 	var fieldName string
 	switch lv := left.(type) {
 	case *values.RefMember:
@@ -2017,14 +1987,12 @@ func typeVarFieldStoreCast(funcCtx *class_context.ClassContext, left values.Java
 // erasures. Rendering can first restore a separately proved erased store view. This helper is gated
 // to a wildcard-bearing, type-var-mentioning
 // same-class field so a fully-concrete or non-type-var generic field is never over-cast. Kill-switch
-// JDEC_WILDCARD_FIELD_CAST_OFF.
+// legacy option.
 func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_WILDCARD_FIELD_CAST_OFF") != "" {
-		return ""
-	}
+
 	var fieldName string
 	switch lv := left.(type) {
 	case *values.RefMember:
@@ -2088,7 +2056,7 @@ func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value val
 	// checked against (and unchecked-converted to) the field type, which recompiles (gson LinkedTreeMap /
 	// LinkedHashTreeMap NATURAL_ORDER). Casting a ternary to its own already-reported type is harmless when
 	// both arms truly match, so this stays gated to ternary values only. Kill-switch is the parent's
-	// JDEC_WILDCARD_FIELD_CAST_OFF.
+	// legacy option.
 	if vtStr == fieldTypeStr {
 		if _, isTernary := values.UnpackSoltValue(value).(*values.TernaryExpression); !isTernary {
 			return ""
@@ -2108,14 +2076,12 @@ func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value val
 // assignment is an unchecked conversion, so this can only ever FIX a mismatch, never introduce one. A
 // wildcard-bearing field is left to wildcardFieldStoreCast; a bare type-var field to
 // typeVarFieldStoreCast; a raw or already-identical value needs no cast. Kill-switch
-// JDEC_PARAM_FIELD_RAW_CAST_OFF.
+// legacy option.
 func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_PARAM_FIELD_RAW_CAST_OFF") != "" {
-		return ""
-	}
+
 	var fieldName string
 	switch lv := left.(type) {
 	case *values.RefMember:
@@ -2176,7 +2142,7 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 	// `RegularImmutableBiMap<V, K>` assigned `this` of type `RegularImmutableBiMap<K, V>`) is the same
 	// invariant mismatch, just hidden behind the raw `this` value type. Reconstruct `this`'s own
 	// parameterization so the same-raw-different-args logic below fires. Kill-switch is the parent's
-	// JDEC_PARAM_FIELD_RAW_CAST_OFF.
+	// legacy option.
 	if ref, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && ref.IsThis {
 		if !strings.Contains(vtStr, "<") && len(funcCtx.ClassTypeParams) > 0 {
 			vtStr = vtStr + "<" + strings.Join(funcCtx.ClassTypeParams, ", ") + ">"
@@ -2213,14 +2179,12 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 // is excluded by the wildcard gate. Complements the two existing field-store casts, which never see this
 // shape: wildcardFieldStoreCast needs a WILDCARD-bearing field (this one is concrete),
 // parameterizedFieldStoreRawCast needs the VALUE to already RENDER parameterized (this call renders raw).
-// Kill-switch JDEC_WILDCARD_RETURN_FIELD_CAST_OFF.
+//.
 func wildcardReturnFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_WILDCARD_RETURN_FIELD_CAST_OFF") != "" {
-		return ""
-	}
+
 	if funcCtx.SiblingClassSig == nil {
 		return ""
 	}
@@ -2301,12 +2265,12 @@ func wildcardReturnFieldStoreCast(funcCtx *class_context.ClassContext, left, val
 // the jar-internal supertype walk (funcCtx.SiblingSuperTypes / IsSubtypeVia; a JDK-only relation is not
 // provable and declines), and to a field whose args are all type-variables/wildcards (a concrete arg
 // could be provably distinct from the subtype value's inferred arg). Kill-switch
-// JDEC_SUBTYPE_FIELD_STORE_CAST_OFF.
+// legacy option.
 func subtypeValueFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_SUBTYPE_FIELD_STORE_CAST_OFF") != "" || funcCtx.SiblingSuperTypes == nil {
+	if funcCtx.SiblingSuperTypes == nil {
 		return ""
 	}
 	var fieldName string
@@ -2785,11 +2749,9 @@ func (a *AssignStatement) ReplaceVar(oldId *utils.VariableId, newId *utils.Varia
 //   - the value is a non-null reference whose rendered type is not already that type variable (a null
 //     literal and an already-T value need no cast; a primitive cannot reach an aastore).
 //
-// Kill-switch: JDEC_TYPEVAR_ARRAY_ELEM_STORE_CAST_OFF=1.
+//=1.
 func typeVarArrayElementStoreCast(funcCtx *class_context.ClassContext, member *values.JavaArrayMember, value values.JavaValue) string {
-	if funcCtx.Getenv("JDEC_TYPEVAR_ARRAY_ELEM_STORE_CAST_OFF") != "" {
-		return ""
-	}
+
 	if funcCtx == nil || member == nil || value == nil {
 		return ""
 	}
@@ -2982,7 +2944,7 @@ func ternaryHasClassLiteralArm(tern *values.TernaryExpression) bool {
 // types (`A | B`) are legal only in `catch (A | B e)`; hoisting that slot to a bare
 // `A | B varN;` is invalid Java (jackson FromStringDeserializer). Collapse to Exception
 // so the later `varN = e` from the catch still type-checks. Kill-switch:
-// JDEC_MULTICATCH_LOCAL_DECL_OFF=1.
+// legacy option.
 func isMultiCatchType(t types.JavaType) bool {
 	if t == nil {
 		return false
@@ -3002,9 +2964,7 @@ func localDeclType(t types.JavaType) types.JavaType {
 	if t == nil {
 		return t
 	}
-	if jdecenv.Get("JDEC_MULTICATCH_LOCAL_DECL_OFF") != "" {
-		return t
-	}
+
 	if isMultiCatchType(t) {
 		return types.NewJavaClass("java.lang.Exception")
 	}
@@ -3051,11 +3011,6 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 	// Re-insert the `? 1 : 0` coercion when an intrinsically-boolean value (a `&`/`|`/`^` boolean
 	// connective or a boolean ternary, NOT a bare ref) is assigned to an int target: javac elided it
 	// because the boolean is already 0/1 on the stack (guava DoubleMath/LongMath, ImmutableSortedMap).
-	rhsVal := values.CoerceIntAssignRHS(a.LeftValue.Type(), a.JavaValue, funcCtx)
-	if values.IsBooleanStackNarrowing(a.LeftValue.Type(), rhsVal) {
-		rhsVal = values.NarrowBooleanStackWord(rhsVal)
-	}
-	rhsStr := ""
 	targetView := a.LeftValue.Type()
 	if ref, ok := a.LeftValue.(*values.JavaRef); ok && ref.WebDeclType != nil {
 		targetView = ref.WebDeclType
@@ -3065,6 +3020,13 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 			targetView = source
 		}
 	}
+	coerceTarget := targetView
+
+	rhsVal := values.CoerceIntAssignRHS(coerceTarget, a.JavaValue, funcCtx)
+	if values.IsBooleanStackNarrowing(coerceTarget, rhsVal) {
+		rhsVal = values.NarrowBooleanStackWord(rhsVal)
+	}
+	rhsStr := ""
 	if !a.IsFirst {
 		rhsVal = values.ErasedFactoryAssignmentView(rhsVal, targetView, funcCtx)
 	}
@@ -3109,8 +3071,8 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// Method|Constructor slot later widened to Executable: IsFirst dump otherwise keeps the
 		// RHS type (Method), so `var2 = determineFactoryConstructor()` assigns Constructor to a
 		// Method local. Prefer the widened ref type. Kill-switch:
-		// JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF=1.
-		if funcCtx.Getenv("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF") == "" && a.LeftValue != nil {
+		// legacy option.
+		if a.LeftValue != nil {
 			if lt := a.LeftValue.Type(); lt != nil {
 				if rf, ok := types.RawClassFQN(lt); ok && rf == "java.lang.reflect.Executable" {
 					declType = lt
@@ -3125,26 +3087,26 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// Prefer the (narrower, authoritative) ref type here so `var.getModifiers()/getName()` recompile
 		// (spring-core cglib Enhancer.generateClass). Guarded to only NARROW toward the ref when the ref
 		// is a subtype of the RHS type, so it never widens away from a precise RHS. Shares the
-		// class-literal kill-switch JDEC_NO_CLASSLIT_SLOT_TYPE.
-		if funcCtx.Getenv("JDEC_NO_CLASSLIT_SLOT_TYPE") == "" {
-			if tern, ok := values.UnpackSoltValue(a.JavaValue).(*values.TernaryExpression); ok && ternaryHasClassLiteralArm(tern) {
-				// The slot ref (LeftValue) is minted from the FRESH arm-merge (class-literal arm counted
-				// as java.lang.Class) and is the authoritative resolved slot type, whereas the ternary's
-				// cached Type() can be the stale over-wide arms-LUB (Object). Prefer the ref type; it is
-				// always assignment-compatible with the RHS java.lang.Class value.
-				if lt := a.LeftValue.Type(); lt != nil {
-					declType = lt
-				}
+		// class-literal.
+
+		if tern, ok := values.UnpackSoltValue(a.JavaValue).(*values.TernaryExpression); ok && ternaryHasClassLiteralArm(tern) {
+			// The slot ref (LeftValue) is minted from the FRESH arm-merge (class-literal arm counted
+			// as java.lang.Class) and is the authoritative resolved slot type, whereas the ternary's
+			// cached Type() can be the stale over-wide arms-LUB (Object). Prefer the ref type; it is
+			// always assignment-compatible with the RHS java.lang.Class value.
+			if lt := a.LeftValue.Type(); lt != nil {
+				declType = lt
 			}
 		}
+
 		// A class literal initializer (`Foo.class`) is a java.lang.Class object, but its
 		// JavaValue.Type() reports the *referenced* class (Foo) to drive bare-name rendering and
 		// static-call receivers (`Foo.class`, `Foo.parseInt(...)`). When captured into a local the
 		// declared type must be java.lang.Class, not Foo, or later member reads (`c.getName()`,
 		// `c.isPrimitive()`) fail to recompile ("cannot find symbol"). Declare it `Class`; raw Class
 		// is assignment-compatible with `Foo.class` and always recompiles. Kill-switch:
-		// JDEC_NO_CLASSLIT_SLOT_TYPE=1 (shared with the slot-typing guard in stack_simulation.go).
-		if _, ok := values.UnpackSoltValue(a.JavaValue).(*values.JavaClassValue); ok && funcCtx.Getenv("JDEC_NO_CLASSLIT_SLOT_TYPE") == "" {
+		// legacy option (shared with the slot-typing guard in stack_simulation.go).
+		if _, ok := values.UnpackSoltValue(a.JavaValue).(*values.JavaClassValue); ok {
 			declType = types.NewJavaClass("java.lang.Class")
 		}
 		// Either side's type can be nil under incomplete simulation; fall back to the other
@@ -3186,24 +3148,24 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// but a switch-case stores `Long.valueOf(...)` → "Long cannot be converted to Integer").
 		// Declaring `Number var11 = Integer.valueOf(0)` is valid: Integer is-a Number. This mirrors
 		// the int-category widening above but for the boxed-numeric hierarchy. Kill-switch:
-		// JDEC_NUMERIC_DECL_SLOT_TYPE_OFF=1.
-		if funcCtx.Getenv("JDEC_NUMERIC_DECL_SLOT_TYPE_OFF") == "" {
-			if lt := a.LeftValue.Type(); numericSlotWiderThan(lt, declType) {
-				declType = lt
-			}
+		// legacy option.
+
+		if lt := a.LeftValue.Type(); numericSlotWiderThan(lt, declType) {
+			declType = lt
 		}
+
 		// When the slot's resolved type is a cross-class LUB widened by a sibling-arm merge (Comment +
 		// XmlDeclaration → Node) but the initializer is the narrow arm type (Comment), declare at the
 		// slot type so the later sibling-typed reassign (var3 = new XmlDeclaration()) compiles: declaring
 		// `Comment var3 = var2` would make the XmlDeclaration reassign fail. Object is excluded (member-
 		// access receivers); the widening is gated to a variable-copy RHS so a method-call initializer's
 		// declared return type (which downstream member access depends on) is never widened away. Kill-
-		// switch: JDEC_REF_SLOT_LUB_DECL_OFF=1.
-		if funcCtx.Getenv("JDEC_REF_SLOT_LUB_DECL_OFF") == "" {
-			if lt := a.LeftValue.Type(); refSlotWiderThanLUB(funcCtx, a.JavaValue, lt, declType) {
-				declType = lt
-			}
+		// switch: legacy option.
+
+		if lt := a.LeftValue.Type(); refSlotWiderThanLUB(funcCtx, a.JavaValue, lt, declType) {
+			declType = lt
 		}
+
 		// The whole-web solution includes every reaching assignment. A non-null
 		// initializer can be narrower; using its type would reject later stores.
 		if ref, ok := a.LeftValue.(*values.JavaRef); ok && ref.WebDeclType != nil {
@@ -3287,8 +3249,8 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// JSONReaderUTF8 char writes). The explicit cast reproduces exactly the truncation the store
 		// opcode performs, so it is behaviorally identical. Values already typed char/byte/short (and
 		// those carrying an i2c/i2b/i2s cast) report a non-int type, so narrowingInitCast returns ""
-		// and they are untouched. Kill-switch JDEC_NO_NARROW_REASSIGN_CAST=1.
-		if funcCtx.Getenv("JDEC_NO_NARROW_REASSIGN_CAST") == "" && a.LeftValue != nil && a.JavaValue != nil {
+		// and they are untouched.=1.
+		if a.LeftValue != nil && a.JavaValue != nil {
 			if cast := narrowingInitCast(a.LeftValue.Type(), a.JavaValue.Type()); cast != "" {
 				return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 			}
@@ -3367,17 +3329,73 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// declared type. When one arm is NOT assignable (e.g. `List var8 = cond ? readArray() :
 		// readObject()` where readObject returns Map, a sibling of List), wrap that arm in an explicit
 		// `(TargetType)` cast so the conditional merges at the target type (fastjson2
-		// JSONPathSegment$CycleNameSegment.eval). Kill-switch: JDEC_TERNARY_ARM_CAST_OFF=1.
-		if funcCtx.Getenv("JDEC_TERNARY_ARM_CAST_OFF") == "" {
-			if rendered := ternaryArmIncompatibleCast(funcCtx, a.LeftValue, a.JavaValue); rendered != "" {
-				return fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), rendered)
-			}
+		// JSONPathSegment$CycleNameSegment.eval).=1.
+
+		if rendered := ternaryArmIncompatibleCast(funcCtx, a.LeftValue, a.JavaValue); rendered != "" {
+			return fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), rendered)
 		}
+
 		if raw := wildcardObjectAssignRawBridge(funcCtx, a.LeftValue, a.JavaValue); raw != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), raw, rhsVal.String(funcCtx))
 		}
+		if cast := objectToConcreteFieldStoreCast(funcCtx, a.LeftValue, rhsVal); cast != "" {
+			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
+		}
 		return assign
 	}
+}
+
+// objectToConcreteFieldStoreCast emits an unchecked cast to the field's concrete
+// type when the RHS local was widened to java.lang.Object across slot/web merges
+// (e.g. `((Node)(var2)).next = var2;` in SimpleFibonacciHeap).
+//=1.
+func objectToConcreteFieldStoreCast(funcCtx *class_context.ClassContext, left, rhs values.JavaValue) string {
+	if funcCtx == nil || left == nil || rhs == nil {
+		return ""
+	}
+	unpackedLeft := values.UnpackSoltValue(left)
+	_, isInst := unpackedLeft.(*values.RefMember)
+	_, isStat := unpackedLeft.(*values.JavaClassMember)
+	if !isInst && !isStat {
+		return ""
+	}
+	if values.IsNullLiteral(values.UnpackSoltValue(rhs)) {
+		return ""
+	}
+	rhsType := rhs.Type()
+	if rhsType == nil || rhsType.IsArray() {
+		return ""
+	}
+	rhsRaw, okR := types.RawClassFQN(rhsType)
+	if !okR || rhsRaw != "java.lang.Object" {
+		return ""
+	}
+	target := left.Type()
+	if target == nil {
+		return ""
+	}
+	if _, isPrim := target.RawType().(*types.JavaPrimer); isPrim {
+		return ""
+	}
+	base := target
+	for base.IsArray() {
+		base = base.ElementType()
+		if base == nil {
+			return ""
+		}
+		if _, isPrim := base.RawType().(*types.JavaPrimer); isPrim {
+			return ""
+		}
+	}
+	tgtRaw, okT := types.RawClassFQN(base)
+	if okT && tgtRaw == "java.lang.Object" {
+		return ""
+	}
+	castStr := target.String(funcCtx)
+	if castStr == "" || castStr == "Object" || castStr == "java.lang.Object" || strings.Contains(castStr, "?") {
+		return ""
+	}
+	return castStr
 }
 
 // wildcardObjectAssignRawBridge wraps an assignment whose LHS is a concrete parameterization
@@ -3391,14 +3409,14 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 //     `Linked.withNext` -> `Linked<CAP#1>`) and rejects the store; a raw `(Foo)` cast is an
 //     unchecked conversion.
 //
-// Kill-switch: JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF.
+//.
 func wildcardObjectAssignRawBridge(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
-	if funcCtx == nil || left == nil || value == nil || funcCtx.Getenv("JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF") != "" {
+	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
 	// Path A: LHS static type is already Foo<Object> vs a wildcard/raw RHS of the same
 	// erasure. Uses only value.Type() so it cannot steal type-variable local reassigns
-	// (Class<T> = getSuperclass()) whose kill-switch is JDEC_PARAM_LOCAL_REASSIGN_RAW_CAST_OFF.
+	// (Class<T> = getSuperclass()) whose kill-switch is legacy option.
 	if lt, vt := left.Type(), value.Type(); lt != nil && vt != nil {
 		lStr, vStr := lt.String(funcCtx), vt.String(funcCtx)
 		if isObjectParameterized(lStr) {
@@ -3497,9 +3515,9 @@ func sameClassFieldGenericType(funcCtx *class_context.ClassContext, left values.
 // classTypeVarFieldStoreCast wraps a store into `Class<T>` (T a class type variable) when
 // the RHS is Class<?> / raw Class / Class<CAP> (jackson StdSerializer._handledType =
 // var1.getRawClass() / var1._handledType). A raw `(Class)` is an unchecked conversion.
-// Kill-switch: JDEC_CLASS_TV_FIELD_CAST_OFF.
+//.
 func classTypeVarFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
-	if funcCtx == nil || left == nil || value == nil || funcCtx.Getenv("JDEC_CLASS_TV_FIELD_CAST_OFF") != "" {
+	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
 	fs := sameClassFieldGeneric(funcCtx, left)
@@ -3598,14 +3616,12 @@ func callGenericReturnStr(funcCtx *class_context.ClassContext, value values.Java
 // their own field-store helpers), an invariant (`<...>` without `?`) type-variable-mentioning declared
 // type, and a method-call value of the same erasure whose rendering differs; a same-string (already
 // matching) reassignment is skipped. A raw or same-erasure value returned bare into this shape never
-// compiles cleanly, so a match is always a genuine repair. Kill-switch JDEC_PARAM_LOCAL_REASSIGN_RAW_CAST_OFF.
+// compiles cleanly, so a match is always a genuine repair..
 func parameterizedLocalReassignRawCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_PARAM_LOCAL_REASSIGN_RAW_CAST_OFF") != "" {
-		return ""
-	}
+
 	// LHS must be a genuine local (JavaRef, non-`this`), not a field or synthetic slot.
 	ref, ok := values.UnpackSoltValue(left).(*values.JavaRef)
 	if !ok || ref.IsThis {
@@ -3659,14 +3675,12 @@ func parameterizedLocalReassignRawCast(funcCtx *class_context.ClassContext, left
 // dropped. Restricted to a JavaRef local (never `this`, never a field -- those have
 // typeVarFieldStoreCast), a BARE type variable (not T[], not a parameterization), and a non-null
 // non-primitive value that is not already that type variable. Kill-switch
-// JDEC_TYPEVAR_LOCAL_REASSIGN_OFF.
+// legacy option.
 func typeVarLocalReassignCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_TYPEVAR_LOCAL_REASSIGN_OFF") != "" {
-		return ""
-	}
+
 	ref, ok := values.UnpackSoltValue(left).(*values.JavaRef)
 	if !ok || ref.IsThis {
 		return ""
@@ -3693,14 +3707,12 @@ func typeVarLocalReassignCast(funcCtx *class_context.ClassContext, left, value v
 // AbstractMapBag.toArray / UnmodifiableEntrySet.toArray). The source carried an unchecked `(T[])`.
 // Restricted to a JavaRef local whose declared type is an array of an in-scope type variable, and
 // an array-or-Object RHS that is not already that exact type. Kill-switch
-// JDEC_TYPEVAR_ARRAY_REASSIGN_OFF.
+// legacy option.
 func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
 	}
-	if funcCtx.Getenv("JDEC_TYPEVAR_ARRAY_REASSIGN_OFF") != "" {
-		return ""
-	}
+
 	ref, ok := values.UnpackSoltValue(left).(*values.JavaRef)
 	if !ok || ref.IsThis {
 		return ""

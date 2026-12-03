@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -30,17 +29,17 @@ func TestAdversarialInitializerLambdaRegistrationRequiresOriginalRoleAndComplete
 						t.Fatal(err)
 					}
 					d := NewClassObjectDumper(object)
-					d.options = DecompileOptions{Mode: Precision, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }}
+					d.options = DecompileOptions{Mode: Precision, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }}
 					var source string
 					var methods []*dumpedMethods
-					err = jdecenv.Run(map[string]string{}, func() error {
+					err = func() error {
 						var err error
 						source, err = d.DumpClass()
 						if err == nil {
 							methods, err = d.DumpMethods()
 						}
 						return err
-					})
+					}()
 					if err != nil || !d.native8LambdaSourceIdentitiesClosed(source, nil, methods) {
 						t.Fatal("original compiler initializer/factory inventory", err)
 					}

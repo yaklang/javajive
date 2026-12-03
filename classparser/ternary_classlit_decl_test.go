@@ -7,7 +7,7 @@ import (
 )
 
 // TestTernaryClassLiteralDeclIsLoadBearing pins the class-literal ternary declaration-type fix
-// (JDEC_NO_CLASSLIT_SLOT_TYPE). A ternary `cond ? Foo.class : classField` is a java.lang.Class value,
+// (legacy option). A ternary `cond ? Foo.class : classField` is a java.lang.Class value,
 // but a class-literal arm's Type() reports the REFERENCED class (Foo) to drive bare `Foo.class`
 // rendering, so the naive arm-merge collapses to the arms' LUB (Object for an Object.class-vs-Class
 // pair). The capturing local would then be declared `Object c` and a later `c.getModifiers()` /
@@ -22,7 +22,6 @@ func TestTernaryClassLiteralDeclIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_NO_CLASSLIT_SLOT_TYPE")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -31,12 +30,4 @@ func TestTernaryClassLiteralDeclIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected `Class var1 = ...` declaration, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_NO_CLASSLIT_SLOT_TYPE", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "Class var1 = ((this.superclass) == (null)) ? (Object.class) : (this.superclass);") {
-		t.Errorf("core web must preserve the Class declaration, got:\n%s", off)
-	}
 }

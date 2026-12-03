@@ -8,7 +8,7 @@ package javaclassparser
 //
 // 关键: 该治本依赖跨类 resolver 读被调方法的泛型 Signature (判定 component 是类型变量), 故必须用
 // DecompileWithResolver(两类: 调用方 VarargsSpreadSeed + 被调方 VarargsSpreadHelper)。kill-switch
-// JDEC_VARARGS_SPREAD_OFF 关掉后回退到显式 Object[] 数组形, 证明承重。
+// legacy option关掉后回退到显式 Object[] 数组形, 证明承重。
 
 import (
 	"regexp"
@@ -27,7 +27,7 @@ func TestVarargsSpreadIsLoadBearing(t *testing.T) {
 	assertReviewedTypeVarMethod(t, raw, "make", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Iterator;", "<N:Ljava/lang/Object;>(TN;TN;)Ljava/util/Iterator<TN;>;")
 	assertReviewedTypeVarMethod(t, helper, "forArr", "([Ljava/lang/Object;)Ljava/util/Iterator;", "<T:Ljava/lang/Object;>([TT;)Ljava/util/Iterator<TT;>;")
 	assertReviewedTypeVarInvoke(t, "testdata/regression/VarargsSpreadSeed.class", "make", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Iterator;", 12, 184, "VarargsSpreadHelper", "forArr", "([Ljava/lang/Object;)Ljava/util/Iterator;")
-	reviewedSeedSources(t, "testdata/regression/VarargsSpreadSeed.class", "JDEC_VARARGS_SPREAD_OFF", true, func(source string) {
+	reviewedSeedSources(t, "testdata/regression/VarargsSpreadSeed.class", true, func(source string) {
 		body := reviewedSourceMethod(t, source, `Iterator<N>\s+make\(`)
 		params := requireReviewedPattern(t, body, `make\(N\s+(\w+),\s*N\s+(\w+)\)`)
 		carrier := requireReviewedPattern(t, body, `Object\[\]\s+(\w+)\s*=\s*new Object\[\]\{`+params[1]+`,`+params[2]+`\};`)[1]

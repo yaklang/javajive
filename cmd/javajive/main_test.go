@@ -220,3 +220,27 @@ func TestCmdLogFlags(t *testing.T) {
 		t.Fatalf("cmdJImageToJar mutual exclusion error = %v", err)
 	}
 }
+
+func TestCmdDecompileModeFlag(t *testing.T) {
+	classPath := filepath.Join("..", "..", "classparser", "testdata", "invisible_anno.class")
+	for _, mode := range []string{"compatibility", "precision"} {
+		outFile := filepath.Join(t.TempDir(), mode+".java")
+		if err := cmdDecompile([]string{"--mode", mode, "-o", outFile, classPath}); err != nil {
+			t.Fatalf("cmdDecompile --mode %s: %v", mode, err)
+		}
+		src, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), "class InvisibleAnnoSeed") {
+			t.Fatalf("--mode %s unexpected output:\n%s", mode, src)
+		}
+	}
+	if err := cmdDecompile([]string{"--mode=bogus", classPath}); err == nil || !strings.Contains(err.Error(), "invalid --mode") {
+		t.Fatalf("expected invalid --mode error, got %v", err)
+	}
+	dexFixture := filepath.Join("..", "..", "dex2jar", "testdata", "accept", "arithmetic.dex")
+	if err := cmdDecompile([]string{"--mode=precision", "-o", t.TempDir(), dexFixture}); err == nil || !strings.Contains(err.Error(), "applies only to .class and directory inputs") {
+		t.Fatalf("expected --mode precision rejection on DEX, got %v", err)
+	}
+}

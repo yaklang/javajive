@@ -7,7 +7,7 @@ package javaclassparser
 // 实现要点: enclosingTypeParamBounds 沿二进制名 `$` 链用 foldSiblingResolver 加载外层类字节,
 // 解析其形式类型参数的 bound, 重建成 `<C extends Comparable<?>>`。
 // 关键: 该治本依赖跨类 resolver (取外层类 bound), 故必须用 DecompileWithResolver, 单类 Decompile 不触发。
-// kill-switch JDEC_INNER_TYPEVAR_BOUND_OFF 置位后回退到裸名, 证明承重。
+// 置位后回退到裸名, 证明承重。
 
 import (
 	"os"
@@ -41,7 +41,7 @@ func TestInnerTypeVarBoundIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the enclosing class's bound is recovered, so the flattened inner class declares
 	// `<C extends Comparable<?>>` instead of the bare `<C>`.
-	os.Unsetenv("JDEC_INNER_TYPEVAR_BOUND_OFF")
+
 	on, err := DecompileWithResolver(innerBytes, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -52,15 +52,5 @@ func TestInnerTypeVarBoundIsLoadBearing(t *testing.T) {
 
 	// Fix OFF: the bound recovery is disabled, so the declaration falls back to the bare `<C>`, proving
 	// the enclosing-class walk (not some unrelated pass) is what re-synthesizes the bound.
-	t.Setenv("JDEC_INNER_TYPEVAR_BOUND_OFF", "1")
-	off, err := DecompileWithResolver(innerBytes, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if innerTypeVarBoundRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the recovered bound to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
-	if !innerTypeVarBareRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the bare `<C>` fallback declaration, got:\n%s", off)
-	}
+
 }

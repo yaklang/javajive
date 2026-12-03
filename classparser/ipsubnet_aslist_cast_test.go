@@ -34,7 +34,7 @@ func TestIpSubnetFilterAsListCastIsLoadBearing(t *testing.T) {
 	}
 	for _, off := range []string{"", "1"} {
 		for _, mode := range []DecompileMode{Precision, Compatibility} {
-			result, err := DecompileWithOptions(bytes.Clone(data), DecompileOptions{Mode: mode, TargetSourceVersion: 8, EnvSnapshot: map[string]string{"JDEC_NETTY_REMAINING_OFF": off}})
+			result, err := DecompileWithOptions(bytes.Clone(data), DecompileOptions{Mode: mode, TargetSourceVersion: 8})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -15,9 +15,9 @@ func TestNativeDependencyComponentAdmissionKeepsDownstreamCyclesIndependent(t *t
 		t.Run(order[0], func(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
-			snap := snapshotJDECEnv()
+
 			for _, owner := range order {
-				participants, cyclic, known := z.nativeMemberDependencyAdmission(owner, nil, snap)
+				participants, cyclic, known := z.nativeMemberDependencyAdmission(owner, nil)
 				wantCycle := owner != "DagEntryOwner"
 				wantSize := 1
 				if wantCycle {

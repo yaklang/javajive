@@ -178,3 +178,51 @@ func TestForwardRegionStopsAtOriginalMethodExitBeforeSentinel(t *testing.T) {
 		})
 	}
 }
+
+func TestForwardRegionExtendedStatementsAndAbruptEnd(t *testing.T) {
+	ret := statements.NewReturnStatement(values.NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger)))
+	ret.HasOriginPC, ret.OriginPC = true, 12
+
+	syncStmt := &statements.SynchronizedStatement{
+		Argument: values.NewJavaLiteral(nil, types.NewJavaClass("java.lang.Object")),
+		Body:     []statements.Statement{ret},
+	}
+	swStmt := &statements.SwitchStatement{
+		Value: values.NewJavaLiteral(0, types.NewJavaPrimer(types.JavaInteger)),
+		Cases: []*statements.CaseItem{
+			statements.NewCaseItem(0, []statements.Statement{ret}),
+			{IsDefault: true, Body: []statements.Statement{ret}},
+		},
+	}
+	forStmt := &statements.ForStatement{
+		SubStatements: []statements.Statement{ret},
+	}
+
+	if !forwardStructuredAbruptMethodExit(syncStmt, 0) {
+		t.Fatal("SynchronizedStatement ending in proved return must count as abrupt exit")
+	}
+	rem := 64
+	if !forwardBlockKeepsTransferBindings(swStmt, 0, 0, &rem) {
+		t.Fatal("SwitchStatement transfer bindings check should succeed")
+	}
+	if !forwardBlockKeepsTransferBindings(syncStmt, 0, 0, &rem) {
+		t.Fatal("SynchronizedStatement transfer bindings check should succeed")
+	}
+	if !forwardBlockKeepsTransferBindings(forStmt, 0, 0, &rem) {
+		t.Fatal("ForStatement transfer bindings check should succeed")
+	}
+
+	t.Run("structured_only_end_closes_forward_region", func(t *testing.T) {
+		m, n := forwardRegionFixture()
+		owner, exit := n[1], n[6]
+		m.forwardRegions = map[*core.Node][]*forwardRegion{owner: {{exit: exit, label: "retained_region"}}}
+		start := m.NewNode(syncStmt)
+		end := m.NewNode(&statements.MiddleStatement{Flag: "end"})
+		start.AddNext(end)
+		m.RootNode = start
+		if err := finishForwardRegion(m, owner, start); err != nil {
+			t.Fatalf("structuredOnlyEnd finishForwardRegion failed: %v", err)
+		}
+	})
+
+}

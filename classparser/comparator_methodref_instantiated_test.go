@@ -17,8 +17,8 @@ func TestComparatorMethodRefInstantiatedTypeIsLoadBearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReviewedSAMInstantiation(t, data, "(Ljava/lang/Object;Ljava/lang/Object;)I => (Ljava/lang/String;Ljava/lang/String;)I")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_METHODREF_INSTANTIATED_TYPE_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

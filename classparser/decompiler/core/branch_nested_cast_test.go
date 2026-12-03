@@ -8,7 +8,7 @@ import (
 )
 
 func TestBranchNestedCastExpressionOwnership(t *testing.T) {
-	for _, kind := range []string{"receiver", "argument", "shared use", "wrong input", "wrong origin", "second producer", "external entrance", "handler change", "store", "dup", "discard", "cast before arm", "different leaf", "cycle", "snapshot", "expression disabled", "immediate disabled"} {
+	for _, kind := range []string{"receiver", "argument", "shared use", "wrong input", "wrong origin", "second producer", "external entrance", "handler change", "store", "dup", "discard", "cast before arm", "different leaf", "cycle", "snapshot"} {
 		t.Run(kind, func(t *testing.T) {
 			input := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("java.lang.Object"))
 			load := &OpCode{Instr: &Instruction{OpCode: OP_ALOAD_0}, CurrentOffset: 10, stackProduced: []values.JavaValue{input}}
@@ -25,10 +25,6 @@ func TestBranchNestedCastExpressionOwnership(t *testing.T) {
 			want := kind == "receiver" || kind == "argument"
 			entry, leaf := load, jump
 			switch kind {
-			case "expression disabled":
-				t.Setenv("JDEC_BRANCH_EXPRESSION_CAST_OFF", "1")
-			case "immediate disabled":
-				t.Setenv("JDEC_CHECKCAST_IMMEDIATE_INVOKE_OFF", "1")
 			case "argument":
 				call.IsStatic, call.Object, call.Arguments, call.Descriptor = true, nil, []values.JavaValue{ref}, "(Ljava/lang/String;)I"
 				invoke.Instr.OpCode = OP_INVOKESTATIC

@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -73,10 +71,12 @@ type DecompileOptions struct {
 	// selection (JEP 238). Zero means the base tree only (compatible default).
 	TargetRelease int
 
-	// EnvSnapshot is a read-only copy of process JDEC_* values taken at
-	// request entry. Nil on input means “snapshot now”. After snapshot the
-	// request must not re-read os.Getenv for policy. Never os.Setenv.
-	EnvSnapshot map[string]string
+	// Trace enables structured internal decompiler tracing for this request.
+	Trace *TraceConfig
+
+	// DisableRewriteScheduler bypasses the prefilter in Compatibility mode and
+	// invokes every registered class-source rule unconditionally.
+	DisableRewriteScheduler bool
 
 	// Work, if non-nil, is the request-scoped budget shared with archive IO.
 	// Nil means DecompileWithOptions constructs a new budget from Limits.
@@ -152,13 +152,25 @@ type DecompileResult struct {
 // EffectiveConfig is the request-local snapshot of policy actually used.
 // complete does not mean compile, JVM verify, or behavioral equivalence.
 type EffectiveConfig struct {
-	Mode               DecompileMode         `json:"mode"`
-	MaxAnalysisUpdates int                   `json:"max_analysis_updates"`
-	TargetRelease      int                   `json:"target_release"`
-	Limits             Limits                `json:"limits"`
-	Env                []string              `json:"env,omitempty"`
-	Resolver           bool                  `json:"resolver"`
-	SourceCompiler     SourceCompilerProfile `json:"source_compiler,omitempty"`
+	Mode                    DecompileMode         `json:"mode"`
+	MaxAnalysisUpdates      int                   `json:"max_analysis_updates"`
+	TargetRelease           int                   `json:"target_release"`
+	Limits                  Limits                `json:"limits"`
+	DisableRewriteScheduler bool                  `json:"disable_rewrite_scheduler,omitempty"`
+	Resolver                bool                  `json:"resolver"`
+	SourceCompiler          SourceCompilerProfile `json:"source_compiler,omitempty"`
+}
+
+func effectiveConfigOf(options DecompileOptions) *EffectiveConfig {
+	return &EffectiveConfig{
+		Mode:                    options.Mode,
+		MaxAnalysisUpdates:      options.MaxAnalysisUpdates,
+		TargetRelease:           options.TargetRelease,
+		Limits:                  options.Limits,
+		DisableRewriteScheduler: options.DisableRewriteScheduler,
+		Resolver:                options.Resolve != nil,
+		SourceCompiler:          options.SourceCompiler,
+	}
 }
 
 // DecompileWithOptions provides an explicit policy and degradation evidence.
@@ -258,13 +270,8 @@ func decompileWithBudget(data []byte, options DecompileOptions) (result Decompil
 	d.options = options
 	d.report = &result
 	d.Work = budget
-	d.foldSiblingResolver = wrapResolve(options.Context, budget, options.EnvSnapshot, options.Resolve)
-	runErr := jdecenv.Run(options.EnvSnapshot, func() error {
-		var inner error
-		result.Source, inner = d.DumpClass()
-		return inner
-	})
-	err = runErr
+	d.foldSiblingResolver = wrapResolve(options.Context, budget, options.Resolve)
+	result.Source, err = d.DumpClass()
 	if err == nil {
 		if budget != nil && budget.Err() != nil {
 			err = budget.Err()
@@ -328,18 +335,9 @@ type rewriteSchedulerMetrics struct {
 	HashComputations int // SHA-256 calls; repeated source states reuse the memo
 }
 
-// rewriteSchedulerOff is the bisection kill switch. The conservative prefilter
-// is enabled by default; JDEC_REWRITE_SCHEDULER_OFF=1 restores unconditional
-// invocation without changing order, hashing or diagnostics.
+// rewriteSchedulerOff reports whether the Compatibility prefilter should be bypassed.
 func (c *ClassObjectDumper) rewriteSchedulerOff() bool {
-	if c.rewriteSchedulerDisabled {
-		return true
-	}
-	if !c.rewriteSchedulerSwitchReady {
-		c.rewriteSchedulerSwitchReady = true
-		c.rewriteSchedulerSwitchOff = jdecenv.Get("JDEC_REWRITE_SCHEDULER_OFF") == "1"
-	}
-	return c.rewriteSchedulerSwitchOff
+	return c.rewriteSchedulerDisabled || c.options.DisableRewriteScheduler
 }
 
 // applicabilityIndexFor returns the index for this exact source state. The

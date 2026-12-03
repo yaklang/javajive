@@ -11,7 +11,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
 	"github.com/yaklang/javajive/internal/graph"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 type irreducibleDispatchRegion struct {
@@ -33,10 +32,7 @@ func (m *RewriteManager) LowerIrreducibleDispatch(admitted, constructor bool) bo
 		m.irreducibleDispatchError = "statement CFG lacks semantic irreducibility witness"
 		return false
 	}
-	if constructor && jdecenv.Get("JDEC_CTOR_POST_SUPER_DISPATCH_OFF") != "" {
-		m.irreducibleDispatchError = "constructor state dispatch is unsupported"
-		return false
-	}
+
 	maxRewrites := len(reachableGraphNodes(m.RootNode))
 	for rewrites := 0; rewrites < maxRewrites; rewrites++ {
 		region, found := m.nextIrreducibleDispatchRegion()

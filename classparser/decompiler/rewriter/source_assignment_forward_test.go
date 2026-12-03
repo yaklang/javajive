@@ -149,8 +149,6 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		ifSt := statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{writeA}, []statements.Statement{writeB, inBodyUse})
 		root := []statements.Statement{ifSt, afterUse}
 
-		t.Setenv("JDEC_IF_HOIST_OFF", "")
-		t.Setenv("JDEC_IF_HOIST_IDENTITY_OFF", "")
 		hoistSwitchDeclarations(&root)
 
 		if len(root) != 3 {
@@ -184,8 +182,6 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		ifSt := statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{writeA}, []statements.Statement{writeB, inBodyUse})
 		root := []statements.Statement{ifSt, unrelatedDecl, unrelatedRet}
 
-		t.Setenv("JDEC_IF_HOIST_OFF", "")
-		t.Setenv("JDEC_IF_HOIST_IDENTITY_OFF", "")
 		hoistSwitchDeclarations(&root)
 
 		if len(root) != 3 || root[0] != ifSt {
@@ -232,7 +228,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		inner := statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{syncW1, syncInBodyUse}, []statements.Statement{syncW2})
 		syncSt := statements.NewSynchronizedStatement(values.JavaNull, []statements.Statement{inner})
 		syncRoot := []statements.Statement{syncSt, statements.NewReturnStatement(mkRef("ref-600", "var21", syncIDB, intType))}
-		t.Setenv("JDEC_SYNC_HOIST_OFF", "")
+
 		hoistSwitchDeclarations(&syncRoot)
 		if syncReadA.Id != syncIDB || syncW1.LeftValue.(*values.JavaRef).Id != syncIDB {
 			t.Fatalf("sync hoist left in-body read or write on stale idA instead of idB")
@@ -273,7 +269,6 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		afterSt := statements.NewReturnStatement(mkRef("ref-999", "var29", idAfter, intType))
 		root := []statements.Statement{outerIf, afterSt}
 
-		t.Setenv("JDEC_PARALLEL_ARM_HOIST_OFF", "")
 		hoistSwitchDeclarations(&root)
 		dropEmptySlotAssignments(&root)
 

@@ -13,7 +13,7 @@ import (
 // Several protected ranges may lead to the same handler; count that handler
 // once, while keeping multiple handlers for the same exception type distinct.
 // This rejects invented/duplicated catches without pinning generated local IDs.
-func assertReviewedHandlerMultiplicity(t *testing.T, raw []byte, switchName string) {
+func assertReviewedHandlerMultiplicity(t *testing.T, raw []byte) {
 	t.Helper()
 	original, err := Parse(raw)
 	if err != nil {
@@ -43,29 +43,26 @@ func assertReviewedHandlerMultiplicity(t *testing.T, raw []byte, switchName stri
 		}
 	}
 	catch := regexp.MustCompile(`catch\s*\(\s*([\w.$]+(?:\s*\|\s*[\w.$]+)*)\s+\w+\s*\)`)
-	for _, setting := range []string{"", "1"} {
-		t.Setenv(switchName, setting)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, match := range catch.FindAllStringSubmatch(source, -1) {
+		for _, name := range strings.Split(match[1], "|") {
+			name = strings.TrimSpace(name)
+			got[name[strings.LastIndex(name, ".")+1:]]++
 		}
-		got := map[string]int{}
-		for _, match := range catch.FindAllStringSubmatch(source, -1) {
-			for _, name := range strings.Split(match[1], "|") {
-				name = strings.TrimSpace(name)
-				got[name[strings.LastIndex(name, ".")+1:]]++
-			}
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s=%q: handler multiplicities %v differ from original %v\n%s", switchName, setting, got, want, source)
-		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("handler multiplicities %v differ from original %v\n%s", got, want, source)
 	}
 }
 
 // Fixture counts were independently read with javap, not inferred from generated
 // Java. Each constructor containing this(...) must start with that invocation.
 // Behavioral evidence for evaluation order lives in the trusted MVP below.
-func assertReviewedConstructorDelegations(t *testing.T, path, className, switchName string, count int, required ...string) {
+func assertReviewedConstructorDelegations(t *testing.T, path, className string, count int, required ...string) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -73,49 +70,43 @@ func assertReviewedConstructorDelegations(t *testing.T, path, className, switchN
 	}
 	declaration := regexp.MustCompile(`^\s*(?:(?:public|protected|private)\s+)?` + regexp.QuoteMeta(className) + `\([^{};]*\)(?:\s+throws[^{}]*)?\s*\{\s*$`)
 	call := regexp.MustCompile(`(?m)^\s*this\(`)
-	for _, setting := range []string{"", "1"} {
-		t.Setenv(switchName, setting)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(source, "\n")
+	seen := 0
+	for i, line := range lines {
+		if !declaration.MatchString(line) {
+			continue
 		}
-		lines := strings.Split(source, "\n")
-		seen := 0
-		for i, line := range lines {
-			if !declaration.MatchString(line) {
-				continue
-			}
-			_, end := methodBodyRange(lines, i)
-			if end <= i {
-				t.Fatalf("constructor body unavailable: %s", line)
-			}
-			body := strings.Join(lines[i+1:end-1], "\n")
-			if !call.MatchString(body) {
-				continue
-			}
-			seen++
-			if !strings.HasPrefix(strings.TrimSpace(body), "this(") {
-				t.Fatalf("%s=%q: declaration or effect precedes delegation:\n%s", switchName, setting, body)
-			}
-			if len(call.FindAllStringIndex(body, -1)) != 1 {
-				t.Fatalf("multiple delegations in one constructor:\n%s", body)
-			}
+		_, end := methodBodyRange(lines, i)
+		if end <= i {
+			t.Fatalf("constructor body unavailable: %s", line)
 		}
-		if seen != count {
-			t.Fatalf("%s=%q: found %d delegated constructors, original has %d\n%s", switchName, setting, seen, count, source)
+		body := strings.Join(lines[i+1:end-1], "\n")
+		if !call.MatchString(body) {
+			continue
 		}
-		for _, fragment := range required {
-			if !strings.Contains(source, fragment) {
-				t.Fatalf("%s=%q: original effect/argument %q lost\n%s", switchName, setting, fragment, source)
-			}
+		seen++
+		if !strings.HasPrefix(strings.TrimSpace(body), "this(") {
+			t.Fatalf("declaration or effect precedes delegation:\n%s", body)
+		}
+		if len(call.FindAllStringIndex(body, -1)) != 1 {
+			t.Fatalf("multiple delegations in one constructor:\n%s", body)
+		}
+	}
+	if seen != count {
+		t.Fatalf("found %d delegated constructors, original has %d\n%s", seen, count, source)
+	}
+	for _, fragment := range required {
+		if !strings.Contains(source, fragment) {
+			t.Fatalf("original effect/argument %q lost\n%s", fragment, source)
 		}
 	}
 }
 
 func TestAdversarialReviewedConstructorOrderRoundTrip(t *testing.T) {
-	for _, key := range []string{"JDEC_COMMONS_IO_REMAINING_OFF", "JDEC_FREEMARKER_REMAINING_OFF", "JDEC_POOL2_REMAINING_OFF"} {
-		t.Setenv(key, "1")
-	}
 	roundTripGenericFlow(t, "ReviewedDelegation", `import java.util.*;
 class DelegationEffects {
  static String trace="";
@@ -135,9 +126,6 @@ public class ReviewedDelegation {
 }
 
 func TestAdversarialReviewedHandlerScopeRoundTrip(t *testing.T) {
-	for _, key := range []string{"JDEC_ALREADY_CAUGHT_OFF", "JDEC_ASSERTJ_REMAINING_OFF", "JDEC_FREEMARKER_REMAINING_OFF", "JDEC_HARDJAR_SHAPE_OFF", "JDEC_WRAP_GETCONSTRUCTOR_OFF", "JDEC_FIX_TRY_BREAK_RETURN_OFF"} {
-		t.Setenv(key, "1")
-	}
 	roundTripGenericFlow(t, "ReviewedHandlers", `import java.util.concurrent.*;import java.lang.reflect.*;import java.security.*;
 class HandlerEffects {
  static String trace="";static final Object identity=new Object();

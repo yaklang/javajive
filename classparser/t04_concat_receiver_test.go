@@ -29,16 +29,6 @@ func TestGenericConcatGetBytesReceiverParenthesized(t *testing.T) {
 			t.Fatalf("expected parenthesized concat.getBytes():\n%s", dumped)
 		}
 	})
-	t.Run("logback_kill_switch_does_not_unparen", func(t *testing.T) {
-		t.Setenv("JDEC_LOGBACK_REMAINING_OFF", "1")
-		res, err := DecompileWithOptions(classes["ConcatRecvBox"], DecompileOptions{Mode: Precision})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(res.Source, "var1 + SEP.getBytes()") && !strings.Contains(res.Source, ").getBytes()") {
-			t.Fatalf("kill-switch undid concat parens:\n%s", res.Source)
-		}
-	})
 }
 
 func TestGenericConcatReceiverKillSwitchDoesNotUndoParens(t *testing.T) {
@@ -46,13 +36,12 @@ func TestGenericConcatReceiverKillSwitchDoesNotUndoParens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JDEC_LOGBACK_REMAINING_OFF", "1")
 	off, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(off, "var1 + CoreConstants.LINE_SEPARATOR.getBytes()") &&
 		!strings.Contains(off, "(var1 + CoreConstants.LINE_SEPARATOR).getBytes()") {
-		t.Fatalf("kill-switch must not undo structural concat parens:\n%s", off)
+		t.Fatalf("concat parens lost:\n%s", off)
 	}
 }

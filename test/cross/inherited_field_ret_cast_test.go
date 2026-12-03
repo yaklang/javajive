@@ -12,7 +12,7 @@ package cross
 // "Comparator<CAP#1> cannot be converted to Comparator<Object>"。治本 (inheritedFieldReturnCast 经
 // values.RecoverThisFieldInstantiatedType 沿类层级恢复继承字段真实类型 Comparator<? super E>, 判与返回
 // 目标同擦除、源含顶层通配后, 补 unchecked (Comparator<Object>) 返回造型)。
-// JDEC_INHERITED_FIELD_RET_CAST_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -30,24 +30,9 @@ import (
 // without the wrapping `(Comparator<Object>)` cast, so javac rejects
 // "Comparator<CAP#1> cannot be converted to Comparator<Object>". The substring isolates precisely this
 // defect (the file's only other errors, if any, never carry it).
-func inheritedFieldRetCastErrCount(t *testing.T, jarPath string, killOff bool) int {
+func inheritedFieldRetCastErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_INHERITED_FIELD_RET_CAST_OFF"
 	const entry = "com/google/common/collect/RegularImmutableSortedSet.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -94,22 +79,9 @@ func TestInheritedFieldRetCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := inheritedFieldRetCastErrCount(t, jarPath, false) // fix ON
-	off := inheritedFieldRetCastErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("RegularImmutableSortedSet inherited-field return-cast errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear the inherited-field return-cast error: ON=%d (want 0)", on)
 	}

@@ -9,7 +9,6 @@ import (
 // still-raw try body. Check identity, exception priority, factory cardinality,
 // captures and effect counts independently of the reconstructed output.
 func TestAdversarialSharedReturnPreservesConditionalFinallyFactory(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 import java.util.function.*;
 public class CleanupDecision {

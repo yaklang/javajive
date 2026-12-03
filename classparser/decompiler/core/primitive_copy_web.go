@@ -15,7 +15,7 @@ import (
 // dynamic captures and incomplete/multiple-definition webs keep their existing
 // proofs. Narrow declarations require an exact duplicated-word source below.
 func (d *Decompiler) partitionSharedPrimitiveCopies() {
-	if d == nil || d.getenv("JDEC_LIVEINTERVAL_OFF") != "" || len(d.ExceptionTable) != 0 || len(d.opCodes) > 8192 || len(d.evaluationSnapshots) != 0 || !d.hasMultipleNumericStores() {
+	if d == nil || len(d.ExceptionTable) != 0 || len(d.opCodes) > 8192 || len(d.evaluationSnapshots) != 0 || !d.hasMultipleNumericStores() {
 		return
 	}
 	// Typed ++/-- packets connect their read and write webs into one

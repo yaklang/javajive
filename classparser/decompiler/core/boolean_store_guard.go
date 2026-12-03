@@ -20,9 +20,9 @@ const (
 // definitively non-boolean numeric store RHS. When true, a boolean field store
 // (putfield/putstatic Z) must NOT retype the shared int variable to boolean; it
 // must instead narrow only its own consumer view via NarrowBooleanStackWord.
-// Kill-switch: JDEC_BOOL_STORE_GUARD_OFF=1.
+//=1.
 func (d *Decompiler) localWebHasNumericConsumer(storeOp *OpCode, value values.JavaValue) bool {
-	if d == nil || d.getenv("JDEC_BOOL_STORE_GUARD_OFF") != "" || storeOp == nil || value == nil {
+	if d == nil || storeOp == nil || value == nil {
 		return false
 	}
 	valueRef, ok := UnpackSoltValue(value).(*values.JavaRef)
@@ -57,7 +57,7 @@ func (d *Decompiler) localWebHasNumericConsumer(storeOp *OpCode, value values.Ja
 }
 
 func (d *Decompiler) storeWebHasNumericConsumer(storeOp *OpCode) bool {
-	if d == nil || storeOp == nil || d.getenv("JDEC_BOOL_STORE_GUARD_OFF") != "" {
+	if d == nil || storeOp == nil {
 		return false
 	}
 	webs := d.slotWebs()
@@ -134,7 +134,7 @@ func (d *Decompiler) webHasNumericConsumer(startWeb int, webs *slotWeb) bool {
 }
 
 func (d *Decompiler) websHaveNumericConsumer(startWebs []int, webs *slotWeb) bool {
-	if d == nil || webs == nil || len(startWebs) == 0 || d.getenv("JDEC_BOOL_STORE_GUARD_OFF") != "" {
+	if d == nil || webs == nil || len(startWebs) == 0 {
 		return false
 	}
 	if d.Work != nil && (d.Work.Charge(workbudget.CounterGraphScans, int64(len(webs.webOf)+len(d.opCodes)+1)) != nil || d.Work.CheckAlloc(int64(len(webs.webOf)+1)*128) != nil) {

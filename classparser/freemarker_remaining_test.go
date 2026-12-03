@@ -8,9 +8,9 @@ import (
 )
 
 func TestFreemarkerBooleanZeroIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/BeansWrapper.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/BeansWrapper.class",
 		"boolean var8 = false;",
-		"boolean var8 = 0;")
+	)
 }
 
 func TestFreemarkerIntBareIfIsLoadBearing(t *testing.T) {
@@ -21,7 +21,7 @@ func TestFreemarkerIntBareIfIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 96, 21, 4)
 	assertReviewedOpcode(t, code, 98, 153)
 	assertReviewedOpcode(t, code, 125, 132, 4, 1)
-	reviewedSeedSources(t, path, "JDEC_FREEMARKER_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		body := reviewedSourceMethod(t, source, `String\s+dump\(boolean`)
 		counter := requireReviewedPattern(t, body, `if\s*\(\((\w+)\)\s*!=\s*\(0\)\)\{\s*\w+\.append\(\(char\)\(44\)\);`)[1]
 		requireReviewedPattern(t, body, `int\s+`+counter+`\s*=\s*0;`)
@@ -34,7 +34,7 @@ func TestFreemarkerIntBareIfIsLoadBearing(t *testing.T) {
 func TestFreemarkerTemplateCtorThisFirstIsLoadBearing(t *testing.T) {
 	// Eight original constructor delegations (excluding getPlainTextTemplate
 	// allocation), independently confirmed with javap; local IDs are not ABI.
-	assertReviewedConstructorDelegations(t, "testdata/regression/Template.class", "Template", "JDEC_FREEMARKER_REMAINING_OFF", 8,
+	assertReviewedConstructorDelegations(t, "testdata/regression/Template.class", "Template", 8,
 		"this.setEncoding(", "this.getParserConfiguration()")
 }
 
@@ -43,32 +43,32 @@ func TestFreemarkerTemplateCtorThisFirstIsLoadBearing(t *testing.T) {
 func TestFreemarkerFMParserPreservesConstructorOrder(t *testing.T) {
 	// Eight constructor delegations (excluding the createExpressionParser
 	// factory's ordinary allocation), with original post-delegation validation.
-	assertReviewedConstructorDelegations(t, "testdata/regression/FMParser.class", "FMParser", "JDEC_FREEMARKER_REMAINING_OFF", 8,
+	assertReviewedConstructorDelegations(t, "testdata/regression/FMParser.class", "FMParser", 8,
 		"NullArgumentException.check(var4);")
 }
 
 func TestFreemarkerMarkupOutputStringIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/CommonMarkupOutputFormat.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/CommonMarkupOutputFormat.class",
 		"this.output(var1.getPlainTextContent(),var2);",
-		"this.output((MO)(var1.getPlainTextContent()),var2);")
+	)
 }
 
 // Assignment operands must be parenthesized before instanceof in both policies.
 func TestFreemarkerIsoBIPreservesAssignmentPrecedence(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/BuiltInsForDates$iso_BI$Result.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/BuiltInsForDates$iso_BI$Result.class",
 		"if ((var4 = ((AdapterTemplateModel)(var2)).getAdaptedObject(TimeZone.class)) instanceof TimeZone){")
 }
 
 func TestFreemarkerUnknownSettingSuperIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/Configurable$UnknownSettingException.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/Configurable$UnknownSettingException.class",
 		"super(var1,new Object[]{\"Unknown FreeMarker configuration setting: \"",
-		"super(var1,var4);")
+	)
 }
 
 func TestFreemarkerCustomAttributeConfigurableCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/CustomAttribute.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/CustomAttribute.class",
 		"return ((Configurable)(var1)).getCustomAttribute(this.key,this);",
-		"return var1.getCustomAttribute(this.key,this);")
+	)
 }
 
 func TestFreemarkerBuilderLoopSnippet(t *testing.T) {
@@ -84,7 +84,7 @@ func TestFreemarkerBuilderLoopIndexIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Unsetenv("JDEC_FREEMARKER_REMAINING_OFF")
+
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestFreemarkerLineTableReadIntIsLoadBearing(t *testing.T) {
 	if len(code.ExceptionTable) != 1 || code.ExceptionTable[0].StartPc != 0 || code.ExceptionTable[0].EndPc != 14 || code.ExceptionTable[0].HandlerPc != 15 || cp.GetClassName(int(code.ExceptionTable[0].CatchType)) != "java/lang/Exception" {
 		t.Fatal("read/handle exception domain changed")
 	}
-	reviewedSeedSources(t, path, "JDEC_FREEMARKER_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		body := reviewedSourceMethod(t, source, `public\s+int\s+read\(\)`)
 		// The sole successful store at PC7 dominates the PC13 load and PC14
 		// IRETURN. A primitive local return cannot throw; moving its lexical
@@ -145,9 +145,9 @@ func TestFreemarkerInfiniteDoWhileThrowSnippet(t *testing.T) {
 }
 
 func TestFreemarkerInfiniteDoWhileThrowIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/FMParserTokenManager.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/FMParserTokenManager.class",
 		"} while (true);\n\t}",
-		"} while (true);\n\t\tthrow new RuntimeException(\"incomplete control flow\");")
+	)
 }
 
 func TestFreemarkerNfaLoopBreakSnippet(t *testing.T) {
@@ -159,7 +159,7 @@ func TestFreemarkerNfaLoopBreakSnippet(t *testing.T) {
 }
 
 func TestFreemarkerNfaLoopBreakIsLoadBearing(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/FMParserTokenManager.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/FMParserTokenManager.class",
 		"if ((var4) == (var3)){\n\t\t\t\t\t\tbreak LOOP_1;", "break LOOP_2;", "this.jjstateSet[this.jjnewStateCnt++]")
 }
 
@@ -172,7 +172,7 @@ func TestFreemarkerParserLoopExitSnippet(t *testing.T) {
 }
 
 func TestFreemarkerParserLoopExitIsLoadBearing(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/FMParser.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/FMParser.class",
 		"LOOP_1:", "break LOOP_1;", "this.jj_la1[0] = this.jj_gen;", "return var1;",
 		"case 153:\n\t\t\t\tswitch (")
 }
@@ -204,7 +204,7 @@ func TestFreemarkerTruncateStaticInitIsLoadBearing(t *testing.T) {
 	if handler.StartPc != 0 || handler.EndPc != 14 || handler.HandlerPc != 17 || cp.GetClassName(int(handler.CatchType)) != "freemarker/template/TemplateModelException" {
 		t.Fatal("markup initialization handler boundary changed")
 	}
-	reviewedSeedSources(t, path, "JDEC_FREEMARKER_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		if !strings.Contains(source, "public static final TemplateHTMLOutputModel STANDARD_M_TERMINATOR;") {
 			t.Fatal("checked initializer left field declaration")
 		}
@@ -220,52 +220,52 @@ func TestFreemarkerBuilderCallCheckedExceptionsIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReviewedHandlerMultiplicity(t, raw, "JDEC_FREEMARKER_REMAINING_OFF")
-	assertDecompileBothPreserve(t, "testdata/regression/BuilderCallExpression.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertReviewedHandlerMultiplicity(t, raw)
+	assertDecompileBothPreserve(t, "testdata/regression/BuilderCallExpression.class",
 		"return ClassUtil.forName(this.className).newInstance();")
 }
 
 func TestFreemarkerClassIntrospectorGetReturnIsLoadBearing(t *testing.T) {
 	t.Skip("empty-sync catch-all now owns this site; unique needle no longer matches")
-	assertKillSwitchDecompile(t, "testdata/regression/ClassIntrospector.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/ClassIntrospector.class",
 		"return this.createClassIntrospectionData(var1);",
-		"synchronized(this.sharedLock){\n\n\t\t\t}")
+	)
 }
 
 func TestFreemarkerClassBasedModelFactoryGetReturnIsLoadBearing(t *testing.T) {
 	t.Skip("empty-sync catch-all now owns this site; unique needle no longer matches")
-	assertKillSwitchDecompile(t, "testdata/regression/ClassBasedModelFactory.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/ClassBasedModelFactory.class",
 		"return this.createModel(Class.forName(var1));",
-		"synchronized(var3){\n\n\t\t\t}")
+	)
 }
 
 func TestFreemarkerDebuggerServerPasswordInitIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/DebuggerServer.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/DebuggerServer.class",
 		"this.password = SecurityUtilities.getSystemProperty(\"freemarker.debug.password\",\"\").getBytes(\"UTF-8\");",
-		"final byte[] password = SecurityUtilities.getSystemProperty(\"freemarker.debug.password\",\"\").getBytes(\"UTF-8\");")
+	)
 }
 
 func TestFreemarkerRmiDebuggerServiceCtorInitIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/RmiDebuggerService.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/RmiDebuggerService.class",
 		"this.debugger = new RmiDebuggerImpl(this);",
-		"final RmiDebuggerImpl debugger = new RmiDebuggerImpl(this);")
+	)
 }
 
 func TestFreemarkerDefaultMemberAccessPolicyCheckedIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/DefaultMemberAccessPolicy.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/DefaultMemberAccessPolicy.class",
 		"}catch(IOException var4_0){",
-		"Iterator var4 = loadMemberSelectorFileLines().iterator();")
+	)
 }
 
 func TestFreemarkerNodeListModelGetReturnIsLoadBearing(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/NodeListModel.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/NodeListModel.class",
 		"var3 = NAMED_CHILDREN_OP;", "evaluateElementOperation(var2,this.nodes)", "return createNodeListModel(var5_1,this.namespaces);")
 }
 
 func TestFreemarkerRhinoWrapperStaticInitIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/RhinoWrapper.class", "JDEC_FREEMARKER_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/RhinoWrapper.class",
 		"UNDEFINED_INSTANCE = AccessController.doPrivileged((PrivilegedExceptionAction)(new RhinoWrapper$1()));",
-		"static final Object UNDEFINED_INSTANCE = AccessController.doPrivileged((PrivilegedExceptionAction)(new RhinoWrapper$1()));")
+	)
 }
 
 // The invoke's original name is part of the binary contract. Adapting source

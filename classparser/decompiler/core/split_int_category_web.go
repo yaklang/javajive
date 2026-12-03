@@ -41,7 +41,7 @@ type splitWebIndex struct {
 // boolean domain (-> boolean), or every boolean RHS is safely coercible by
 // CoerceIntAssignRHS while avoiding uncoercible boolean sinks (-> int).
 func (d *Decompiler) unifySplitIntCategoryWebs() {
-	if d == nil || d.getenv("JDEC_SPLIT_INTCAT_WEB_OFF") != "" {
+	if d == nil {
 		return
 	}
 	if d.semanticCFG != nil && d.semanticCFG.Err != nil {
@@ -765,7 +765,8 @@ func (idx *splitWebIndex) isIntegerModeConsumer(c splitWebConsumer) bool {
 			if !ok || m == nil || m.JavaType == nil {
 				return false
 			}
-			if isExactPrimer(m.JavaType, types.JavaByte) || isExactPrimer(m.JavaType, types.JavaShort) || isExactPrimer(m.JavaType, types.JavaChar) {
+			if isExactPrimer(m.JavaType, types.JavaByte) || isExactPrimer(m.JavaType, types.JavaShort) || isExactPrimer(m.JavaType, types.JavaChar) ||
+				isExactPrimer(m.JavaType, types.JavaBoolean) {
 				return false
 			}
 		}
@@ -779,7 +780,8 @@ func (idx *splitWebIndex) isIntegerModeConsumer(c splitWebConsumer) bool {
 				return false
 			}
 			rt := ft.ReturnType
-			if isExactPrimer(rt, types.JavaByte) || isExactPrimer(rt, types.JavaShort) || isExactPrimer(rt, types.JavaChar) {
+			if isExactPrimer(rt, types.JavaByte) || isExactPrimer(rt, types.JavaShort) || isExactPrimer(rt, types.JavaChar) ||
+				isExactPrimer(rt, types.JavaBoolean) {
 				return false
 			}
 		}

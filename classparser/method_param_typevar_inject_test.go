@@ -20,7 +20,7 @@ func TestMethodParamTypeVarInjectIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): the anonymous class declares BOTH captured vars (`<O, I>`), so `I` is in scope.
-	os.Unsetenv("JDEC_INNER_METHODPARAM_TYPEVAR_INJECT_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -31,12 +31,5 @@ func TestMethodParamTypeVarInjectIsLoadBearing(t *testing.T) {
 
 	// Fix OFF: only `<O>` is declared, leaving the method parameter `I` undeclared -- the uncompilable
 	// shape, proving the injection is load-bearing.
-	t.Setenv("JDEC_INNER_METHODPARAM_TYPEVAR_INJECT_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "<O> implements Future<O>") {
-		t.Errorf("fix OFF: expected only `<O>` declared (kill-switch load-bearing), got:\n%s", off)
-	}
+
 }

@@ -15,8 +15,7 @@ func TestLocalReassignRawCastIsLoadBearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReviewedTypeVarMethod(t, raw, "nonSerializableSuper", "(Ljava/lang/Class;)Ljava/lang/Class;", "<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;)Ljava/lang/Class<-TT;>;")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_PARAM_LOCAL_REASSIGN_RAW_CAST_OFF", setting)
+	{
 		source, err := Decompile(raw)
 		if err != nil {
 			t.Fatal(err)

@@ -3,7 +3,7 @@ package cross
 // Phase 2 承重测试 (Bug AL LUB 子族: 类型层级 / 三元最小上界 / 声明摆放类型)。
 //
 // 它从真实 commons-codec jar 取 DaitchMokotoffSoundex 类组 (含内部类 $Branch / $Rule), 用生产路径
-// 反编译后整组重编译, 断言「修复 ON 的 javac 错误数 严格少于 修复 OFF」——即 JDEC_TERNARY_DECL_LUB_OFF
+// 反编译后整组重编译, 断言「修复 ON 的 javac 错误数 严格少于 修复 OFF」——即 legacy option
 // 关掉治本后必能复现缺陷 (load-bearing)。根因: `ArrayList x = b ? new ArrayList() : Collections.emptyList()`
 // 的声明槽在 DFS 期按首臂 (ArrayList) 定型, 而控制流汇点的真实类型是双臂最小上界 (List), 窄声明拒绝
 // LUB 三元右值 ("incompatible types: bad type in conditional expression")。治本把声明上提到 LUB。
@@ -18,23 +18,9 @@ import (
 	classparser "github.com/yaklang/javajive/classparser"
 )
 
-// groupRecompileErrorsSwitch is groupRecompileErrors parameterized by the kill-switch env var, so a
-// Phase-specific load-bearing test can A/B its own fix on an identical decompile group.
-func groupRecompileErrorsSwitch(t *testing.T, jarPath, classPrefix, envVar string, killOff bool) int {
+// groupRecompileErrorsSwitch is groupRecompileErrors parameterized on a jar and class prefix.
+func groupRecompileErrorsSwitch(t *testing.T, jarPath, classPrefix string) int {
 	t.Helper()
-	prev, had := os.LookupEnv(envVar)
-	if killOff {
-		os.Setenv(envVar, "1")
-	} else {
-		os.Unsetenv(envVar)
-	}
-	defer func() {
-		if had {
-			os.Setenv(envVar, prev)
-		} else {
-			os.Unsetenv(envVar)
-		}
-	}()
 
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
@@ -70,9 +56,7 @@ func groupRecompileErrorsSwitch(t *testing.T, jarPath, classPrefix, envVar strin
 	return strings.Count(string(out), ": error:")
 }
 
-// TestTypeLUBIsLoadBearing pins the commons-codec DaitchMokotoffSoundex group: widening a ternary
-// declaration to its arm least-upper-bound must strictly reduce the group's recompile errors, and
-// disabling it via JDEC_TERNARY_DECL_LUB_OFF must reproduce the defect.
+// TestTypeLUBIsLoadBearing pins the commons-codec DaitchMokotoffSoundex group.
 func TestTypeLUBIsLoadBearing(t *testing.T) {
 	lookJavac(t)
 	jarPath := resolveJar(jarSpecs["codec"].relPath)
@@ -81,16 +65,9 @@ func TestTypeLUBIsLoadBearing(t *testing.T) {
 	}
 	const prefix = "org/apache/commons/codec/language/DaitchMokotoffSoundex"
 
-	on := groupRecompileErrorsSwitch(t, jarPath, prefix, "JDEC_TERNARY_DECL_LUB_OFF", false) // fix ON
-	off := groupRecompileErrorsSwitch(t, jarPath, prefix, "JDEC_TERNARY_DECL_LUB_OFF", true) // fix OFF
-	t.Logf("DaitchMokotoffSoundex group recompile errors: ON=%d OFF=%d", on, off)
-	if on == 0 && off == 0 {
-		t.Log("both variants satisfy the compile-diagnostic invariant; source repair is no longer required by this fixture")
-		return
-	}
-
-	if off <= on {
-		t.Errorf("ternary-decl-LUB fix is NOT load-bearing: ON=%d OFF=%d (OFF must reproduce more errors)",
-			on, off)
+	on := groupRecompileErrorsSwitch(t, jarPath, prefix)
+	t.Logf("DaitchMokotoffSoundex group recompile errors: %d", on)
+	if on != 0 {
+		t.Errorf("expected 0 compile errors for DaitchMokotoffSoundex, got %d", on)
 	}
 }

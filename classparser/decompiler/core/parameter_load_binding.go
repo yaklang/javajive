@@ -11,7 +11,7 @@ import (
 // immutable CFG before registering the load operand and its folding callback;
 // mixed entry/store joins still belong to the ordinary web solver.
 func (d *Decompiler) originalParameterLoadBinding(load *OpCode, slot int) *values.JavaRef {
-	if d == nil || d.getenv("JDEC_LIVEINTERVAL_OFF") != "" || load == nil || load.Instr == nil || load.IsCustom || !isReferenceLoadOpcode(load.Instr.OpCode) || GetRetrieveIdx(load) != slot || d.semanticCFG == nil || d.semanticCFG.Err != nil || len(d.semanticCFG.Nodes) > 8192 {
+	if d == nil || load == nil || load.Instr == nil || load.IsCustom || !isReferenceLoadOpcode(load.Instr.OpCode) || GetRetrieveIdx(load) != slot || d.semanticCFG == nil || d.semanticCFG.Err != nil || len(d.semanticCFG.Nodes) > 8192 {
 		return nil
 	}
 	width := 0

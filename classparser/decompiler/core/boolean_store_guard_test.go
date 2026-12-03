@@ -159,30 +159,6 @@ func TestLocalWebNumericConsumerClassification(t *testing.T) {
 		})
 	}
 
-	t.Run("kill_switch", func(t *testing.T) {
-		t.Setenv("JDEC_BOOL_STORE_GUARD_OFF", "1")
-		intType := types.NewJavaPrimer(types.JavaInteger)
-		ref := values.NewJavaRef(utils.NewRootVariableId(), nil, intType)
-		store := op(OP_ISTORE_1, 1)
-		load := op(OP_ILOAD_1, 2)
-		cmp := op(OP_IF_ICMPLT, 3)
-		slot := values.NewSlotValue(ref, intType)
-		load.stackProduced = []values.JavaValue{slot}
-		cmp.stackConsumed = []values.JavaValue{values.NewJavaLiteral(2, intType), slot}
-		put := op(OP_PUTFIELD, 4)
-		put.Data = []byte{0, 1}
-		put.stackConsumed = []values.JavaValue{slot, values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("Owner"))}
-		load.Target = []*OpCode{put}
-		put.Source = []*OpCode{load}
-
-		d := &Decompiler{
-			cachedSlotWebs: &slotWeb{webOf: map[*OpCode]int{store: 1, load: 1}},
-			opCodes:        []*OpCode{store, load, cmp, put},
-		}
-		if d.localWebHasNumericConsumer(put, slot) {
-			t.Fatal("expected guard disabled when JDEC_BOOL_STORE_GUARD_OFF=1")
-		}
-	})
 }
 
 func TestBoolStoreGuardTypeIsolationAndPreserveAssign(t *testing.T) {
@@ -276,11 +252,8 @@ func TestBoolStoreGuardSharedRefAcrossDisjointWebsAndStoreWebCheck(t *testing.T)
 	})
 
 	t.Run("store_web_has_numeric_consumer_boolean_vs_numeric", func(t *testing.T) {
-		for _, sc := range []string{"numeric_own_web", "boolean_only", "kill_switch"} {
+		for _, sc := range []string{"numeric_own_web", "boolean_only"} {
 			t.Run(sc, func(t *testing.T) {
-				if sc == "kill_switch" {
-					t.Setenv("JDEC_BOOL_STORE_GUARD_OFF", "1")
-				}
 				intType := types.NewJavaPrimer(types.JavaInteger)
 				boolType := types.NewJavaPrimer(types.JavaBoolean)
 				ref := values.NewJavaRef(utils.NewRootVariableId(), nil, intType)

@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
@@ -9,11 +8,11 @@ import (
 // if, boolean method returning an int OR-accumulator, try body that throws
 // NSME, empty synchronized as the last statement of a trailing else), not on
 // a dumped ident / tab run / class-name unique.
-// Kill-switch: JDEC_ORIG14_REMAINING_OFF=1 (same family as the orig14 remainder
-// they replace). Nested empty-sync also honors JDEC_EMPTY_SYNC_RETURN_OFF.
+//=1 (same family as the orig14 remainder
+// they replace). Nested empty-sync also honors legacy option.
 
 func shapeReconstructOff() bool {
-	return jdecenv.Get("JDEC_ORIG14_REMAINING_OFF") == "1"
+	return false
 }
 
 // fixIntBareIf rewrites `if (varN){` to `if ((varN) != (0)){` when the nearest
@@ -640,7 +639,7 @@ func beforeIdentLooksNumeric(before string) bool {
 // `synchronized(...) { }` that is the last statement of a method's trailing
 // else (Http2Stream.closeInternal, OpenSslClientSessionCache.setSession).
 func fixEmptySyncInTrailingElse(body string) string {
-	if shapeReconstructOff() || jdecenv.Get("JDEC_EMPTY_SYNC_RETURN_OFF") == "1" {
+	if shapeReconstructOff() {
 		return body
 	}
 	from := 0

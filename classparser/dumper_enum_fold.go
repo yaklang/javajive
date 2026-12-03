@@ -57,12 +57,12 @@ func isSyntheticEnumConstantSubclass(cf *ClassObject) bool {
 // `new Outer$N(name, ordinal, ...)`, the rendered constant body block (" {\n ...members... \n\t}")
 // to splice after the constant. Imports required by the folded members are merged into c.FuncCtx so
 // the enclosing unit's import block (assembled after this) carries them. Returns nil (no folding) on
-// the single-class path, for non-enums, or when JDEC_NO_ENUM_FOLD is set (load-bearing kill-switch).
+// the single-class path, for non-enums, or when legacy optionis set (load-bearing kill-switch).
 func (c *ClassObjectDumper) foldEnumConstantBodies(isEnum bool) (map[string]string, error) {
 	c.sourceFlatEnumBodies = nil
 	c.sourceFlatEnumPackets = nil
 	c.sourceFlatEnumPacketSeal = nil
-	if !isEnum || c.foldSiblingResolver == nil || c.getenv("JDEC_NO_ENUM_FOLD") != "" {
+	if !isEnum || c.foldSiblingResolver == nil {
 		return c.renamedEnumBodies(nil)
 	}
 	if native, known := c.foldNativeEnumConstantBodies(); known {
@@ -123,7 +123,7 @@ func (c *ClassObjectDumper) renamedEnumBodies(out map[string]string) (map[string
 	if len(c.enumProvedConstantBodies) == 0 {
 		return out, nil
 	}
-	if c.foldSiblingResolver == nil || c.getenv("JDEC_NO_ENUM_FOLD") != "" {
+	if c.foldSiblingResolver == nil {
 		return nil, fmt.Errorf("enum regeneration: renamed constant-specific body was proved but not folded")
 	}
 	if out == nil {

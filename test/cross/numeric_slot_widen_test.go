@@ -8,13 +8,12 @@ package cross
 //
 // 治本 (numericSlotWiderThan): 当槽位类型是 Number 且初始化值是具体 numeric 子类型时,
 // 用槽位类型渲染声明 (`Number var11 = Integer.valueOf(0)`) — Integer 是 Number, 合法赋值。
-// Kill-switch: JDEC_NUMERIC_DECL_SLOT_TYPE_OFF=1。
+//=1。
 //
 // 真实 fastjson2 ObjectWriterCreatorASM.gwFieldName: slot 11 存 Integer.valueOf(0)
 // (初始化) 和 Long.valueOf(...) (switch case 15), 读端用 .intValue()/.longValue() (Number 方法)。
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -26,23 +25,8 @@ import (
 // "Long cannot be converted to Integer" (the #OWCASM-2380 signature). With the fix ON
 // that error is gone; core reference-web joins must also preserve the Number declaration
 // with the legacy numeric widening switch OFF.
-func numericSlotWidenErrCount(t *testing.T, killOff bool) int {
+func numericSlotWidenErrCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_NUMERIC_DECL_SLOT_TYPE_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec, ok := jarSpecs["fastjson2"]
 	if !ok {
 		t.Fatal("fastjson2 spec missing")
@@ -78,10 +62,9 @@ func numericSlotWidenErrCount(t *testing.T, killOff bool) int {
 func TestNumericSlotWidenCompilationPreserved(t *testing.T) {
 	lookJavac(t)
 	on := numericSlotWidenErrCount(t, false) // fix ON
-	off := numericSlotWidenErrCount(t, true) // fix OFF (kill-switch)
-	t.Logf("ObjectWriterCreatorASM.java iso 'Long cannot be converted to Integer': ON=%d OFF=%d", on, off)
+	t.Logf("errors: %d", on)
 	// Reference-web joins recover Number before the legacy textual widening pass.
-	if on != 0 || off != 0 {
-		t.Fatalf("numeric declaration regressed: ON=%d OFF=%d (both must be zero)", on, off)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

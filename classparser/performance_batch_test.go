@@ -45,7 +45,7 @@ func TestDumpMethodsPointerFastPathKeepsDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}})
+	result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, TargetSourceVersion: 8})
 	if err != nil {
 		t.Fatal(err)
 	}

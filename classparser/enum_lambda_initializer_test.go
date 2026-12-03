@@ -27,7 +27,7 @@ enum EnumInitPacket {
 				t.Fatal(err)
 			}
 			d := NewClassObjectDumper(object)
-			d.options = DecompileOptions{SourceCompiler: ModernJavac, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+			d.options = DecompileOptions{SourceCompiler: ModernJavac, TargetSourceVersion: 8}
 			source, err := d.DumpClass()
 			if err != nil {
 				t.Fatal("original enum initialization projection", err)

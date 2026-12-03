@@ -24,15 +24,38 @@
 
 为便携与嵌入而设计：
 
-- **纯 Go、单一二进制**：**无需 JDK、无 cgo、无 ANTLR 运行时**、无原生库。可交叉编译到
-  linux / macOS / windows 的 amd64 与 arm64。
-- **一个 import**：统一门面包 `javajive` 聚合四类能力；子包仍可用于高级用法。
-- **一流的命令行**：`decompile`、`dex2jar`、`classinfo`、`serial` 子命令，
-  基于标准库实现。
+- **纯 Go、单一二进制**：**无需 JDK、无 cgo、无 ANTLR 运行时**、零汇编（`CGO_ENABLED=0`）
+  且无历史 `JDEC_*` 全局环境变量开关。可交叉编译到 linux / macOS / windows 的 amd64 与 arm64。
+- **一个 import**：统一门面包 `javajive` 以类型化 `DecompileOptions` 聚合四类能力；子包仍可用于高级用法。
+- **一流的命令行**：`decompile`、`dex2jar`、`jimage2jar`、`inspect`、`classinfo`、`serial`
+  子命令，基于标准库实现。
 - **与真实 JDK 交叉测试**：手动 extended oracle 用真实 JDK 编译 `.class` / `.jar` 与
   JDK 序列化字节并验证 JavaJive；required PR CI 保持纯 Go，只消费 SHA-256 固定的
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
+
+## v0.13.0 验证
+
+在彻底移除所有历史 `JDEC_*` 环境变量开关与 `internal/jdecenv` 汇编代码之后，于
+`CGO_ENABLED=0` 纯 Go 构建 + OpenJDK 21.0.2 + `android-34.jar` 环境下完成实测：
+
+- **13 个开源算法、编译器、数值计算与密码学 JAR（7,326 单元）**：全集 **0 语法错**、
+  **0 反编译 stub**，单元级干净率达 **99.1%（7,261 / 7,326）**。其中 8 个库
+  （`xz-1.9`、`jheaps-0.14`、`asm-9.7`、`asm-tree-9.7`、`asm-analysis-9.7`、
+  `asm-commons-9.7`、`antlr4-runtime-4.13.1`、`RoaringBitmap-1.0.6`）整树重编译
+  **100.0%** 干净并通过外部 `java -Xverify:all`（0 校验错误）；其余 5 个重泛型/数值/AST 库
+  （`bcprov-jdk18on` 99.9%、`apfloat` 99.4%、`javaparser-core` 98.0%、`jgrapht-core`
+  97.5%、`hipparchus-core` 96.0%）共有 65 个失败单元，集中在深层泛型 witness 推导、enum
+  重载与跨包可见性边界。
+- **8 个真实生产 Android APK（55,390 类，12 个 DEX 035–039 条目）**：`dex2jar`
+  Stage A 共翻译 290,978 个实体 DEX 方法（总计 304,754），产出 **0 个类壳**、**0 个
+  DEX 方法 stub**、**0 例 JVM `VerifyError` / `ClassFormatError`**（55,286 类校验
+  `ok`，104 类因引用 `android-34.jar` 之外的扩展 SDK 而记 `missing_dep`）。Stage B 输出
+  55,390 / 55,390 个 `.java` 文件（0 个整类 stub 文件），**99.72%**（290,163 / 290,978）
+  实体方法完成结构化还原且 `javac` **0 语法错**。
+- **复杂 Java 8–21 与外部容器套件**：`./test/complexjar` 全 7 项测试与 `./test/external`
+  全量 WAR/AAR/EAR/APK/AAB/APKS/XAPK/APKM/DEX/JMOD/JImage 评测全部通过。完整逐包表格与
+  失败分桶见 [BENCHMARK.md](BENCHMARK.md)。
 
 ## v0.4.0 验证
 
@@ -188,6 +211,11 @@ javajive decompile --stub-methods-only -o ./app-src app.apk
 # 目录：递归反编译其中的 .class（必须用 -o 指定输出目录）
 javajive decompile -o ./src ./classes
 
+# 单 class/目录的模式选择，以及在 R8/混淆 stripped 场景下保留未证明可读源码：
+# compatibility（默认）兼顾可读性与恢复；precision 执行更严格的证明校验。
+javajive decompile --mode precision Foo.class
+javajive decompile --mode compatibility --retain-unproved -o ./src ./classes
+
 # 超大生成方法：显式提高单方法分析预算。
 # 大于 1,000,000 的取值同时按比例放大图/扫描上限。
 javajive decompile -analysis-budget 2000000 Big.class
@@ -326,8 +354,11 @@ report, err = javajive.DexFileToJar("app.apk", "app.jar", javajive.DexOptions{})
 // 经私有临时 JAR 转换，并直接反编译到源码目录
 err = javajive.DecompileDEXFile("classes.dex", "app-src", javajive.DexOptions{})
 
-// 反编译单个 class、Java 归档或 JDK 运行时镜像
+// 反编译单个 class（默认或类型化选项）、Java 归档或 JDK 运行时镜像
 src, err := javajive.Decompile(classBytes)
+res, err := javajive.DecompileWithOptions(classBytes, javajive.DecompileOptions{
+    Mode: javajive.Compatibility,
+})
 err = javajive.DecompileArchive("app.jar", "app-src")
 err = javajive.DecompileArchive("/path/to/jdk/lib/modules", "jdk-src")
 
@@ -357,10 +388,12 @@ out := javajive.MarshalSerialized(restored...)
 | 函数 | 作用 |
 |---|---|
 | `Decompile(classBytes) (string, error)` | 反编译单个 `.class` 字节 |
+| `DecompileWithOptions(classBytes, options) (DecompileResult, error)` | 使用类型化 `DecompileOptions`（`Mode`、`RetainUnprovedSource`、`DisableRewriteScheduler`、`Trace`）反编译单个 `.class` |
 | `DecompileFile(path) (string, error)` | 从磁盘反编译单个 `.class` |
 | `DecompileWithResolver(classBytes, resolve)` | 带「类字节解析器」的反编译 |
 | `DecompileArchive(src, dst) error` | 将 Java 归档或 JDK 运行时镜像反编译到目录 |
 | `DecompileArchiveWithAnalysisBudget(src, dst, budget) error` | 带显式单方法分析预算的归档/JImage 反编译 |
+| `DecompileArchiveWithOptions(src, dst, options) (ArchiveReport, error)` | 带结构化/扁平导出与预算选项的归档/JImage 反编译 |
 | `JImageToJar(src, dst) error` | 将 JDK 运行时镜像转换为确定性 JAR 视图 |
 | `OpenJImageFile(path) (*JImageReader, error)` | 打开 JDK 运行时镜像并直接读取资源 |
 | `ClassifyInput(data, name) ContainerKind` | 按 magic、归档结构、扩展名分类输入 |
@@ -372,6 +405,7 @@ out := javajive.MarshalSerialized(restored...)
 | `DecompileDEXFile(src, dst, options) error` | 经私有临时 JAR 转换并反编译 DEX/Android 容器 |
 | `DecompileDEXFileWithAnalysisBudget(src, dst, options, budget) error` | DEX/Android 容器转换并带预算反编译归档 |
 | `DecompileDEXFileWithPolicy(src, dst, convertOptions, budget) (DexDetailedReport, error)` | 带策略的 DEX/Android 转换与反编译 |
+| `DecompileDEXFileWithArchiveOptions(src, dst, convertOptions, archiveOptions) (DexDetailedReport, error)` | 带策略与显式归档反编译选项的 DEX/Android 转换与反编译 |
 | `ParseClass(classBytes) (*ClassObject, error)` | 解析单个 `.class` 字节 |
 | `ParseClassFile(path) (*ClassObject, error)` | 从磁盘解析单个 `.class` |
 | `ParseSerialized(raw) ([]JavaSerializable, error)` | 解析序列化流 |
@@ -422,9 +456,13 @@ harness 与 CI 的工作方式见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)。
 javajive.go      统一门面包（import "github.com/yaklang/javajive"）
 serialization/   Java 序列化/反序列化（源自 yaklang common/yserx）
 classparser/     class 解析与反编译器（源自 yaklang common/javaclassparser）
+dex2jar/         原生 DEX / APK / APKS / XAPK / APKM / AAB 翻译器
+jimage/          JDK 9+ 运行时镜像（.jimage / lib/modules）读取器
 cmd/javajive/    命令行入口
 internal/        裁剪后的自包含支撑层（log / codec / funk / utils / filesys / ...）
 test/cross/      基于 JDK 的交叉测试（javac/java）
+test/complexjar/ 现代 Java 8–21 与非规约 CFG 端到端语料测试
+test/external/   WAR / AAR / EAR / APK / AAB / JMOD / JImage 真实容器评测
 site/            部署到 GitHub Pages 的静态落地页
 ```
 

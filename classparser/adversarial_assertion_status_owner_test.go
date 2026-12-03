@@ -106,7 +106,7 @@ func adversarialAssertionClasses(t *testing.T, files map[string][]byte) string {
 // classfile oracle rather than inferring metadata from generated source.
 func adversarialAssertionEvidence(t *testing.T, context, name string, raw []byte) {
 	t.Helper()
-	if root := os.Getenv("JDEC_ASSERTION_OWNER_EVIDENCE"); root != "" {
+	if root := os.Getenv("JAVAJIVE_ASSERTION_OWNER_EVIDENCE"); root != "" {
 		adversarialAssertionWrite(t, filepath.Join(root, t.Name(), context), name, raw)
 	}
 }

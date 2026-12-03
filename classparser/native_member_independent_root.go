@@ -1,10 +1,8 @@
 package javaclassparser
 
 import (
-	"encoding/json"
 	"strings"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -275,40 +273,27 @@ func (z *JarFS) nativeMemberIndependentEntry(obj *ClassObject) *nativeMemberCach
 	if root == nil {
 		return nil
 	}
-	snap, bound := jdecenv.Current()
-	if !bound || snap == nil {
-		snap = snapshotJDECEnv()
-	}
-	snap = jdecPolicyMap(snap)
-	if snap["JDEC_NATIVE_MEMBER_OFF"] != "" {
-		return nil
-	}
 	reader := z.nativeMemberReader(root)
-	reader.options.EnvSnapshot = snap
 	certificate := reader.originalNativeMemberIndependentRoot()
 	if certificate == nil {
 		return nil
 	}
-	policy, err := json.Marshal(snap)
-	if err != nil {
-		return nil
-	}
-	entry := z.nativeMemberPolicyEntry("independent-static\x00" + root.GetClassName() + "\x00" + string(policy))
+	entry := z.nativeMemberPolicyEntry("independent-static\x00" + root.GetClassName())
 	if entry == nil {
 		return nil
 	}
-	if result := z.nativeIndependentStandaloneEntry(entry, root, snap, certificate); result != nil {
+	if result := z.nativeIndependentStandaloneEntry(entry, root, certificate); result != nil {
 		return result
 	}
-	participants, cyclic, known := z.nativeMemberDependencyAdmission(root.GetClassName(), reader.Work, snap)
+	participants, cyclic, known := z.nativeMemberDependencyAdmission(root.GetClassName(), reader.Work)
 	if !known {
 		return nil
 	}
 	if cyclic {
-		return z.nativeIndependentTransactionEntry(root, participants, snap)
+		return z.nativeIndependentTransactionEntry(root, participants)
 	}
 	entry.once.Do(func() {
-		prepared := z.prepareNativeMemberFamilyFromRoot(root, snap, certificate)
+		prepared := z.prepareNativeMemberFamilyFromRoot(root, certificate)
 		// The independently keyed original graph proved this component acyclic.
 		// Every other source dependency therefore follows the condensation DAG.
 		lookup := z.nativeMemberLookup
@@ -341,12 +326,12 @@ func (z *JarFS) nativeMemberIndependentEntry(obj *ClassObject) *nativeMemberCach
 // that original completion path before asking for a larger dependency domain.
 // The separate once publishes only its own result, never an in-progress SCC
 // entry. A successful source partition is pinned before any SCC may claim it.
-func (z *JarFS) nativeIndependentStandaloneEntry(entry *nativeMemberCacheEntry, root *ClassObject, snap map[string]string, certificate *nativeMemberIndependentRoot) *nativeMemberCacheEntry {
-	if z == nil || entry == nil || root == nil || snap == nil || certificate == nil {
+func (z *JarFS) nativeIndependentStandaloneEntry(entry *nativeMemberCacheEntry, root *ClassObject, certificate *nativeMemberIndependentRoot) *nativeMemberCacheEntry {
+	if z == nil || entry == nil || root == nil || certificate == nil {
 		return nil
 	}
 	entry.standaloneOnce.Do(func() {
-		prepared := z.prepareNativeMemberFamilyFromRoot(root, snap, certificate)
+		prepared := z.prepareNativeMemberFamilyFromRoot(root, certificate)
 		if prepared == nil || prepared.family == nil {
 			return
 		}
@@ -363,13 +348,9 @@ func (z *JarFS) nativeIndependentStandaloneEntry(entry *nativeMemberCacheEntry, 
 		if prepared.reader.Work != nil && prepared.reader.Work.CheckAlloc(size) != nil {
 			return
 		}
-		policy, err := json.Marshal(snap)
-		if err != nil {
-			return
-		}
 		z.nativeMembersMu.Lock()
 		defer z.nativeMembersMu.Unlock()
-		ordinary := z.nativeMembersCache[root.GetClassName()+"\x00"+string(policy)]
+		ordinary := z.nativeMembersCache[root.GetClassName()]
 		if entry.transaction != nil || entry.flatSourceCommitted || ordinary != nil && (ordinary.transaction != nil || ordinary.flatSourceCommitted) || size > (16<<20)-z.nativeMembersBytes || !z.reserveOwnershipSource(size) {
 			return
 		}

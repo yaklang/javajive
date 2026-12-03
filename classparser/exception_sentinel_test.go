@@ -7,7 +7,7 @@ import (
 )
 
 // TestExceptionSentinelDegradeIsLoadBearing pins the caught-throwable sentinel degradation
-// (JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF). A try/finally (or synchronized-region) whose handler stack
+// (legacy option). A try/finally (or synchronized-region) whose handler stack
 // value cannot be bound to a real local renders as a bare `varN = Exception;` -- accepted by the ANTLR
 // syntax net but rejected by javac with "cannot find symbol" (guava Monitor.enterWhen /
 // enterWhenUninterruptibly). The seed is guava's real Monitor.class. With the fix ON the leaked
@@ -20,8 +20,6 @@ func TestExceptionSentinelDegradeIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF")
-	os.Unsetenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -30,13 +28,4 @@ func TestExceptionSentinelDegradeIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: broken caught-throwable sentinel `= Exception;` leaked into output:\n%s", on)
 	}
 
-	t.Setenv("JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF", "1")
-	t.Setenv("JDEC_LEAKED_EXCEPTION_SENTINEL_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "= Exception;") {
-		t.Errorf("fix OFF: expected the broken `= Exception;` sentinel to reappear (kill-switch not load-bearing), got:\n%s", off)
-	}
 }

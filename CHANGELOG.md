@@ -1,5 +1,50 @@
 # Changelog
 
+## v0.13.0 — 2026-12-03
+
+Algorithmic/compiler `.class` & Android APK recovery improvements, complete retirement
+of legacy `JDEC_*` environment switches and assembly/goid plumbing, and updated
+landing page & benchmarks.
+
+- **Pure-Go configuration (`JDEC_*` & `internal/jdecenv` removed)**:
+  - Removed all `JDEC_*` environment switches, legacy unreachable fallback paths,
+    and `internal/jdecenv` (`go:linkname` / `.s` assembly goroutine-ID plumbing);
+    `CGO_ENABLED=0` builds with zero assembly files and zero global env knobs.
+  - Replaced ad-hoc env overrides with typed request-scoped `DecompileOptions`
+    (`Mode`, `RetainUnprovedSource`, `DisableRewriteScheduler`, `Trace`) and
+    CLI `decompile --mode compatibility|precision` and `--retain-unproved`.
+- **Open-source `.class` algorithmic/compiler recovery**:
+  - Extended generic witness inference (`genericMethodWitnessArgParamType`) with
+    receiver/argument supertype projection, owner field generic signature lookup,
+    array type-variable witness propagation, and bounded enclosing type-parameter casts.
+  - Added constant-pool reflection guards (`hasJavaLangClassReflectionRef`) and
+    `Method.getMethod` exclusion before `wrapFieldInitializerReflection`.
+  - Allowed Java 11+ nestmate flat enum bodies without `MethodParameters` when
+    the body allocation proof succeeds, plus extended `isEnumPureLiteral` forms.
+  - Enabled retained Java 8 private-synthetic lambda parameter metadata recovery,
+    constructor escaped scalar `$pack$` rewriting, and propagated checked `throws`
+    in `Compatibility` + `RetainUnprovedSource` mode (`Precision` continues to reject).
+- **Android DEX/APK lowering improvements (`dex2jar/lower`)**:
+  - Retargeted virtual `java/lang/Object.clone()` calls onto the concrete array
+    or subtype receiver when proven in application/array hierarchy (verified with
+    live `javac` + `java -Xverify:all`).
+  - Refined DEX web inference and `invoke-super` interface default/hierarchy lowering.
+- **Post-cleanup v0.13.0 benchmarks (`CGO_ENABLED=0`, OpenJDK 21.0.2, `android-34.jar`)**:
+  - **13 open-source algorithmic / compiler / numerical / crypto JARs (7,326 units)**:
+    **99.1%** clean (`7,261 / 7,326`), `0` decompiler stubs, `0` `javac` syntax
+    errors, with **8/13** (`xz-1.9`, `jheaps-0.14`, `asm-9.7`, `asm-tree-9.7`,
+    `asm-analysis-9.7`, `asm-commons-9.7`, `antlr4-runtime-4.13.1`,
+    `RoaringBitmap-1.0.6`) achieving 100.0% tree recompile + JVM `-Xverify:all`
+    with 0 verify errors (`bcprov-jdk18on` 99.9%, `apfloat` 99.4%, `javaparser-core`
+    98.0%, `jgrapht-core` 97.5%, `hipparchus-core` 96.0%).
+  - **8 real-world production APKs (55,390 classes across 12 DEX 035–039 entries)**:
+    `0` DEX class shells, `0` DEX method stubs, and `0` JVM `VerifyError` /
+    `ClassFormatError` across all 55,390 classes (`55,286` ok, `104` `missing_dep`),
+    **55,390 / 55,390** `.java` files emitted (`99.72%` of 290,978 concrete DEX
+    methods structured, `0` whole-class stub files, `0` `javac` syntax errors).
+  - Updated `site/index.html`, `README.md`, `README.zh-CN.md`, `BENCHMARK.md`,
+    and `HARNESS.md`.
+
 ## Unreleased — 2026-11-10
 
 Universal input containers across the Java archive and Android pipelines, plus

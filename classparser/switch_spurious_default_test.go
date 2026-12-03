@@ -25,7 +25,7 @@ func TestSwitchSpuriousDefaultRetired(t *testing.T) {
 	spuriousRe := regexp.MustCompile(`case\s+` + strconv.Itoa(math.MaxInt) + `\s*:`)
 
 	// Fix ON (default): no spurious math.MaxInt case survives.
-	t.Setenv("JDEC_SWITCH_SPURIOUS_DEFAULT_OFF", "")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -35,12 +35,5 @@ func TestSwitchSpuriousDefaultRetired(t *testing.T) {
 	}
 
 	// The retired kill-switch is inert; correctness survives patch retirement.
-	t.Setenv("JDEC_SWITCH_SPURIOUS_DEFAULT_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if m := spuriousRe.FindAllString(off, -1); len(m) != 0 {
-		t.Errorf("retired switch flag reintroduced spurious `case %d:`", math.MaxInt)
-	}
+
 }

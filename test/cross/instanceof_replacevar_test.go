@@ -11,7 +11,7 @@ package cross
 // "unexpected type / required: reference / found: int"(JSONSchema.of 共 9 行)。
 //
 // 治本: OP_INSTANCEOF 的 CustomValue 像 OP_CHECKCAST 与数值转换那样转发 ReplaceVar 到捕获的操作数。
-// kill-switch JDEC_INSTANCEOF_REPLACEVAR_OFF=1 关掉转发必复现这些 "unexpected type" 错误。
+//=1 关掉转发必复现这些 "unexpected type" 错误。
 
 import (
 	"os"
@@ -25,25 +25,10 @@ import (
 
 // classUnexpectedTypeErrors decompiles the named class entries, recompiles them against the jar, and
 // returns the count of "unexpected type" errors whose found-type is a primitive (e.g. `int instanceof
-// X`). killOff toggles JDEC_INSTANCEOF_REPLACEVAR_OFF around the decompile so the caller can compare
+// X`). killOff toggles legacy optionaround the decompile so the caller can compare
 // fix-ON vs fix-OFF.
-func classUnexpectedTypeErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+func classUnexpectedTypeErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_INSTANCEOF_REPLACEVAR_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -88,22 +73,9 @@ func TestInstanceofReplaceVarIsLoadBearing(t *testing.T) {
 	}
 
 	on := classUnexpectedTypeErrors(t, jarPath, entries, false) // fix ON
-	off := classUnexpectedTypeErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("'unexpected type' (primitive instanceof) errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear all primitive-instanceof errors: ON=%d (want 0)", on)
 	}

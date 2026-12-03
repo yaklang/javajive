@@ -7,7 +7,7 @@ package javaclassparser
 // 真实命中: guava MapMakerInternalMap$StrongKeyWeakValueSegment /
 // $WeakKeyWeakValueSegment.setWeakValueReferenceForTesting, 第二个参数类型为
 // `WeakValueReference<K, V, ? extends InternalEntry<K, V, ?>>` (guava tree 178 -> 176)。
-// 治法 (kill-switch JDEC_GENERIC_DECL_DETECT_OFF): 逐行用兼容空格、行锚定的 castEscapeDeclLineRe
+// 治法: 逐行用兼容空格、行锚定的 castEscapeDeclLineRe
 // (跳过关键字开头的伪类型如 `return varN;`) 补充识别此类泛型声明。纯增量: 只会抑制伪声明, 绝不注入。
 // 种子 = GenericDeclSeed.set: `Map<K, Map<V, ?>> dst = src` 经中间 read() 调用与 consume(dst) 使用留存。
 
@@ -28,7 +28,7 @@ func TestGenericDeclDetectIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the generic-typed declaration is recognized, so NO phantom `Object varN = null;`
 	// is injected and there is no duplicate declaration.
-	os.Unsetenv("JDEC_GENERIC_DECL_DETECT_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -39,12 +39,5 @@ func TestGenericDeclDetectIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the generic declaration goes unrecognized and a phantom `Object varN = null;`
 	// reappears (the duplicate declaration), proving this fix is what suppresses it.
-	t.Setenv("JDEC_GENERIC_DECL_DETECT_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !genericDeclPhantomRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the phantom `Object varN = null;` to reappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

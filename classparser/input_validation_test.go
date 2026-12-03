@@ -41,7 +41,7 @@ func TestDecompileClassfileMinorPolicy(t *testing.T) {
 			if _, err := Parse(raw); err != nil {
 				t.Fatalf("Parse rejected inspectable version: %v", err)
 			}
-			result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, EnvSnapshot: map[string]string{}})
+			result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision})
 			if test.code == "" {
 				if err != nil {
 					t.Fatalf("valid version rejected: %v", err)
@@ -69,8 +69,7 @@ func TestDecompileRejectsUnsupportedClassfileMajor(t *testing.T) {
 				t.Fatalf("Parse rejected major %d: %v", major, err)
 			}
 			_, err := DecompileWithOptions(raw, DecompileOptions{
-				Mode:        Precision,
-				EnvSnapshot: map[string]string{},
+				Mode: Precision,
 			})
 			unsupported := err != nil && strings.Contains(err.Error(), "unsupported_classfile_version")
 			if major < MinSupportedClassMajor || major > MaxSupportedClassMajor {
@@ -136,8 +135,7 @@ func TestDecompileRejectsOutOfRangeConstantPoolOperand(t *testing.T) {
 	code.Code = mutated
 
 	result, err := DecompileWithOptions(object.Bytes(), DecompileOptions{
-		Mode:        Precision,
-		EnvSnapshot: map[string]string{},
+		Mode: Precision,
 	})
 	if err != nil {
 		t.Fatalf("malformed operand must degrade per method, got request error: %v", err)

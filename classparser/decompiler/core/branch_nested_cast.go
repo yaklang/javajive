@@ -11,7 +11,7 @@ import "github.com/yaklang/javajive/classparser/decompiler/core/values"
 // Planning is immutable; the caller retires producers only after accepting the
 // complete ternary routing graph.
 func (d *Decompiler) branchNestedCastExpression(value values.JavaValue, entry, leaf, merge *OpCode, eligible func(*values.JavaRef) bool) (values.JavaValue, map[*OpCode]*values.JavaRef) {
-	if d == nil || entry == nil || leaf == nil || merge == nil || eligible == nil || d.getenv("JDEC_BRANCH_EXPRESSION_CAST_OFF") != "" || d.getenv("JDEC_CHECKCAST_IMMEDIATE_INVOKE_OFF") != "" ||
+	if d == nil || entry == nil || leaf == nil || merge == nil || eligible == nil ||
 		len(leaf.Target) != 1 || leaf.Target[0] != merge || !sameHandlerCoverage(d.handlersAt(entry), d.handlersAt(merge)) {
 		return value, nil
 	}

@@ -77,7 +77,7 @@ func TestAdversarialUnsupportedConstantsCannotPublishValuesOrSkipResolution(t *t
 			before := bytes.Clone(files["ConstantSubject.class"])
 			for _, mode := range []DecompileMode{Precision, Compatibility} {
 				t.Run(string(mode), func(t *testing.T) {
-					result, e := DecompileWithOptions(bytes.Clone(before), DecompileOptions{Mode: mode, SourceCompiler: ModernJavac, TargetSourceVersion: 11, EnvSnapshot: map[string]string{}, Resolve: func(n string) ([]byte, bool) { b, ok := files[n+".class"]; return bytes.Clone(b), ok }})
+					result, e := DecompileWithOptions(bytes.Clone(before), DecompileOptions{Mode: mode, SourceCompiler: ModernJavac, TargetSourceVersion: 11, Resolve: func(n string) ([]byte, bool) { b, ok := files[n+".class"]; return bytes.Clone(b), ok }})
 					if e != nil {
 						t.Fatal(e)
 					}

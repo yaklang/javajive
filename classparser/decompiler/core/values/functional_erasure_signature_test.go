@@ -10,7 +10,7 @@ import (
 )
 
 func TestFunctionalErasureUsesSymbolicShapeWithoutTargetingForeignVariables(t *testing.T) {
-	for _, kind := range []string{"stream", "optional", "external generic", "shadowed generic", "other owner", "other descriptor", "other name", "wrong staticness", "poly lambda", "poly method reference", "concrete mismatch", "descriptor mismatch", "complete nested arguments", "unknown signature", "foreign target", "disabled"} {
+	for _, kind := range []string{"stream", "optional", "external generic", "shadowed generic", "other owner", "other descriptor", "other name", "wrong staticness", "poly lambda", "poly method reference", "concrete mismatch", "descriptor mismatch", "complete nested arguments", "unknown signature", "foreign target"} {
 		t.Run(kind, func(t *testing.T) {
 			owner, name := "java.util.stream.Stream", "flatMap"
 			desc := "(Ljava/util/function/Function;)Ljava/util/stream/Stream;"
@@ -35,8 +35,6 @@ func TestFunctionalErasureUsesSymbolicShapeWithoutTargetingForeignVariables(t *t
 				desc = "(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;"
 			case "complete nested arguments":
 				output = types.NewParameterizedType("java.util.stream.Stream", []types.JavaType{types.NewJavaClass("java.lang.String")})
-			case "disabled":
-				t.Setenv("JDEC_FUNCTIONAL_ERASURE_ARG_CAST_OFF", "1")
 			}
 			if kind == "concrete mismatch" {
 				input = types.NewParameterizedType("java.util.List", []types.JavaType{types.NewJavaClass("java.lang.String")})

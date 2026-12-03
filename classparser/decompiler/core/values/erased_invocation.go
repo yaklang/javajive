@@ -482,9 +482,7 @@ func erasedInvocationBounds(sig string) map[string]string {
 // Discarded results and existing CHECKCASTs carry explicit erased use evidence.
 // Generic class results may be viewed raw there without a new payload check.
 func (f *FunctionCallExpression) PlanErasedClassResultUse(ctx *class_context.ClassContext) (*FunctionCallExpression, bool) {
-	if ctx != nil && ctx.Getenv("JDEC_ERASED_CLASS_RESULT_USE_OFF") != "" {
-		return nil, false
-	}
+
 	if planned, known := f.planErasedZeroArgumentResult(ctx); known {
 		return planned, true
 	}

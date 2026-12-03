@@ -106,20 +106,4 @@ public enum State$Constraint {
 		}
 	})
 
-	t.Run("kill_switch_preserves_input", func(t *testing.T) {
-		in := `enum X {
-	A;
-	static {
-		String var0 = "A";
-		int var1 = 0;
-		X var2 = new X(var0,var1);
-		A = var2;
-	}
-}
-`
-		t.Setenv("JDEC_ENUM_CLINIT_NEW_OFF", "1")
-		if got := fixEnumClinitIllegalNew(in); got != in {
-			t.Fatalf("kill-switch modified source:\n%s", got)
-		}
-	})
 }

@@ -52,7 +52,7 @@ func (f *RefMember) CanCastObjectReceiver(ctx *class_context.ClassContext) bool 
 	if f == nil || !f.HasOriginPC || f.OriginPC < 0 || f.OriginPC > 65535 || class_context.SafeIdentifier(f.Member) != f.Member {
 		return false
 	}
-	if isNilJavaValue(f.Object) || (ctx != nil && ctx.Getenv("JDEC_OBJECT_RECV_FIELD_CAST_OFF") != "") {
+	if isNilJavaValue(f.Object) {
 		return false
 	}
 	w := f.originalFieldRead
@@ -84,7 +84,7 @@ func (f *RefMember) objectReceiverFieldCast(ctx *class_context.ClassContext) str
 	if f == nil || ctx == nil || !f.HasOriginPC || f.OriginPC < 0 || f.OriginPC > 65535 || class_context.SafeIdentifier(f.Member) != f.Member {
 		return ""
 	}
-	if isNilJavaValue(f.Object) || ctx.Getenv("JDEC_OBJECT_RECV_FIELD_CAST_OFF") != "" {
+	if isNilJavaValue(f.Object) {
 		return ""
 	}
 	w := f.originalFieldRead

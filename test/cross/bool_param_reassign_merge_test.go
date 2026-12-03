@@ -8,7 +8,7 @@ package cross
 // reachingBoolSiblingArmMerge 的 store-only phi 判据无法锚定它, 于是 int-0/1 store 被拆成独立 int 变量,
 // 汇合读以槽深派生的 varN 命名并与同深度的无关引用局部撞名 → "bad operand types for '!=': String, int"
 // (本方法一处就 7 行)。治本: 让 store 续用布尔形参(0/1 转 false/true)。
-// JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -22,23 +22,9 @@ import (
 
 // classBadOperandErrors decompiles the named class entries from jarPath, recompiles them against the
 // jar, and returns the count of "bad operand types for binary operator" javac errors. killOff toggles
-// JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF around the decompile so the caller can compare fix-ON vs fix-OFF.
-func classBadOperandErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+// legacy optionaround the decompile so the caller can compare fix-ON vs fix-OFF.
+func classBadOperandErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	prev, had := os.LookupEnv("JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF")
-	if killOff {
-		os.Setenv("JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF", "1")
-	} else {
-		os.Unsetenv("JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF")
-	}
-	defer func() {
-		if had {
-			os.Setenv("JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF", prev)
-		} else {
-			os.Unsetenv("JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF")
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -80,20 +66,10 @@ func TestBoolParamReassignMergeIsLoadBearing(t *testing.T) {
 	entries := []string{"com/alibaba/fastjson2/writer/ObjectWriterProvider.class"}
 
 	on := classBadOperandErrors(t, jarPath, entries, false) // fix ON
-	off := classBadOperandErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("ObjectWriterProvider bad-operand errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

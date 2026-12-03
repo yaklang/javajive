@@ -175,6 +175,10 @@ func (v *booleanStackView) Type() types.JavaType {
 func (v *booleanStackView) ReplaceVar(oldID, newID *utils.VariableId) {
 	v.operand.ReplaceVar(oldID, newID)
 }
+
+func (v *booleanStackView) replaceVarBudget(oldID, newID *utils.VariableId, visits *int) {
+	replaceVarChild(v.operand, oldID, newID, visits)
+}
 func (v *booleanStackView) String(ctx *class_context.ClassContext) string {
 	guard := renderGuarded(ctx)
 	if guard {

@@ -520,7 +520,7 @@ func (c *ClassObjectDumper) recordTypeSourcePublic() bool {
 	if c.obj.AccessFlags&0x0001 != 0 {
 		return true
 	}
-	if !strings.Contains(c.obj.GetClassName(), "$") || c.getenv("JDEC_NESTED_PUBLIC_OFF") != "" {
+	if !strings.Contains(c.obj.GetClassName(), "$") {
 		return false
 	}
 	flags, nested := c.selfInnerClassAccessFlags()
@@ -530,7 +530,7 @@ func (c *ClassObjectDumper) recordTypeSourcePublic() bool {
 	if flags&0x0001 != 0 || flags&0x0004 != 0 {
 		return true
 	}
-	return c.getenv("JDEC_NESTED_PACKAGE_PUBLIC_OFF") == ""
+	return true
 }
 
 func splitParams(s string) []string {

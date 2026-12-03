@@ -103,6 +103,9 @@ func (c *CastExpression) String(ctx *class_context.ClassContext) string {
 	return fmt.Sprintf("((%s)(%s))", c.TargetType.String(ctx), operand.String(ctx))
 }
 func (c *CastExpression) ReplaceVar(old, new *utils.VariableId) { c.Value.ReplaceVar(old, new) }
+func (c *CastExpression) replaceVarBudget(old, new *utils.VariableId, visits *int) {
+	replaceVarChild(c.Value, old, new, visits)
+}
 
 type AssignmentExpression struct {
 	Target                                                           JavaValue
@@ -131,6 +134,11 @@ func (a *AssignmentExpression) String(ctx *class_context.ClassContext) string {
 func (a *AssignmentExpression) ReplaceVar(old, new *utils.VariableId) {
 	a.Target.ReplaceVar(old, new)
 	a.Value.ReplaceVar(old, new)
+}
+
+func (a *AssignmentExpression) replaceVarBudget(old, new *utils.VariableId, visits *int) {
+	replaceVarChild(a.Target, old, new, visits)
+	replaceVarChild(a.Value, old, new, visits)
 }
 
 // NewCastExpression builds a typed checkcast. Identity casts of foldable
@@ -173,6 +181,12 @@ func (e *EffectTag) String(ctx *class_context.ClassContext) string {
 func (e *EffectTag) ReplaceVar(old, new *utils.VariableId) {
 	if e != nil && e.Inner != nil {
 		e.Inner.ReplaceVar(old, new)
+	}
+}
+
+func (e *EffectTag) replaceVarBudget(old, new *utils.VariableId, visits *int) {
+	if e != nil {
+		replaceVarChild(e.Inner, old, new, visits)
 	}
 }
 
@@ -225,6 +239,9 @@ func (v *LambdaIntersection) String(ctx *class_context.ClassContext) string {
 	return "((" + strings.Join(names, " & ") + ") (" + v.Value.String(ctx) + "))"
 }
 func (v *LambdaIntersection) ReplaceVar(old, new *utils.VariableId) { v.Value.ReplaceVar(old, new) }
+func (v *LambdaIntersection) replaceVarBudget(old, new *utils.VariableId, visits *int) {
+	replaceVarChild(v.Value, old, new, visits)
+}
 
 // RenderPrimitiveConversion preserves the verifier's int category after the
 // source type solver represents a proven 0/1 value as boolean. Java cannot

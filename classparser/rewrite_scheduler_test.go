@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // rewriteRuleExpectedOutput applies the same contract shield sourceRewrite
@@ -101,7 +99,6 @@ func TestRewriteSchedulerNecessaryConditionDNF(t *testing.T) {
 type schedulerRuleFixture struct {
 	id       string
 	phase    string
-	offFlag  string
 	positive string
 	nearMiss string
 	rule     func(string) string
@@ -110,7 +107,7 @@ type schedulerRuleFixture struct {
 func schedulerRuleFixtures() []schedulerRuleFixture {
 	return []schedulerRuleFixture{
 		{
-			id: "removeUnreachableSwitchBreak", phase: "class_source", offFlag: "JDEC_RM_UNREACHABLE_BREAK_OFF",
+			id: "removeUnreachableSwitchBreak", phase: "class_source",
 			rule: removeUnreachableSwitchBreak,
 			positive: "class T {\n" +
 				"\tvoid f() {\n" +
@@ -140,7 +137,7 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"}\n",
 		},
 		{
-			id: "fixTryBreakReturn", phase: "class_source", offFlag: "JDEC_FIX_TRY_BREAK_RETURN_OFF",
+			id: "fixTryBreakReturn", phase: "class_source",
 			rule: fixTryBreakReturn,
 			positive: "\t\tdo{\n" +
 				"\t\t\ttry{\n" +
@@ -158,7 +155,7 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"\t\treturn var0;\n",
 		},
 		{
-			id: "fixThrowTypeVarCast", phase: "class_source", offFlag: "JDEC_FIX_THROW_TYPEVAR_CAST_OFF",
+			id: "fixThrowTypeVarCast", phase: "class_source",
 			rule: fixThrowTypeVarCast,
 			positive: "\tpublic <T extends Throwable> void f(Throwable var0) throws T {\n" +
 				"\t\tthrow var0;\n" +
@@ -168,7 +165,7 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"\t}\n",
 		},
 		{
-			id: "fixLoopCatchThrow", phase: "class_source", offFlag: "JDEC_FIX_LOOP_CATCH_THROW_OFF",
+			id: "fixLoopCatchThrow", phase: "class_source",
 			rule: fixLoopCatchThrow,
 			positive: "\tvoid f() {\n" +
 				"\t\tfor (;;) {\n" +
@@ -192,7 +189,7 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"\t}\n",
 		},
 		{
-			id: "wrapUncaughtThrowingCall", phase: "class_source", offFlag: "JDEC_WRAP_ALLOCATE_OFF",
+			id: "wrapUncaughtThrowingCall", phase: "class_source",
 			rule: wrapUncaughtThrowingCall,
 			positive: "\tvoid f() {\n" +
 				"\t\treturn UNSAFE.allocateInstance(var0);\n" +
@@ -202,13 +199,13 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"\t}\n",
 		},
 		{
-			id: "wrapFieldInitializerReflection", phase: "class_source", offFlag: "JDEC_WRAP_FIELD_INIT_OFF",
+			id: "wrapFieldInitializerReflection", phase: "class_source",
 			rule:     wrapFieldInitializerReflection,
 			positive: "\tprivate static final long valueOffset = UNSAFE.objectFieldOffset(Class.class.getDeclaredField(\"value\"));\n",
 			nearMiss: "\tprivate static final long valueOffset = UNSAFE.objectFieldOffset(Class.class.findField(\"value\"));\n",
 		},
 		{
-			id: "wrapReflectionCallInSwitchCase", phase: "class_source", offFlag: "JDEC_WRAP_REFLECTION_CASE_OFF",
+			id: "wrapReflectionCallInSwitchCase", phase: "class_source",
 			rule: wrapReflectionCallInSwitchCase,
 			positive: "\tvoid f() {\n" +
 				"\t\tswitch (var0) {\n" +
@@ -224,7 +221,7 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"\t}\n",
 		},
 		{
-			id: "fixTryCatchExceptionPlacement", phase: "class_source", offFlag: "JDEC_FIX_TRYCATCH_OFF",
+			id: "fixTryCatchExceptionPlacement", phase: "class_source",
 			rule: fixTryCatchExceptionPlacement,
 			positive: "if (cond){\n" +
 				"\tctor = type.getDeclaredConstructor();\n" +
@@ -248,55 +245,55 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"}catch(Throwable t){ }\n",
 		},
 		{
-			id: "fixImmutableBuilderWitness", phase: "class_source", offFlag: "JDEC_IMMUTABLE_BUILDER_WITNESS_OFF",
+			id: "fixImmutableBuilderWitness", phase: "class_source",
 			rule:     fixImmutableBuilderWitness,
 			positive: "\tprivate static final ImmutableMap<String, Foo> VALUE_PARSERS = ImmutableMap.builder().put(\"a\", new Foo()).build();\n",
 			nearMiss: "\tprivate static final HashMap<String, Foo> VALUE_PARSERS = HashMap.builder().put(\"a\", new Foo()).build();\n",
 		},
 		{
-			id: "fixIntCmpBoolMaterializedLiteral", phase: "class_source", offFlag: "JDEC_INT_CMP_BOOL_LIT_OFF",
+			id: "fixIntCmpBoolMaterializedLiteral", phase: "class_source",
 			rule:     fixIntCmpBoolMaterializedLiteral,
 			positive: "if ((!(var5)) && ((var7_1) == ((2) != (0)))){\n",
 			nearMiss: "if ((!(var5)) && ((var7_1) == ((2) != (1)))){\n",
 		},
 		{
-			id: "fixBoolUsedAsArithOperand", phase: "class_source", offFlag: "JDEC_BOOL_ARITH_OPERAND_OFF",
+			id: "fixBoolUsedAsArithOperand", phase: "class_source",
 			rule:     fixBoolUsedAsArithOperand,
 			positive: "\t\tboolean var8_1 = false;\n\t\tvar9_1 = (((141) + (var6_1)) + ((2) * (var7_1))) + ((4) * (var8_1));\n",
 			nearMiss: "\t\tint var8_1 = 0;\n\t\tvar9_1 = (((141) + (var6_1)) + ((2) * (var7_1))) + ((4) * (var8_1));\n",
 		},
 		{
-			id: "fixBooleanZeroLiteral", phase: "class_source", offFlag: "JDEC_BOOL_ZERO_LITERAL_OFF",
+			id: "fixBooleanZeroLiteral", phase: "class_source",
 			rule:     fixBooleanZeroLiteral,
 			positive: "boolean var10 = this.excludeField(var9,true);\n\t\t\t\tif (((var10) == (0)) && (!(var11))){\n\t\t\t\t\tvar10 = 0;\n\t\t\t\t\tvar10 = 1;\n",
 			nearMiss: "int var10 = this.excludeField(var9,true);\n\t\t\t\tif (((var10) == (0)) && (!(var11))){\n\t\t\t\t\tvar10 = 0;\n\t\t\t\t\tvar10 = 1;\n",
 		},
 		{
-			id: "fixClassDollarForwardRef", phase: "class_source", offFlag: "JDEC_CLASSDOLLAR_FORWARD_OFF",
+			id: "fixClassDollarForwardRef", phase: "class_source",
 			rule:     fixClassDollarForwardRef,
 			positive: "\tstatic final String DATA_HOLDER_KEY = class$Foo.getName();\n\tstatic Class class$Foo;\n",
 			nearMiss: "\tstatic final String DATA_HOLDER_KEY = class$Foo.getName();\n",
 		},
 		{
-			id: "fixThrowInitCauseCast", phase: "class_source", offFlag: "JDEC_THROW_INITCAUSE_OFF",
+			id: "fixThrowInitCauseCast", phase: "class_source",
 			rule:     fixThrowInitCauseCast,
 			positive: "\t\t\tthrow new NoClassDefFoundError().initCause((Throwable)(var1));\n",
 			nearMiss: "\t\t\tthrow new NoClassDefFoundError().cause((Throwable)(var1));\n",
 		},
 		{
-			id: "fixShadowFieldSuperAssign", phase: "class_source", offFlag: "JDEC_SHADOW_FIELD_SUPER_ASSIGN_OFF",
+			id: "fixShadowFieldSuperAssign", phase: "class_source",
 			rule:     fixShadowFieldSuperAssign,
 			positive: "this.poolLock = this.poolLock;\nthis.leasedConnections = (Set) (this.leasedConnections);",
 			nearMiss: "this.poolLock = poolLock;\n",
 		},
 		{
-			id: "fixLeakedExceptionSentinel", phase: "class_source", offFlag: "JDEC_LEAKED_EXCEPTION_SENTINEL_OFF",
+			id: "fixLeakedExceptionSentinel", phase: "class_source",
 			rule:     fixLeakedExceptionSentinel,
 			positive: "catch(Exception var0_1){\n\tObject var2 = Exception;\n\tthrow var0;\n}\n",
 			nearMiss: "catch(Exception var0_1){\n\tObject var2 = null;\n\tthrow var0;\n}\n",
 		},
 		{
-			id: "fixSpringMethodRefCasts", phase: "class_source", offFlag: "JDEC_SPRING_METHODREF_CAST_OFF",
+			id: "fixSpringMethodRefCasts", phase: "class_source",
 			rule:     fixSpringMethodRefCasts,
 			positive: "\t\treturn helper.synthesize(MergedAnnotation::isPresent);\n",
 			nearMiss: "\t\treturn helper.synthesize(MergedAnnotation.isPresent);\n",
@@ -305,7 +302,6 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 }
 
 func TestRewriteSchedulerPositiveAndNearMissExactOutput(t *testing.T) {
-	t.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
 	fixtures := schedulerRuleFixtures()
 	if len(fixtures) != len(rewriteRuleSpecs) {
 		t.Fatalf("fixture count = %d, prefilter spec count = %d; every prefilttered rule needs a fixture", len(fixtures), len(rewriteRuleSpecs))
@@ -313,7 +309,6 @@ func TestRewriteSchedulerPositiveAndNearMissExactOutput(t *testing.T) {
 	for _, fixture := range fixtures {
 		fixture := fixture
 		t.Run(fixture.id, func(t *testing.T) {
-			t.Setenv(fixture.offFlag, "")
 			direct := rewriteRuleExpectedOutput(fixture.id, fixture.rule, fixture.positive)
 			if direct == fixture.positive {
 				t.Fatalf("positive fixture did not exercise the rule:\n%s", fixture.positive)
@@ -368,9 +363,6 @@ func schedulerTestHash(source string) string {
 }
 
 func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
-	t.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
-	t.Setenv("JDEC_BOOL_ZERO_LITERAL_OFF", "")
-	t.Setenv("JDEC_THROW_INITCAUSE_OFF", "")
 	initial := "class T {\n" +
 		"\tvoid f() {\n" +
 		"\t\tboolean var0 = false;\n" +
@@ -439,7 +431,6 @@ func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 }
 
 func TestRewriteSchedulerHashesEachStateOnce(t *testing.T) {
-	t.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
 	report := &DecompileResult{}
 	d := &ClassObjectDumper{
 		options: DecompileOptions{Mode: Compatibility},
@@ -468,32 +459,23 @@ func TestRewriteSchedulerHashesEachStateOnce(t *testing.T) {
 	}
 }
 
-func TestRewriteSchedulerEnvironmentKillSwitch(t *testing.T) {
+func TestRewriteSchedulerDisableOption(t *testing.T) {
 	const source = "void f() {\n\tint var1 = 0;\n}\n"
-	run := func(env map[string]string) rewriteSchedulerMetrics {
+	run := func(disable bool) rewriteSchedulerMetrics {
 		t.Helper()
-		var stats rewriteSchedulerMetrics
-		if err := jdecenv.Run(env, func() error {
-			d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}}
-			_ = d.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", source, fixIntCmpBoolMaterializedLiteral)
-			stats = d.rewriteSchedulerStats
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return stats
+		d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility, DisableRewriteScheduler: disable}}
+		_ = d.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", source, fixIntCmpBoolMaterializedLiteral)
+		return d.rewriteSchedulerStats
 	}
-	if got := run(map[string]string{}); got != (rewriteSchedulerMetrics{Considered: 1, Skipped: 1}) {
+	if got := run(false); got != (rewriteSchedulerMetrics{Considered: 1, Skipped: 1}) {
 		t.Fatalf("default scheduler stats = %+v, want one skip", got)
 	}
-	if got := run(map[string]string{"JDEC_REWRITE_SCHEDULER_OFF": "1"}); got != (rewriteSchedulerMetrics{Considered: 1, Candidates: 1, Invoked: 1}) {
-		t.Fatalf("killed scheduler stats = %+v, want unconditional invocation", got)
+	if got := run(true); got != (rewriteSchedulerMetrics{Considered: 1, Candidates: 1, Invoked: 1}) {
+		t.Fatalf("disabled scheduler stats = %+v, want unconditional invocation", got)
 	}
 }
 
 func TestRewriteSchedulerRebuildsApplicabilityAfterAcceptedRewrite(t *testing.T) {
-	t.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
-	t.Setenv("JDEC_INT_CMP_BOOL_LIT_OFF", "")
 	source := "void f() {\n\tint var1 = 0;\n}\n"
 	d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}}
 
@@ -526,12 +508,10 @@ func TestRewriteSchedulerRebuildsApplicabilityAfterAcceptedRewrite(t *testing.T)
 }
 
 func TestRewriteSchedulerNearMissPipelineMetrics(t *testing.T) {
-	t.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
 	fixtures := schedulerRuleFixtures()
 	source := syntheticSchedulerNearMissSource()
 	d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}}
 	for _, fixture := range fixtures {
-		t.Setenv(fixture.offFlag, "")
 		if got := d.sourceRewrite(fixture.id, fixture.phase, source, fixture.rule); got != source {
 			t.Fatalf("%s changed a near-miss pipeline source", fixture.id)
 		}
@@ -585,12 +565,11 @@ func TestRewriteSchedulerDecompileEquivalence(t *testing.T) {
 				t.Fatal(err)
 			}
 			on, onErr := DecompileWithOptions(raw, DecompileOptions{
-				Mode:        Compatibility,
-				EnvSnapshot: map[string]string{},
+				Mode: Compatibility,
 			})
 			off, offErr := DecompileWithOptions(raw, DecompileOptions{
-				Mode:        Compatibility,
-				EnvSnapshot: map[string]string{"JDEC_REWRITE_SCHEDULER_OFF": "1"},
+				Mode:                    Compatibility,
+				DisableRewriteScheduler: true,
 			})
 			if (onErr == nil) != (offErr == nil) {
 				t.Fatalf("error presence diverged: on=%v off=%v", onErr, offErr)
@@ -618,7 +597,6 @@ func TestRewriteSchedulerDecompileEquivalence(t *testing.T) {
 }
 
 func TestRewriteSchedulerSkipsInapplicableRulesOnRealClass(t *testing.T) {
-	t.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
 	raw, err := os.ReadFile("testdata/regression/SwitchThrowingDefaultBreakSeed.class")
 	if err != nil {
 		t.Fatal(err)
@@ -628,7 +606,7 @@ func TestRewriteSchedulerSkipsInapplicableRulesOnRealClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := NewClassObjectDumper(obj)
-	d.options = DecompileOptions{Mode: Compatibility, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+	d.options = DecompileOptions{Mode: Compatibility, TargetSourceVersion: 8}
 	d.report = &DecompileResult{}
 	source, err := d.DumpClass()
 	if err != nil {
@@ -662,17 +640,15 @@ func BenchmarkDecompileSchedulerPipeline(b *testing.B) {
 	}
 	for _, disabled := range []bool{true, false} {
 		name := "scheduler_on"
-		env := map[string]string{}
 		if disabled {
 			name = "scheduler_off"
-			env = map[string]string{"JDEC_REWRITE_SCHEDULER_OFF": "1"}
 		}
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				if _, err := DecompileWithOptions(raw, DecompileOptions{
-					Mode:        Compatibility,
-					EnvSnapshot: env,
+					Mode:                    Compatibility,
+					DisableRewriteScheduler: disabled,
 				}); err != nil {
 					b.Fatal(err)
 				}
@@ -682,10 +658,6 @@ func BenchmarkDecompileSchedulerPipeline(b *testing.B) {
 }
 
 func BenchmarkRewriteSchedulerNearMissPipeline(b *testing.B) {
-	for _, fixture := range schedulerRuleFixtures() {
-		b.Setenv(fixture.offFlag, "")
-	}
-	b.Setenv("JDEC_REWRITE_SCHEDULER_OFF", "")
 	source := syntheticSchedulerNearMissSource()
 	fixtures := schedulerRuleFixtures()
 	for _, disabled := range []bool{true, false} {

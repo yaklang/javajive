@@ -122,7 +122,7 @@ func (c *ClassObjectDumper) originalLambdaFactoryNameComponent(factory *lambdaSo
 	if named && strings.HasPrefix(name, "lambda$"+component+"$") {
 		return component, true
 	}
-	if !c.artifactLambdaMetadataAllowed() || !sourceLambdaImplementationFlags(method.AccessFlags) {
+	if !(c.artifactLambdaMetadataAllowed() || c.retainLambdaParameterMetadataAllowed(method.AccessFlags)) || !sourceLambdaImplementationFlags(method.AccessFlags) {
 		return component, known
 	}
 	native, valid := lambdaFactoryNameComponent(factory)

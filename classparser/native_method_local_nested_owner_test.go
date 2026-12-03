@@ -263,7 +263,7 @@ func TestNativeMethodLocalAllocationScopeCannotBorrowSiblingOwner(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared := z.prepareNativeMemberFamily(root, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(root)
 			if prepared == nil {
 				t.Fatal("actual nested family admission")
 			}

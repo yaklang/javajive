@@ -117,7 +117,7 @@ func TestNativeIndependentLeafAccessUsesOriginalFlagsAndInstructions(t *testing.
 			if cert == nil {
 				t.Fatal("original root proof")
 			}
-			prepared := z.prepareNativeMemberFamilyFromRoot(obj, nil, cert)
+			prepared := z.prepareNativeMemberFamilyFromRoot(obj, cert)
 			if prepared == nil {
 				t.Fatal("original local family")
 			}

@@ -84,7 +84,7 @@ func TestAdversarialInterfaceLambdaInitializerRawModesKeepOriginalBinaryCaller(t
 					for _, mode := range []DecompileMode{Precision, Compatibility} {
 						t.Run(string(mode), func(t *testing.T) {
 							input := bytes.Clone(files["InitPacketContract.class"])
-							result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) {
+							result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) {
 								raw, found := files[name+".class"]
 								return bytes.Clone(raw), found
 							}})

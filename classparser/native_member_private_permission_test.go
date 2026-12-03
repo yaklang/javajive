@@ -54,7 +54,7 @@ func TestNativeMemberPrivatePermissionRejectsOriginalIllegalAccess(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if z.prepareNativeMemberFamilyUnpublished(object, nil) != nil {
+				if z.prepareNativeMemberFamilyUnpublished(object) != nil {
 					t.Fatal("source scope legalized original illegal private access")
 				}
 			})

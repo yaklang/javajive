@@ -37,9 +37,9 @@ func (p *constructorAllocationPlan) entryFor(initOp *OpCode) *constructorAllocat
 // allocation to its constructor call(s) and collects the unavoidable
 // pre-constructor alias chain so statement generation can forward the entire
 // allocation + alias chain to the <init> site in argument-evaluated order.
-// Kill-switch: JDEC_ALLOC_INIT_BIND_OFF=1.
+//=1.
 func (d *Decompiler) planConstructorAllocations(protectedStores map[*OpCode]bool) *constructorAllocationPlan {
-	if d == nil || d.getenv("JDEC_ALLOC_INIT_BIND_OFF") != "" || len(d.opCodes) > 32768 {
+	if d == nil || len(d.opCodes) > 32768 {
 		return nil
 	}
 	if d.Work != nil && (d.Work.Charge(workbudget.CounterGraphScans, int64(len(d.opCodes))) != nil || d.Work.CheckAlloc(int64(len(d.opCodes))*128) != nil) {

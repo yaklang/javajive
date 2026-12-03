@@ -25,7 +25,6 @@ func TestObjectReceiverFieldCastOnReadAndWrite(t *testing.T) {
 		"skip_array_owner",
 		"skip_missing_witness",
 		"skip_changed_pc",
-		"skip_kill_switch",
 	} {
 		t.Run(variant, func(t *testing.T) {
 			id := utils.NewRootVariableId()
@@ -89,10 +88,6 @@ func TestObjectReceiverFieldCastOnReadAndWrite(t *testing.T) {
 			case "skip_changed_pc":
 				field.MarkOriginalFieldRead(NewJavaClassMember(ownerName, "kindSet", "I", intType), 17)
 				field.OriginPC = 18
-				want = "var8.kindSet"
-			case "skip_kill_switch":
-				field.MarkOriginalFieldRead(NewJavaClassMember(ownerName, "kindSet", "I", intType), 17)
-				t.Setenv("JDEC_OBJECT_RECV_FIELD_CAST_OFF", "1")
 				want = "var8.kindSet"
 			}
 			got := field.String(ctx)

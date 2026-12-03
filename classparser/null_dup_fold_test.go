@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: 链式字段赋值中被 dup 复制的 `null` 字面量不再折叠成 `Object varN` 临时量
-// (checkAndConvertRef 的 null 短路, kill-switch JDEC_NULL_DUP_FOLD_OFF)。
+// (checkAndConvertRef 的 null 短路,。
 //
 // `n.left = n.right = n.parent = null` 是链式字段赋值: javac 发 `aconst_null` 后用 `dup_x1` 把同一个 null
 // 沿栈复制并存入三个字段。JavaJive 的 dup 机制会把被复制的值折成共享临时量, 而 null 的静态类型是
@@ -29,7 +29,7 @@ func TestNullDupFoldSuppressionIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the chained null store re-materializes `null` directly at each field, with no
 	// `Object varN = null` temp -- so nothing of type Object is stored into the Node fields.
-	os.Unsetenv("JDEC_NULL_DUP_FOLD_OFF")
+
 	on, err := Decompile(seed)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -44,12 +44,5 @@ func TestNullDupFoldSuppressionIsLoadBearing(t *testing.T) {
 	// Fix OFF (kill-switch): the dup'd null folds back into an `Object var2 = null` temp that is then stored
 	// into the Node fields -- the exact "Object cannot be converted to Node" recompile blocker the fix
 	// removes -- proving it is load-bearing.
-	t.Setenv("JDEC_NULL_DUP_FOLD_OFF", "1")
-	off, err := Decompile(seed)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !nullDupOffRe.MatchString(off) {
-		t.Errorf("fix OFF: expected `Object var2 = null;` temp fallback, got:\n%s", off)
-	}
+
 }

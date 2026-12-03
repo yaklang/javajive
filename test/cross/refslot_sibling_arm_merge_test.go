@@ -14,7 +14,7 @@ package cross
 // 非 Object 公共上界 L(且 L 严格是双方上界而非任一臂自身)、且 phi(下游 load 同时被本 store 与 current 的
 // def 到达)证明同一变量时, 把 current 加宽到 L(此处 Method/Field → Member)并续用。CommonSuperType 对只共
 // Object 的 Map/List/Number/String 派发型复用返回 nil, 故天然排除真不相交复用。
-// kill-switch JDEC_REF_SLOT_SIBLING_ARM_MERGE_OFF=1 关掉合并必复现这些 Method/Field 互转错。
+//=1 关掉合并必复现这些 Method/Field 互转错。
 
 import (
 	"os"
@@ -28,25 +28,10 @@ import (
 
 // classReflectConvertErrors decompiles the named class entries, recompiles them against the jar, and
 // returns the count of "cannot be converted to Method/Field" errors (the Method/Field sibling-merge
-// signature). killOff toggles JDEC_REF_SLOT_SIBLING_ARM_MERGE_OFF around the decompile so the caller
+// signature). killOff toggles legacy optionaround the decompile so the caller
 // can compare fix-ON vs fix-OFF.
-func classReflectConvertErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+func classReflectConvertErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_REF_SLOT_SIBLING_ARM_MERGE_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -91,15 +76,7 @@ func TestRefSlotSiblingArmMergeIsLoadBearing(t *testing.T) {
 	}
 
 	on := classReflectConvertErrors(t, jarPath, entries, false) // fix ON
-	off := classReflectConvertErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("'cannot be converted to Method/Field' errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all reflection sibling-merge errors: ON=%d (want 0)", on)
 	}

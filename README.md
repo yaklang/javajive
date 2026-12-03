@@ -28,18 +28,49 @@ A portable, **pure-Go** Java toolkit — extracted and trimmed from
 
 Built for portability and embedding:
 
-- **Pure Go, single binary** — **no JDK, no cgo, no ANTLR runtime**, no native
-  libraries. Cross-compiles to linux / macOS / windows on amd64 and arm64.
+- **Pure Go, single binary** — **no JDK, no cgo, no ANTLR runtime**, zero
+  assembly (`CGO_ENABLED=0`), and no `JDEC_*` global env switches. Cross-compiles
+  to linux / macOS / windows on amd64 and arm64.
 - **One import** — a unified `javajive` facade package wraps all four
-  capabilities; the sub-packages remain available for advanced use.
-- **First-class CLI** — `decompile`, `dex2jar`, `classinfo`, and `serial`
-  subcommands, built on the standard library.
+  capabilities with typed `DecompileOptions`; the sub-packages remain available
+  for advanced use.
+- **First-class CLI** — `decompile`, `dex2jar`, `jimage2jar`, `inspect`,
+  `classinfo`, and `serial` subcommands, built on the standard library.
 - **Cross-tested against a real JDK** — the manual extended oracle compiles real
   `.class` / `.jar` and JDK-serialized blobs, then verifies JavaJive against them.
   Required PR CI stays pure Go and consumes hash-pinned class/JAR/DEX/JImage corpora
   (see [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)).
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
+
+## Validation of v0.13.0
+
+Measured in pure-Go `CGO_ENABLED=0` builds after removing all legacy `JDEC_*`
+environment switches and `internal/jdecenv` assembly (OpenJDK 21.0.2 +
+`android-34.jar`):
+
+- **13 open-source algorithmic, compiler, numerical, and crypto JARs (7,326 units)** —
+  **99.1% unit-clean rate (`7,261 / 7,326`)**, **0 decompiler stubs**, and
+  **0 `javac` syntax errors** across all 13 JARs. Eight libraries (`xz-1.9`,
+  `jheaps-0.14`, `asm-9.7`, `asm-tree-9.7`, `asm-analysis-9.7`,
+  `asm-commons-9.7`, `antlr4-runtime-4.13.1`, `RoaringBitmap-1.0.6`) recompiled
+  **100.0%** in full and passed external `java -Xverify:all` with `0` errors;
+  the remaining five (`bcprov-jdk18on` 99.9%, `apfloat` 99.4%,
+  `javaparser-core` 98.0%, `jgrapht-core` 97.5%, `hipparchus-core` 96.0%) have
+  `65` failing units concentrated in deep generic witness inference, enum
+  overloads, and cross-package visibility.
+- **8 real-world production Android APKs (55,390 classes across 12 DEX 035–039 entries)** —
+  `dex2jar` Stage A translated `290,978` concrete DEX methods (`304,754` total)
+  with **0 class shells**, **0 DEX method stubs**, and **0 JVM `VerifyError` /
+  `ClassFormatError` / `IncompatibleClassChangeError`** (`55,286` verified
+  `ok`, `104` `missing_dep` for optional vendor SDK extensions absent from
+  `android-34.jar`). Stage B emitted `55,390 / 55,390` `.java` files (`0`
+  whole-class stub files), structuring **99.72%** (`290,163 / 290,978`) of
+  concrete method bodies with **0 `javac` syntax errors**.
+- **Complex Java 8–21 & external container suites** — `7 / 7` suites in
+  `./test/complexjar` and all WAR/AAR/EAR/APK/AAB/APKS/XAPK/APKM/DEX/JMOD/JImage
+  evaluations in `./test/external` pass. See [BENCHMARK.md](BENCHMARK.md) for
+  full per-artifact tables and honest failure-bucket breakdowns.
 
 ## Validation of v0.4.0
 
@@ -247,6 +278,11 @@ javajive decompile --stub-methods-only -o ./app-src app.apk
 # Directory: recursively decompile .class files (requires -o output dir).
 javajive decompile -o ./src ./classes
 
+# Class / directory mode and unproved R8/obfuscated source retention:
+# compatibility (default) balances readability & recovery; precision enforces stricter proofs.
+javajive decompile --mode precision Foo.class
+javajive decompile --mode compatibility --retain-unproved -o ./src ./classes
+
 # Very large generated methods: opt into a higher per-method analysis budget.
 # Values above 1,000,000 also scale graph/scan caps.
 javajive decompile -analysis-budget 2000000 Big.class
@@ -417,8 +453,11 @@ report, err = javajive.DexFileToJar("app.apk", "app.jar", javajive.DexOptions{})
 // Translate through a private temporary JAR and decompile directly to source.
 err = javajive.DecompileDEXFile("classes.dex", "app-src", javajive.DexOptions{})
 
-// Decompile a single class, a Java archive, or a JDK runtime image.
+// Decompile a single class (default or typed options), a Java archive, or a JDK runtime image.
 src, err := javajive.Decompile(classBytes)
+res, err := javajive.DecompileWithOptions(classBytes, javajive.DecompileOptions{
+    Mode: javajive.Compatibility,
+})
 err = javajive.DecompileArchive("app.jar", "app-src")
 err = javajive.DecompileArchive("/path/to/jdk/lib/modules", "jdk-src")
 
@@ -448,10 +487,12 @@ out := javajive.MarshalSerialized(restored...)
 | Function | Purpose |
 |---|---|
 | `Decompile(classBytes) (string, error)` | Decompile one `.class`'s bytes |
+| `DecompileWithOptions(classBytes, options) (DecompileResult, error)` | Decompile one `.class` with typed `DecompileOptions` (`Mode`, `RetainUnprovedSource`, `DisableRewriteScheduler`, `Trace`) |
 | `DecompileFile(path) (string, error)` | Decompile one `.class` from disk |
 | `DecompileWithResolver(classBytes, resolve)` | Decompile with a class-bytes resolver |
 | `DecompileArchive(src, dst) error` | Decompile a Java archive or JDK runtime image into a directory |
 | `DecompileArchiveWithAnalysisBudget(src, dst, budget) error` | Archive/JImage decompilation with an explicit per-method analysis budget |
+| `DecompileArchiveWithOptions(src, dst, options) (ArchiveReport, error)` | Archive/JImage decompilation with structured/flat and budget options |
 | `JImageToJar(src, dst) error` | Convert a JDK runtime image to a deterministic JAR view |
 | `OpenJImageFile(path) (*JImageReader, error)` | Open a JDK runtime image for direct resource access |
 | `ClassifyInput(data, name) ContainerKind` | Classify bytes by magic, archive structure, then extension |
@@ -463,6 +504,7 @@ out := javajive.MarshalSerialized(restored...)
 | `DecompileDEXFile(src, dst, options) error` | Convert DEX/Android container through a private temporary JAR and decompile it |
 | `DecompileDEXFileWithAnalysisBudget(src, dst, options, budget) error` | DEX/Android container conversion plus budgeted archive decompilation |
 | `DecompileDEXFileWithPolicy(src, dst, convertOptions, budget) (DexDetailedReport, error)` | Policy-aware DEX/Android conversion and decompilation |
+| `DecompileDEXFileWithArchiveOptions(src, dst, convertOptions, archiveOptions) (DexDetailedReport, error)` | Policy-aware DEX/Android conversion with explicit archive decompiler options |
 | `ParseClass(classBytes) (*ClassObject, error)` | Parse one `.class`'s bytes |
 | `ParseClassFile(path) (*ClassObject, error)` | Parse one `.class` from disk |
 | `ParseSerialized(raw) ([]JavaSerializable, error)` | Parse a serialization stream |
@@ -519,9 +561,13 @@ for how the harness and CI work.
 javajive.go      unified facade package (import "github.com/yaklang/javajive")
 serialization/   Java serialization/deserialization (from yaklang common/yserx)
 classparser/     class parser + decompiler (from yaklang common/javaclassparser)
+dex2jar/         native DEX / APK / APKS / XAPK / APKM / AAB translator
+jimage/          JDK 9+ modular runtime image (.jimage / lib/modules) reader
 cmd/javajive/    CLI entry point
 internal/        trimmed self-contained support layer (log / codec / funk / utils / filesys / ...)
 test/cross/      JDK-backed cross-tests (javac/java)
+test/complexjar/ modern Java 8-21 & irreducible CFG end-to-end corpus
+test/external/   WAR / AAR / EAR / APK / AAB / JMOD / JImage evaluations
 site/            static landing page deployed to GitHub Pages
 ```
 

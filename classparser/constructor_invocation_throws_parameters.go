@@ -156,9 +156,7 @@ func (c *ClassObjectDumper) constructorThrowsHeaderView(methodSig string) bool {
 	if !formal {
 		return true
 	}
-	if c.getenv("JDEC_THROWS_SIG_RECOVERY_OFF") != "" {
-		return false
-	}
+
 	for _, thrown := range throws {
 		if !nativeProofWork(c.Work, 1) {
 			return false

@@ -9,7 +9,7 @@ import (
 // TestApplyLineBracesSkipsStringBraces pins the string-aware brace walker. A `{` inside
 // `new StringBuilder("{")` must not change depth; the kill-switch restores naive counting.
 func TestApplyLineBracesSkipsStringBraces(t *testing.T) {
-	os.Unsetenv("JDEC_BRACE_SKIP_STRINGS_OFF")
+
 	ln := "\t\t\tStringBuilder var2 = new StringBuilder(\"{\");"
 	d, closed := applyLineBraces(ln, 2)
 	if closed || d != 2 {
@@ -20,11 +20,6 @@ func TestApplyLineBracesSkipsStringBraces(t *testing.T) {
 		t.Fatalf("real close brace should close, depth=%d closed=%v", d, closed)
 	}
 
-	t.Setenv("JDEC_BRACE_SKIP_STRINGS_OFF", "1")
-	d, closed = applyLineBraces(ln, 2)
-	if closed || d != 3 {
-		t.Fatalf("fix OFF: string `{` should count, depth=%d closed=%v", d, closed)
-	}
 }
 
 // TestMethodRangeStringBraceIsLoadBearing pins capture isolation on the real decompile path.
@@ -40,7 +35,6 @@ func TestMethodRangeStringBraceIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_BRACE_SKIP_STRINGS_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -49,14 +43,6 @@ func TestMethodRangeStringBraceIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: Method param must not be copied with another method's type before getReturnType, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_BRACE_SKIP_STRINGS_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if methodParamCopiedAsWrongType(off) {
-		t.Errorf("lexical capture binding crossed a method scope with the brace walker disabled:\n%s", off)
-	}
 }
 
 // methodParamCopiedAsWrongType reports the false-capture shape: a final copy
@@ -92,7 +78,7 @@ func methodParamCopiedAsWrongType(src string) bool {
 // `U var5` into `final int var5_f = var5`, which is both uncompilable and loses
 // the generic contract carried by the original invokedynamic capture.
 func TestLambdaCaptureCopiesStayInsideGenericMethod(t *testing.T) {
-	t.Setenv("JDEC_LAMBDA_LOOP_CAPTURE_COPY_OFF", "")
+
 	in := "class C {\n" +
 		"\tpublic static <A> boolean warmup(P<A, A, RuntimeException> var0, A var1) {\n" +
 		"\t\tP<A, A, RuntimeException> var2 = var0;\n" +

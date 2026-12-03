@@ -17,7 +17,7 @@ package cross
 // 具体臂类型(而非冻结 Object); null-init 源随后由自身 `prev = cur` 存储 adopt 同一类型。安全边界: 真正多态
 // 的 Object 局部(`ObjectWriterAdapter.toJSONObject` 的 `var7`, 由 `getFieldValue()` 返回 Object、仅经
 // `instanceof`/`(Map)`/`(Collection)` 造型使用)其铸值不是 null-init ref, 故不收窄, 保持 Object。
-// JDEC_OBJECT_ARM_PROVISIONAL_NARROW_OFF=1 关掉收窄必复现 `cannot find symbol`。
+// legacy option 关掉收窄必复现 `cannot find symbol`。
 //
 // 该缺陷是逐文件(iso)可复现的真错(与扁平 $ 假阳性无关): 单编 ObjectWriterArray.java 对原始 jar 即可暴露,
 // 且该文件 iso 无扁平 $ import 干扰(fix ON 时 cannot-find-symbol=0), 故用唯一错误签名精确隔离。
@@ -34,23 +34,8 @@ import (
 // ObjectWriterArray.java ALONE against the original jar (iso), and counts "cannot find symbol". With the
 // fix ON that file is clean (0); with the fix OFF the cache-writer `cur.write(...)` calls on the frozen
 // Object slot fail to resolve.
-func objectArmNarrowFindSymbolCount(t *testing.T, killOff bool) int {
+func objectArmNarrowFindSymbolCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_OBJECT_ARM_PROVISIONAL_NARROW_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec := jarSpecs["fastjson2"]
 	jarPath := resolveJar(spec.relPath)
 	if jarPath == "" {
@@ -102,22 +87,9 @@ func TestObjectArmProvisionalNarrowIsLoadBearing(t *testing.T) {
 	}
 
 	on := objectArmNarrowFindSymbolCount(t, false) // fix ON
-	off := objectArmNarrowFindSymbolCount(t, true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 ObjectWriterArray cannot-find-symbol errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear the provisional-Object cannot-find-symbol errors: ON=%d (want 0)", on)
 	}

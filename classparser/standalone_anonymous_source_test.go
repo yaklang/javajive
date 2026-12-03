@@ -9,7 +9,7 @@ import (
 
 func TestNativeAnonymousStandalonePublicationRequiresCompleteOriginalFamily(t *testing.T) {
 	files := nativeCompileClasses(t, `interface SingleRead{boolean read();} class StandaloneOwner{SingleRead make(final boolean value){return new SingleRead(){public boolean read(){return value;}};}}`)
-	for _, variant := range []string{"original", "no resolver", "missing child", "mutable capture", "missing ownership", "named self row", "invalid constructor", "invalid body", "disabled", "archive lookup", "budget", "canceled"} {
+	for _, variant := range []string{"original", "no resolver", "missing child", "mutable capture", "missing ownership", "named self row", "invalid constructor", "invalid body", "archive lookup", "budget", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
 			root, err := Parse(files["StandaloneOwner.class"])
 			if err != nil {
@@ -24,7 +24,7 @@ func TestNativeAnonymousStandalonePublicationRequiresCompleteOriginalFamily(t *t
 				inputs[n] = append([]byte(nil), b...)
 			}
 			d := NewClassObjectDumper(root)
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: ModernJavac, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: ModernJavac, TargetSourceVersion: 8}
 			d.foldSiblingResolver = func(n string) ([]byte, bool) { b, ok := inputs[n+".class"]; return b, ok }
 			switch variant {
 			case "no resolver":
@@ -65,8 +65,6 @@ func TestNativeAnonymousStandalonePublicationRequiresCompleteOriginalFamily(t *t
 					}
 				}
 				inputs["StandaloneOwner$1.class"] = child.Bytes()
-			case "disabled":
-				d.options.EnvSnapshot["JDEC_NATIVE_ANONYMOUS_OFF"] = "1"
 			case "archive lookup":
 				d.nativeMemberLookup = func(string) *nativeMemberClass { t.Fatal("standalone called archive lookup"); return nil }
 			case "budget":

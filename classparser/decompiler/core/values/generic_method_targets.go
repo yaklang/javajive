@@ -284,8 +284,7 @@ func methodVariableSet(names []string) map[string]bool {
 // is evidence. Foreign callee variables remain unresolved even when a caller
 // variable has the same spelling. No producer is chased through a local .Val.
 func (f *FunctionCallExpression) RetainFunctionalReturnSignature(ctx *class_context.ClassContext) {
-	if f == nil || ctx == nil || f.FuncType == nil || f.FuncType.ReturnType == nil ||
-		ctx.Getenv("JDEC_FUNCTIONAL_RETURN_SIGNATURE_OFF") != "" {
+	if f == nil || ctx == nil || f.FuncType == nil || f.FuncType.ReturnType == nil {
 		return
 	}
 	raw, known := types.RawClassFQN(f.FuncType.ReturnType)
@@ -335,7 +334,7 @@ func (f *FunctionCallExpression) inferredGenericMethodReturn(ctx *class_context.
 }
 
 func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_context.ClassContext, query *receiverTypeQuery) types.JavaType {
-	if f == nil || ctx == nil || ctx.Getenv("JDEC_GENERIC_METHOD_RETURN_WITNESS_OFF") != "" {
+	if f == nil || ctx == nil {
 		return nil
 	}
 	// Only a callee's own method variables can be solved by argument witnesses.
@@ -458,7 +457,7 @@ func (f *FunctionCallExpression) erasedCallerArgumentAgrees(i int, bound types.J
 // arguments are eligible, so an unrelated value argument cannot be coerced to
 // satisfy the return context. The caller further requires poly definitions.
 func (f *FunctionCallExpression) FunctionalReturnArgumentTargets(expected types.JavaType, ctx *class_context.ClassContext) map[int]types.JavaType {
-	if ctx == nil || ctx.Getenv("JDEC_POLY_FACTORY_TARGET_OFF") != "" || !sourceDenotableJavaType(expected, ctx) {
+	if ctx == nil || !sourceDenotableJavaType(expected, ctx) {
 		return nil
 	}
 	params, ret, formals := f.genericMethodSignature(ctx)

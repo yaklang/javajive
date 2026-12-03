@@ -1,8 +1,6 @@
 package rewriter
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
-
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -10,22 +8,22 @@ import (
 )
 
 // WidenNumericMixedSlotDecl is a post-RewriteVar pass. Kill-switch:
-// JDEC_WIDEN_NUMERIC_MIXED_OFF=1.
+// legacy option.
 //
 // It widens a concrete numeric-typed declaration (Integer/Long/Double/...) to java.lang.Number when
 // that slot is ALSO assigned an incompatible numeric sub-type value (e.g. `Integer var11 = ...` with
 // a later `var11 = Long.valueOf(...)`), as long as every AST use of the variable is Number-safe.
 func WidenNumericMixedSlotDecl(sts *[]statements.Statement, funcCtx *class_context.ClassContext) {
-	if sts == nil || len(*sts) == 0 || jdecenv.Get("JDEC_WIDEN_NUMERIC_MIXED_OFF") == "1" {
+	if sts == nil || len(*sts) == 0 {
 		return
 	}
 	widenNumericMixedStructured(sts, funcCtx)
 }
 
 // WidenInstanceofReadRefs is a post-RewriteVar pass. Kill-switch:
-// JDEC_POST_RW_INSTANCEOF_WIDEN_OFF=1.
+// legacy option.
 func WidenInstanceofReadRefs(sts *[]statements.Statement, funcCtx *class_context.ClassContext) {
-	if sts == nil || len(*sts) == 0 || jdecenv.Get("JDEC_POST_RW_INSTANCEOF_WIDEN_OFF") == "1" {
+	if sts == nil || len(*sts) == 0 {
 		return
 	}
 	widenInstanceofStructured(sts, funcCtx)

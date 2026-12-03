@@ -178,11 +178,9 @@ func (d *Decompiler) parameterWebRefs(webs *slotWeb) map[int]*values.JavaRef {
 }
 
 // slotWebs returns the cached web partition, computing it on first use. Returns nil when the
-// kill-switch JDEC_LIVEINTERVAL_OFF is set, so all web-driven repairs fall back to the legacy passes.
+// is set, so all web-driven repairs fall back to the legacy passes.
 func (d *Decompiler) slotWebs() *slotWeb {
-	if d.getenv("JDEC_LIVEINTERVAL_OFF") != "" {
-		return nil
-	}
+
 	if d.cachedSlotWebs == nil {
 		d.cachedSlotWebs = d.computeSlotWebs()
 	}
@@ -195,9 +193,9 @@ func (d *Decompiler) slotWebs() *slotWeb {
 // reaching definition): using the precomputed web it accepts a load with several reaching definitions
 // as long as those definitions resolve to ONE variable (same VarUid), and rejects the read only when
 // the web genuinely merges distinct variables (a real phi we must not rewrite). Returns the web's
-// canonical ref to install, or nil to keep `current`. Gated by JDEC_LIVEINTERVAL_OFF via slotWebs().
+// canonical ref to install, or nil to keep `current`. Gated by legacy optionvia slotWebs().
 func (d *Decompiler) reachingSlotVersionByWeb(load *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-	// Default ON (kill-switch JDEC_LIVEINTERVAL_WEB_OFF). An earlier revision kept this opt-in because
+	// Default ON. An earlier revision kept this opt-in because
 	// the web load/store repairs measured net-neutral on the iso per-file metric and slightly negative
 	// under an older tree-masking run. Re-measured against the current 8-jar tree inventory (the real
 	// repackage metric), enabling it is a strict improvement: fastjson2 24 -> 22 tree errLines
@@ -205,10 +203,8 @@ func (d *Decompiler) reachingSlotVersionByWeb(load *OpCode, slot int, current *v
 	// the board). The repair only redirects a load to a web-proven SAME-variable definition (same
 	// VarUid); disjoint live ranges (e.g. try-with-resources `primaryExc`) fall in different webs and
 	// are left untouched, so it cannot merge genuinely-distinct variables. Kill-switch
-	// JDEC_LIVEINTERVAL_WEB_OFF restores the opt-in-off behaviour for A/B delta regression checks.
-	if d.getenv("JDEC_LIVEINTERVAL_WEB_OFF") != "" {
-		return nil
-	}
+	// legacy optionrestores the opt-in-off behaviour for A/B delta regression checks.
+
 	webs := d.slotWebs()
 	if webs == nil || load == nil || current == nil {
 		return nil
@@ -273,13 +269,11 @@ func (d *Decompiler) reachingStoreOpsByWeb(load *OpCode, slot, loadWeb int, webs
 // counter-example the legacy comments guard against) share no downstream load, so they fall in
 // DIFFERENT webs; reachingStoresOf filtered by storeWeb excludes them and canon stays nil, leaving the
 // legacy split intact. Only definitions the dataflow proves to be one variable are coalesced. Gated
-// via slotWebs() (kill-switch JDEC_LIVEINTERVAL_OFF).
+// via slotWebs().
 func (d *Decompiler) reachingSlotStoreContinuationByWeb(store *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-	// Default ON (kill-switch JDEC_LIVEINTERVAL_WEB_OFF); see reachingSlotVersionByWeb for the empirical
+	// Default ON; see reachingSlotVersionByWeb for the empirical
 	// rationale and the current 8-jar tree-inventory A/B that justifies the default flip.
-	if d.getenv("JDEC_LIVEINTERVAL_WEB_OFF") != "" {
-		return nil
-	}
+
 	webs := d.slotWebs()
 	if webs == nil || store == nil {
 		return nil
@@ -353,11 +347,9 @@ func (d *Decompiler) isPureThisAliasStore(store *OpCode, slot int) bool {
 // when a branch store `store` flows forward to a downstream phi load where all already-simulated
 // reaching definitions share one non-null-initialized canonical variable `canon` whose declared type
 // is equal to or a proven supertype of `val`, continue `canon` instead of splitting off a fresh
-// block-scoped local. Kill-switch: JDEC_T4B_PHI_MERGE_OFF=1.
+// block-scoped local.=1.
 func (d *Decompiler) reachingPhiConvergentSameOrSuperStore(store *OpCode, slot int, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_T4B_PHI_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || val == nil || val.Type() == nil {
 		return nil
 	}
@@ -507,11 +499,11 @@ func (d *Decompiler) isThisOrAliasRef(ref *values.JavaRef) bool {
 	if ref.IsThis {
 		return true
 	}
-	return d.getenv("JDEC_THIS_ALIAS_SUPER_OFF") == "" && ref.IsThisAlias && !d.nonThisAliasUids[ref.VarUid]
+	return ref.IsThisAlias && !d.nonThisAliasUids[ref.VarUid]
 }
 
 func (d *Decompiler) markThisAliasStore(opcode *OpCode, slot int, value values.JavaValue, oldRef, ref *values.JavaRef, isFirst bool) {
-	if d.getenv("JDEC_THIS_ALIAS_SUPER_OFF") != "" || d.FunctionContext == nil || d.FunctionContext.IsStatic || ref == nil {
+	if d.FunctionContext == nil || d.FunctionContext.IsStatic || ref == nil {
 		return
 	}
 	if d.nonThisAliasUids == nil {

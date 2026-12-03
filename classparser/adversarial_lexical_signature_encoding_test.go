@@ -24,7 +24,6 @@ func TestAdversarialLexicalSignaturesPreserveSupplementaryFormals(t *testing.T) 
 				profile SourceCompilerProfile
 			}{{"modern8", 8, ModernJavac}, {"modern21", 21, ModernJavac}, {"native8", 8, NativeJavac8}} {
 				t.Run(fmt.Sprintf("%s/%s/%s", fixture.name, debug, compiler.name), func(t *testing.T) {
-					t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 					source := regexp.MustCompile(`\bT\b`).ReplaceAllString(fixture.source, "𐐀Bound")
 					source = regexp.MustCompile(`\bU\b`).ReplaceAllString(source, "𐐁Bound")
 					constructorSuffixFamilyAtTargetWithCompilerRoundTrip(t, source, debug, fixture.owned, fixture.output, 8, compiler.target, compiler.profile)

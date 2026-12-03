@@ -44,14 +44,8 @@ func testIndependentFlatCompilerClosedCalleeFamily(t *testing.T, compile func(st
 				t.Fatalf("original oracle %q", want)
 			}
 			resolve := func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return bytes.Clone(raw), ok }
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					for _, mode := range []DecompileMode{Precision, Compatibility, "legacy"} {
 						t.Run(string(mode), func(t *testing.T) {
 							out := t.TempDir()

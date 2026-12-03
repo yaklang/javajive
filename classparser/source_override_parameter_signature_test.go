@@ -12,7 +12,6 @@ import (
 )
 
 func TestAdversarialProjectedOverrideRequiresExactInstantiatedDeclaration(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	_, _, artifact := constructorSuffixFamilyRoundTrip(t, projectedOverrideSignatureFixture, "none", []string{"SuffixOwner", "SuffixOwner$Pair", "SuffixOwner$Task", "SuffixOwner$Sub"}, "12:projected:override:identity:binding\n")
 	base := artifact.source.jar.sourceConstructorLowering
 	files := map[string][]byte{}

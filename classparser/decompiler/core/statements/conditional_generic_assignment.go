@@ -17,7 +17,7 @@ import (
 // descriptor. The outer view leaves selection, receivers, operands and original
 // payload checks intact. It cannot retarget a generic method or a bare lambda.
 func conditionalGenericAssignmentBridge(ctx *class_context.ClassContext, left, value values.JavaValue) string {
-	if ctx == nil || left == nil || value == nil || ctx.InvocationMetadata == nil || ctx.Getenv("JDEC_CONDITIONAL_GENERIC_ASSIGNMENT_OFF") != "" {
+	if ctx == nil || left == nil || value == nil || ctx.InvocationMetadata == nil {
 		return ""
 	}
 	if _, ok := values.UnpackSoltValue(value).(*values.TernaryExpression); !ok {

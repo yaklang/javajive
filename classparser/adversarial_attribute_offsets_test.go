@@ -7,7 +7,6 @@ import (
 )
 
 func TestAdversarialOffsetCopiesRetainZeroTripDefinition(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class OffsetLedger {
  public static String scan(int[] kinds,int[] widths,int seed){int[] copy=new int[kinds.length];for(int i=0;i<copy.length;i++)copy[i]=kinds[i];int first=INITIAL;int second=INITIAL;int third=INITIAL;int fourth=INITIAL;int position=seed;

@@ -4,7 +4,7 @@ package javaclassparser
 // ApplicationProtocolNegotiationHandler instanceof 赋值, Java8SslUtils SNIMatchers,
 // AsyncTaskDecorator super, ChunkedWriteHandler readChunk, Attribute.set null,
 // IpSubnetFilterRule UHE, SslHandler wrap slot, OpenSsl toBIO).
-// kill-switch: JDEC_NETTY_REMAINING_OFF.
+//.
 
 import (
 	"os"
@@ -85,7 +85,6 @@ func TestNettyRemainingReconstructsAreLoadBearing(t *testing.T) {
 		"}",
 	}, "\n")
 
-	os.Unsetenv("JDEC_NETTY_REMAINING_OFF")
 	on := fixNettyRemainingReconstructs(in)
 	checks := []string{
 		"this.lookup(var1,this.hostname)",
@@ -110,11 +109,6 @@ func TestNettyRemainingReconstructsAreLoadBearing(t *testing.T) {
 		}
 	}
 
-	t.Setenv("JDEC_NETTY_REMAINING_OFF", "1")
-	off := fixNettyRemainingReconstructs(in)
-	if off != in {
-		t.Errorf("OFF: expected identity, got:\n%s", off)
-	}
 }
 
 func TestAbstractSniHandlerLookupOverloadIsLoadBearing(t *testing.T) {
@@ -122,7 +116,7 @@ func TestAbstractSniHandlerLookupOverloadIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read AbstractSniHandler: %v", err)
 	}
-	os.Unsetenv("JDEC_NETTY_REMAINING_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)

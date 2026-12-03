@@ -6,9 +6,6 @@ import "testing"
 // Exercise the production pipeline and original JVM independently; assertions
 // include handler dispatch, shared assignment identity and generic return use.
 func TestAdversarialRetiredWorkaroundContractsRoundTrip(t *testing.T) {
-	for _, key := range []string{"JDEC_HARDJAR_SHAPE_OFF", "JDEC_NULL_ADOPTED_SUBTYPE_REASSIGN_OFF", "JDEC_FACTORY_RETURN_RAW_BRIDGE_OFF", "JDEC_ENCLOSING_TYPEVAR_ARG_CAST_OFF", "JDEC_JACKSON_REMAINING_OFF", "JDEC_ORIG14_REMAINING_OFF"} {
-		t.Setenv(key, "1")
-	}
 	roundTripGenericFlow(t, "RetiredContracts", `import java.util.*;import java.io.*;import java.util.zip.*;
 class ContractHelpers {
  static final Object primary=new Object(),fallback=new Object();
@@ -39,9 +36,6 @@ public class RetiredContracts<T> {
 }
 
 func TestAdversarialExceptionContractWithoutGuessedCatchTypesRoundTrip(t *testing.T) {
-	for _, key := range []string{"JDEC_HARDJAR_SHAPE_OFF", "JDEC_JACKSON_REMAINING_OFF", "JDEC_ORIG14_REMAINING_OFF"} {
-		t.Setenv(key, "1")
-	}
 	roundTripGenericFlow(t, "ExceptionContracts", `import java.util.concurrent.*;import java.beans.*;
 class ExceptionContractHelpers {
  static Object construct(String name)throws Exception{return Class.forName(name).getConstructor(new Class[0]).newInstance(new Object[0]);}

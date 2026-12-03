@@ -116,19 +116,16 @@ func reviewedControlJar(t *testing.T, jar, entry, method, descriptor string, tab
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_HARDJAR_SHAPE_OFF", setting)
-		fs, err := NewJarFSFromLocal(filepath.Join(home, ".m2/repository", jar))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text, err := fs.ReadFile(entry)
-		fs.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		check(string(text))
+	fs, err := NewJarFSFromLocal(filepath.Join(home, ".m2/repository", jar))
+	if err != nil {
+		t.Fatal(err)
 	}
+	text, err := fs.ReadFile(entry)
+	fs.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(string(text))
 }
 
 func assertReviewedCreationReflection(t *testing.T) {
@@ -197,23 +194,20 @@ func assertReviewedLifecycleFirstFailure(t *testing.T) {
 	code, object := reviewedControlCode(t, raw, "runBare", "()V", []string{"10:14:17:java/lang/Throwable", "6:10:27:java/lang/Throwable", "30:34:37:java/lang/Throwable", "6:10:47:*", "27:30:47:*", "48:52:55:java/lang/Throwable", "47:48:47:*"})
 	reviewedControlInvokes(t, code, object,
 		reviewedViewInvoke{"junit/framework/TestCase", "setUp", "()V", core.OP_INVOKEVIRTUAL}, reviewedViewInvoke{"junit/framework/TestCase", "runTest", "()V", core.OP_INVOKEVIRTUAL}, reviewedViewInvoke{"junit/framework/TestCase", "tearDown", "()V", core.OP_INVOKEVIRTUAL})
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_ALREADY_CAUGHT_OFF", setting)
-		assertReviewedSources(t, raw, "JDEC_DUP_THROWABLE_CATCH_FINALLY_OFF", func(source string) {
-			body := reviewedControlBody(t, source, `public\s+void\s+runBare\(\)`)
-			saved := requireReviewedPattern(t, body, `Throwable\s+(\w+)\s*=\s*null;`)[1]
-			requireReviewedPattern(t, body, `this\.setUp\(\);\s*(?:try\s*\{\s*)+this\.runTest\(\);`)
-			requireReviewedPattern(t, body, `throw\s+(?:\(Throwable\)\s*)?`+regexp.QuoteMeta(saved)+`;`)
-			requireReviewedPattern(t, body, `(?s)this\.tearDown\(\);\s*\}\s*catch\(Throwable\s+(\w+)\)\s*\{\s*if\s*\(\(*`+regexp.QuoteMeta(saved)+`\)*\s*==\s*\(?null\)?\)\s*\{\s*`+regexp.QuoteMeta(saved)+`\s*=\s*\w+;`)
-		})
-	}
+	assertReviewedSources(t, raw, func(source string) {
+		body := reviewedControlBody(t, source, `public\s+void\s+runBare\(\)`)
+		saved := requireReviewedPattern(t, body, `Throwable\s+(\w+)\s*=\s*null;`)[1]
+		requireReviewedPattern(t, body, `this\.setUp\(\);\s*(?:try\s*\{\s*)+this\.runTest\(\);`)
+		requireReviewedPattern(t, body, `throw\s+(?:\(Throwable\)\s*)?`+regexp.QuoteMeta(saved)+`;`)
+		requireReviewedPattern(t, body, `(?s)this\.tearDown\(\);\s*\}\s*catch\(Throwable\s+(\w+)\)\s*\{\s*if\s*\(\(*`+regexp.QuoteMeta(saved)+`\)*\s*==\s*\(?null\)?\)\s*\{\s*`+regexp.QuoteMeta(saved)+`\s*=\s*\w+;`)
+	})
 }
 
 func assertReviewedConnectionCatchBinding(t *testing.T) {
 	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/Connection.class", "sendCommand", "(Lredis/clients/jedis/commands/ProtocolCommand;[[B)V")
 	code, object := reviewedControlCode(t, raw, "sendCommand", "(Lredis/clients/jedis/commands/ProtocolCommand;[[B)V", []string{"0:13:16:redis/clients/jedis/exceptions/JedisConnectionException", "17:53:56:java/lang/RuntimeException"})
 	reviewedControlInvokes(t, code, object, reviewedViewInvoke{"redis/clients/jedis/Protocol", "readErrorLineIfPossible", "(Lredis/clients/jedis/util/RedisInputStream;)Ljava/lang/String;", core.OP_INVOKESTATIC}, reviewedViewInvoke{"redis/clients/jedis/Connection", "broken", "Z", core.OP_PUTFIELD})
-	assertReviewedSources(t, raw, "JDEC_JEDIS_REMAINING_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedControlBody(t, source, `public\s+void\s+sendCommand\(ProtocolCommand\s+\w+,\s*byte\[\](?:\[\]|\.\.\.)\s+\w+\)`)
 		caught := requireReviewedPattern(t, body, `catch\(JedisConnectionException\s+(\w+)\)`)[1]
 		name := regexp.QuoteMeta(caught)
@@ -229,7 +223,7 @@ func assertReviewedPoolReflectionCatchRegions(t *testing.T) {
 	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/BaseGenericObjectPool.class", "setEvictionPolicyClassName", "(Ljava/lang/String;Ljava/lang/ClassLoader;)V")
 	code, object := reviewedControlCode(t, raw, "setEvictionPolicyClassName", "(Ljava/lang/String;Ljava/lang/ClassLoader;)V", []string{"9:15:18:java/lang/ClassCastException", "9:15:18:java/lang/ClassNotFoundException", "9:27:30:java/lang/ClassCastException", "9:27:89:java/lang/ClassNotFoundException", "9:27:89:java/lang/InstantiationException", "9:27:89:java/lang/IllegalAccessException", "9:27:89:java/lang/reflect/InvocationTargetException", "9:27:89:java/lang/NoSuchMethodException"})
 	reviewedControlInvokes(t, code, object, reviewedViewInvoke{"org/apache/commons/pool2/impl/BaseGenericObjectPool", "setEvictionPolicy", "(Ljava/lang/String;Ljava/lang/ClassLoader;)V", core.OP_INVOKESPECIAL})
-	reviewedOriginalFamilySources(t, raw, "org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar", "JDEC_ORIG14_REMAINING_OFF", func(source string) {
+	reviewedOriginalFamilySources(t, raw, "org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar", func(source string) {
 		body := reviewedControlBody(t, source, `public\s+final\s+void\s+setEvictionPolicyClassName\(String\s+\w+,\s*ClassLoader\s+\w+\)`)
 		requireReviewedPattern(t, body, `(?s)try\s*\{\s*try\s*\{\s*this\.setEvictionPolicy\(.*?catch\(ClassCastException\s*\|\s*ClassNotFoundException\s+\w+\).*?this\.setEvictionPolicy\(.*?\}\s*return;\s*\}\s*catch\(ClassCastException\s+\w+\)`)
 		caught := requireReviewedPattern(t, body, `catch\(ClassNotFoundException\s*\|\s*InstantiationException\s*\|\s*IllegalAccessException\s*\|\s*InvocationTargetException\s*\|\s*NoSuchMethodException\s+(\w+)\)`)[1]
@@ -241,7 +235,7 @@ func assertReviewedUnmarshallerProtectedCleanup(t *testing.T) {
 	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/TreeUnmarshaller.class", "convert", "(Ljava/lang/Object;Ljava/lang/Class;Lcom/thoughtworks/xstream/converters/Converter;)Ljava/lang/Object;")
 	code, object := reviewedControlCode(t, raw, "convert", "(Ljava/lang/Object;Ljava/lang/Class;Lcom/thoughtworks/xstream/converters/Converter;)Ljava/lang/Object;", []string{"9:22:32:com/thoughtworks/xstream/converters/ConversionException", "9:22:46:com/thoughtworks/xstream/security/AbstractSecurityException", "9:22:51:java/lang/RuntimeException", "9:22:76:*", "32:78:76:*"})
 	reviewedControlInvokes(t, code, object, reviewedViewInvoke{"com/thoughtworks/xstream/core/util/FastStack", "popSilently", "()V", core.OP_INVOKEVIRTUAL}, reviewedViewInvoke{"com/thoughtworks/xstream/converters/ConversionException", "<init>", "(Ljava/lang/Throwable;)V", core.OP_INVOKESPECIAL})
-	assertReviewedSources(t, raw, "JDEC_THROW_OBJECT_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedControlBody(t, source, `protected\s+Object\s+convert\([^\n]+\)`)
 		for _, typ := range []string{"ConversionException", "AbstractSecurityException"} {
 			caught := requireReviewedPattern(t, body, `catch\(`+typ+`\s+(\w+)\)`)[1]
@@ -261,7 +255,7 @@ func assertReviewedClassCacheInitializer(t *testing.T) {
 	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/CustomObjectInputStream.class", "<clinit>", "()V")
 	code, object := reviewedControlCode(t, raw, "<clinit>", "()V", nil)
 	reviewedControlInvokes(t, code, object, reviewedViewInvoke{"java/lang/Class", "getName", "()Ljava/lang/String;", core.OP_INVOKEVIRTUAL}, reviewedViewInvoke{"com/thoughtworks/xstream/core/util/CustomObjectInputStream", "DATA_HOLDER_KEY", "Ljava/lang/String;", core.OP_PUTSTATIC})
-	assertReviewedSources(t, raw, "JDEC_CLASSDOLLAR_FORWARD_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedControlBody(t, source, `static\s*\{`)
 		cache := requireReviewedPattern(t, source, `static\s+Class\s+(class\$[\w$]+);`)[1]
 		producer := requireReviewedPattern(t, body, `Class\s+(\w+)\s*=\s*class\$\("com.thoughtworks.xstream.core.util.CustomObjectInputStream"\);`)[1]

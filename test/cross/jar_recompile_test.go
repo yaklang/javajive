@@ -12,7 +12,6 @@ package cross
 // 用法 (全部 opt-in, 缺 javac 或缺 jar 自动 t.Skip):
 //   PROFILE_JAR=fastjson2 go test -run TestJarRecompileProfile ./test/cross/
 //   PROFILE_JAR=all RECOMPILE_MODE=iso go test -run TestJarRecompileProfile ./test/cross/
-//   PROFILE_JAR=fastjson2 KILL_SWITCH=JDEC_LIVEINTERVAL_OFF go test -run TestJarRecompileDelta ./test/cross/
 //
 // 其它可选环境变量: MAXFILES (限制单元数, 快速冒烟), RECOMPILE_WORKERS (并行 javac 数)。
 //
@@ -764,49 +763,6 @@ func TestJarRecompileProfile(t *testing.T) {
 			res := runProfile(t, name, maxFiles)
 			t.Logf("[%s] mode=%s units=%d decErr=%d decompileFail=%d",
 				name, orDefault(os.Getenv("RECOMPILE_MODE"), "iso"), res.units, res.decErr, res.decompFail)
-		})
-	}
-}
-
-// TestJarRecompileDelta runs the A/B kill-switch comparison: pass A with the switch unset (fix ON =
-// baseline), pass B with the switch set (fix OFF). A positive delta (B-A) is the fix's real benefit.
-func TestJarRecompileDelta(t *testing.T) {
-	target := os.Getenv("PROFILE_JAR")
-	ks := os.Getenv("KILL_SWITCH")
-	if target == "" || ks == "" {
-		t.Skip("set PROFILE_JAR=<jar> and KILL_SWITCH=<JDEC_X> to run the A/B delta")
-	}
-	lookJavac(t)
-	maxFiles, _ := strconv.Atoi(os.Getenv("MAXFILES"))
-
-	names := []string{target}
-	if target == "all" {
-		names = jarKeys()
-	}
-	for _, name := range names {
-		name := name
-		t.Run(name, func(t *testing.T) {
-			prev, had := os.LookupEnv(ks)
-			defer func() {
-				if had {
-					os.Setenv(ks, prev)
-				} else {
-					os.Unsetenv(ks)
-				}
-			}()
-
-			os.Unsetenv(ks) // 修复 ON (baseline)
-			on := runProfile(t, name, maxFiles)
-			os.Setenv(ks, "1") // 修复 OFF
-			off := runProfile(t, name, maxFiles)
-
-			delta := off.decErr - on.decErr
-			t.Logf("[%s] %s ON(decErr)=%d OFF(decErr)=%d delta(OFF-ON)=%+d units=%d",
-				name, ks, on.decErr, off.decErr, delta, on.units)
-			if delta < 0 {
-				t.Errorf("kill-switch %s shows fix INCREASED errors by %d (regression?): ON=%d OFF=%d",
-					ks, -delta, on.decErr, off.decErr)
-			}
 		})
 	}
 }

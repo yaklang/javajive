@@ -11,7 +11,7 @@ import (
 // through Optional<?> retains X without guessing T. Its erasure is exactly the
 // existing receiver, so neither evaluation order nor any JVM cast changes.
 func (f *FunctionCallExpression) optionalGenericThrowsReceiver(ctx *class_context.ClassContext) types.JavaType {
-	if f == nil || ctx == nil || ctx.Getenv("JDEC_OPTIONAL_GENERIC_THROWS_OFF") != "" || f.IsStatic || f.IsSpecialInvoke ||
+	if f == nil || ctx == nil || f.IsStatic || f.IsSpecialInvoke ||
 		f.FunctionName != "orElseThrow" || !sameErasureClassName(f.ClassName, "java.util.Optional") ||
 		f.Descriptor != "(Ljava/util/function/Supplier;)Ljava/lang/Object;" || len(f.Arguments) != 1 || f.Object == nil {
 		return nil
@@ -35,7 +35,7 @@ func (f *FunctionCallExpression) optionalGenericThrowsReceiver(ctx *class_contex
 // the same object. The core caller must independently prove the reaching factory
 // definition; a JavaRef.Val is not such proof.
 func (f *FunctionCallExpression) OptionalGenericThrowsSupplierTarget(source types.JavaType, ctx *class_context.ClassContext) types.JavaType {
-	if f == nil || ctx == nil || ctx.Getenv("JDEC_OPTIONAL_GENERIC_THROWS_OFF") != "" || f.IsStatic || f.IsSpecialInvoke || f.Object == nil ||
+	if f == nil || ctx == nil || f.IsStatic || f.IsSpecialInvoke || f.Object == nil ||
 		f.FunctionName != "orElseThrow" || !sameErasureClassName(f.ClassName, "java.util.Optional") ||
 		f.Descriptor != "(Ljava/util/function/Supplier;)Ljava/lang/Object;" || len(f.Arguments) != 1 || f.Arguments[0] == nil {
 		return nil

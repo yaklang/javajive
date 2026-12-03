@@ -13,7 +13,7 @@ import (
 // callee's method-variable spelling, nor applied to a poly expression or a
 // value-returning call where erasure would change result inference.
 func (f *FunctionCallExpression) invariantGenericArgumentBridge(i int, ctx *class_context.ClassContext) string {
-	if f == nil || ctx == nil || ctx.Getenv("JDEC_INVARIANT_ARGUMENT_BRIDGE_OFF") != "" || f.FuncType == nil || f.FuncType.ReturnType == nil || f.FuncType.ReturnType.String(ctx) != "void" || i < 0 || i >= len(f.Arguments) || i >= len(f.FuncType.ParamTypes) {
+	if f == nil || ctx == nil || f.FuncType == nil || f.FuncType.ReturnType == nil || f.FuncType.ReturnType.String(ctx) != "void" || i < 0 || i >= len(f.Arguments) || i >= len(f.FuncType.ParamTypes) {
 		return ""
 	}
 	arg := f.Arguments[i]

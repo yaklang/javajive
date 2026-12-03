@@ -49,7 +49,7 @@ func TestNativeMemberRawBoundedFactoryRoundTrip(t *testing.T) {
 			wantOracle = "3:3:1\n"
 		}
 		debugModes := []string{"none", "source,lines,vars"}
-		policies := []string{"normal", "no-source-rewrites", "no-core-cleanups"}
+		policies := []string{"normal"}
 		for _, debug := range debugModes {
 			t.Run(bounds+"/"+debug, func(t *testing.T) {
 				files := nativeCompileDebugClasses(t, fixture, debug)
@@ -65,12 +65,6 @@ func TestNativeMemberRawBoundedFactoryRoundTrip(t *testing.T) {
 				}
 				for _, policy := range policies {
 					t.Run(policy, func(t *testing.T) {
-						if policy == "no-source-rewrites" {
-							t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-						}
-						if policy == "no-core-cleanups" {
-							t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-						}
 						z := nativeArchive(t, files)
 						defer z.Close()
 						for _, n := range []string{"BridgeOwner$1", "BridgeOwner$Box"} {

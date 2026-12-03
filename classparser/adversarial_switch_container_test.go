@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialContainerSwitchKeepsEachTransferOwner(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class StreamFold{
  public static int[] data,stack;public static int index,reads,moves,depth,pops,failAt;public static final RuntimeException FAILURE=new RuntimeException("pop");

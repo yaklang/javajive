@@ -21,7 +21,7 @@ func TestNativeCapturedAnonymousParentRequiresOriginalInstantiationAndClosedBoun
 			z := nativeArchive(t, files)
 			defer z.Close()
 			root, _ := Parse(files["CapturedParentOwner.class"])
-			prepared := z.prepareNativeMemberFamily(root, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(root)
 			if prepared == nil {
 				t.Fatal("original prepared family")
 			}

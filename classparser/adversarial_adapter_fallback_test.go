@@ -8,7 +8,6 @@ import (
 // Independent adapter and text capabilities can overlap. A rejected adapter
 // result must retain the protected fallback, its cleanup, and selected identity.
 func TestAdversarialAdapterFailurePreservesIndependentFallback(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 interface Adapter{Object adapt();} interface Text{String text();}
 public class AdaptedChoice {

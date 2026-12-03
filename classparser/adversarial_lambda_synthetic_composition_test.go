@@ -36,7 +36,6 @@ func TestAdversarialLambdaAndOrdinarySyntheticMetadataCompose(t *testing.T) {
 		for _, profile := range []SourceCompilerProfile{NativeJavac8, ModernJavac} {
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", owner, profile, debug), func(t *testing.T) {
-					t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 					fixture := strings.ReplaceAll(lambdaSyntheticCompositionFixture, "SyntheticLambdaOwner", owner)
 					constructorSuffixFamilyWithOriginalCompilerRoundTrip(t, fixture, debug, []string{owner, owner + "$Reader"}, "24:lambda:ordinary-synthetic:binding:overflow\n", 8, 8, ModernJavac, profile)
 				})

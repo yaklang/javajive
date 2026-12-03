@@ -2,8 +2,6 @@ package types
 
 import (
 	"strings"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // hierarchy.go 是 Phase 2 的类型层级/LUB 设施。反编译器此前完全没有类层级查询: 条件表达式/相位合并
@@ -15,7 +13,7 @@ import (
 // 这里用一张「高频 JDK 类型 -> 直接父类型」小表算最近公共祖先 (least upper bound), 给出能容纳每个臂的
 // 声明类型。表是保守的: 任一臂不在表内, 或 LUB 退化到 Object, 都放弃 (回退旧的首臂行为), 把作用面收在
 // 我们确切知道层级关系的 JDK 类型上。jar 内自定义类型的层级 (需 resolver 读 super/interfaces) 留待后续
-// 阶段按需接入。Kill-switch: JDEC_TYPELUB_OFF。
+// 阶段按需接入。。
 
 // jdkSuperEdges maps a dot-form FQN to its DIRECT supertypes (superclass first, then key interfaces)
 // for the high-frequency JDK families the decompiler must merge. Every chain terminates at
@@ -347,15 +345,13 @@ func ReflectExecKind(t JavaType) string {
 // commonSuperType computes a declared type that accepts every arm: the least upper bound across all
 // arms via the JDK hierarchy table. Returns nil (caller keeps the legacy first-arm fallback) when any
 // arm is not a known JDK class or when the LUB degrades to Object (avoids widening regressions where
-// the result is later dereferenced for a more specific member). Gated by JDEC_TYPELUB_OFF.
+// the result is later dereferenced for a more specific member). Gated by legacy option.
 func commonSuperType(arms []JavaType) JavaType {
 	return commonSuperTypeVia(arms, nil)
 }
 
 func commonSuperTypeVia(arms []JavaType, provider SuperTypeProvider) JavaType {
-	if jdecenv.Get("JDEC_TYPELUB_OFF") != "" {
-		return nil
-	}
+
 	if lub, ok, unknown := joinArrayTypes(arms, provider); ok {
 		if unknown || lub == nil || isJavaLangObject(lub) {
 			return nil

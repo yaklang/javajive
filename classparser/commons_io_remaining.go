@@ -1,16 +1,13 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixCommonsIoRemainingReconstructs repairs leftover commons-io tree sites.
-// Kill-switch: JDEC_COMMONS_IO_REMAINING_OFF=1.
+//=1.
 func fixCommonsIoRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_COMMONS_IO_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// This compatibility repair preserves either unpinned or descriptor-pinned
 	// requireWildcards(Object) syntax; never remove the binding cast.
 	for _, arg := range []string{"var1", "(Object)(var1)"} {

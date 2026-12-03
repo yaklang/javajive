@@ -129,20 +129,13 @@ class SourceThrowDriver {public static void main(String[]args)throws Exception{i
 					}
 				}
 				for _, name := range targets {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(name+"/"+policy, func(t *testing.T) {
-							env := map[string]string{}
-							if policy == "no-source-rewrites" {
-								env["JDEC_NO_SOURCE_REWRITES"] = "1"
-							}
-							if policy == "no-core-cleanups" {
-								env["JDEC_NO_CORE_CLEANUPS"] = "1"
-							}
 							profile := ModernJavac
 							if compiler.native {
 								profile = NativeJavac8
 							}
-							result, err := DecompileWithOptions(bytes.Clone(files[name]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, EnvSnapshot: env, Resolve: func(n string) ([]byte, bool) { raw, ok := files[n]; return bytes.Clone(raw), ok }})
+							result, err := DecompileWithOptions(bytes.Clone(files[name]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, Resolve: func(n string) ([]byte, bool) { raw, ok := files[n]; return bytes.Clone(raw), ok }})
 							if err != nil || !strings.Contains(result.Source, DecompileStubMarker) {
 								t.Fatalf("Unknown/NotApplicable may use only concrete source throws: %s %v\n%s", name, err, result.Source)
 							}

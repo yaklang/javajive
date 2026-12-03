@@ -7,7 +7,7 @@ import (
 )
 
 // TestCrossClassSiblingArmMergeIsLoadBearing pins reachingRefSlotCrossClassSiblingArmMerge
-// (JDEC_REF_SLOT_CROSSCLASS_SIBLING_ARM_MERGE_OFF). Two disjoint if/else arms store SIBLING jar-internal
+// (legacy option). Two disjoint if/else arms store SIBLING jar-internal
 // types (SiblingArmLeft / SiblingArmRight, both extending SiblingArmBase) into one slot, both flowing
 // into the post-merge `sink(node)` read. With the fix ON the shared ref is widened to the arms' nearest
 // jar-internal common ancestor (SiblingArmBase), so both arms assign a single `SiblingArmBase var2` that
@@ -29,7 +29,6 @@ func TestCrossClassSiblingArmMergeIsLoadBearing(t *testing.T) {
 		return b, true
 	}
 
-	os.Unsetenv("JDEC_REF_SLOT_CROSSCLASS_SIBLING_ARM_MERGE_OFF")
 	on, err := DecompileWithResolver(data, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -40,19 +39,4 @@ func TestCrossClassSiblingArmMergeIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected a single SiblingArmBase var2 assigned in BOTH arms, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_REF_SLOT_CROSSCLASS_SIBLING_ARM_MERGE_OFF", "1")
-	off, err := DecompileWithResolver(data, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if off == on {
-		t.Log("legacy patch retired: sibling joins remain unified")
-		return
-	}
-
-	if strings.Contains(off, "var2 = new SiblingArmLeft();") &&
-		strings.Contains(off, "var2 = new SiblingArmRight();") &&
-		strings.Contains(off, "SiblingArmBase var2") {
-		t.Errorf("fix OFF: expected the arms to split into distinct variables (kill-switch not load-bearing), got:\n%s", off)
-	}
 }

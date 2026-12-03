@@ -12,7 +12,7 @@ import (
 // widenInstanceofStructured is the default widening path. It discovers
 // instanceof operands and all uses of their variables from the statement tree,
 // then widens only when every use is legal under Object or Number. The legacy
-// rendered-text scan remains available through JDEC_LEGACY_TEXT_WIDEN=1 for
+// rendered-text scan remains available through legacy option for
 // A/B measurement and rollback while this pass is validated.
 func widenInstanceofStructured(sts *[]statements.Statement, funcCtx *class_context.ClassContext) {
 	candidates := collectInstanceOfRefs(*sts)

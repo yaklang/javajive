@@ -69,7 +69,7 @@ class FactoryWordDriver{
 			for _, mode := range []DecompileMode{Precision, Compatibility} {
 				t.Run(string(mode), func(t *testing.T) {
 					result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{
-						Mode: mode, SourceCompiler: ModernJavac, TargetSourceVersion: 8, EnvSnapshot: map[string]string{},
+						Mode: mode, SourceCompiler: ModernJavac, TargetSourceVersion: 8,
 						Resolve: func(name string) ([]byte, bool) { b, known := files[name+".class"]; return bytes.Clone(b), known },
 					})
 					if err != nil || result.Status != "complete" || len(result.StubMethods) != 0 || strings.Contains(result.Source, DecompileStubMarker) {
@@ -107,7 +107,7 @@ class FactoryWordDriver{
 }
 
 func TestAdversarialNaturalFactorySourceWordsCannotEraseInvocation(t *testing.T) {
-	t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", "")
+
 	for _, source := range []string{
 		`class C{String marker="assertj";int run(Token var1,Token var2){return Comparator.naturalOrder().compare(var1,var2);}}`,
 		`class C{String data="assertj return Comparator.naturalOrder().compare(var1,var2)";}`,

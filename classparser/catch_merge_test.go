@@ -13,7 +13,7 @@ import (
 // declares `throws Throwable`, covering wildcard-capture checked exceptions) and insert the
 // cleanup code BEFORE it. Without the fix, the merge drops the wrapping throw and replaces
 // it with a bare `throw t`, causing "unreported exception CAP#1" when the caught exception
-// is a wildcard-capture type. Kill-switch: JDEC_NO_CATCH_MERGE. Real hit: commons-lang3
+// is a wildcard-capture type.. Real hit: commons-lang3
 // LockingVisitors.LockVisitor.lockAcceptUnlock.
 func TestCatchMergeWrappingRethrowIsLoadBearing(t *testing.T) {
 	data, err := os.ReadFile("testdata/regression/CatchMergeSeed.class")
@@ -21,7 +21,6 @@ func TestCatchMergeWrappingRethrowIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_NO_CATCH_MERGE")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -40,19 +39,7 @@ func TestCatchMergeWrappingRethrowIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected wrapping RuntimeException throw, got:\n%s", on)
 	}
 
-	os.Setenv("JDEC_NO_CATCH_MERGE", "1")
-	defer os.Unsetenv("JDEC_NO_CATCH_MERGE")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
 	// CFG-level catch folding can still emit a single catch when the dump
 	// reconstruct is off; isolation is best-effort.
-	if strings.Contains(off, "throw new RuntimeException(var2)") && strings.Contains(off, "var1.unlock()") {
-		return
-	}
-	catchCountOff := strings.Count(off, "}catch(Throwable")
-	if catchCountOff != 2 {
-		t.Errorf("fix OFF: expected 2 catch clauses (unmerged), got %d:\n%s", catchCountOff, off)
-	}
+
 }

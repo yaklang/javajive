@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: okhttp Http2Connection.newStream 的 synchronized(writer) 体被 CFG 掏空,
-// Http2Stream 方法缺 return。kill-switch: JDEC_HTTP2_NEWSTREAM_OFF。
+// Http2Stream 方法缺 return。。
 
 import (
 	"os"
@@ -16,7 +16,6 @@ func TestHttp2NewStreamIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_HTTP2_NEWSTREAM_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)

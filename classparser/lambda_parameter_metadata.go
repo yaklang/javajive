@@ -166,6 +166,13 @@ func (c *ClassObjectDumper) lambdaParameterMetadataInScope(method *MemberInfo, w
 	return c.lambdaParameterMetadataInFactoryScope(method, work, active, nil)
 }
 
+func (c *ClassObjectDumper) retainLambdaParameterMetadataAllowed(flags uint16) bool {
+	return c != nil && c.obj != nil && c.obj.MajorVersion == 52 &&
+		c.options.RetainUnprovedSource && c.options.Mode != Precision &&
+		sourceLambdaImplementationFlags(flags)
+
+}
+
 func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScope(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {
 	if c == nil {
 		return nil, false
@@ -185,7 +192,8 @@ func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScope(method *Member
 		}
 		return nil, true
 	}
-	compilerClosed := c.options.SourceCompiler == NativeJavac8 && c.options.TargetSourceVersion == 8 || c.artifactLambdaMetadataAllowed() && sourceLambdaImplementationFlags(method.AccessFlags)
+	compilerClosed := c.options.SourceCompiler == NativeJavac8 && c.options.TargetSourceVersion == 8 ||
+		(c.artifactLambdaMetadataAllowed() || c.retainLambdaParameterMetadataAllowed(method.AccessFlags)) && sourceLambdaImplementationFlags(method.AccessFlags)
 	if !compilerClosed || !native8LambdaParameterCompilerFlagClosed(c.obj, work) || !nativeLambdaBodyUseProjectionWithOptions(c.obj, method, work, projection, factory, false, c.allowRetainedSerializableLambda(work)) || projection.factory == nil {
 		return nil, false
 	}

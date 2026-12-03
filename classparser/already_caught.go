@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
@@ -10,11 +9,9 @@ import (
 // "exception T has already been caught". Real hit: junit
 // ManagementFactory$FactoryHolder.getBeanObject unions NSME onto
 // IllegalAccessException then emits a second catch(NSME).
-// Kill-switch: JDEC_ALREADY_CAUGHT_OFF=1.
+//=1.
 func fixAlreadyCaughtDuplicateCatch(body string) string {
-	if jdecenv.Get("JDEC_ALREADY_CAUGHT_OFF") == "1" {
-		return body
-	}
+
 	for i := 0; i < 16; i++ {
 		next := dropOneAlreadyCaught(body)
 		if next == body {

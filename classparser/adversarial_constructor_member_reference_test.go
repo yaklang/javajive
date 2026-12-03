@@ -20,7 +20,6 @@ func TestAdversarialConstructorMemberReferenceBinding(t *testing.T) {
 				}{{"modern8", 8, ModernJavac}, {"modern21", 21, ModernJavac}, {"native8", 8, NativeJavac8}} {
 					t.Run(fmt.Sprintf("%s/%s/%v/%s", mode, debug, renamed, compiler.name), func(t *testing.T) {
 						if mode == "physical" {
-							t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 						}
 						fixture, owner, item, holder := constructorMemberReferenceFixture, "SuffixOwner", "Item", "Holder"
 						if renamed {
@@ -54,7 +53,6 @@ class SuffixDriver {public static void main(String[]args)throws Exception{
 	for _, mode := range []string{"native", "physical"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "physical" {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			}
 			constructorSuffixFamilyRoundTrip(t, fixture, "none", []string{"SuffixOwner", "SuffixOwner$Item"}, "3:field-only:owner:identity:checkcast\n")
 		})

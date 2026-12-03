@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialParameterFallbackRetainsIncomingIdentity(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class ParameterFallback {
  public static java.util.Map<String,Integer> choose(Object first,Object second,java.util.Map<String,Integer> supplied,java.util.Comparator<String> order){

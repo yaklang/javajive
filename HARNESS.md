@@ -70,13 +70,13 @@ cat /tmp/jdec-inv/<jar>.tree.fails.txt     # 每个失败文件 + 首条 javac e
 PROFILE_JAR=all ISO_REPORT_DIR=/tmp/jdec-inv go test -run TestJarIsoInventory -v -timeout 30m ./test/cross/
 ```
 
-### 2.4 A/B kill-switch delta(治本验收 / 防回归)
+### 2.4 选项回归与基线对比 (`DecompileOptions` / `Mode`)
 ```bash
-# 修复 ON vs OFF 的 decErr 差。delta(OFF-ON) ≥ 0 表示治本有效且不回归; <0 测试直接报错
-RECOMPILE_MODE=tree PROFILE_JAR=all KILL_SWITCH=JDEC_POP_ELIDE_OFF \
-  go test -run TestJarRecompileDelta -v ./test/cross/
-# 单 jar 基线快照
+# Compatibility vs Precision 模式或典型 jar 基线快照
 PROFILE_JAR=fastjson2 RECOMPILE_MODE=tree go test -run TestJarRecompileProfile -v ./test/cross/
+# 复杂开源算法 JAR / 外部库全量评测
+JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v -count=1 ./test/complexjar/
+JAVAJIVE_EXTERNAL_EVAL=1 JAVAJIVE_JIMAGE_INTEGRATION=1 go test -v -count=1 ./test/external/
 ```
 
 ### 2.5 算法 battery(语义层)
@@ -125,14 +125,14 @@ javap -p -c -v -classpath <dir> <fqcn>   # 字节码真相(控制流 / 局部变
 4. **定根因**: 对照"正确答案"判断是哪个结构没重建对(类型擦除造型 / 三元 LUB / 循环-switch 结构化 / 栈 dup-pop / slot 合流 …)。**对着乱码猜根因不可靠, 必须有 oracle。**
 5. **治本(带护栏)**:
    - 改核心针对**根因**, 不为过单用例打特例补丁。
-   - 复杂/有风险改动**必带 `JDEC_*` kill-switch**(默认开启治本, 置位回退旧行为)。
+   - 若需要区分兼容补丁与严格保守语义, 显式通过结构化的 `DecompileOptions`(`Mode: Compatibility | Precision`、`RetainUnprovedSource`、`DisableRewriteScheduler`、`Trace`)或 CLI `--mode compatibility|precision` 控制; 不使用隐式环境变量开关(`JDEC_*` 与 `internal/jdecenv` 已全部退役)。
    - 高风险结构化改动**先合成最小 MVP 样本**(`javac` 一个等价最小源)验证, 再上核心 —— 把爆炸半径锁死。
-6. **量化 + 防回归**: 跑 §2.4 A/B delta, **对全部 4 jar 的 delta(OFF-ON) 必 ≥ 0**(本 jar 降、它 jar 不升)。<0 即回退(见红线)。
-7. **锁定**: 把修过的真实 `.class` 放进 `classparser/testdata/regression/`, 配 `.golden`(`+必须含 / -必须不含 / +/正则/`), 再写一个 `Test*IsLoadBearing`(断言 kill-switch ON/OFF 的可见差异)。
-8. **收尾闸门**(全满足才算完成): 新增承重 + 种子通过; 确定性测试不红; 全量 `go test ./...` ≤30s 全绿; 在 `CODEC_TODO.md` 登记本轮根因/修复点/before-after 真实数字。
+6. **量化 + 防回归**: 跑 §2.3/§2.4 tree profile 与算法/复杂 JAR corpus 回归, **对全部 benchmark jar 的干净率不得下降**(本 jar 降误、它 jar 不退化)。<0 即回退(见红线)。
+7. **锁定**: 把修过的真实 `.class` 放进 `classparser/testdata/regression/`, 配 `.golden`(`+必须含 / -必须不含 / +/正则/`), 再写一个 `Test*` 单元测试(直接断言目标结构或行为语义)。
+8. **收尾闸门**(全满足才算完成): 新增单元/承重 + 种子通过; 确定性测试不红; `go run ./tools/requiredci -run corpus|algorithm|dex|contract` 全绿; 在 `CODEC_TODO.md` 登记本轮根因/修复点/before-after 真实数字。
 9. **复扫**: 回 §2.3 重跑 tree inventory, 确认目标桶下降、其它桶没反弹, 进入下一轮。
 
-> 实战范例(流程示意): 某类的裸 `var0;` → tree inventory 定位到具体类 → `javap` 看到死的 `aload_0; aload_0; pop` → 根因是 pop 把无副作用裸值渲染成非语句 → `keepDiscardedStackValue` 按 JLS 14.8 elide(kill-switch `JDEC_POP_ELIDE_OFF`)→ A/B delta 本 jar 下降 / 它 jar +0 → 承重 `TestPopElideIsLoadBearing` + 回归种子 → 复扫确认该 reason 桶清零。
+> 实战范例(流程示意): 某类的裸 `var0;` → tree inventory 定位到具体类 → `javap` 看到死的 `aload_0; aload_0; pop` → 根因是 pop 把无副作用裸值渲染成非语句 → `keepDiscardedStackValue` 按 JLS 14.8 elide → 重跑 tree profile 确认本 jar 下降 / 它 jar 不升 → 新增承重单测 + 回归种子 → 复扫确认该 reason 桶清零。
 
 ---
 
@@ -140,8 +140,8 @@ javap -p -c -v -classpath <dir> <fqcn>   # 字节码真相(控制流 / 局部变
 
 - **以认真查阅为荣**: 动核心代码前必须先 inventory 定位到具体类+方法并复现。
 - **以复用现有为荣**: 复用上述 harness 与回归机制, 不另造平行测试入口。
-- **以主动测试为荣**: 每轮必须新增承重 + 种子并跑过 30s 快回归。
-- **以遵循规范为荣 / 回归即回退**: A/B delta 对任一 jar <0 即回退该改动(本轮 `RefMember` elide 致 spring 812 大回归, 已回退)。
+- **以主动测试为荣**: 每轮必须新增承重 + 种子并跑过快回归。
+- **以遵循规范为荣 / 回归即回退**: 改动对任一基准 jar 产生干净率退化即回退该改动。
 - **安全契约**: 永不输出不可解析的 Java; 宁可带标记 stub 也不输出"看似对实则错"; `Decompile` 不 panic、不让 error 逃逸。
 - **以诚实数据为荣**: 文档里的 before/after 必须由命令真跑出。
 
@@ -151,14 +151,14 @@ javap -p -c -v -classpath <dir> <fqcn>   # 字节码真相(控制流 / 局部变
 
 | 目的 | 命令 |
 |---|---|
-| CI 全量(含往返/回归/确定性) | `go test ./...` |
+| CI 全量契约与测试 | `go run ./tools/requiredci -check && go run ./tools/requiredci -run corpus` |
 | 合成往返(承重, 无需 m2) | `go test -run TestSyntheticJarRoundTrip ./test/cross/` |
 | 真实 jar 重打包+verify+调用 | `ROUNDTRIP_JAR=codec go test -run TestJarRoundTripRepackage -v ./test/cross/` |
 | **tree 缺陷盘点(选靶)** | `PROFILE_JAR=all ISO_REPORT_DIR=/tmp/jdec-inv go test -run TestJarTreeInventory -v -timeout 20m ./test/cross/` |
 | iso 缺陷盘点(侧写) | `PROFILE_JAR=all ISO_REPORT_DIR=/tmp/jdec-inv go test -run TestJarIsoInventory -v -timeout 30m ./test/cross/` |
-| A/B kill-switch delta | `RECOMPILE_MODE=tree PROFILE_JAR=all KILL_SWITCH=<JDEC_X> go test -run TestJarRecompileDelta -v ./test/cross/` |
+| 复杂开源 JAR 评测 | `JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v -count=1 ./test/complexjar/` |
 | 单 jar 基线 | `PROFILE_JAR=<jar> RECOMPILE_MODE=tree go test -run TestJarRecompileProfile -v ./test/cross/` |
 | CFR/Vineflower oracle | `ORACLE_JAR=<jar> ORACLE_CLASS=<substr> go test -run TestThirdPartyOracle -v ./test/cross/` |
-| 单类反编译复现 | `go build -o /tmp/jj ./cmd/javajive && /tmp/jj decompile -o /tmp/x <jar-or-class>` |
-| 列全 kill-switch | `rg 'os.Getenv\("JDEC_' classparser/decompiler` |
+| 单类反编译复现 | `go build -o /tmp/jj ./cmd/javajive && /tmp/jj decompile --mode compatibility -o /tmp/x <jar-or-class>` |
+| 查找反编译选项 | `Select-String -Path classparser\decompile_options.go -Pattern 'type DecompileOptions' -Context 0,25` |
 | 回归种子目录 | `classparser/testdata/regression/*.class (+ .golden)` |

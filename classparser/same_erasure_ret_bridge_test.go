@@ -19,8 +19,8 @@ func TestSameErasureFieldReturnBridgeIsLoadBearing(t *testing.T) {
 	}
 	assertReviewedGenericMethod(t, data, "all", "()LSameErasureRetBridgeSeed;", "<C::Ljava/lang/Comparable;>()LSameErasureRetBridgeSeed<TC;>;")
 	assertReviewedGenericField(t, data, "ALL", "LSameErasureRetBridgeSeed;", "LSameErasureRetBridgeSeed<Ljava/lang/Comparable;>;")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_SAME_ERASURE_FIELD_RET_BRIDGE_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

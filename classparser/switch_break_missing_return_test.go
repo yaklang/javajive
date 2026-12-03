@@ -21,11 +21,7 @@ func TestSwitchBreakMissingReturnSeedPreservesContinuation(t *testing.T) {
 	if !strings.Contains(source, "return Double.valueOf(var0);") {
 		t.Fatalf("lost real fallback return:\n%s", source)
 	}
-	t.Setenv("JDEC_FIX_SWITCH_BREAK_RETURN_OFF", "1")
-	without, err := Decompile(raw)
-	if err != nil || without != source {
-		t.Fatalf("source still depends on synthesized returns: %v", err)
-	}
+
 }
 
 func TestAdversarialSwitchFallthroughReturnsActualValueRoundTrip(t *testing.T) {

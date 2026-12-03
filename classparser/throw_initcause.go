@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
@@ -9,11 +8,9 @@ import (
 // `throw (E) new E().initCause(t)`. initCause returns Throwable, which is
 // checked; the original throw is of the Error/RuntimeException constructed.
 // Real hit: xstream XStream.class$ / javac class$ helper.
-// Kill-switch: JDEC_THROW_INITCAUSE_OFF=1.
+//=1.
 func fixThrowInitCauseCast(body string) string {
-	if jdecenv.Get("JDEC_THROW_INITCAUSE_OFF") == "1" {
-		return body
-	}
+
 	const needle = "throw new "
 	from := 0
 	for {

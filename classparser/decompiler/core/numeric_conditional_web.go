@@ -12,7 +12,7 @@ import (
 // result. A complete single-definition web owns its declaration and its loads;
 // do not widen a simulator ref shared with an earlier narrow lifetime.
 func (d *Decompiler) restoreNumericConditionalWebs() {
-	if d == nil || len(d.ExceptionTable) != 0 || len(d.opCodes) > 8192 || d.getenv("JDEC_LIVEINTERVAL_OFF") != "" || !d.hasNumericConditionalStore() {
+	if d == nil || len(d.ExceptionTable) != 0 || len(d.opCodes) > 8192 || !d.hasNumericConditionalStore() {
 		return
 	}
 	webs := d.localUpdateSourceWebs()

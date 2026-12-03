@@ -40,7 +40,6 @@ class SuffixDriver {public static void main(String[]args)throws Exception{
 `
 
 func TestAdversarialMemberScopeComposesWithAssertionStorageIdentity(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, own := range []bool{false, true} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			name := "outer-only/" + debug
@@ -64,7 +63,6 @@ func TestAdversarialMemberScopeComposesWithAssertionStorageIdentity(t *testing.T
 }
 
 func TestAdversarialConstructorHiddenScopeLiftRequiresBothPublications(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	original, raw, artifact := constructorSuffixFamilyRoundTrip(t, memberScopeStorageFixture, "none", []string{"SuffixOwner$Member"}, "45:member:scope:storage:effects:identity\n")
 	base, owner := artifact.source.jar.sourceConstructorLowering, "SuffixOwner$Member"
 	for _, variant := range []string{"control", "idempotent", "unreturned scope", "pending scope", "stale scope", "unreturned constructor", "changed own binder", "invented outer argument", "wrong reference argument", "unknown binder", "missing signature", "changed flags", "budget", "canceled", "output budget"} {

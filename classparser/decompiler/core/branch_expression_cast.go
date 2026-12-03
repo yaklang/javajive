@@ -17,7 +17,7 @@ import (
 // expression. Stores, DUP/POP, void calls, constructors, forks and handler
 // changes are rejected. Existing single-use/unique-producer checks still apply.
 func (d *Decompiler) branchExpressionCastLeaf(ref *values.JavaRef, cast *values.CastExpression, entry, leaf, merge *OpCode, selection ...*OpCode) *OpCode {
-	if d == nil || d.getenv("JDEC_BRANCH_EXPRESSION_CAST_OFF") != "" {
+	if d == nil {
 		return nil
 	}
 	check := d.branchCastOpcode(ref, cast, entry, leaf, merge, selection...)

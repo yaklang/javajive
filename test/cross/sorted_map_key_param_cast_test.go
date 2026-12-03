@@ -13,7 +13,7 @@ package cross
 // headMap 的形参在字节码里被擦成 Object, 反编译不补造型; javac 却按 SortedMap<K,V>.headMap(K) 定型判
 // "Object cannot be converted to K"。治本 (jdkMethodParamTypeArgIndex 增 sorted-map 键形参导航方法表,
 // 使 instantiatedParamType 把 headMap 形参 0 解析为接收者 K, 既有 arg-cast 路径遂重下 (K) 造型)。
-// JDEC_SORTED_MAP_KEY_PARAM_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -30,24 +30,9 @@ import (
 // to `sortedMap().headMap(...)` passed without the `(K)` cast, so javac rejects "Object cannot be
 // converted to K". The substring isolates precisely this defect (the file's other errors are
 // flattened-`$` symbol lookups that never carry it).
-func sortedMapKeyParamErrCount(t *testing.T, jarPath string, killOff bool) int {
+func sortedMapKeyParamErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_SORTED_MAP_KEY_PARAM_OFF"
 	const entry = "com/google/common/collect/Maps$FilteredEntrySortedMap.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -93,19 +78,7 @@ func TestSortedMapKeyParamCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := sortedMapKeyParamErrCount(t, jarPath, false) // fix ON
-	off := sortedMapKeyParamErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("Maps$FilteredEntrySortedMap sorted-map key-param errors: ON=%d OFF=%d", on, off)
-	if on == 0 && off == 0 {
-		t.Log("both variants satisfy the compile-diagnostic invariant; source repair is no longer required by this fixture")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear the sorted-map key-param error: ON=%d (want 0)", on)
 	}

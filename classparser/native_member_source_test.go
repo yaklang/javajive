@@ -198,11 +198,7 @@ func TestNativeMemberArchiveKeepsPolicyPhysicalEntryAndConcurrentIdentity(t *tes
 			if e != nil || !strings.Contains(string(versionChild), "original member body owned by") {
 				t.Fatalf("version child ownership %v %s", e, versionChild)
 			}
-			t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
-			src, e := z.ReadFile("NativeArchiveOwner$Child.class")
-			if e != nil || strings.Contains(string(src), "original member body owned by") {
-				t.Fatalf("policy alias %v %s", e, src)
-			}
+
 		})
 	}
 }
@@ -550,7 +546,6 @@ func TestNativeMemberJointClosureRequiresCompleteOriginalAnonymousProof(t *testi
 				delete(files, "NativeArchiveOwner$1.class")
 			}
 			if scenario == "disabled anonymous" {
-				t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
 			}
 			if scenario == "mutable capture" || scenario == "unsupported anonymous body" || scenario == "missing enclosing identity" {
 				obj, e := Parse(files["NativeArchiveOwner$1.class"])

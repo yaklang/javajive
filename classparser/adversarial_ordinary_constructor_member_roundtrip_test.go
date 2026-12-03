@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 const ordinaryConstructorMemberFixture = `
@@ -102,12 +100,12 @@ func TestAdversarialOrdinaryConstructorMemberProjectionKeepsOriginalABI(t *testi
 							t.Log("independent original member JVM: " + strings.TrimSpace(want))
 							t.Run("archive-default", func(t *testing.T) {
 								var source []byte
-								err := jdecenv.Run(map[string]string{}, func() error {
+								err := func() error {
 									archive := nativeEnumOwnUnitArchive(t, files, profile)
 									var readErr error
 									source, readErr = archive.ReadFile(owner + ".class")
 									return readErr
-								})
+								}()
 								if err != nil || len(source) == 0 || strings.Contains(string(source), DecompileStubMarker) {
 									t.Fatalf("source: %v\n%s", err, source)
 								}

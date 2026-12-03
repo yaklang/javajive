@@ -9,7 +9,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 type forwardRegion struct {
@@ -326,9 +325,7 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 		return
 	}
 	maxSteps := 16
-	if jdecenv.Get("JDEC_NESTED_FORWARD_REGION_OFF") == "1" {
-		maxSteps = 1
-	}
+
 	registeredJoins := map[*core.Node]bool{}
 	type pendingJoin struct {
 		owner  *core.Node
@@ -567,7 +564,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	if _, ok := forwardEntryPC(manager, exit); !ok {
 		return false, nil, nil
 	}
-	singleOnly := jdecenv.Get("JDEC_NESTED_FORWARD_REGION_OFF") == "1"
+
 	type regionKind uint8
 	const (
 		regionInvalid regionKind = iota
@@ -591,9 +588,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 			allowedLabel[r.exit] = r.label
 			continue
 		}
-		if singleOnly {
-			return false, nil, nil
-		}
+
 		rDom := utils2.IsDominate(manager.DominatorMap, owner, r.exit)
 		nestedInner, ordered := forwardExitNestedBefore(manager, owner, r.exit, exit)
 		if !ordered {
@@ -626,27 +621,27 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		}
 		allowedLabel[r.exit] = r.label
 	}
-	if !singleOnly {
-		for anc, regions := range manager.forwardRegions {
-			if anc == nil || anc == owner || !utils2.IsDominate(manager.DominatorMap, anc, owner) {
+
+	for anc, regions := range manager.forwardRegions {
+		if anc == nil || anc == owner || !utils2.IsDominate(manager.DominatorMap, anc, owner) {
+			continue
+		}
+		ancBarriers := forwardEnclosingBarriers(manager, anc, nil)
+		for _, r := range regions {
+			if r == nil || r.exit == nil || r.exit == owner || r.exit == exit {
 				continue
 			}
-			ancBarriers := forwardEnclosingBarriers(manager, anc, nil)
-			for _, r := range regions {
-				if r == nil || r.exit == nil || r.exit == owner || r.exit == exit {
-					continue
-				}
-				if _, already := allowedExit[r.exit]; already {
-					continue
-				}
-				if forwardExitReaches(r.exit, exit, ancBarriers, whileSet) {
-					continue
-				}
-				allowedExit[r.exit] = regionOuter
-				allowedLabel[r.exit] = r.label
+			if _, already := allowedExit[r.exit]; already {
+				continue
 			}
+			if forwardExitReaches(r.exit, exit, ancBarriers, whileSet) {
+				continue
+			}
+			allowedExit[r.exit] = regionOuter
+			allowedLabel[r.exit] = r.label
 		}
 	}
+
 	remaining := 65536
 	sameDomain := func(n *core.Node) bool {
 		pc, known := forwardEntryPC(manager, n)
@@ -685,7 +680,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	var siblingBreaks []forwardEdge
 	siblingSeen := map[forwardEdge]bool{}
 	canSealSiblingEdge := func(n, target *core.Node) bool {
-		if singleOnly || ownerOuterLabel[target] == "" || n == exit || forwardExitReaches(exit, n, barriers, whileSet) {
+		if ownerOuterLabel[target] == "" || n == exit || forwardExitReaches(exit, n, barriers, whileSet) {
 			return false
 		}
 		if _, isCond := n.Statement.(*statements.ConditionStatement); isCond {
@@ -727,6 +722,10 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				return false
 			}
 		case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement:
+			if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
+				return false
+			}
+		case *statements.SwitchStatement, *statements.ForStatement, *statements.SynchronizedStatement:
 			if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
 				return false
 			}
@@ -838,6 +837,10 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
 					return false
 				}
+			case *statements.SwitchStatement, *statements.ForStatement, *statements.SynchronizedStatement:
+				if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
+					return false
+				}
 			case *statements.CustomStatement:
 				kind, label, ok := n.Statement.(*statements.CustomStatement).SourceTransferProtocol()
 				if !ok || kind != "break" || len(n.Next) != 1 {
@@ -922,13 +925,17 @@ func forwardOriginalMethodExit(n *core.Node) bool {
 // labels keep their exact target. Opaque leaves and protected/monitor scopes
 // provide no such certificate and are deliberately left to their own rewrites.
 func forwardBlockKeepsTransferBindings(st statements.Statement, loops, depth int, remaining *int) bool {
+	return forwardBlockKeepsTransferBindingsDepth(st, loops, 0, depth, remaining)
+}
+
+func forwardBlockKeepsTransferBindingsDepth(st statements.Statement, loops, switches, depth int, remaining *int) bool {
 	*remaining--
 	if st == nil || depth > 64 || *remaining < 0 {
 		return false
 	}
-	block := func(body []statements.Statement, loopDepth int) bool {
+	block := func(body []statements.Statement, loopDepth, switchDepth int) bool {
 		for _, child := range body {
-			if !forwardBlockKeepsTransferBindings(child, loopDepth, depth+1, remaining) {
+			if !forwardBlockKeepsTransferBindingsDepth(child, loopDepth, switchDepth, depth+1, remaining) {
 				return false
 			}
 		}
@@ -944,16 +951,42 @@ func forwardBlockKeepsTransferBindings(st statements.Statement, loops, depth int
 	case *values.JavaExpression:
 		return x != nil
 	case *statements.IfStatement:
-		return x != nil && x.Condition != nil && block(x.IfBody, loops) && block(x.ElseBody, loops)
+		return x != nil && x.Condition != nil && block(x.IfBody, loops, switches) && block(x.ElseBody, loops, switches)
 	case *statements.DoWhileStatement:
-		return x != nil && x.ConditionValue != nil && block(x.Body, loops+1)
+		return x != nil && x.ConditionValue != nil && block(x.Body, loops+1, switches)
 	case *statements.WhileStatement:
-		return x != nil && x.ConditionValue != nil && block(x.Body, loops+1)
+		return x != nil && x.ConditionValue != nil && block(x.Body, loops+1, switches)
+	case *statements.ForStatement:
+		if x == nil {
+			return false
+		}
+		if x.InitVar != nil && !forwardBlockKeepsTransferBindingsDepth(x.InitVar, loops+1, switches, depth+1, remaining) {
+			return false
+		}
+		if x.EndExp != nil && !forwardBlockKeepsTransferBindingsDepth(x.EndExp, loops+1, switches, depth+1, remaining) {
+			return false
+		}
+		return block(x.SubStatements, loops+1, switches)
+	case *statements.SwitchStatement:
+		if x == nil || x.Value == nil {
+			return false
+		}
+		for _, item := range x.Cases {
+			if item != nil && !block(item.Body, loops, switches+1) {
+				return false
+			}
+		}
+		return true
+	case *statements.SynchronizedStatement:
+		if x == nil || x.Argument == nil {
+			return false
+		}
+		return block(x.Body, loops, switches)
 	case *statements.TryCatchStatement:
 		// The complete protected statement stays atomic: only its enclosing
 		// lexical block changes. A new loop must not capture an unqualified
 		// transfer in either the original body or any original handler.
-		if x == nil || len(x.Exception) == 0 || len(x.Exception) > 32 || len(x.Exception) != len(x.CatchBodies) || len(x.Handlers) != len(x.Exception) || !block(x.TryBody, loops) {
+		if x == nil || len(x.Exception) == 0 || len(x.Exception) > 32 || len(x.Exception) != len(x.CatchBodies) || len(x.Handlers) != len(x.Exception) || !block(x.TryBody, loops, switches) {
 			return false
 		}
 		for i, handler := range x.Handlers {
@@ -963,14 +996,20 @@ func forwardBlockKeepsTransferBindings(st statements.Statement, loops, depth int
 			if _, valid := canonicalHandlerRanges(handler.ProtectedRanges); !valid {
 				return false
 			}
-			if !block(x.CatchBodies[i], loops) {
+			if !block(x.CatchBodies[i], loops, switches) {
 				return false
 			}
 		}
 		return true
 	case *statements.CustomStatement:
-		if _, label, ok := x.SourceTransferProtocol(); ok {
-			return label != "" || loops > 0
+		if kind, label, ok := x.SourceTransferProtocol(); ok {
+			if label != "" {
+				return true
+			}
+			if kind == "break" {
+				return loops > 0 || switches > 0
+			}
+			return loops > 0
 		}
 		if _, ok := x.SourceThrowOperand(); ok {
 			return true
@@ -988,7 +1027,7 @@ func forwardBlockKeepsTransferBindings(st statements.Statement, loops, depth int
 // Seal excess arm-exit targets into owned/proved forward regions before IfRewriter
 // collects the arms, leaving at most one normal fall-through continuation.
 func sealOwnerForwardRegionArmExits(manager *RewriteManager, ifNode *core.Node) {
-	if manager == nil || ifNode == nil || jdecenv.Get("JDEC_NESTED_FORWARD_REGION_OFF") == "1" || len(manager.forwardRegions[ifNode]) == 0 {
+	if manager == nil || ifNode == nil || len(manager.forwardRegions[ifNode]) == 0 {
 		return
 	}
 	registeredJoins := map[*core.Node]bool{}
@@ -1292,6 +1331,16 @@ func forwardStructuredAbruptMethodExit(st statements.Statement, depth int) bool 
 			}
 		}
 		return true
+	case *statements.SynchronizedStatement:
+		if s == nil || len(s.Body) == 0 {
+			return false
+		}
+		for i := len(s.Body) - 1; i >= 0; i-- {
+			if s.Body[i] != nil {
+				return forwardStructuredAbruptMethodExit(s.Body[i], depth+1)
+			}
+		}
+		return false
 	default:
 		return false
 	}
@@ -1404,8 +1453,18 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 			body = append(body, n)
 			// The remaining linear arm can itself end the method. Its END
 			// sentinel is bookkeeping, never a statement or region fall-through.
-			if forwardOriginalMethodExit(n) || (len(n.Next) == 0 && forwardStructuredAbruptMethodExit(n.Statement, 0)) {
+			_, isLeafReturn := n.Statement.(*statements.ReturnStatement)
+			_, isLeafCustom := n.Statement.(*statements.CustomStatement)
+			structuredOnlyEnd := len(n.Next) == 1 && IsEndNode(n.Next[0]) && !isLeafReturn && !isLeafCustom
+			if forwardOriginalMethodExit(n) || ((len(n.Next) == 0 || structuredOnlyEnd) && forwardStructuredAbruptMethodExit(n.Statement, 0)) {
 				break
+			}
+			hasEncoded := false
+			for _, next := range n.Next {
+				if encodedJumpTo(n, next) {
+					hasEncoded = true
+					break
+				}
 			}
 			var normal []*core.Node
 			for _, next := range n.Next {
@@ -1418,6 +1477,9 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 						continue
 					}
 					return fmt.Errorf("forward region has a foreign transfer")
+				}
+				if hasEncoded && IsEndNode(next) {
+					continue
 				}
 				normal = append(normal, next)
 			}

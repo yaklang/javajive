@@ -47,9 +47,7 @@ func (f *FunctionCallExpression) planErasedMethodInputProof(ctx *class_context.C
 	if len(bounds) == 0 {
 		// Existing functional argument lowering preserves result inference and
 		// the receiver chain; do not replace that narrower proved adaptation.
-		if ctx.Getenv("JDEC_FUNCTIONAL_ERASURE_RESOLVE_OFF") != "" || ctx.Getenv("JDEC_GENERIC_PARAM_RECV_METHOD_OFF") != "" {
-			return nil, false
-		}
+
 		for i, arg := range f.Arguments {
 			if f.nestedGenericErasureArgCast(i, arg, ctx) != "" {
 				return nil, false

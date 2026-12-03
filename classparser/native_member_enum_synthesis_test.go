@@ -235,14 +235,8 @@ func TestNativeMemberEnumRefusesValidNoncanonicalFactory(t *testing.T) {
 			if _, err := NewClassObjectDumper(parsed).DumpClass(); err == nil || !strings.Contains(err.Error(), "enum regeneration") {
 				t.Fatalf("raw renderer must refuse semantic replacement: %v", err)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					fresh := nativeArchive(t, files)
 					defer fresh.Close()
 					raw, err := fresh.ReadFile("FactoryOwner$Choice.class")
@@ -318,14 +312,8 @@ func TestNativeEnumRefusesValidNoncanonicalValueOf(t *testing.T) {
 			if got := t04RunJava(t, java, original, "LiteralFactoryDriver"); got != "literal:factory:null:identity\n" {
 				t.Fatalf("independent oracle=%q", got)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					z := nativeArchive(t, files)
 					defer z.Close()
 					raw, err := z.ReadFile("LiteralFactoryChoice.class")

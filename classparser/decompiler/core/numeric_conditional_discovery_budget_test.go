@@ -62,31 +62,6 @@ func TestNumericJoinDiscoveryWithoutMultipleDefinitionsSkipsWebs(t *testing.T) {
 	}
 }
 
-func TestNumericDiscoveryDisabledPolicySkipsAllInventoryWork(t *testing.T) {
-	for _, pass := range []string{"conditional", "join"} {
-		t.Run(pass, func(t *testing.T) {
-			d := &Decompiler{
-				Env: func(name string) string {
-					if name == "JDEC_LIVEINTERVAL_OFF" {
-						return "1"
-					}
-					return ""
-				},
-				opcodeIdToRef: map[*OpCode][][2]any{op(OP_ISTORE_1, 0): nil, op(OP_ISTORE_2, 1): nil},
-				Work:          workbudget.New(nil, workbudget.Limits{MaxGraphScans: 1, MaxOutputBytes: 1}),
-			}
-			if pass == "conditional" {
-				d.restoreNumericConditionalWebs()
-			} else {
-				d.unifyNumericExitWebs()
-			}
-			if d.Work.Err() != nil || d.Work.Used(workbudget.CounterGraphScans) != 0 || d.Work.Used(workbudget.CounterIntermediateBytes) != 0 {
-				t.Fatal("disabled pass consumed inventory work", d.Work.Err())
-			}
-		})
-	}
-}
-
 func TestNumericDiscoveryChargesInventoryBeforeCandidateSelection(t *testing.T) {
 	for _, pass := range []string{"conditional", "join"} {
 		t.Run(pass, func(t *testing.T) {

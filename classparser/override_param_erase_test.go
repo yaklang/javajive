@@ -32,7 +32,7 @@ func TestOverrideParamEraseIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): raw override params + Object local + (V) return cast.
-	os.Unsetenv("JDEC_INNER_RAW_ERASE_METHOD_PARAM_OFF")
+
 	on, err := DecompileWithResolver(sub, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -50,12 +50,5 @@ func TestOverrideParamEraseIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the generic override parameters reappear (the name-clash shape).
-	t.Setenv("JDEC_INNER_RAW_ERASE_METHOD_PARAM_OFF", "1")
-	off, err := DecompileWithResolver(sub, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "execute(OverrideParamEraseSeed$Ref<K, V>") {
-		t.Errorf("fix OFF: expected generic `Ref<K, V>` params to reappear (kill-switch load-bearing), got:\n%s", off)
-	}
+
 }

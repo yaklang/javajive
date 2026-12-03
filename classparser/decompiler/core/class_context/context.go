@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/omap"
 	"github.com/yaklang/javajive/internal/utils"
 	"github.com/yaklang/javajive/internal/workbudget"
@@ -150,8 +149,8 @@ type ClassContext struct {
 	// ConstructorInvokeBridge is scoped to a proved pre-initialization source
 	// boundary. The receiver and arguments remain evaluated at the caller.
 	ConstructorInvokeBridge func(owner, name, descriptor string, kind uint8, pc int) (string, bool)
-	// Env looks up JDEC_* flags for this request. Nil falls back to jdecenv.Get.
-	Env func(string) string
+	// TraceRewriteVar emits optional variable-rewriting trace diagnostics for this request.
+	TraceRewriteVar func(className, methodName, format string, args ...any)
 	// Work is the request budget used to cap source construction before allocation.
 	Work *workbudget.Budget
 	// OutputHeld is retained source bytes already committed in this request's
@@ -230,7 +229,7 @@ type ClassContext struct {
 	// call whose exact descriptor is known (FunctionCallExpression.Descriptor) can still recover its
 	// erased `(K)`/`(E)` argument cast (guava Builder `putAll(K, Iterable)` vs varargs `putAll(K, V...)`;
 	// `add(E)` vs `add(E...)`). Consumed by sameClassMethodParamType as a fallback after the arity path
-	// declines. Kill-switch consumer: JDEC_SAMECLASS_DESC_SIG_OFF. Empty when the class has no such method.
+	// declines. Kill-switch consumer: legacy option. Empty when the class has no such method.
 	MethodSignaturesByDesc map[string]string
 	// MethodDescriptors records every (name, EXACT JVM descriptor) key present on same-class methods,
 	// REGARDLESS of whether the method has a generic Signature attribute (unlike MethodSignaturesByDesc,
@@ -241,7 +240,7 @@ type ClassContext struct {
 	// javac to pick the bytecode-selected overload. The table is populated for ALL non-<init>/non-<clinit>
 	// methods so plain (non-generic) overloads like commons-lang3 FieldUtils.readField(Field,Object,boolean)
 	// vs readField(Object,String,boolean) are visible. Empty on the single-class path. Kill-switch consumer:
-	// JDEC_NULL_ARG_CAST_OFF.
+	// legacy option.
 	MethodDescriptors map[string]bool
 	// PoolMethodDescriptors records invoke targets from this class's constant pool as
 	// MethodDescKey(owner.name, descriptor) with owner in dot form.
@@ -279,7 +278,7 @@ type ClassContext struct {
 	// element type args downstream receiver/param resolution needs (guava FluentIterable.copyInto
 	// `var1.add(...)`, Multimaps.invertFrom `var1.put(...)`). Empty for a non-generic method. Stored as a
 	// string (class_context must not import the types package; renderers parse it via
-	// types.FormalTypeParamBounds). Kill-switch consumers: JDEC_TYPEVAR_BOUND_RECV_OFF.
+	// types.FormalTypeParamBounds). Kill-switch consumers: legacy option.
 	CurrentMethodSig string
 	// LexicalTypeParamSignatures retains nearest-first original declarations of
 	// formals inherited from a proved enclosing source scope. It does not alter
@@ -295,7 +294,7 @@ type ClassContext struct {
 	// `Node<K,V>` verbatim would emit undeclared `K`/`V` (javac "cannot find symbol: class K"); instead
 	// any parameterization whose DIRECT argument is one of these names is rendered RAW (`Node<K,V>` ->
 	// `Node`) -- legal, runtime-identical, and matching the local already emitted raw. Nil/empty for every
-	// ordinary class, so it is a strict no-op there. See dumper (JDEC_INNER_RAW_ERASE_OFF) and
+	// ordinary class, so it is a strict no-op there. See dumper (legacy option) and
 	// types.JavaParameterizedType.String.
 	RawEraseTypeVars map[string]bool
 	// StandaloneEraseTypeVars maps each undeclarable enclosing type-variable name (the same set as
@@ -311,7 +310,7 @@ type ClassContext struct {
 	// sibling override (`$1.output(K,V)` where K,V are its own injected params) erases to the same
 	// signature, so the override relation is preserved. Nil/empty for every ordinary class. Populated only
 	// for a flattened NON-STATIC inner class that has its OWN formal type parameters. See dumper
-	// (JDEC_INNER_STANDALONE_ERASE_OFF) and types.JavaClass.String.
+	// (legacy option) and types.JavaClass.String.
 	StandaloneEraseTypeVars map[string]string
 	// SuppressStandaloneErase temporarily disables StandaloneEraseTypeVars while rendering a position
 	// where erasing to Object would HURT. Historically used for ABSTRACT method parameters so a
@@ -378,7 +377,7 @@ type ClassContext struct {
 	// RegularContiguousSet anonymous iterators' `super(first)`). The dumper builds this closure (it owns the
 	// byte resolver + parser); the type/class_context packages consume only strings. Nil on the single-class
 	// path; set only on the jar / DecompileWithResolver path. Kill-switch consumer:
-	// JDEC_SUPER_CTOR_TYPEVAR_ARG_OFF.
+	// legacy option.
 	SiblingCtorSig func(internalName string, argc int) (sig string, ok bool)
 	// SiblingFieldSig resolves a jar-internal class's FIELD generic Signature by binary internal name
 	// (slash-form) and field name, or ok=false for JDK/external classes (bytes not in jar) or a field with
@@ -392,7 +391,7 @@ type ClassContext struct {
 	// The field type is intentionally an unnamed func type so its value is directly assignable to
 	// types.FieldSigProvider (identical signature) without class_context importing types. Nil on the
 	// single-class path; set only on the jar / DecompileWithResolver path. Kill-switch consumer:
-	// JDEC_INHERITED_FIELD_SIG_OFF.
+	// legacy option.
 	SiblingFieldSig func(internalName, fieldName string) (sig string, ok bool)
 	// SamePkgFQNames is the set of SafeIdentifier'd simple type names that live in THIS class's own
 	// package but must nonetheless be rendered fully-qualified, because the class ALSO references a
@@ -405,7 +404,7 @@ type ClassContext struct {
 	// not take parameters". The dumper computes this from the constant pool BEFORE rendering (so it is
 	// render-order independent) and ShortTypeName consults it for the same-package branch. Nil/empty
 	// for the overwhelming majority of classes (no cross-package simple-name clash), so a strict no-op
-	// there. Kill-switch: JDEC_SAMEPKG_FQ_OFF=1 (dumper leaves this nil).
+	// there.=1 (dumper leaves this nil).
 	SamePkgFQNames map[string]bool
 	// OnOverloadUnknown records invoke sites whose competing-overload family could
 	// not be proven (no same-class/sibling/CP/JDK-family table). It is evidence of
@@ -420,14 +419,7 @@ type ClassContext struct {
 	SourceBridgeTarget func(owner, name, descriptor string) (string, bool)
 }
 
-// Getenv returns a request-local JDEC_* value. Missing snapshot keys are unset.
-// Explicit Env (dumper/decompiler policy) wins; otherwise the nested jdecenv stack.
-func (f *ClassContext) Getenv(key string) string {
-	if f != nil && f.Env != nil {
-		return f.Env(key)
-	}
-	return jdecenv.Get(key)
-}
+// Original declaration and compiler-bridge evidence follow per request; no process environment overrides apply.
 
 // PreflightOutput rejects a construction fragment of n bytes if it cannot fit
 // in MaxOutputBytes together with OutputHeld, or if the derived intermediate
@@ -893,7 +885,7 @@ func (f *ClassContext) GetAllImported() []string {
 			//     Importing only the OUTER class (legacy behaviour, on the false premise that imports cannot
 			//     contain '$') left `Outer$Inner.X` unresolved at every cross-package use site -> javac read
 			//     it as `package Outer$Inner` (the single biggest fastjson2 cross-package recompile blocker:
-			//     JSONReader$Feature / JSONWriter$Feature). Kill-switch: JDEC_NESTED_FLAT_IMPORT_OFF=1.
+			//     JSONReader$Feature / JSONWriter$Feature).=1.
 			// Anonymous/local segments ($1) are never importable, so drop them in either branch.
 			if strings.Contains(className, "$") {
 				// Only a digit-leading '$'-segment (Outer$1 / Outer$1Helper) marks an anonymous/local
@@ -903,7 +895,7 @@ func (f *ClassContext) GetAllImported() []string {
 				// binaryNestedNameToSource's ok-flag, which also rejects empty segments, so it wrongly
 				// DROPPED the import for gson's top-level `$Gson$Preconditions` / `$Gson$Types` family at
 				// every cross-package use site (`cannot find symbol`, gson's largest cluster). Kill-switch
-				// JDEC_DOLLAR_FLAT_IMPORT_OFF restores the legacy drop-on-empty-segment behaviour.
+				// legacy optionrestores the legacy drop-on-empty-segment behaviour.
 				if isAnonymousOrLocalBinaryName(className) {
 					fullBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
 					if f.SiblingClassAccessible == nil {
@@ -914,10 +906,8 @@ func (f *ClassContext) GetAllImported() []string {
 					}
 				}
 				src, dotOK := binaryNestedNameToSource(className)
-				if !dotOK && f.Getenv("JDEC_DOLLAR_FLAT_IMPORT_OFF") != "" {
-					continue
-				}
-				stdlibOrLegacy := f.nestedTypeShouldDot(pkg, className) || f.Getenv("JDEC_NESTED_FLAT_IMPORT_OFF") != ""
+
+				stdlibOrLegacy := f.nestedTypeShouldDot(pkg, className)
 				// stdlib nested types import the OUTER class (the reference uses the dotted Outer.Inner
 				// spelling); this only applies when the name is dot-splittable (dotOK). A '$'-leading flat
 				// unit (dotOK==false) keeps its flat name so the import matches the flat reference.
@@ -1001,10 +991,10 @@ func (f *ClassContext) Import(name string) {
 //     wired; SiblingSuperTypes is the legacy fallback (it also knows dependency declarations). With
 //     no cross-class resolver (single-class decompile) stdlib names are dotted and other names stay flat.
 //
-// Kill-switch JDEC_EXTERNAL_NESTED_DOT_OFF disables ONLY the external-class extension (stdlib dotting
+// disables ONLY the external-class extension (stdlib dotting
 // is unaffected).
 func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
-	if f == nil || f.SiblingSuperTypes == nil || f.Getenv("JDEC_EXTERNAL_NESTED_DOT_OFF") != "" {
+	if f == nil || f.SiblingSuperTypes == nil {
 		return isStdlibNestedDottedPackage(pkg)
 	}
 	// Same-package nested types are (almost always) Yak's own flat units; never dot them.
@@ -1118,9 +1108,9 @@ func (f *ClassContext) ShortTypeName(name string) string {
 	// source (this was the single largest guava/spring recompile blocker - hundreds of `Map$Entry`
 	// "cannot find symbol"). java.*/javax.*/... can never be a Yak unit, so the conversion is always
 	// safe. The import statement still carries the OUTER class (see GetAllImported). Kill-switch:
-	// JDEC_STDLIB_NESTED_DOT_OFF=1 restores the legacy flat spelling.
+	// legacy option restores the legacy flat spelling.
 	dotted := className
-	if strings.Contains(className, "$") && f.Getenv("JDEC_STDLIB_NESTED_DOT_OFF") == "" && f.nestedTypeShouldDot(pkg, className) {
+	if strings.Contains(className, "$") && f.nestedTypeShouldDot(pkg, className) {
 		if src, ok := binaryNestedNameToSource(className); ok {
 			dotted = src
 		}

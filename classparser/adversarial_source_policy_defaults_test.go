@@ -40,7 +40,7 @@ func TestAdversarialOmittedSourcePolicyKeepsOriginalFactoryAndMemberFamily(t *te
 					for _, mode := range []DecompileMode{Precision, Compatibility} {
 						t.Run(string(mode), func(t *testing.T) {
 							input := bytes.Clone(files["InitPacketContract.class"])
-							result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: policy.compiler, TargetSourceVersion: policy.target, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return bytes.Clone(raw), found }})
+							result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: policy.compiler, TargetSourceVersion: policy.target, Resolve: func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return bytes.Clone(raw), found }})
 							if err != nil || result.Status != "complete" || strings.Contains(result.Source, DecompileStubMarker) || !bytes.Equal(input, files["InitPacketContract.class"]) {
 								t.Fatalf("documented policy status=%s error=%v diagnostics=%+v\n%s", result.Status, err, result.Diagnostics, result.Source)
 							}
@@ -75,7 +75,7 @@ func TestAdversarialInvalidSourcePolicyCannotBorrowInferredLambdaCapability(t *t
 	for _, variant := range []string{"negative language", "native8 requires explicit language", "unknown compiler", "future class language"} {
 		t.Run(variant, func(t *testing.T) {
 			input := bytes.Clone(files["InitPacketContract.class"])
-			options := DecompileOptions{Mode: Precision, SourceCompiler: ModernJavac, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return bytes.Clone(raw), found }}
+			options := DecompileOptions{Mode: Precision, SourceCompiler: ModernJavac, Resolve: func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return bytes.Clone(raw), found }}
 			switch variant {
 			case "negative language":
 				options.TargetSourceVersion = -1

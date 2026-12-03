@@ -2,7 +2,7 @@ package javaclassparser
 
 // 承重测试: Iterators$ArrayItr 的静态字段 EMPTY = new ArrayItr(new Object[0], ...)
 // 不得带 `(T[])` —— T 在静态上下文不可见。thisCtorTypeVarArrayParamType 只对 this(...) 生效。
-// 镜像 guava Iterators$ArrayItr。kill-switch: JDEC_THIS_CTOR_TYPEVAR_ARRAY_OFF 关掉后
+// 镜像 guava Iterators$ArrayItr。 关掉后
 // 静态 new 仍不得出现 `(T[])`（该开关只影响 this()）。
 
 import (
@@ -17,7 +17,6 @@ func TestArrayItrStaticEmptyHasNoTypeVarArrayCast(t *testing.T) {
 		t.Fatalf("read ArrayItr: %v", err)
 	}
 
-	os.Unsetenv("JDEC_THIS_CTOR_TYPEVAR_ARRAY_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile: %v", err)

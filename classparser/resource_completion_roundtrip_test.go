@@ -79,7 +79,7 @@ func testResourceCompletionMetadataRoundTrip(t *testing.T, source string, implem
 							t.Log("independent original lambda-parameters JVM:", strings.TrimSpace(want))
 							for _, mode := range []DecompileMode{Precision, Compatibility} {
 								t.Run(string(mode), func(t *testing.T) {
-									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { data, found := files[name+".class"]; return bytes.Clone(data), found }})
+									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { data, found := files[name+".class"]; return bytes.Clone(data), found }})
 									if err != nil || result.Status != "complete" || strings.Contains(result.Source, DecompileStubMarker) {
 										t.Fatalf("status=%s err=%v diagnostics=%+v\n%s", result.Status, err, result.Diagnostics, result.Source)
 									}

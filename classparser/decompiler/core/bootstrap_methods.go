@@ -2,7 +2,7 @@ package core
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"reflect"
 	"strings"
 
@@ -166,17 +166,17 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 				// participate in id-rewriting exactly like any other tree ref. ReplaceVar is a
 				// no-op unless a ref's id equals oldId, so only redirects for THIS logical variable
 				// apply -- structurally inert for lambdas whose captures are never rewritten.
-				// Kill-switch: JDEC_LAMBDA_CAPTURE_REBIND_OFF=1 restores the (broken) nil ReplaceFunc.
+				//=1 restores the (broken) nil ReplaceFunc.
 				var lambdaReplace func(oldId *utils.VariableId, newId *utils.VariableId)
-				if jdecenv.Get("JDEC_LAMBDA_CAPTURE_REBIND_OFF") == "" {
-					lambdaReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
-						for _, ca := range captured {
-							if ca != nil {
-								ca.ReplaceVar(oldId, newId)
-							}
+
+				lambdaReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
+					for _, ca := range captured {
+						if ca != nil {
+							ca.ReplaceVar(oldId, newId)
 						}
 					}
 				}
+
 				// Each lambda body gets its own fresh variable-id namespace so its formal
 				// parameters (var0, var1, ...) never collide with the enclosing method's locals.
 				// Captured values are resolved via LCAP placeholders, which are independent of
@@ -219,19 +219,19 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 				// the lambda is the direct return value and the method declares `Supplier<T>` etc. -- has a
 				// type variable in the return position. javac rejects the bare body
 				// ("bad return type in lambda expression: Object cannot be converted to T"). Re-emit the cast.
-				// Kill-switch: JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF=1.
+				//=1.
 				var retTypevarCast string
-				if jdecenv.Get("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF") == "" {
-					var instantiatedMT values.JavaValue
-					if len(args1) >= 3 {
-						instantiatedMT = args1[2]
-					}
-					fiRawName := lambdaReturnPositionTypevar(typ, instantiatedMT)
-					// StreamingCustomValue may be rendered after DumpMethod has restored the
-					// enclosing method signature. Resolve the concrete type-variable target while
-					// the invokedynamic is still being decoded under that method's context.
-					retTypevarCast = resolveLambdaReturnTypevar(d.FunctionContext, fiRawName)
+
+				var instantiatedMT values.JavaValue
+				if len(args1) >= 3 {
+					instantiatedMT = args1[2]
 				}
+				fiRawName := lambdaReturnPositionTypevar(typ, instantiatedMT)
+				// StreamingCustomValue may be rendered after DumpMethod has restored the
+				// enclosing method signature. Resolve the concrete type-variable target while
+				// the invokedynamic is still being decoded under that method's context.
+				retTypevarCast = resolveLambdaReturnTypevar(d.FunctionContext, fiRawName)
+
 				var cv *values.CustomValue
 				cv = values.NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
 					target, rawBridge := t19LambdaReturnCastStrings(funcCtx, cv, retTypevarCast)
@@ -284,10 +284,10 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 			// restoring the source target type so the reference binds. This is the method-reference
 			// companion of the inlined-lambda upgrade and clears fastjson2 ObjectReaderImpl{List,
 			// ListStr,Map,MapMultiValueType} `var = Collections::synchronized*/unmodifiable*` (25
-			// "invalid method reference" sites). Kill-switch: JDEC_METHODREF_INSTANTIATED_TYPE_OFF=1.
+			// "invalid method reference" sites).=1.
 			refType := typ
 			var declaredTarget types.JavaType
-			if jdecenv.Get("JDEC_METHODREF_INSTANTIATED_TYPE_OFF") == "" && len(args1) >= 3 {
+			if len(args1) >= 3 {
 				if up := inferDeclaredLambdaTarget(d, typ, args1[0], args1[2]); up != nil {
 					if inferLambdaTypeFromInstantiated(typ, args1[2]) == nil {
 						declaredTarget = up
@@ -302,29 +302,23 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 			// a bound instance method reference `receiver::method` renders its captured receiver
 			// lazily (capturedArgs[0].String below), so it must track post-simulation id-rewrites
 			// (disjoint-slot splitting etc.) or it renders a stale slot name. Kill-switch shared
-			// with the lambda branch: JDEC_LAMBDA_CAPTURE_REBIND_OFF=1.
+			// with the lambda branch: legacy option.
 			var refReplace func(oldId *utils.VariableId, newId *utils.VariableId)
-			if jdecenv.Get("JDEC_LAMBDA_CAPTURE_REBIND_OFF") == "" {
-				refReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
-					for _, ca := range capturedArgs {
-						if ca != nil {
-							ca.ReplaceVar(oldId, newId)
-						}
+
+			refReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
+				for _, ca := range capturedArgs {
+					if ca != nil {
+						ca.ReplaceVar(oldId, newId)
 					}
 				}
 			}
+
 			refVal := values.NewCustomValue(func(funcCtx *class_context.ClassContext) string {
 				refMember := member
 				if member == "<init>" {
-					// Constructor method reference renders as `ClassName::new`. `new` is a Java KEYWORD,
-					// not an identifier, so it must bypass SafeIdentifier -- which mangles `new` -> `new_`
-					// and produced `ClassName::new_`, an "invalid method reference" (javac then resolves a
-					// method literally named `new_`, which does not exist). Kill-switch
-					// JDEC_CTOR_METHODREF_FIX_OFF restores the legacy (broken) sanitized form.
-					if jdecenv.Get("JDEC_CTOR_METHODREF_FIX_OFF") == "" {
-						return funcCtx.ShortTypeName(implClassName) + "::new"
-					}
-					refMember = "new"
+					// Constructor method reference renders as `ClassName::new`. `new` is a Java keyword,
+					// not an identifier, so it bypasses SafeIdentifier.
+					return funcCtx.ShortTypeName(implClassName) + "::new"
 				} else if len(capturedArgs) > 0 {
 					// bound instance method reference: receiver::method
 					return capturedArgs[0].String(funcCtx) + "::" + class_context.SafeIdentifier(refMember)
@@ -751,7 +745,7 @@ func resolveLambdaReturnTypevar(funcCtx *class_context.ClassContext, fiRawName s
 // cast on the erased Object return. The value return is the LAST `return ` token in the rendered arrow
 // body (javac's lambda body shape), and its expression is the run of non-`;`/non-`}` characters up to
 // the terminating `;`. A bare `return;` (void) is left untouched. Returns the body unchanged if no
-// return site matches. Kill-switch: JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF.
+// return site matches..
 func injectLambdaReturnCast(body, typevar string) string {
 	return injectLambdaReturnCastWithBridge(body, typevar, "")
 }

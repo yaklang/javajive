@@ -26,7 +26,6 @@ class SuffixDriver {public static void main(String[]args)throws Exception{
 `
 
 func TestAdversarialGenericAccessConstructorRetainsErasedDeclaredPorts(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, release := range []int{5, 6, 7, 8} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			t.Run(fmt.Sprintf("original%d/%s", release, debug), func(t *testing.T) {
@@ -52,7 +51,6 @@ class SuffixDriver {public static void main(String[]args)throws Exception{
 `
 
 func TestAdversarialEmptyMemberConstructorRetainsAbsentGenericSignature(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, release := range []int{5, 6, 7, 8} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			t.Run(fmt.Sprintf("original%d/%s", release, debug), func(t *testing.T) {
@@ -63,7 +61,6 @@ func TestAdversarialEmptyMemberConstructorRetainsAbsentGenericSignature(t *testi
 }
 
 func TestAdversarialRecursiveBoundAccessConstructorRetainsErasedPorts(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := strings.ReplaceAll(genericAccessConstructorFixture, "T extends Number", "T extends Comparable<T>")
 	for _, release := range []int{5, 8} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
@@ -74,7 +71,6 @@ func TestAdversarialRecursiveBoundAccessConstructorRetainsErasedPorts(t *testing
 	}
 }
 func TestAdversarialRecursiveBoundEmptyMemberConstructorRetainsErasedPorts(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := strings.NewReplacer("class SuffixOwner<T>", "class SuffixOwner<T extends Comparable<T>>", "final T token;final long seed;", "private final T token;private final long seed;", "Object token:new Object[]{null,new Object()}", "Integer token:new Integer[]{null,new Integer(123)}", "SuffixOwner<Object>", "SuffixOwner<Integer>").Replace(emptyMemberConstructorFixture)
 	for _, release := range []int{5, 8} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
@@ -90,7 +86,6 @@ class SuffixScalar implements SuffixElement<SuffixScalar> {final int n;SuffixSca
 `
 
 func TestAdversarialApplicationRecursiveBoundConstructorPorts(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, member := range []bool{false, true} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			t.Run(fmt.Sprintf("member%v/%s", member, debug), func(t *testing.T) {
@@ -109,7 +104,6 @@ func TestAdversarialApplicationRecursiveBoundConstructorPorts(t *testing.T) {
 }
 
 func TestAdversarialParameterizedPrefixAccessConstructorErasure(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := "interface SuffixMeta<X> {}\n" + strings.NewReplacer(
 		"final T[][] matrix;", "final SuffixMeta<T> meta;final T[][] matrix;",
 		"(T[][] matrix,int[] order,long seed)", "(SuffixMeta<T> meta,T[][] matrix,int[] order,long seed)",
@@ -124,7 +118,6 @@ func TestAdversarialParameterizedPrefixAccessConstructorErasure(t *testing.T) {
 }
 
 func TestAdversarialPureGenericAccessConstructorDeclaredPorts(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := strings.NewReplacer("SuffixEffects.calls++;", "", "if(seed==Long.MIN_VALUE)throw SuffixEffects.error;", "", "SuffixEffects.calls!=1||error!=(seed==Long.MIN_VALUE?SuffixEffects.error:null)", "SuffixEffects.calls!=0||error!=null").Replace(genericAccessConstructorFixture)
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		t.Run(debug, func(t *testing.T) {
@@ -133,7 +126,6 @@ func TestAdversarialPureGenericAccessConstructorDeclaredPorts(t *testing.T) {
 	}
 }
 func TestAdversarialMemberConstructorEnclosingReadKeepsUndeclaredPort(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := strings.NewReplacer("class SuffixOwner<T>", "class SuffixOwner<T extends Comparable<T>>", "final T token;final long seed;", "private final T token;private final long seed;", "Object token:new Object[]{null,new Object()}", "Integer token:new Integer[]{null,new Integer(123)}", "SuffixOwner<Object>", "SuffixOwner<Integer>", "class Member {private Member(){}", "class Member {final long snapshot;private Member(){snapshot=seed;}", "long fold(long n){return n*31L+seed;}", "long fold(long n){return n*31L+snapshot;}").Replace(emptyMemberConstructorFixture)
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		t.Run(debug, func(t *testing.T) {
@@ -146,7 +138,6 @@ func TestAdversarialMemberConstructorEnclosingReadKeepsUndeclaredPort(t *testing
 // generic contract. These are authored lookalikes, not library fixtures: the
 // legacy text layer used a simple name as permission to promote erased ports.
 func TestAdversarialErasedConstructorDeclarationsAreIndependentOfTypeNames(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, kind := range []string{"access", "enclosing"} {
 		for _, bound := range []string{"NeutralElement", "FieldElement", "RealFieldElement"} {
 			for _, debug := range []string{"none", "source,lines,vars"} {

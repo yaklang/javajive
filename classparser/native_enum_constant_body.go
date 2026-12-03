@@ -3,6 +3,7 @@ package javaclassparser
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 	"slices"
 	"strconv"
@@ -241,7 +242,8 @@ func enumConstantBodyProof(parent *ClassObject, plan nativeEnumConstantAllocatio
 		// receiver and parameters, so its peak stack is one word lower.
 		maxStack = nativeMemberParameterWidth(params) + 1
 	}
-	if (!parametersSeen && !legacyMetadata) || (parametersSeen && obj.MajorVersion < 52) || code == nil || len(code.ExceptionTable) != 0 || len(code.Code) > 512 || !nativeProofWork(work, int64(len(code.Code))) || code.MaxLocals != uint16(nativeMemberParameterWidth(params)+1) || code.MaxStack != uint16(maxStack) {
+	allowOptionalParams := flat && obj.MajorVersion >= 53
+	if (!parametersSeen && !legacyMetadata && !allowOptionalParams) || (parametersSeen && obj.MajorVersion < 52) || code == nil || len(code.ExceptionTable) != 0 || len(code.Code) > 512 || !nativeProofWork(work, int64(len(code.Code))) || code.MaxLocals != uint16(nativeMemberParameterWidth(params)+1) || code.MaxStack != uint16(maxStack) {
 		return nil
 	}
 	debugTables := map[string]bool{}

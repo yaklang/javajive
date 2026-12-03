@@ -1,8 +1,6 @@
 package rewriter
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
-
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
@@ -22,13 +20,13 @@ import (
 // Both rewrites preserve evaluation order and transfer targets; labeled loops
 // and ambiguous shapes are left untouched.
 func NormalizeLoopForms(sts []statements.Statement) []statements.Statement {
-	if len(sts) == 0 || jdecenv.Get("JDEC_LOOP_FORM_NORMALIZE_OFF") != "" {
+	if len(sts) == 0 {
 		return sts
 	}
 	normalized := make([]statements.Statement, 0, len(sts))
 	for i, st := range sts {
 		normalizedSt := normalizeLoopStatement(st)
-		if dw, ok := normalizedSt.(*statements.DoWhileStatement); ok && jdecenv.Get("JDEC_LOOP_NORM_EXT_OFF") == "" {
+		if dw, ok := normalizedSt.(*statements.DoWhileStatement); ok {
 			if prefix, whileSt := doWhileWithConstPrefixAsWhile(dw, sts[i+1:]); whileSt != nil {
 				if len(normalized) > 0 {
 					if prevAssign, ok := normalized[len(normalized)-1].(*statements.AssignStatement); ok && prevAssign != nil &&
@@ -135,7 +133,7 @@ func extractDoWhileGuard(guard *statements.IfStatement) (values.JavaValue, []sta
 			return guard.Condition, guard.IfBody, true
 		}
 	}
-	if jdecenv.Get("JDEC_LOOP_NORM_EXT_OFF") == "" && len(guard.IfBody) == 1 && len(guard.ElseBody) > 0 {
+	if len(guard.IfBody) == 1 && len(guard.ElseBody) > 0 {
 		if kind, label, known := sourceTransferKind(guard.IfBody[0]); known && kind == "break" && label == "" {
 			neg := values.SimplifyConditionValue(&values.JavaExpression{
 				Op:     values.Not,
@@ -571,12 +569,91 @@ func makeForLoop(init statements.Statement, loop *statements.WhileStatement, rem
 		// scope for later siblings; a plain reassignment has no such scope.
 		return nil
 	}
+	if bodyDeclUsedInStatement(body, update) {
+		// A local declared inside the loop body is not in scope in a `for`
+		// header update expression (e.g. `var3 = var3 + var4` where `int var4`
+		// is declared inside the loop body). Keep it as a `while` loop.
+		return nil
+	}
 	return &statements.ForStatement{
 		InitVar:       init,
 		Condition:     &statements.ConditionStatement{Condition: loop.ConditionValue},
 		EndExp:        update,
 		SubStatements: body,
 	}
+}
+
+func bodyDeclUsedInStatement(body []statements.Statement, update statements.Statement) bool {
+	if len(body) == 0 || update == nil {
+		return false
+	}
+	declared := map[string]bool{}
+	var walkBody func([]statements.Statement, int)
+	walkBody = func(sts []statements.Statement, depth int) {
+		if depth > 64 {
+			return
+		}
+		for _, st := range sts {
+			switch s := st.(type) {
+			case *statements.AssignStatement:
+				if s != nil && (s.IsFirst || s.IsDeclare) && s.ArrayMember == nil {
+					if r := plainLoopRef(s.LeftValue); r != nil && r.VarUid != "" {
+						declared[r.VarUid] = true
+					}
+				}
+			case *statements.IfStatement:
+				if s != nil {
+					walkBody(s.IfBody, depth+1)
+					walkBody(s.ElseBody, depth+1)
+				}
+			case *statements.WhileStatement:
+				if s != nil {
+					walkBody(s.Body, depth+1)
+				}
+			case *statements.DoWhileStatement:
+				if s != nil {
+					walkBody(s.Body, depth+1)
+				}
+			case *statements.ForStatement:
+				if s != nil {
+					if s.InitVar != nil {
+						walkBody([]statements.Statement{s.InitVar}, depth+1)
+					}
+					walkBody(s.SubStatements, depth+1)
+				}
+			case *statements.SwitchStatement:
+				if s != nil {
+					for _, c := range s.Cases {
+						if c != nil {
+							walkBody(c.Body, depth+1)
+						}
+					}
+				}
+			case *statements.TryCatchStatement:
+				if s != nil {
+					walkBody(s.TryBody, depth+1)
+					for _, cb := range s.CatchBodies {
+						walkBody(cb, depth+1)
+					}
+				}
+			case *statements.SynchronizedStatement:
+				if s != nil {
+					walkBody(s.Body, depth+1)
+				}
+			}
+		}
+	}
+	walkBody(body, 0)
+	if len(declared) == 0 {
+		return false
+	}
+	updateSlice := []statements.Statement{update}
+	for uid := range declared {
+		if varUsedInStatements(updateSlice, uid) {
+			return true
+		}
+	}
+	return false
 }
 
 func plainLoopRef(v values.JavaValue) *values.JavaRef {
@@ -600,7 +677,7 @@ func isSimpleLoopUpdate(st statements.Statement, uid string) bool {
 		return false
 	}
 	if assign, ok := st.(*statements.AssignStatement); ok {
-		if assign == nil || assign.IsFirst || assign.IsDeclare || assign.ArrayMember != nil || jdecenv.Get("JDEC_LOOP_NORM_EXT_OFF") != "" {
+		if assign == nil || assign.IsFirst || assign.IsDeclare || assign.ArrayMember != nil {
 			return false
 		}
 		lhs := plainLoopRef(assign.LeftValue)

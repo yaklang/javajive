@@ -10,7 +10,6 @@ func TestAdversarialMemberReferenceSignatureRetainsOriginalOwnerBinding(t *testi
 	for _, mode := range []string{"native", "physical"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "physical" {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			}
 			constructorSuffixFamilyRoundTrip(t, memberReferenceSignatureFixture, "none", []string{"SuffixOwner", "SuffixOwner$Node"}, "18:owner:binding:identity:null\n")
 		})
@@ -18,7 +17,6 @@ func TestAdversarialMemberReferenceSignatureRetainsOriginalOwnerBinding(t *testi
 }
 
 func TestAdversarialMemberReferenceSignaturesPreserveSupplementaryNames(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	const owner, member = "𐐀Owner", "𐐁Cell"
 	source := strings.NewReplacer("SuffixOwner", owner, "Node", member).Replace(memberReferenceSignatureFixture)
 	constructorSuffixFamilyRoundTrip(t, source, "none", []string{owner, owner + "$" + member}, "18:owner:binding:identity:null\n")
@@ -57,7 +55,6 @@ func TestAdversarialMemberReferenceSignaturesPreserveNestedAndShadowBindings(t *
 				profile SourceCompilerProfile
 			}{{"modern8", 8, ModernJavac}, {"modern21", 21, ModernJavac}, {"native8", 8, NativeJavac8}} {
 				t.Run(fmt.Sprintf("renamed=%v/%s/%s", renamed, debug, compiler.name), func(t *testing.T) {
-					t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 					fixture, owner, member := source, "SuffixOwner", "Node"
 					if renamed {
 						fixture = strings.NewReplacer("SuffixOwner", "RenamedOwner", "Node", "Cell").Replace(source)
@@ -117,7 +114,6 @@ class SuffixDriver{public static void main(String[]args)throws Exception{
 			profile SourceCompilerProfile
 		}{{"modern8", 8, ModernJavac}, {"modern21", 21, ModernJavac}, {"native8", 8, NativeJavac8}} {
 			t.Run(debug+"/"+compiler.name, func(t *testing.T) {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 				constructorSuffixFamilyAtTargetWithCompilerRoundTrip(t, fixture, debug, []string{"SuffixOwner", "SuffixOwner$Pair"}, "18:two:owner:arguments:identity\n", 8, compiler.target, compiler.profile)
 			})
 		}

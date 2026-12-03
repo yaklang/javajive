@@ -10,7 +10,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // hoistDispatchCrossCaseDeclarations gives irreducible-dispatch locals a method
@@ -22,9 +21,9 @@ import (
 // method root with a default value is semantically safe (the JVM proof still
 // holds) and does not reset a loop-carried value on every dispatch iteration.
 //
-// Kill-switch: JDEC_DISPATCH_LOCAL_HOIST_OFF=1.
+//=1.
 func hoistDispatchCrossCaseDeclarations(sts *[]statements.Statement) {
-	if sts == nil || jdecenv.Get("JDEC_DISPATCH_LOCAL_HOIST_OFF") == "1" {
+	if sts == nil {
 		return
 	}
 	var loops []*statements.DoWhileStatement

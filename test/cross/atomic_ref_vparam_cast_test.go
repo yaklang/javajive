@@ -32,24 +32,9 @@ import (
 // the jar, and counts the AtomicReference V-parameter cast defect: the Object-typed argument to
 // `reference.compareAndSet(...)` passed without the `(T)` cast, so javac rejects "Object cannot be
 // converted to T".
-func atomicRefVParamErrCount(t *testing.T, jarPath string, killOff bool) int {
+func atomicRefVParamErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_ATOMIC_REF_PARAM_OFF"
 	const entry = "org/apache/commons/lang3/concurrent/AtomicInitializer.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -92,13 +77,8 @@ func TestAtomicRefVParamCompilationPreserved(t *testing.T) {
 	}
 
 	on := atomicRefVParamErrCount(t, jarPath, false) // fix ON
-	off := atomicRefVParamErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("AtomicInitializer AtomicReference V-param errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// Core web typing now declares the local as T, so both policies compile.
-	if off != 0 {
-		t.Errorf("core declaration regressed without the legacy argument cast: %d errors", off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear the AtomicReference V-param error: ON=%d (want 0)", on)
 	}

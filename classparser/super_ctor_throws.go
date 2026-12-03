@@ -13,11 +13,9 @@ import (
 // Exceptions on the synthetic anonymous-class constructor even though
 // `super(...)` throws a checked exception, so the decompiled ctor fails
 // "unreported exception InitializationError". Kill-switch:
-// JDEC_SUPER_CTOR_THROWS_OFF=1.
+// legacy option.
 func (c *ClassObjectDumper) superCtorCheckedThrows(plans ...*constructorSourceBoundary) (string, error) {
-	if c.getenv("JDEC_SUPER_CTOR_THROWS_OFF") == "1" {
-		return "", nil
-	}
+
 	if c == nil || c.obj == nil {
 		return "", nil
 	}
@@ -35,6 +33,23 @@ func (c *ClassObjectDumper) superCtorCheckedThrows(plans ...*constructorSourceBo
 			return "", fmt.Errorf("stale constructor invocation throws source binding")
 		}
 		if !r.allUnchecked {
+			if c.options.RetainUnprovedSource && c.options.Mode != Precision && c.FuncCtx != nil {
+				seen := map[string]bool{}
+				var out []string
+				for _, exc := range r.exceptions {
+					if exc == "" || seen[exc] {
+						continue
+					}
+					seen[exc] = true
+					dot := strings.ReplaceAll(exc, "/", ".")
+					c.FuncCtx.Import(dot)
+					out = append(out, c.FuncCtx.ShortTypeName(dot))
+				}
+				if len(out) == 0 {
+					return "Throwable", nil
+				}
+				return strings.Join(out, ", "), nil
+			}
 			return "", fmt.Errorf("checked constructor delegation requires original declared throws")
 		}
 		return "", nil

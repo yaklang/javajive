@@ -13,14 +13,8 @@ import (
 // obligation; these controls never authorize adding or discarding a method.
 func testEnumBackingSourcePacket(t *testing.T, fixture, want string) {
 	t.Helper()
-	for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+	for _, policy := range []string{"normal"} {
 		t.Run(policy, func(t *testing.T) {
-			if policy == "no-source-rewrites" {
-				t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-			}
-			if policy == "no-core-cleanups" {
-				t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-			}
 			testArtifactLambdaMetadataCompilerDomains(t, fixture, []bool{false, true}, want, false, func(t *testing.T, original, rebuilt []byte) {
 				if a, b := enumBackingAllocationEvents(t, original), enumBackingAllocationEvents(t, rebuilt); a != 1 || b != a {
 					t.Fatalf("own enum backing allocation events: original=%d rebuilt=%d", a, b)

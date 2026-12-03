@@ -30,16 +30,10 @@ func testAnonymousInitializerCompilerProfiles(t *testing.T, profiles []string, s
 	for _, compiler := range profiles {
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			for _, static := range []bool{false, true} {
-				for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+				for _, policy := range []string{"normal"} {
 					t.Run(fmt.Sprintf("%s/%s/static=%t/%s", compiler, debug, static, policy), func(t *testing.T) {
 						if strings.HasPrefix(compiler, "native") && legacy == "" {
 							t.Skip("JAVA8_JAVAC required for independent native compiler oracle")
-						}
-						if policy == "no-source-rewrites" {
-							t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-						}
-						if policy == "no-core-cleanups" {
-							t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
 						}
 						modifier := ""
 						if static {

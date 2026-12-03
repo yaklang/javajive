@@ -20,7 +20,7 @@ func (f *FunctionCallExpression) scopedReceiverArgument(i int, ctx *class_contex
 	if f == nil || ctx == nil || f.IsStatic || f.IsSpecialInvoke || f.Object == nil ||
 		!f.HasOriginPC || f.OriginPC < 0 || f.OriginPC > 65535 ||
 		(f.Kind != InvokeInterface && f.Kind != InvokeVirtual) ||
-		i < 0 || i >= len(f.Arguments) || ctx.Getenv("JDEC_SCOPED_RECEIVER_ARGUMENT_OFF") != "" {
+		i < 0 || i >= len(f.Arguments) {
 		return nil
 	}
 	params, result, err := callbinding.Descriptor(f.Descriptor)

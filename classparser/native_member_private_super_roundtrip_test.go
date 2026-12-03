@@ -57,7 +57,7 @@ func TestNativeMemberPrivateSuperBridgeRoundTrip(t *testing.T) {
 			fixture = strings.Replace(fixture, "Child<T> make(T value,long n){", "Child<T> make(T value,long n)throws java.io.IOException{", 1)
 		}
 		debugModes := []string{"none", "source,lines,vars"}
-		policies := []string{"normal", "no-source-rewrites", "no-core-cleanups"}
+		policies := []string{"normal"}
 		for _, debug := range debugModes {
 			t.Run(bounds+"/"+debug, func(t *testing.T) {
 				files := nativeCompileDebugClasses(t, fixture, debug)
@@ -86,12 +86,6 @@ func TestNativeMemberPrivateSuperBridgeRoundTrip(t *testing.T) {
 				}
 				for _, policy := range policies {
 					t.Run(policy, func(t *testing.T) {
-						if policy == "no-source-rewrites" {
-							t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-						}
-						if policy == "no-core-cleanups" {
-							t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-						}
 						z := nativeArchive(t, files)
 						defer z.Close()
 						for _, n := range []string{"SuperOwner$1", "SuperOwner$Parent", "SuperOwner$Child"} {

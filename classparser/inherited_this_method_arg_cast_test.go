@@ -7,7 +7,7 @@ package javaclassparser
 // (`Sub<K,V> implements Super<K,V>`) 下把超类型方法的泛型 Signature 并入本类 MethodSignatures。
 // 安全边界: 仅恒等映射 + 仅类作用域类型变量造型; 换序/具体实参的非恒等映射保守跳过。
 // 关键: 该治本依赖跨类 resolver, 故必须用 DecompileWithResolver(两类: 接口 + 实现), 单类 Decompile 不触发。
-// kill-switch JDEC_GENERIC_SUPER_METHOD_OFF 关掉后造型消失, 证明承重。
+// 关掉后造型消失, 证明承重。
 
 import (
 	"os"
@@ -38,7 +38,7 @@ func TestInheritedThisMethodArgCastIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the inherited interface method's K parameter is recovered across the type chain,
 	// so the Object argument is cast to K.
-	os.Unsetenv("JDEC_GENERIC_SUPER_METHOD_OFF")
+
 	on, err := DecompileWithResolver(implBytes, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -49,12 +49,5 @@ func TestInheritedThisMethodArgCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF: the cross-supertype signature augmentation is disabled, so the cast disappears, proving
 	// the supertype-chain lookup (not some unrelated pass) is what re-synthesizes it.
-	t.Setenv("JDEC_GENERIC_SUPER_METHOD_OFF", "1")
-	off, err := DecompileWithResolver(implBytes, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if inheritedThisMethodArgCastRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the inherited arg cast to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

@@ -17,26 +17,15 @@ func TestIntegerAssertDropsNumberCastIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var before string
-	for _, flag := range []string{"", "1"} {
-		// The budget is shared by every method in this large historical class.
-		// This source-binding regression needs the full class, rather than the
-		// smaller default graph budget used by resource-limit tests.
-		result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{
-			Mode:        Compatibility,
-			Limits:      Limits{MaxGraphScans: 10_000_000},
-			EnvSnapshot: map[string]string{"JDEC_ASSERTJ_REMAINING_OFF": flag},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(result.Source, "this.integers.assertIsZero((AssertionInfo)(this.info),(Number)(((Integer)(this.actual)))") {
-			t.Fatalf("unresolved class binding lost its descriptor view:\n%s", result.Source)
-		}
-		if before != "" && result.Source != before {
-			t.Fatal("class keyword recovery still changed a numeric binding")
-		}
-		before = result.Source
+	result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{
+		Mode:   Compatibility,
+		Limits: Limits{MaxGraphScans: 10_000_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Source, "this.integers.assertIsZero((AssertionInfo)(this.info),(Number)(((Integer)(this.actual)))") {
+		t.Fatalf("unresolved class binding lost its descriptor view:\n%s", result.Source)
 	}
 }
 
@@ -82,35 +71,26 @@ func TestObjectArrayAssertKeepsElementActualIsLoadBearing(t *testing.T) {
 		}
 	}
 	for _, mode := range []DecompileMode{Precision, Compatibility} {
-		var before []string
-		for _, off := range []string{"", "1"} {
-			// This full historical class contains over a hundred method bodies.
-			// Give their shared proof budget room; resource-limit tests retain
-			// the production defaults. Do not trim unrelated original methods.
-			result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{Mode: mode, TargetSourceVersion: 8, Limits: Limits{MaxGraphScans: 100_000_000}, EnvSnapshot: map[string]string{"JDEC_ASSERTJ_REMAINING_OFF": off}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var calls []string
-			for _, op := range arrayFieldViewOperations() {
-				var found string
-				for _, line := range strings.Split(result.Source, "\n") {
-					if strings.Contains(line, "this.arrays."+op.name+"(") {
-						if found != "" {
-							t.Fatal("ambiguous historical helper source", op.name)
-						}
-						found = strings.TrimSpace(line)
+		// This full historical class contains over a hundred method bodies.
+		// Give their shared proof budget room; resource-limit tests retain
+		// the production defaults. Do not trim unrelated original methods.
+		result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{Mode: mode, TargetSourceVersion: 8, Limits: Limits{MaxGraphScans: 100_000_000}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range arrayFieldViewOperations() {
+			var found string
+			for _, line := range strings.Split(result.Source, "\n") {
+				if strings.Contains(line, "this.arrays."+op.name+"(") {
+					if found != "" {
+						t.Fatal("ambiguous historical helper source", op.name)
 					}
+					found = strings.TrimSpace(line)
 				}
-				if found == "" || !strings.Contains(found, "(Object[])") || !strings.Contains(found, "this.actual") {
-					t.Fatalf("%s/%q lost original checked array view: %s", mode, off, found)
-				}
-				calls = append(calls, found)
 			}
-			if before != nil && strings.Join(before, "\n") != strings.Join(calls, "\n") {
-				t.Fatal("source words still changed original array helper bindings")
+			if found == "" || !strings.Contains(found, "(Object[])") || !strings.Contains(found, "this.actual") {
+				t.Fatalf("%s lost original checked array view: %s", mode, found)
 			}
-			before = calls
 		}
 	}
 }
@@ -132,19 +112,12 @@ func TestNaturalOrderComparatorUsesCompareToIsLoadBearing(t *testing.T) {
 		t.Fatal("saved original no longer supplies the factory and interface dispatch", original)
 	}
 	for _, mode := range []DecompileMode{Precision, Compatibility} {
-		before := ""
-		for _, off := range []string{"", "1"} {
-			result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{Mode: mode, TargetSourceVersion: 8, EnvSnapshot: map[string]string{"JDEC_ASSERTJ_REMAINING_OFF": off}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(result.Source, ".naturalOrder()") || !strings.Contains(result.Source, ".compare(") || strings.Contains(result.Source, ".compareTo(") {
-				t.Fatalf("%s/%q lost the original factory or selected operation:\n%s", mode, off, result.Source)
-			}
-			if before != "" && result.Source != before {
-				t.Fatal("class text still changed the original factory binding")
-			}
-			before = result.Source
+		result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{Mode: mode, TargetSourceVersion: 8})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(result.Source, ".naturalOrder()") || !strings.Contains(result.Source, ".compare(") || strings.Contains(result.Source, ".compareTo(") {
+			t.Fatalf("%s lost the original factory or selected operation:\n%s", mode, result.Source)
 		}
 	}
 }
@@ -157,9 +130,8 @@ func TestJoinStreamCtorCastIsLoadBearing(t *testing.T) {
 }
 
 func TestSoftProxiesCacheFindOrInsertCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/SoftProxies.class", "JDEC_ASSERTJ_REMAINING_OFF",
-		"return (Class)(CACHE.findOrInsert(",
-		"return CACHE.findOrInsert(")
+	assertKillSwitchDecompile(t, "testdata/regression/SoftProxies.class",
+		"return (Class)(CACHE.findOrInsert(")
 }
 
 func TestPreferredAssumptionFlatMapIsLoadBearing(t *testing.T) {
@@ -191,35 +163,26 @@ func TestPreferredAssumptionFlatMapIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var on string
-	for _, flag := range []string{"", "1"} {
-		t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", flag)
-		fs, err := NewJarFSFromLocal(home + "/.m2/repository/" + jar)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := fs.ReadFile(entry)
-		fs.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		source := string(data)
-		carrier := requireReviewedPattern(t, source, `Function\s+(\w+)\s*=\s*\(Function\)\s*\(\(Function<Optional,\s*Stream>\)`)[1]
-		requireReviewedPattern(t, source, `\.map\(\(Function\)[^;]*Function<Class,\s*Stream>[^;]*Stream::of[^;]*\.orElse\(\(Object\)\(Stream\.empty\(\)\)\)`)
-		if !strings.Contains(source, ".flatMap("+carrier+").findFirst()") || !strings.Contains(source, "AUTO_DETECT((String)(null)) {") {
-			t.Fatal("optional stream SAM carrier or original enum override detached")
-		}
-		if flag == "" {
-			on = source
-		} else if source != on {
-			t.Fatal("superseded source patch still changes original flatMap")
-		}
+	fs, err := NewJarFSFromLocal(home + "/.m2/repository/" + jar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := fs.ReadFile(entry)
+	fs.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	carrier := requireReviewedPattern(t, source, `Function\s+(\w+)\s*=\s*\(Function\)\s*\(\(Function<Optional,\s*Stream>\)`)[1]
+	requireReviewedPattern(t, source, `\.map\(\(Function\)[^;]*Function<Class,\s*Stream>[^;]*Stream::of[^;]*\.orElse\(\(Object\)\(Stream\.empty\(\)\)\)`)
+	if !strings.Contains(source, ".flatMap("+carrier+").findFirst()") || !strings.Contains(source, "AUTO_DETECT((String)(null)) {") {
+		t.Fatal("optional stream SAM carrier or original enum override detached")
 	}
 }
 
 func TestMapsClonePreservesDeclaredException(t *testing.T) {
 	const declaration = "private static <K, V> Map<K, V> clone(Map<K, V> var0) throws NoSuchMethodException {"
-	assertKillSwitchDecompile(t, "testdata/regression/Maps.class", "JDEC_ASSERTJ_REMAINING_OFF", declaration, declaration)
+	assertKillSwitchDecompile(t, "testdata/regression/Maps.class", declaration)
 }
 
 func TestAssumptionsGetConstructorCatchesNSMEIsLoadBearing(t *testing.T) {
@@ -229,12 +192,12 @@ func TestAssumptionsGetConstructorCatchesNSMEIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReviewedHandlerMultiplicity(t, raw, "JDEC_ASSERTJ_REMAINING_OFF")
+	assertReviewedHandlerMultiplicity(t, raw)
 }
 
 const assertjCoreJar = "testdata/regression/assertj-core-3.24.2.jar"
 
-func assertKillSwitchJarFS(t *testing.T, jar, entry, env, onMust, offMust string) {
+func assertKillSwitchJarFS(t *testing.T, jar, entry, onMust string) {
 	t.Helper()
 	if _, err := os.Stat(jar); err != nil {
 		home := os.Getenv("HOME")
@@ -243,29 +206,17 @@ func assertKillSwitchJarFS(t *testing.T, jar, entry, env, onMust, offMust string
 			t.Skipf("assertj jar not present: %v", err)
 		}
 	}
-	dump := func() string {
-		jfs, err := NewJarFSFromLocal(jar)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer jfs.Close()
-		raw, err := jfs.ReadFile(entry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+	jfs, err := NewJarFSFromLocal(jar)
+	if err != nil {
+		t.Fatal(err)
 	}
-	os.Unsetenv(env)
-	on := dump()
+	defer jfs.Close()
+	raw, err := jfs.ReadFile(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := string(raw)
 	if !strings.Contains(on, onMust) {
-		t.Errorf("ON missing %q\n%s", onMust, clipForTest(on, onMust))
-	}
-	t.Setenv(env, "1")
-	off := dump()
-	if !strings.Contains(off, offMust) {
-		t.Errorf("OFF missing %q\n%s", offMust, clipForTest(off, offMust))
-	}
-	if on == off {
-		t.Fatal("ON and OFF decompile are identical")
+		t.Errorf("missing %q\n%s", onMust, clipForTest(on, onMust))
 	}
 }

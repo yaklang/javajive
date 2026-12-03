@@ -2,7 +2,7 @@ package javaclassparser
 
 // 承重测试: okhttp PublicSuffixDatabase.findMatchingRule 空 sync 缺 return, 以及
 // readTheListUninterruptibly 的 readTheList() 落到 IOException try 外。
-// kill-switch: JDEC_PUBLIC_SUFFIX_OFF。
+//。
 
 import (
 	"os"
@@ -18,8 +18,8 @@ func TestPublicSuffixDatabaseUsesStructuredRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_PUBLIC_SUFFIX_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

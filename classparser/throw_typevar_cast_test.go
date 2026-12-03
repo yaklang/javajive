@@ -18,7 +18,7 @@ func TestThrowTypeVarCastIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 0, core.OP_ALOAD_0)
 	assertReviewedOpcode(t, code, 1, core.OP_ATHROW)
 	assertReviewedTypeVarInvoke(t, path, "wrapAndThrow", descriptor, 1, core.OP_INVOKESTATIC, "ThrowTypeVarCastSeed", "typeErasure", descriptor)
-	assertReviewedSources(t, raw, "JDEC_FIX_THROW_TYPEVAR_CAST_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedControlBody(t, source, `private static <R, T extends Throwable> R typeErasure\(Throwable`)
 		payload := requireReviewedPattern(t, body, `typeErasure\(Throwable\s+(\w+)\)`)[1]
 		requireReviewedPattern(t, body, `throws T\s*\{\s*throw\s+\(T\)\s*\(*`+regexp.QuoteMeta(payload)+`\)*;\s*\}`)

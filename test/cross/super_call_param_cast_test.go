@@ -11,7 +11,7 @@ package cross
 // setValue(B) 定型判 "Object cannot be converted to B"。治本 (resolvedParamType 增 super 分支: 由当前类
 // Signature 的 extends 子句恢复超类参数化类型 ForwardingMapEntry<Class<? extends B>, B>, 经
 // ResolveInstantiatedParamType 解析 setValue 形参为 B, 既有 arg-cast 路径遂重下 (B) 造型)。
-// JDEC_SUPER_PARAM_RESOLVE_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 //
 // 注: MutableClassToInstanceMap$1 单文件编译会先撞 `access$000` 合成访问器 `cannot find symbol`(需外层
 // 类在场), 故本测试同时反编译外层 MutableClassToInstanceMap + 内层 $1 一起编译, 让 access$000 解析得到,
@@ -31,27 +31,12 @@ import (
 // kill-switch, recompiles them together against the jar, and counts the super-call param cast defect:
 // the Object-typed synthetic-accessor argument to `super.setValue(...)` passed without the `(B)` cast,
 // so javac rejects "Object cannot be converted to B".
-func superCallParamErrCount(t *testing.T, jarPath string, killOff bool) int {
+func superCallParamErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_SUPER_PARAM_RESOLVE_OFF"
 	entries := []string{
 		"com/google/common/collect/MutableClassToInstanceMap.class",
 		"com/google/common/collect/MutableClassToInstanceMap$1.class",
 	}
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -102,15 +87,7 @@ func TestSuperCallParamCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := superCallParamErrCount(t, jarPath, false) // fix ON
-	off := superCallParamErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("MutableClassToInstanceMap$1 super-call param errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear the super-call param error: ON=%d (want 0)", on)
 	}

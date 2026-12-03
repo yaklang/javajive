@@ -214,14 +214,8 @@ func TestAdversarialConstructorInvocationGenericThrowsPrivateBridgeThrowsObligat
 							t.Fatalf("unknown ancestry is potentially checked: needs=%v err=%v", needs, err)
 						}
 					}
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							z := nativeEnumOwnUnitArchive(t, files, profile)
 							source, err := z.ReadFile("SuperOwner.class")
 							if shape == "formal-only-checked" {
@@ -345,15 +339,8 @@ func TestAdversarialConstructorInvocationGenericThrowsLegacyUncheckedHierarchy(t
 				write(original, files, nil)
 				oracle(original, false)
 				resolve := func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return bytes.Clone(raw), ok }
-				for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+				for _, policy := range []string{"normal"} {
 					t.Run(policy, func(t *testing.T) {
-						env := map[string]string{}
-						if policy == "no-source-rewrites" {
-							env["JDEC_NO_SOURCE_REWRITES"] = "1"
-						}
-						if policy == "no-core-cleanups" {
-							env["JDEC_NO_CORE_CLEANUPS"] = "1"
-						}
 						targets := []string{"LegacyThrowsIllegal", "LegacyThrowsFault", "LegacyThrowsChecked"}
 						excluded := map[string]bool{}
 						for _, name := range targets {
@@ -363,7 +350,7 @@ func TestAdversarialConstructorInvocationGenericThrowsLegacyUncheckedHierarchy(t
 						write(rebuilt, files, excluded)
 						paths := []string{}
 						for _, name := range targets {
-							result, err := DecompileWithOptions(bytes.Clone(files[name+".class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, EnvSnapshot: env, Resolve: resolve})
+							result, err := DecompileWithOptions(bytes.Clone(files[name+".class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, Resolve: resolve})
 							if err != nil || strings.Contains(result.Source, DecompileStubMarker) {
 								t.Fatalf("nominal hierarchy must retain correct original source throws: %s %v\n%s", name, err, result.Source)
 							}
@@ -394,7 +381,7 @@ func TestAdversarialConstructorInvocationGenericThrowsLegacyUncheckedHierarchy(t
 							}
 							return resolve(name)
 						}
-						result, err := DecompileWithOptions(bytes.Clone(files["LegacyThrowsFault.class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, EnvSnapshot: env, Resolve: missing})
+						result, err := DecompileWithOptions(bytes.Clone(files["LegacyThrowsFault.class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, Resolve: missing})
 						if err != nil || !strings.Contains(result.Source, DecompileStubMarker) {
 							t.Fatalf("unknown Fault ancestry must not become unchecked or add caller throws: %v\n%s", err, result.Source)
 						}
@@ -445,15 +432,8 @@ func TestAdversarialConstructorInvocationGenericThrowsLegacyUncheckedHierarchy(t
 				if out, err := exec.Command(javac, append(args, "-d", negativeDir, path)...).CombinedOutput(); err == nil {
 					t.Fatalf("CheckedError spelling cannot erase a checked throws obligation: %s", out)
 				}
-				for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
-					env := map[string]string{}
-					if policy == "no-source-rewrites" {
-						env["JDEC_NO_SOURCE_REWRITES"] = "1"
-					}
-					if policy == "no-core-cleanups" {
-						env["JDEC_NO_CORE_CLEANUPS"] = "1"
-					}
-					result, err := DecompileWithOptions(bytes.Clone(mutantFiles["LegacyThrowsBroken.class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, EnvSnapshot: env, Resolve: func(name string) ([]byte, bool) { raw, ok := mutantFiles[name+".class"]; return bytes.Clone(raw), ok }})
+				for _, policy := range []string{"normal"} {
+					result, err := DecompileWithOptions(bytes.Clone(mutantFiles["LegacyThrowsBroken.class"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: profile, Resolve: func(name string) ([]byte, bool) { raw, ok := mutantFiles[name+".class"]; return bytes.Clone(raw), ok }})
 					if err != nil || !strings.Contains(result.Source, DecompileStubMarker) {
 						t.Fatalf("checked inheritance cannot add absent original constructor Exceptions: %s %v\n%s", policy, err, result.Source)
 					}

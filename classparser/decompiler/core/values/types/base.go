@@ -181,7 +181,7 @@ func MergeTypes(types ...JavaType) JavaType {
 	// the arms are siblings (Integer|Long -> Number, ArrayList|List -> List). Compute the least upper
 	// bound from the JDK hierarchy table instead; commonSuperType returns nil (keeping the legacy
 	// behavior) unless every arm is a known JDK class and the LUB is more specific than Object.
-	// Kill-switch: JDEC_TYPELUB_OFF.
+	//.
 	if len(typesMap) > 1 {
 		if lub := commonSuperType(types); lub != nil {
 			return lub

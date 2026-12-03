@@ -3,7 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"os"
 	"reflect"
 	"runtime/debug"
@@ -234,7 +234,7 @@ type Decompiler struct {
 	// duplicate-named -> `cannot find symbol`. RewriteVar consumes this list to synthesize a bare
 	// `T varN;` declaration at method top for any such local lacking a declaration, which makes the
 	// local visible to the identity-based collision renamer (Bug Y residual C). Kill-switch:
-	// JDEC_EMBED_ASSIGN_DECL_OFF.
+	// legacy option.
 	EmbeddedAssignDeclRefs []*values.JavaRef
 
 	// Aggressive enables higher-risk reconstruction paths (relaxed merge-condition structuring,
@@ -246,14 +246,12 @@ type Decompiler struct {
 
 	// cachedSlotWebs memoizes the reaching-definition web partition (dataflow.go) for this method.
 	// Computed lazily on first query and reused across the simulation. nil until first slotWebs()
-	// call; the kill-switch JDEC_LIVEINTERVAL_OFF makes slotWebs() return nil without caching.
+	// call; the makes slotWebs() return nil without caching.
 	cachedSlotWebs     *slotWeb
 	semanticCFG        *SemanticCFG
 	MaxAnalysisUpdates int
 	Work               *workbudget.Budget
-	Env                func(string) string
-	traceCfg           decompileTraceConfig
-	traceCfgLoaded     bool
+	Trace              *TraceConfig
 	EnableShadowIR     bool
 	ShadowObservation  ShadowObservation
 	CodeLimits         CodeLimits
@@ -690,11 +688,9 @@ func (d *Decompiler) scanJmpUnchecked() error {
 // (a bare call that silently leaks a checked exception, e.g. commons-codec QCodec.encode). The
 // method-entry try is unaffected because a synthetic OP_START supplies a non-nil pre there. This runs
 // as a post-pass (after the full CFG is built) so a try-start that is ALSO reached by fall-through keeps
-// its inline pre-based anchor and is never double-anchored. Kill-switch: JDEC_TRY_JUMP_ANCHOR_OFF=1.
+// its inline pre-based anchor and is never double-anchored.=1.
 func (d *Decompiler) anchorJumpEnteredTryCatch() {
-	if d.getenv("JDEC_TRY_JUMP_ANCHOR_OFF") != "" || d.getenv("JDEC_POSTPASS_OFF") != "" {
-		return
-	}
+
 	anchored := map[*OpCode]struct{}{}
 	for _, op := range d.opCodes {
 		if op.IsTryCatchParent && op.TryNode != nil {
@@ -889,11 +885,9 @@ func (d *Decompiler) tryFoldPostIncDec(stack StackSimulation, storedValue, desti
 // This is an IR analysis, not a source consumer: rendering here could execute
 // deferred lexical/constructor callbacks before their source scope is wired.
 // Unknown dependencies retain the temporary instead of guessing from Java text.
-// Kill-switch: JDEC_SIDEEFFECT_FOLD_OFF=1.
+//=1.
 func (d *Decompiler) foldReordersSideEffect(val values.JavaValue, node *Node, foldedRef *values.JavaRef) bool {
-	if d.getenv("JDEC_SIDEEFFECT_FOLD_OFF") == "1" {
-		return false
-	}
+
 	if val == nil || node == nil || node.Statement == nil {
 		return false
 	}
@@ -966,11 +960,9 @@ func refIsPrimitive(ref *values.JavaRef) bool {
 // incompatible pair); (4) a reaching store exists whose committed ref type IS the sink type (exact
 // name match) -- proving the compatible branch was actually minted. This never widens or casts; it
 // merely re-points the read at the already-minted compatible ref. Kill-switch:
-// JDEC_REBIND_INCOMPATIBLE_LOAD_OFF=1.
+// legacy option.
 func (d *Decompiler) rebindIncompatibleLoadForSink(sink *OpCode, value values.JavaValue, sinkType types.JavaType) values.JavaValue {
-	if d.getenv("JDEC_REBIND_INCOMPATIBLE_LOAD_OFF") == "1" {
-		return value
-	}
+
 	if value == nil || sinkType == nil || sink == nil {
 		return value
 	}
@@ -1108,14 +1100,9 @@ func (d *Decompiler) rebindIncompatibleLoadForSink(sink *OpCode, value values.Ja
 // simulation is complete, so use the structural reachingStoresOf walk (Source edges) on the checkcast's
 // source aload to find the TRUE reaching store whose committed ref type matches the cast target, and
 // rebind the inner SlotValue to that ref. This makes the cast wrap the branch-correct variable. Kill-
-// switch: JDEC_REBIND_CHECKCAST_INNER_OFF=1 (shared with JDEC_REBIND_INCOMPATIBLE_LOAD_OFF).
+// switch: legacy option (shared with legacy option).
 func (d *Decompiler) rebindCheckcastInnerArgs() {
-	if d.getenv("JDEC_REBIND_CHECKCAST_INNER_OFF") == "1" {
-		return
-	}
-	if d.getenv("JDEC_REBIND_INCOMPATIBLE_LOAD_OFF") == "1" {
-		return
-	}
+
 	for checkcastOp, innerArg := range d.checkcastInnerArg {
 		if checkcastOp == nil || innerArg == nil {
 			continue
@@ -1223,12 +1210,10 @@ func (d *Decompiler) rebindCheckcastInnerArgs() {
 // Annotation[] (DFS corruption from a null-init sharing slot 7 with a later Constructor store); the
 // true reaching store is a Constructor, and rebindIncompatibleLoadForSink cannot fire because the
 // value-returning invokevirtual pushes its FCE on the phase-1 stack and the receiver is embedded in it,
-// never reaching a phase-2 putstatic/putfield sink. Kill-switch: JDEC_REBIND_INCOMPATIBLE_LOAD_OFF=1
+// never reaching a phase-2 putstatic/putfield sink.=1
 // (shared with rebindIncompatibleLoadForSink / rebindCheckcastInnerArgs).
 func (d *Decompiler) rebindIncompatibleInvokeArgs() {
-	if d.getenv("JDEC_REBIND_INCOMPATIBLE_LOAD_OFF") == "1" {
-		return
-	}
+
 	provider := func() types.SuperTypeProvider {
 		if fc := d.FunctionContext; fc != nil {
 			return fc.SiblingSuperTypes
@@ -1344,17 +1329,7 @@ func (d *Decompiler) rebindInvokeOperand(invokeOp *OpCode, operand values.JavaVa
 		return nil
 	}
 	stores, _ := d.reachingStores(load, slot)
-	if d.getenv("JDEC_REBIND_INVOKE_DEBUG") == "1" {
-		storeOffs := []string{}
-		for _, st := range stores {
-			off := -1
-			if st != nil {
-				off = int(st.CurrentOffset)
-			}
-			storeOffs = append(storeOffs, fmt.Sprintf("%d", off))
-		}
-		fmt.Fprintf(os.Stderr, "[REBIND-OP] loadOff=%d slot=%d stores=[%s]\n", int(load.CurrentOffset), slot, strings.Join(storeOffs, ","))
-	}
+
 	for _, st := range stores {
 		refs, ok := d.opcodeIdToRef[st]
 		if !ok || len(refs) == 0 {
@@ -1482,11 +1457,9 @@ func (d *Decompiler) findLocalLoadInSource(invoke *OpCode, ref *values.JavaRef) 
 // version-defining local store of the same slot whose ref category matches the load. Returns nil
 // (caller keeps the original ref) when the categories already agree or no matching definition is
 // found, keeping the blast radius to genuinely corrupted reads only.
-// Kill-switch: JDEC_SLOT_READ_REACHING_OFF=1.
+//=1.
 func (d *Decompiler) reachingSlotVersionOnMismatch(load *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-	if d.getenv("JDEC_SLOT_READ_REACHING_OFF") == "1" {
-		return nil
-	}
+
 	if load == nil || !isLocalLoadOpcode(load.Instr.OpCode) {
 		return nil
 	}
@@ -1701,11 +1674,9 @@ func (d *Decompiler) reachingSlotStoreRefUnique(start *OpCode, slot int, current
 // definitions AND there is exactly ONE distinct reaching same-slot definition. When current is
 // itself a reaching def (correct read) or several distinct defs reach (a genuine merge/phi we must
 // not rewrite), it returns nil and the caller keeps the original ref — keeping the blast radius to
-// genuinely corrupted reads. Kill-switch: JDEC_SLOT_READ_REACHING_OFF=1 (shared).
+// genuinely corrupted reads.=1 (shared).
 func (d *Decompiler) reachingSlotVersionGeneral(load *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-	if d.getenv("JDEC_SLOT_READ_REACHING_OFF") == "1" {
-		return nil
-	}
+
 	if load == nil || !isLocalLoadOpcode(load.Instr.OpCode) || current == nil {
 		return nil
 	}
@@ -1731,11 +1702,9 @@ func (d *Decompiler) reachingSlotVersionGeneral(load *OpCode, slot int, current 
 // the stored value (so AssignVar would mint), while there is a UNIQUE reaching same-slot definition
 // whose type DOES match (so continuing it is correct). Returns that definition to install before
 // AssignVar; nil in every other case (current already continues, no/multiple reaching defs, type
-// still mismatches). Kill-switch: JDEC_SLOT_STORE_REACHING_OFF=1.
+// still mismatches).=1.
 func (d *Decompiler) reachingStoreVersion(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_SLOT_STORE_REACHING_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || val == nil || val.Type() == nil {
 		return nil
 	}
@@ -1772,12 +1741,10 @@ func (d *Decompiler) reachingStoreVersion(store *OpCode, slot int, current *valu
 // synthetic `primaryExc = null` in one branch reusing the slot of an else-branch local). When
 // entry is unreachable without crossing D, D dominates and the `T x = null; ...; x = v` adoption is
 // the genuine single-variable idiom. Plain reachability is insufficient because loop back-edges let
-// a sibling-branch null init reach N across iterations. Kill-switch: JDEC_NULLADOPT_REACH_OFF=1
+// a sibling-branch null init reach N across iterations.=1
 // (always reports dominated, i.e. the old unconditional adoption behavior).
 func (d *Decompiler) nullInitDefDominates(store *OpCode, slot int, nullRef *values.JavaRef) bool {
-	if d.getenv("JDEC_NULLADOPT_REACH_OFF") == "1" {
-		return true
-	}
+
 	if store == nil || nullRef == nil {
 		return true
 	}
@@ -1919,11 +1886,9 @@ func (d *Decompiler) slotDefPhiReachesLoad(store *OpCode, slot int, defUid strin
 //
 // On a match it re-types the default's ref AND its 0/1 literal to boolean (so the declaration renders
 // `boolean b = false`) and returns that ref to continue, so the boolean store reuses it instead of
-// minting. Returns nil in every other case. Kill-switch: JDEC_BOOL_DEFAULT_MERGE_OFF=1.
+// minting. Returns nil in every other case.=1.
 func (d *Decompiler) reachingBoolDefaultMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_BOOL_DEFAULT_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || val == nil || val.Type() == nil {
 		return nil
 	}
@@ -1987,11 +1952,9 @@ func (d *Decompiler) reachingBoolDefaultMerge(store *OpCode, slot int, current *
 // reachingBoolDefaultMerge would re-type), it re-types the copy arm's ref to boolean. The two arms then
 // denote one boolean variable and the merge read stays consistently typed. Gated by a phi (the copy
 // def and this store share a downstream load), which rejects genuine disjoint slot reuse. Kill-switch:
-// JDEC_BOOL_VAR_COPY_MERGE_OFF=1.
+// legacy option.
 func (d *Decompiler) reachingBoolVarCopyMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_BOOL_VAR_COPY_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil || val.Type() == nil {
 		return nil
 	}
@@ -2116,11 +2079,9 @@ func slotValueJavaRef(v values.JavaValue) (*values.JavaRef, bool) {
 //
 // On a match it coerces the 0/1 literal to boolean (so it renders false/true) and returns current to
 // continue, so the second arm becomes a plain `b = true` reassignment and the merge read stays in
-// scope and definitely assigned. Kill-switch: JDEC_BOOL_SIBLING_ARM_MERGE_OFF=1.
+// scope and definitely assigned.=1.
 func (d *Decompiler) reachingBoolSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_BOOL_SIBLING_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -2165,11 +2126,9 @@ func (d *Decompiler) reachingBoolSiblingArmMerge(store *OpCode, slot int, curren
 //
 // On a match it coerces the 0/1 literal to boolean (rendering false/true) and returns the parameter
 // ref to continue, so the store becomes a plain `fieldBased = false` reassignment and every read
-// binds to the single in-scope boolean parameter. Kill-switch: JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF=1.
+// binds to the single in-scope boolean parameter.=1.
 func (d *Decompiler) reachingBoolParamReassignMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -2236,11 +2195,9 @@ func (d *Decompiler) slotStoreReachesParamPhiLoad(store *OpCode, slot int) bool 
 // to boolean so AssignVarGuarded mints a FRESH boolean variable for the return range, leaving the int
 // range on its own ref. This is the inverse of the reachingBool*Merge family (which CONTINUES a boolean
 // def for an int-0/1 store); it fires only when the slot's current version is an `int` local, so the two
-// never overlap. Kill-switch: JDEC_BOOL_RETURN_SLOT_SPLIT_OFF=1.
+// never overlap.=1.
 func (d *Decompiler) reachingBoolReturnSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-	if d.getenv("JDEC_BOOL_RETURN_SLOT_SPLIT_OFF") == "1" {
-		return
-	}
+
 	if store == nil || current == nil || val == nil {
 		return
 	}
@@ -2299,11 +2256,9 @@ func (d *Decompiler) reachingBoolReturnSlotSplit(store *OpCode, slot int, curren
 // is a void <init>) but by the value flowing into a `boolean` field via putfield/putstatic. On a match
 // it coerces the 0/1 literal to boolean so AssignVarGuarded mints a FRESH boolean variable for the flag,
 // leaving the int loop counter on its own ref. Same gates as reachingBoolReturnSlotSplit (int current +
-// int-0/1 value + disjoint web), only the sink differs. Kill-switch: JDEC_BOOL_FIELD_SLOT_SPLIT_OFF=1.
+// int-0/1 value + disjoint web), only the sink differs.=1.
 func (d *Decompiler) reachingBoolFieldSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-	if d.getenv("JDEC_BOOL_FIELD_SLOT_SPLIT_OFF") == "1" {
-		return
-	}
+
 	if store == nil || current == nil || val == nil {
 		return
 	}
@@ -2358,11 +2313,9 @@ func (d *Decompiler) reachingBoolFieldSlotSplit(store *OpCode, slot int, current
 // `ior/iand/ixor` accumulate (`slot = slot OP Zexpr; istore slot`) whose sibling operand is a boolean
 // (Z-returning) invoke. Same disjoint-web / phi gates as the field sibling; on a match it coerces the 0
 // literal to boolean so AssignVarGuarded mints a FRESH boolean flag, leaving the int loop counter on its
-// own ref. Kill-switch: JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF=1.
+// own ref.=1.
 func (d *Decompiler) reachingBoolAccumulatorSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-	if d.getenv("JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF") == "1" {
-		return
-	}
+
 	if store == nil || current == nil || val == nil {
 		return
 	}
@@ -2403,11 +2356,9 @@ func (d *Decompiler) reachingBoolAccumulatorSlotSplit(store *OpCode, slot int, c
 //
 // The boolean-ness is witnessed by a later store to the same slot whose value is a Z-returning invoke
 // (or a load of the slot feeding ifeq/ifne), with no intervening iinc of the slot. Same disjoint-web
-// / phi gates as the accumulator sibling. Kill-switch: JDEC_BOOL_ZSTORE_SLOT_SPLIT_OFF=1.
+// / phi gates as the accumulator sibling.=1.
 func (d *Decompiler) reachingBoolZStoreSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-	if d.getenv("JDEC_BOOL_ZSTORE_SLOT_SPLIT_OFF") == "1" {
-		return
-	}
+
 	if store == nil || current == nil || val == nil {
 		return
 	}
@@ -2692,7 +2643,7 @@ func (d *Decompiler) slotStoreFeedsReturn(store *OpCode, slot int) bool {
 // DIFFERENT reaching-definition web than `store`, i.e. `store` does not continue `current`'s variable.
 // It checks whether any prior same-slot definition reaching `store` that lies in store's OWN web
 // resolves to current's VarUid; if one does, store continues current (same variable, not disjoint) and
-// this returns false. Returns false when the web partition is unavailable (JDEC_LIVEINTERVAL_OFF), so
+// this returns false. Returns false when the web partition is unavailable (legacy option), so
 // the split declines rather than guessing.
 func (d *Decompiler) slotStoreDisjointFromCurrentWeb(store *OpCode, slot int, current *values.JavaRef) bool {
 	webs := d.slotWebs()
@@ -2747,11 +2698,9 @@ func (d *Decompiler) slotStoreDisjointFromCurrentWeb(store *OpCode, slot int, cu
 //
 // On a match it returns D's ref to continue (keeping D's broader declared type), so the arm store
 // becomes a plain reassignment `r = new ArrayList()` and every read binds to the one in-scope variable.
-// Kill-switch: JDEC_REF_SLOT_PHI_MERGE_OFF=1.
+//=1.
 func (d *Decompiler) reachingRefSlotPhiMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_PHI_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || val == nil {
 		return nil
 	}
@@ -2849,11 +2798,9 @@ func (d *Decompiler) reachingRefSlotPhiMerge(store *OpCode, slot int, current *v
 // into one L-typed variable and every (cast-guarded) polymorphic use compiles. Because the original
 // compiled, every arm value is assignable to L, and every type-specific use is already a checkcast the
 // dumper renders as an explicit `((Method) m1)` cast, so widening to L is type-safe. Kill-switch:
-// JDEC_REF_SLOT_SIBLING_ARM_MERGE_OFF=1.
+// legacy option.
 func (d *Decompiler) reachingRefSlotSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_SIBLING_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -2905,11 +2852,9 @@ func (d *Decompiler) reachingRefSlotSiblingArmMerge(store *OpCode, slot int, cur
 // rejects "Constructor<CAP#1> cannot be converted to Method". The denotable LUB is
 // java.lang.reflect.Executable (Method and Constructor both extend it; Field does not, so
 // Method|Field ternaries stay Member). Phi-gated. Kill-switch:
-// JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF=1.
+// legacy option.
 func (d *Decompiler) reachingRefSlotExecutableArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -2962,11 +2907,9 @@ func (d *Decompiler) reachingRefSlotExecutableArmMerge(store *OpCode, slot int, 
 //     convergence discriminator the sibling/bool merges use, so genuine disjoint slot reuse (no shared
 //     load) still splits.
 //
-// Kill-switch: JDEC_REF_SLOT_SUBTYPE_ARM_MERGE_OFF=1.
+//=1.
 func (d *Decompiler) reachingRefSlotSubtypeArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_SUBTYPE_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3023,11 +2966,9 @@ func (d *Decompiler) reachingRefSlotSubtypeArmMerge(store *OpCode, slot int, cur
 // CrossClassCommonSuperType, so both arms become plain reassignments of one variable. Phi-gated
 // (slotDefPhiReachesLoad) exactly like the sibling merges, so genuine disjoint slot reuse still splits.
 // Every arm value is assignable to the ancestor and type-specific uses carry their own checkcast, so the
-// widening is behavior-safe. Kill-switch: JDEC_REF_SLOT_CROSSCLASS_SIBLING_ARM_MERGE_OFF=1.
+// widening is behavior-safe.=1.
 func (d *Decompiler) reachingRefSlotCrossClassSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_CROSSCLASS_SIBLING_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3090,11 +3031,9 @@ func (d *Decompiler) reachingRefSlotCrossClassSiblingArmMerge(store *OpCode, slo
 // (a downstream load reached by both defs) all the arm merges use. On a match it continues current
 // UNCHANGED -- no type is widened (val is assignable to current by construction), the subtype arm merely
 // becomes a plain reassignment -- so it can never regress a type-specific use. Kill-switch:
-// JDEC_REF_SLOT_JDK_SUBTYPE_ARM_MERGE_OFF=1.
+// legacy option.
 func (d *Decompiler) reachingRefSlotJDKSubtypeArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_JDK_SUBTYPE_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3160,11 +3099,9 @@ func (d *Decompiler) reachingRefSlotJDKSubtypeArmMerge(store *OpCode, slot int, 
 // a merged catch variable's only uses are Throwable-level (instanceof / cast / getMessage / getCause /
 // rethrow), so this never regresses a narrower uncast use the way widening an ordinary local to Object
 // did. Gated to BOTH arms being hierarchy-known Throwable subtypes, val the strict supertype (LUB == vt),
-// and the shared-load phi. Kill-switch: JDEC_REF_SLOT_THROWABLE_ARM_MERGE_OFF=1.
+// and the shared-load phi.=1.
 func (d *Decompiler) reachingRefSlotThrowableArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_THROWABLE_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3237,11 +3174,9 @@ func (d *Decompiler) reachingRefSlotThrowableArmMerge(store *OpCode, slot int, c
 // both defs and still splits. The symmetric "current == specific, store == Object" shape is deliberately
 // NOT handled here: widening a specific local to Object (ResetVarType) regressed unrelated reads that the
 // dumper had bound to the specific type without a cast ("Object cannot be converted to String", new cfs).
-// Kill-switch: JDEC_REF_SLOT_OBJECT_SUPERTYPE_ARM_MERGE_OFF=1.
+//=1.
 func (d *Decompiler) reachingRefSlotObjectArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_OBJECT_SUPERTYPE_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3289,14 +3224,14 @@ func (d *Decompiler) reachingRefSlotObjectArmMerge(store *OpCode, slot int, curr
 	// definition is the concrete arm type, so narrowing current to it is behaviourally identical and
 	// makes the uncast uses compile; the null-init source then adopts the same type from its own
 	// `prev = cur` store. Gate: current's minting value is an un-adopted null-init ref.
-	// Kill-switch: JDEC_OBJECT_ARM_PROVISIONAL_NARROW_OFF=1.
-	if d.getenv("JDEC_OBJECT_ARM_PROVISIONAL_NARROW_OFF") == "" {
-		if src, ok := UnpackSoltValue(current.Val).(*values.JavaRef); ok &&
-			src.IsNullInitialized() && !src.NullTypeAdopted() {
-			current.ResetVarType(vt)
-			return current
-		}
+	//=1.
+
+	if src, ok := UnpackSoltValue(current.Val).(*values.JavaRef); ok &&
+		src.IsNullInitialized() && !src.NullTypeAdopted() {
+		current.ResetVarType(vt)
+		return current
 	}
+
 	return current
 }
 
@@ -3340,11 +3275,9 @@ func (d *Decompiler) reachingRefSlotObjectArmMerge(store *OpCode, slot int, curr
 //   - a downstream load reached by BOTH this store and current's def (slotDefPhiReachesLoad), the same
 //     convergence discriminator the other arm merges use, so genuine disjoint slot reuse still splits.
 //
-// Kill-switch: JDEC_REF_SLOT_ARRAY_COVARIANT_ARM_MERGE_OFF=1.
+//=1.
 func (d *Decompiler) reachingRefSlotArrayCovariantArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_ARRAY_COVARIANT_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3412,11 +3345,9 @@ func (d *Decompiler) reachingRefSlotArrayCovariantArmMerge(store *OpCode, slot i
 // never widens or narrows a type -- current keeps its concrete type, which legally accepts null -- so it
 // cannot regress a type-specific use; the phi gate keeps genuine disjoint slot reuse (a typed range then
 // an unrelated `x = null` range sharing no downstream load) splitting as before. Kill-switch:
-// JDEC_REF_SLOT_NULL_REASSIGN_MERGE_OFF=1.
+// legacy option.
 func (d *Decompiler) reachingRefSlotNullReassignMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_NULL_REASSIGN_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3468,11 +3399,9 @@ func (d *Decompiler) reachingRefSlotNullReassignMerge(store *OpCode, slot int, c
 // every arm value is assignable to the LUB (it is their common ancestor), and any downstream use needing
 // a narrower type carries a bytecode checkcast the dumper renders as a cast. Tightly gated to the
 // allocation-dispatch shape and a phi-proven single variable, so genuine disjoint slot reuse still
-// splits. Kill-switch: JDEC_REF_SLOT_OBJECT_SIBLING_ARM_MERGE_OFF=1.
+// splits.=1.
 func (d *Decompiler) reachingRefSlotObjectSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-	if d.getenv("JDEC_REF_SLOT_OBJECT_SIBLING_ARM_MERGE_OFF") == "1" {
-		return nil
-	}
+
 	if store == nil || current == nil || val == nil {
 		return nil
 	}
@@ -3644,12 +3573,12 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// (bytecode `aconst_null; dup_x1; putfield...`) -- fails javac "Object cannot be converted to Node"
 		// (gson LinkedHashTreeMap$AvlBuilder.add / clear / removeInternal). Leave the literal on the stack so
 		// the dup handler duplicates it directly and each consumer re-materializes `null`, which is assignable
-		// to every reference type without a cast. Kill-switch JDEC_NULL_DUP_FOLD_OFF restores the temp fold.
-		if d.getenv("JDEC_NULL_DUP_FOLD_OFF") == "" {
-			if lit, ok := UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
-				return func(int) {}
-			}
+		// to every reference type without a cast. restores the temp fold.
+
+		if lit, ok := UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+			return func(int) {}
 		}
+
 		if _, ok := UnpackSoltValue(runtimeStackSimulation.Peek()).(*values.JavaRef); !ok {
 			val := runtimeStackSimulation.Pop().(values.JavaValue)
 			ref := runtimeStackSimulation.NewVar(val)
@@ -3710,7 +3639,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			// Reaching-definition web generalization (Phase 1, dataflow.go): several reaching
 			// definitions that the dataflow proves to be ONE variable but DFS order resolved to a
 			// later disjoint version. reachingSlotVersionGeneral bails on >1 reaching def; the web
-			// accepts it when those defs share one VarUid. Kill-switch JDEC_LIVEINTERVAL_OFF.
+			// accepts it when those defs share one VarUid..
 			varRef = better
 		}
 		slotvalue := values.NewSlotValue(varRef, varRef.Type())
@@ -3825,7 +3754,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// store and a unique prior same-slot definition are ONE variable, continue that definition's
 		// ref so AssignVarGuarded reuses it instead of minting a phantom split (fastjson2
 		// JdbcSupport$TimeReader `var5 = var5 * 1000`). Disjoint slot-reuse falls in a different web
-		// and is left untouched. Kill-switch JDEC_LIVEINTERVAL_OFF.
+		// and is left untouched..
 		if repaired := d.reachingSlotStoreContinuationByWeb(opcode, slot, oldRef); repaired != nil {
 			runtimeStackSimulation.SetVar(slot, repaired)
 			oldRef = repaired
@@ -3846,7 +3775,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// stores a genuinely boolean-typed value (`itemRefDetect = jsonWriter.isRefDetect()`). The copy
 		// arm's int-typed ref and the boolean arm's fresh boolean ref split one variable, and the
 		// post-merge use renders `int = boolean`. Re-type the copy arm (and its source default) to
-		// boolean when a phi proves they are one variable. Kill-switch: JDEC_BOOL_VAR_COPY_MERGE_OFF=1.
+		// boolean when a phi proves they are one variable.=1.
 		if merged := d.reachingBoolVarCopyMerge(opcode, slot, oldRef, value); merged != nil {
 			runtimeStackSimulation.SetVar(slot, merged)
 			oldRef = merged
@@ -3855,7 +3784,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// stores an int 0/1 literal onto a reaching def that an earlier sibling arm already made boolean.
 		// Continue that boolean def (coercing the literal to false/true) instead of splitting off an int
 		// variable, which would leave the merge read undefined on this arm's path. Kill-switch:
-		// JDEC_BOOL_SIBLING_ARM_MERGE_OFF=1.
+		// legacy option.
 		if merged := d.reachingBoolSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
 			runtimeStackSimulation.SetVar(slot, merged)
 			oldRef = merged
@@ -3867,7 +3796,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// int-0/1 store splits off a fresh int variable; the post-merge read then renders that int
 		// variable with the slot's depth-derived name, colliding with an unrelated same-depth local
 		// ("bad operand types: String != int"). Continue the boolean parameter instead. Kill-switch:
-		// JDEC_BOOL_PARAM_REASSIGN_MERGE_OFF=1.
+		// legacy option.
 		if merged := d.reachingBoolParamReassignMerge(opcode, slot, oldRef, value); merged != nil {
 			runtimeStackSimulation.SetVar(slot, merged)
 			oldRef = merged
@@ -3886,11 +3815,11 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// the shared ref to the arms' JDK LUB (Member) and continue it, so both arms become plain
 		// reassignments of one Member variable instead of splitting into Method/Field names that break
 		// the instanceof/cast uses ("inconvertible types: Field cannot be converted to Method"). Strict
-		// sibling + non-Object JDK LUB + phi gates; Kill-switch: JDEC_REF_SLOT_SIBLING_ARM_MERGE_OFF=1.
+		// sibling + non-Object JDK LUB + phi gates;=1.
 		// Method|Constructor sequential reassignment runs BEFORE the generic sibling merge: sibling
 		// LUB of raw Method|Constructor is Member, which steals the pair and leaves the first
 		// declaration as Method (IsFirst dump uses the RHS type). Executable is the denotable LUB
-		// (Field stays on Member). Kill-switch: JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF=1.
+		// (Field stays on Member).=1.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotExecutableArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -3912,7 +3841,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// CrossClassDirectLUB proves val <: current from the jar's own supertype chain and, gated by a
 		// phi, continues current (keeping its broader declared type) so the subtype arm becomes a plain
 		// reassignment instead of a fresh variable that leaves the merge read uninitialized. Kill-switch:
-		// JDEC_REF_SLOT_SUBTYPE_ARM_MERGE_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotSubtypeArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -3926,7 +3855,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// cannot see JDK relations and the sibling merge bails when the LUB equals one arm, so the subtype
 		// arm splits and the post-merge read is unassigned on that path ("variable might not have been
 		// initialized"). Continue current unchanged (val is assignable to it). Phi-gated; kill-switch:
-		// JDEC_REF_SLOT_JDK_SUBTYPE_ARM_MERGE_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotJDKSubtypeArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -3940,7 +3869,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// jar-internal subtype merge (needs one arm to subtype the other) covers a jar-internal sibling
 		// pair, so the later arm splits and the merge read is left unassigned. Widen the shared ref to the
 		// arms' nearest jar-internal common ancestor. Phi-gated; kill-switch:
-		// JDEC_REF_SLOT_CROSSCLASS_SIBLING_ARM_MERGE_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotCrossClassSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -3954,7 +3883,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// merges both decline (no jar-internal / non-Object JDK ancestor), so the later arm splits and the
 		// merge read is left unassigned. Widen the shared ref to java.lang.Object (both allocation arms +
 		// phi-gated, so type-specific uses carry their own checkcast). Kill-switch:
-		// JDEC_REF_SLOT_OBJECT_SIBLING_ARM_MERGE_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotObjectSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -3969,7 +3898,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// splits off, so `cause instanceof CodecException` / `(CodecException) cause` bind to the narrow
 		// type and fail. Widen the shared ref to the LUB (safe: a merged catch variable's uses are all
 		// Throwable-level). Restricted to hierarchy-known Throwable subtypes; phi-gated. Kill-switch:
-		// JDEC_REF_SLOT_THROWABLE_ARM_MERGE_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotThrowableArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -3985,7 +3914,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// post-merge `(Map)`/`(Collection)` casts on it fail ("String cannot be converted to Map"). Keep
 		// the Object variable (every reference value is assignable to Object; type-specific uses carry an
 		// explicit cast). Phi-gated so genuine disjoint reuse still splits. Kill-switch:
-		// JDEC_REF_SLOT_OBJECT_SUPERTYPE_ARM_MERGE_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotObjectArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -4000,7 +3929,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// bail on arrays (classNameOf nils out for array types), so the subtype array splits off and the
 		// post-merge store fails ("Object cannot be converted to String"). Widen the shared ref to the
 		// element-LUB array (Object[]) and continue it, so both arms become plain reassignments of one
-		// Object[] variable. Phi-gated; Kill-switch: JDEC_REF_SLOT_ARRAY_COVARIANT_ARM_MERGE_OFF=1.
+		// Object[] variable. Phi-gated;=1.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotArrayCovariantArmMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -4014,7 +3943,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// AssignVarGuarded mints a fresh Object var for the null store, the typed def is left single-use
 		// and folded away, and the post-branch read is uninitialized on the non-null branch. Keep the one
 		// typed variable (null is assignable to it) so the null store is a plain reassignment. Phi-gated;
-		// kill-switch: JDEC_REF_SLOT_NULL_REASSIGN_MERGE_OFF=1.
+		//=1.
 		if !refPhiMerged {
 			if merged := d.reachingRefSlotNullReassignMerge(opcode, slot, oldRef, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -4024,7 +3953,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		}
 		// T4b phi-convergent continuation: when an intermediate branch store changed the global slot
 		// version, reconnect a trailing same-type/subtype branch store onto the single reaching prior
-		// non-null variable at the downstream merge load. Kill-switch: JDEC_T4B_PHI_MERGE_OFF=1.
+		// non-null variable at the downstream merge load.=1.
 		if !refPhiMerged {
 			if merged := d.reachingPhiConvergentSameOrSuperStore(opcode, slot, value); merged != nil {
 				runtimeStackSimulation.SetVar(slot, merged)
@@ -4038,7 +3967,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// variable instead of reusing the int ref (which IRETURN would later retype to boolean, breaking
 		// the int range's `count - 1` / `this.count = ...` uses). Inverse of the reachingBool*Merge
 		// family; fires only when the slot's current version is int. Kill-switch:
-		// JDEC_BOOL_RETURN_SLOT_SPLIT_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			d.reachingBoolReturnSlotSplit(opcode, slot, oldRef, value)
 		}
@@ -4047,7 +3976,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// range used as an int loop counter. Same shape as reachingBoolReturnSlotSplit but the boolean
 		// sink is a putfield/putstatic Z rather than an ireturn (the method is a void <init>). Coerce the
 		// 0/1 literal to boolean so AssignVarGuarded mints a FRESH boolean variable, leaving the int loop
-		// counter intact. Kill-switch: JDEC_BOOL_FIELD_SLOT_SPLIT_OFF=1.
+		// counter intact.=1.
 		if !refPhiMerged {
 			d.reachingBoolFieldSlotSplit(opcode, slot, oldRef, value)
 		}
@@ -4055,7 +3984,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// flag = false` initializer reuses a slot a disjoint earlier range used as an int loop counter,
 		// and the flag is later `flag |= someZcall()`. Same shape/gates as the field sibling but the
 		// boolean sink is a self ior/iand/ixor accumulate rather than a putfield. Kill-switch:
-		// JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF=1.
+		// legacy option.
 		if !refPhiMerged {
 			d.reachingBoolAccumulatorSlotSplit(opcode, slot, oldRef, value)
 		}
@@ -4063,7 +3992,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// `boolean flag = true; flag = file.mkdirs()` local reuses a slot a disjoint
 		// earlier range used as an int foreach index. Same shape as the accumulator
 		// sibling but the boolean sink is a later Z-returning invoke stored to the
-		// same slot (not `flag |= zcall`). Kill-switch: JDEC_BOOL_ZSTORE_SLOT_SPLIT_OFF=1.
+		// same slot (not `flag |= zcall`).=1.
 		if !refPhiMerged {
 			d.reachingBoolZStoreSlotSplit(opcode, slot, oldRef, value)
 		}
@@ -4109,8 +4038,8 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			// convergence discriminator used by the boolean/ref-slot merges, so the disjoint-reuse
 			// counter-example (twr `Throwable primaryExc = null` later reused as an unrelated loop var,
 			// DaitchMokotoffSoundex) shares no downstream load, fails the phi test, and still splits.
-			// Kill-switch: JDEC_TRY_SLOT_PHI_MERGE_OFF=1.
-			if blockNullAdopt && d.getenv("JDEC_TRY_SLOT_PHI_MERGE_OFF") == "" &&
+			//=1.
+			if blockNullAdopt &&
 				d.slotDefPhiReachesLoad(opcode, slot, oldRef.VarUid) {
 				blockNullAdopt = false
 			}
@@ -4227,35 +4156,12 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		runtimeStackSimulation.Push(exp)
 	case OP_ARRAYLENGTH:
 		ref := runtimeStackSimulation.Pop().(values.JavaValue)
-		if d.getenv("JDEC_ARRAYLENGTH_REPLACE_FWD_OFF") == "" {
-			var expectedArr types.JavaType
-			if ref != nil && ref.Type() != nil && ref.Type().IsArray() {
-				expectedArr = ref.Type()
-			}
-			runtimeStackSimulation.Push(&values.ArrayLengthExpression{Array: ref, ExpectedArrayType: expectedArr, OriginPC: int(opcode.CurrentOffset), HasOriginPC: true})
-			break
+
+		var expectedArr types.JavaType
+		if ref != nil && ref.Type() != nil && ref.Type().IsArray() {
+			expectedArr = ref.Type()
 		}
-		arrayLenReplace := func(oldId *utils2.VariableId, newId *utils2.VariableId) {
-			// The `.length` operand is captured in this CustomValue's String closure, so -- exactly
-			// like OP_CHECKCAST / OP_INSTANCEOF / the numeric-conversion CustomValues -- it MUST forward
-			// ReplaceVar to the captured operand. Without this, a later identity rebind of the operand's
-			// variable (rewriteVar minting a fresh id for a slot's disjoint reuse and ReplaceVar-ing
-			// every use, or the whole-method orphan rebind) never reaches the operand, so the rendered
-			// `varN.length` keeps a STALE id that collides with a DIFFERENT same-slot variable. fastjson2
-			// ObjectReaderProvider.getObjectReaderInternal: `getActualTypeArguments()` (slot 6, Type[])
-			// and `getRawType()` (slot 5, Type) both trace-named the same id; the array's read inside the
-			// `.length` closure kept the pre-split id and rendered `var6.length` (a Type) -> "cannot find
-			// symbol: variable length". Kill-switch JDEC_ARRAYLENGTH_REPLACE_FWD_OFF.
-			if d.getenv("JDEC_ARRAYLENGTH_REPLACE_FWD_OFF") != "" {
-				return
-			}
-			ref.ReplaceVar(oldId, newId)
-		}
-		runtimeStackSimulation.Push(values.NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-			return fmt.Sprintf("%s.length", values.AssignmentOperand(ref, funcCtx))
-		}, func() types.JavaType {
-			return types.NewJavaPrimer(types.JavaInteger)
-		}, arrayLenReplace))
+		runtimeStackSimulation.Push(&values.ArrayLengthExpression{Array: ref, ExpectedArrayType: expectedArr, OriginPC: int(opcode.CurrentOffset), HasOriginPC: true})
 	case OP_AALOAD, OP_IALOAD, OP_BALOAD, OP_CALOAD, OP_FALOAD, OP_LALOAD, OP_DALOAD, OP_SALOAD:
 		index := runtimeStackSimulation.Pop().(values.JavaValue)
 		ref := runtimeStackSimulation.Pop().(values.JavaValue)
@@ -4396,7 +4302,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			instanceOf.CapturesKnown = true
 			instanceOf.Captures = []values.JavaValue{value}
 			instanceOf.OriginPC, instanceOf.HasOriginPC = int(opcode.CurrentOffset), true
-		} else if d.getenv("JDEC_INSTANCEOF_REPLACEVAR_OFF") == "1" {
+		} else if false {
 			instanceOf = values.NewCustomValue(func(funcCtx *class_context.ClassContext) string {
 				return fmt.Sprintf("%s instanceof %s", values.AssignmentOperand(value, funcCtx), classInfo.String(funcCtx))
 			}, func() types.JavaType {
@@ -4954,8 +4860,8 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// Fnv.hashCode64LCase rendering the counter `i++` as `longVar++`), GetVar returns that wrong
 		// variable. Walk back to the nearest reaching definition and adopt it only when it is
 		// int-category (the value the iinc provably operates on). Kill-switch:
-		// JDEC_IINC_REACHING_OFF=1.
-		if ref != nil && !isIntCategoryNumeric(ref.Type()) && d.getenv("JDEC_IINC_REACHING_OFF") == "" {
+		// legacy option.
+		if ref != nil && !isIntCategoryNumeric(ref.Type()) {
 			if better := d.reachingSlotVersionByCategory(opcode, index, false); better != nil && isIntCategoryNumeric(better.Type()) {
 				ref = better
 			}
@@ -4966,8 +4872,8 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// the slot, commons-codec Base64.encode `b += 256` -> `iinc_w 7,256` over a byte-typed
 		// var7), the non-±1 desugar `var7 = var7 + 256` is a possible-lossy byte/short/char
 		// conversion that will not recompile. Widen the slot's declaration to int (always safe:
-		// the slot is int). Kill-switch: JDEC_IINC_WIDEN_OFF=1.
-		if ref != nil && d.getenv("JDEC_IINC_WIDEN_OFF") == "" {
+		// the slot is int).=1.
+		if ref != nil {
 			if p, ok := ref.Type().RawType().(*types.JavaPrimer); ok {
 				switch p.Name {
 				case types.JavaByte, types.JavaShort, types.JavaChar:
@@ -5545,7 +5451,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	// Without this, a short-circuit operand whose value is a varargs/array-building call (e.g.
 	// DoubleMetaphone.conditionC0's `... || contains(value, idx, n, "X", "Y")`) forces the principled
 	// shared-leaf builder to bail, dropping into the legacy combiner which mis-wires the leading
-	// condition and emits a missing-return method (Bug AK). Kill-switch: JDEC_ARRAYINIT_TERNARY_OFF=1.
+	// condition and emits a missing-return method (Bug AK).=1.
 	isInlineArrayInitStore := d.isInlineArrayInitStore
 
 	// A value-merge leaf may be the temporary created for OP_CHECKCAST. Keeping that
@@ -6373,139 +6279,139 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		}
 		// Legacy chain/short-circuit reconstruction. Handles simple, chained, and short-circuit &&/||
 		// shapes, and is the safe fallback when the structural probe above declines.
-		{
-			sort.Slice(ifNodes, func(i, j int) bool {
-				return ifNodes[i].Id > ifNodes[j].Id
-			})
-			var trueFalseValuePair []values.JavaValue
-			ifNode := ifNodes[0]
-			var source []*OpCode
-			falseSource := []*OpCode{}
-			trueSource := []*OpCode{}
-			WalkGraph[*OpCode](ifNode.Target[0], func(code *OpCode) ([]*OpCode, error) {
-				if slices.Contains(code.Target, mergeNode) {
-					falseSource = append(falseSource, code)
-					return nil, nil
-				}
-				return code.Target, nil
-			})
-			WalkGraph[*OpCode](ifNode.Target[1], func(code *OpCode) ([]*OpCode, error) {
-				if slices.Contains(code.Target, mergeNode) {
-					trueSource = append(trueSource, code)
-					return nil, nil
-				}
-				return code.Target, nil
-			})
-			source = utils.NewSet(append(trueSource, falseSource...)).List()
-			if len(source) != 2 {
-				isTernaryExp := false
-				if len(source) == 1 {
-					if _, ok := source[0].StackEntry.value.(*values.TernaryExpression); ok {
-						isTernaryExp = true
-					}
-				}
-				if !isTernaryExp {
-					continue
+
+		sort.Slice(ifNodes, func(i, j int) bool {
+			return ifNodes[i].Id > ifNodes[j].Id
+		})
+		var trueFalseValuePair []values.JavaValue
+		ifNode := ifNodes[0]
+		var source []*OpCode
+		falseSource := []*OpCode{}
+		trueSource := []*OpCode{}
+		WalkGraph[*OpCode](ifNode.Target[0], func(code *OpCode) ([]*OpCode, error) {
+			if slices.Contains(code.Target, mergeNode) {
+				falseSource = append(falseSource, code)
+				return nil, nil
+			}
+			return code.Target, nil
+		})
+		WalkGraph[*OpCode](ifNode.Target[1], func(code *OpCode) ([]*OpCode, error) {
+			if slices.Contains(code.Target, mergeNode) {
+				trueSource = append(trueSource, code)
+				return nil, nil
+			}
+			return code.Target, nil
+		})
+		source = utils.NewSet(append(trueSource, falseSource...)).List()
+		if len(source) != 2 {
+			isTernaryExp := false
+			if len(source) == 1 {
+				if _, ok := source[0].StackEntry.value.(*values.TernaryExpression); ok {
+					isTernaryExp = true
 				}
 			}
-			var defaultTarnaryValue *values.TernaryExpression
-			for i, opCode := range ifNodes {
-				if i == 0 {
-					var falseRouteEnd, trueRouteEnd *OpCode
-					if slices.Contains(falseSource, source[0]) {
-						falseRouteEnd = source[0]
-						trueRouteEnd = source[1]
-					} else {
-						falseRouteEnd = source[1]
-						trueRouteEnd = source[0]
-					}
-					trueFalseValuePair = []values.JavaValue{falseRouteEnd.StackEntry.value, trueRouteEnd.StackEntry.value}
-					ternaryValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), trueRouteEnd.StackEntry.value, falseRouteEnd.StackEntry.value)
-					code.conditionOpId = opCode.Id
-					d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], ternaryValue)
-					ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-						ternaryValue.Condition = value
-					}
-					defaultTarnaryValue = ternaryValue
-				}
-				if i != 0 {
-					var routeToCode bool
-					var target *OpCode
-					WalkGraph[*OpCode](opCode.Target[0], func(code *OpCode) ([]*OpCode, error) {
-						if isIfNode(code) {
-							return nil, nil
-						}
-						for _, t := range code.Target {
-							if t == mergeNode {
-								routeToCode = true
-								target = code
-								return nil, nil
-							}
-						}
-						return code.Target, nil
-					})
-					if routeToCode {
-						if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
-							ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-								defaultTarnaryValue.Condition = value
-							}
-						} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
-							opCode.Negative = !opCode.Negative
-							ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-								defaultTarnaryValue.Condition = value
-							}
-						} else {
-							newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), ternaryExpMergeNodeSlot[code].GetValue(), target.StackEntry.value)
-							resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
-							newValue.ConditionFromOp = opCode.Id
-							opCode.TernaryChainArm = true
-							ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-								newValue.Condition = value
-							}
-							d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], newValue)
-							code.conditionOpId = 0
-						}
-					}
-					routeToCode = false
-					WalkGraph[*OpCode](opCode.Target[1], func(code *OpCode) ([]*OpCode, error) {
-						if isIfNode(code) {
-							return nil, nil
-						}
-						for _, t := range code.Target {
-							if t == mergeNode {
-								routeToCode = true
-								target = code
-								return nil, nil
-							}
-						}
-						return code.Target, nil
-					})
-					if routeToCode {
-						if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
-							ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-								defaultTarnaryValue.Condition = value
-							}
-						} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
-							opCode.Negative = !opCode.Negative
-							ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-								defaultTarnaryValue.Condition = value
-							}
-						} else {
-							newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), target.StackEntry.value, ternaryExpMergeNodeSlot[code].GetValue())
-							resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
-							newValue.ConditionFromOp = opCode.Id
-							opCode.TernaryChainArm = true
-							ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-								newValue.Condition = value
-							}
-							d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], newValue)
-							code.conditionOpId = 0
-						}
-					}
-				}
+			if !isTernaryExp {
+				continue
 			}
-			continue
 		}
+		var defaultTarnaryValue *values.TernaryExpression
+		for i, opCode := range ifNodes {
+			if i == 0 {
+				var falseRouteEnd, trueRouteEnd *OpCode
+				if slices.Contains(falseSource, source[0]) {
+					falseRouteEnd = source[0]
+					trueRouteEnd = source[1]
+				} else {
+					falseRouteEnd = source[1]
+					trueRouteEnd = source[0]
+				}
+				trueFalseValuePair = []values.JavaValue{falseRouteEnd.StackEntry.value, trueRouteEnd.StackEntry.value}
+				ternaryValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), trueRouteEnd.StackEntry.value, falseRouteEnd.StackEntry.value)
+				code.conditionOpId = opCode.Id
+				d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], ternaryValue)
+				ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+					ternaryValue.Condition = value
+				}
+				defaultTarnaryValue = ternaryValue
+			}
+			if i != 0 {
+				var routeToCode bool
+				var target *OpCode
+				WalkGraph[*OpCode](opCode.Target[0], func(code *OpCode) ([]*OpCode, error) {
+					if isIfNode(code) {
+						return nil, nil
+					}
+					for _, t := range code.Target {
+						if t == mergeNode {
+							routeToCode = true
+							target = code
+							return nil, nil
+						}
+					}
+					return code.Target, nil
+				})
+				if routeToCode {
+					if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
+						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+							defaultTarnaryValue.Condition = value
+						}
+					} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
+						opCode.Negative = !opCode.Negative
+						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+							defaultTarnaryValue.Condition = value
+						}
+					} else {
+						newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), ternaryExpMergeNodeSlot[code].GetValue(), target.StackEntry.value)
+						resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
+						newValue.ConditionFromOp = opCode.Id
+						opCode.TernaryChainArm = true
+						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+							newValue.Condition = value
+						}
+						d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], newValue)
+						code.conditionOpId = 0
+					}
+				}
+				routeToCode = false
+				WalkGraph[*OpCode](opCode.Target[1], func(code *OpCode) ([]*OpCode, error) {
+					if isIfNode(code) {
+						return nil, nil
+					}
+					for _, t := range code.Target {
+						if t == mergeNode {
+							routeToCode = true
+							target = code
+							return nil, nil
+						}
+					}
+					return code.Target, nil
+				})
+				if routeToCode {
+					if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
+						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+							defaultTarnaryValue.Condition = value
+						}
+					} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
+						opCode.Negative = !opCode.Negative
+						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+							defaultTarnaryValue.Condition = value
+						}
+					} else {
+						newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), target.StackEntry.value, ternaryExpMergeNodeSlot[code].GetValue())
+						resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
+						newValue.ConditionFromOp = opCode.Id
+						opCode.TernaryChainArm = true
+						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
+							newValue.Condition = value
+						}
+						d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], newValue)
+						code.conditionOpId = 0
+					}
+				}
+			}
+		}
+		continue
+
 	}
 	for _, slotVal := range ternaryExpMergeNodeSlot {
 		ternaryExp, ok := slotVal.GetValue().(*values.TernaryExpression)
@@ -6526,9 +6432,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 // type when it strictly refines the ref's current (control-flow-merged, typically Object) type. One arm
 // must be a JavaRef to the SAME variable id as `ref`; the other a concrete, non-Object reference value.
 // Returns nil otherwise (all-Object / self-only / primitive arm), so it never narrows a genuinely
-// polymorphic slot. Gated by JDEC_LAZY_INIT_SELF_TERNARY_OFF.
+// polymorphic slot. Gated by legacy option.
 func lazyInitSelfTernaryNarrow(ref *values.JavaRef, value values.JavaValue) types.JavaType {
-	if jdecenv.Get("JDEC_LAZY_INIT_SELF_TERNARY_OFF") != "" || ref == nil || ref.Id == nil {
+	if ref == nil || ref.Id == nil {
 		return nil
 	}
 	tern, ok := values.UnpackSoltValue(value).(*values.TernaryExpression)
@@ -6570,9 +6476,9 @@ func lazyInitSelfTernaryNarrow(ref *values.JavaRef, value values.JavaValue) type
 //   - both the ref's minted type and the ternary's type are present and DIFFER;
 //   - the ternary's type is a PROPER SUPERTYPE of the minted type (CommonSuperType(minted, ternary)
 //     renders identically to the ternary type) — i.e. we only ever WIDEN, never narrow or cross to a
-//     sibling. Gated by JDEC_TERNARY_DECL_LUB_OFF.
+//     sibling. Gated by legacy option.
 func ternaryDeclLUB(ref *values.JavaRef, value values.JavaValue) types.JavaType {
-	if jdecenv.Get("JDEC_TERNARY_DECL_LUB_OFF") != "" || ref == nil || value == nil {
+	if ref == nil || value == nil {
 		return nil
 	}
 	tv, isTern := values.UnpackSoltValue(value).(*values.TernaryExpression)
@@ -6603,10 +6509,10 @@ func ternaryDeclLUB(ref *values.JavaRef, value values.JavaValue) types.JavaType 
 		// during assembly (before the false arm resolved). Resetting the left ref alone is not enough:
 		// without this, `Member var1 = cond ? method : field` would still print the stale `Method var1`
 		// (fastjson2 FieldReader). Setting the cache makes value.Type() agree with the widened ref.
-		// Kill-switch JDEC_TERNARY_DECL_LUB_CACHE_OFF restores the legacy (ref-only) reset.
-		if jdecenv.Get("JDEC_TERNARY_DECL_LUB_CACHE_OFF") == "" {
-			tv.SetCachedType(vt)
-		}
+		// restores the legacy (ref-only) reset.
+
+		tv.SetCachedType(vt)
+
 		return vt
 	}
 	return nil
@@ -6629,9 +6535,9 @@ func ternaryDeclLUB(ref *values.JavaRef, value values.JavaValue) types.JavaType 
 // the ternary is a later store, so it must run on every ternary store. Widen-only: the ref's current
 // type must be a (reflexive) subtype of the LUB (guaranteed since the LUB is one of the arms and the ref
 // was minted from an arm), so it never narrows or crosses to a sibling. Gated by
-// JDEC_TERNARY_DECL_LUB_CROSS_OFF.
+// legacy option.
 func ternaryDeclLUBCrossClass(ref *values.JavaRef, value values.JavaValue, funcCtx *class_context.ClassContext) types.JavaType {
-	if funcCtx.Getenv("JDEC_TERNARY_DECL_LUB_CROSS_OFF") != "" || ref == nil || value == nil || funcCtx == nil || funcCtx.SiblingSuperTypes == nil {
+	if ref == nil || value == nil || funcCtx == nil || funcCtx.SiblingSuperTypes == nil {
 		return nil
 	}
 	tv, isTern := values.UnpackSoltValue(value).(*values.TernaryExpression)
@@ -6918,7 +6824,7 @@ func (d *Decompiler) ParseStatement() error {
 				// control-flow merge can never have an arm-specific member invoked on it (the bytecode
 				// would not verify), so the broader type accepts every later use. Only widens (the LUB
 				// must be a proper supertype of the minted type); never narrows. Kill-switch:
-				// JDEC_TERNARY_DECL_LUB_OFF=1.
+				// legacy option.
 				if isFirst {
 					if lub := ternaryDeclLUB(ref, value); lub != nil {
 						ref.ResetVarType(lub)
@@ -6928,7 +6834,7 @@ func (d *Decompiler) ParseStatement() error {
 				// store may be a null-init (`Any var6 = null`) while the ternary is a later store, so the
 				// JDK-table ternaryDeclLUB above (isFirst-only) never sees it. Widen-only + provider-gated,
 				// so a no-op outside the jar / DecompileWithResolver path. Kill-switch:
-				// JDEC_TERNARY_DECL_LUB_CROSS_OFF.
+				// legacy option.
 				if lub := ternaryDeclLUBCrossClass(ref, value, funcCtx); lub != nil {
 					ref.ResetVarType(lub)
 				}
@@ -6940,7 +6846,7 @@ func (d *Decompiler) ParseStatement() error {
 				// `new` arm (the other arm is the null-guarded self), narrowing the declaration to that
 				// arm's type is safe (null is assignable to it, and no arm-specific member is invoked on
 				// the merge). Narrow-only and shape-gated (one arm is the slot itself, the other a
-				// concrete non-Object reference). Kill-switch: JDEC_LAZY_INIT_SELF_TERNARY_OFF.
+				// concrete non-Object reference)..
 				if narrow := lazyInitSelfTernaryNarrow(ref, value); narrow != nil {
 					ref.ResetVarType(narrow)
 				}
@@ -7099,7 +7005,7 @@ func (d *Decompiler) ParseStatement() error {
 						// constructors: allocation and initialization can both throw.
 						v.ConstructorCall = funcCallValue
 						skip = true
-					} else if len(funcCallValue.Arguments) == 0 && !funcCtx.IsOwnClassOwner(funcCallValue.ClassName) && !funcCtx.RetainImplicitConstructorCalls && !(d.HasDeferredIrreducibleControlFlow() && jdecenv.Get("JDEC_CTOR_POST_SUPER_DISPATCH_OFF") == "") {
+					} else if len(funcCallValue.Arguments) == 0 && !funcCtx.IsOwnClassOwner(funcCallValue.ClassName) && !funcCtx.RetainImplicitConstructorCalls && !d.HasDeferredIrreducibleControlFlow() {
 						// An implicit no-argument super call is inserted by javac.
 						// A this() delegation is not: it executes another constructor
 						// and must retain that initialization and its effects.
@@ -7538,7 +7444,7 @@ func (d *Decompiler) ParseStatement() error {
 			OP_IF_ACMPEQ, OP_IF_ACMPNE, OP_IF_ICMPLT, OP_IF_ICMPGE,
 			OP_IF_ICMPGT, OP_IF_ICMPNE, OP_IF_ICMPEQ, OP_IF_ICMPLE,
 			OP_IFNONNULL, OP_IFNULL:
-			if d.getenv("JDEC_IFBRANCH_PIN_OFF") == "" && node.JmpNode == nil && len(node.Next) >= 2 {
+			if node.JmpNode == nil && len(node.Next) >= 2 {
 				node.JmpNode = node.Next[1]
 			}
 		}
@@ -7559,87 +7465,86 @@ func (d *Decompiler) ParseStatement() error {
 	// assignment in emission order. Other opcodes require their independently
 	// witnessed incoming-edge or monitor snapshot packet; single-node packets
 	// are untouched.
-	// Kill-switch: JDEC_DUP_MULTI_TEMP_SPLICE_OFF=1 restores the legacy drop.
-	if d.getenv("JDEC_DUP_MULTI_TEMP_SPLICE_OFF") == "" {
-		idGroups := map[int][]*Node{}
-		groupOrder := []int{}
-		for _, n := range nodes {
-			if _, seen := idGroups[n.Id]; !seen {
-				groupOrder = append(groupOrder, n.Id)
-			}
-			idGroups[n.Id] = append(idGroups[n.Id], n)
+	//=1 restores the legacy drop.
+
+	idGroups := map[int][]*Node{}
+	groupOrder := []int{}
+	for _, n := range nodes {
+		if _, seen := idGroups[n.Id]; !seen {
+			groupOrder = append(groupOrder, n.Id)
 		}
-		for _, id := range groupOrder {
-			group := idGroups[id]
-			if len(group) < 2 {
+		idGroups[n.Id] = append(idGroups[n.Id], n)
+	}
+	for _, id := range groupOrder {
+		group := idGroups[id]
+		if len(group) < 2 {
+			continue
+		}
+		op := idToOpcode[id]
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		switch op.Instr.OpCode {
+		case OP_DUP, OP_DUP_X1, OP_DUP_X2, OP_DUP2, OP_DUP2_X1, OP_DUP2_X2, OP_INVOKEDYNAMIC, OP_LCMP, OP_FCMPL, OP_FCMPG, OP_DCMPL, OP_DCMPG, OP_INVOKESPECIAL:
+		default:
+			// An edge-materialized phi is emitted after this opcode's
+			// own statement. Preserve both in their original order, e.g.
+			// CHECKCAST's definition followed by the incoming assignment.
+			if d.effectfulStackPhiEdges[op] == nil && d.carriedPrimitivePhiSeeds[op] == nil && monitorSnapshots[op].Ref == nil {
 				continue
 			}
-			op := idToOpcode[id]
-			if op == nil || op.Instr == nil {
+		}
+		primary := idToNode[id]
+		if primary == nil {
+			continue
+		}
+		// Chain = every emitted node except the primary, in emission order, then the primary last.
+		chain := make([]*Node, 0, len(group))
+		for _, n := range group {
+			if n != primary {
+				chain = append(chain, n)
+			}
+		}
+		chain = append(chain, primary)
+		// Only splice plain temp assignments (plus forwarded assignments at
+		// OP_INVOKESPECIAL); bail on anything else to avoid reshaping
+		// control-flow nodes.
+		allAssign := true
+		for _, n := range chain {
+			if _, ok := n.Statement.(*statements.AssignStatement); ok {
 				continue
 			}
-			switch op.Instr.OpCode {
-			case OP_DUP, OP_DUP_X1, OP_DUP_X2, OP_DUP2, OP_DUP2_X1, OP_DUP2_X2, OP_INVOKEDYNAMIC, OP_LCMP, OP_FCMPL, OP_FCMPG, OP_DCMPL, OP_DCMPG, OP_INVOKESPECIAL:
-			default:
-				// An edge-materialized phi is emitted after this opcode's
-				// own statement. Preserve both in their original order, e.g.
-				// CHECKCAST's definition followed by the incoming assignment.
-				if d.effectfulStackPhiEdges[op] == nil && d.carriedPrimitivePhiSeeds[op] == nil && monitorSnapshots[op].Ref == nil {
-					continue
-				}
-			}
-			primary := idToNode[id]
-			if primary == nil {
-				continue
-			}
-			// Chain = every emitted node except the primary, in emission order, then the primary last.
-			chain := make([]*Node, 0, len(group))
-			for _, n := range group {
-				if n != primary {
-					chain = append(chain, n)
-				}
-			}
-			chain = append(chain, primary)
-			// Only splice plain temp assignments (plus forwarded assignments at
-			// OP_INVOKESPECIAL); bail on anything else to avoid reshaping
-			// control-flow nodes.
-			allAssign := true
-			for _, n := range chain {
-				if _, ok := n.Statement.(*statements.AssignStatement); ok {
-					continue
-				}
-				if op.Instr.OpCode == OP_INVOKESPECIAL {
-					if cs, ok := n.Statement.(*statements.CustomStatement); ok {
-						if _, isFwd := cs.SourceAssignmentForward(); isFwd {
-							continue
-						}
+			if op.Instr.OpCode == OP_INVOKESPECIAL {
+				if cs, ok := n.Statement.(*statements.CustomStatement); ok {
+					if _, isFwd := cs.SourceAssignmentForward(); isFwd {
+						continue
 					}
 				}
-				allAssign = false
-				break
 			}
-			if !allAssign && !d.carriedPrimitiveSourceChain(chain, primary, op) && !originalMonitorSnapshotChain(chain, primary, idToOpcode[primary.Id], monitorOwners, monitorSnapshots) {
-				continue
+			allAssign = false
+			break
+		}
+		if !allAssign && !d.carriedPrimitiveSourceChain(chain, primary, op) && !originalMonitorSnapshotChain(chain, primary, idToOpcode[primary.Id], monitorOwners, monitorSnapshots) {
+			continue
+		}
+		// Detach the orphan nodes from whatever the wiring loop hooked them to.
+		for _, n := range chain[:len(chain)-1] {
+			n.RemoveAllNext()
+			n.RemoveAllSource()
+		}
+		// Redirect the primary's predecessors to the head of the chain, preserving edge order.
+		head := chain[0]
+		for _, pred := range slices.Clone(primary.Source) {
+			pred.ReplaceNext(primary, head)
+			if pred.JmpNode == primary {
+				pred.JmpNode = head
 			}
-			// Detach the orphan nodes from whatever the wiring loop hooked them to.
-			for _, n := range chain[:len(chain)-1] {
-				n.RemoveAllNext()
-				n.RemoveAllSource()
-			}
-			// Redirect the primary's predecessors to the head of the chain, preserving edge order.
-			head := chain[0]
-			for _, pred := range slices.Clone(primary.Source) {
-				pred.ReplaceNext(primary, head)
-				if pred.JmpNode == primary {
-					pred.JmpNode = head
-				}
-				primary.RemoveSource(pred)
-				head.AddSource(pred)
-			}
-			// Link the chain head -> ... -> primary (primary keeps its existing successors).
-			for i := 0; i+1 < len(chain); i++ {
-				chain[i].AddNext(chain[i+1])
-			}
+			primary.RemoveSource(pred)
+			head.AddSource(pred)
+		}
+		// Link the chain head -> ... -> primary (primary keeps its existing successors).
+		for i := 0; i+1 < len(chain); i++ {
+			chain[i].AddNext(chain[i+1])
 		}
 	}
 
@@ -7847,18 +7752,18 @@ func (d *Decompiler) ParseStatement() error {
 			// When both hold, skip the collapse and let the normal single-use folds reduce the chain
 			// to the natural, compilable `T t = expr; ... t ... t ...` shape (every chained local
 			// equals the same value, so folding their single-use reads into the shared temp is
-			// value-faithful). Kill-switch: JDEC_CHAINED_ASSIGN_NCHAIN_OFF=1.
-			if d.getenv("JDEC_CHAINED_ASSIGN_NCHAIN_OFF") == "" {
-				if naLeft, ok := nextAssign.LeftValue.(*values.JavaRef); ok {
-					_, naReadDownstream := uidToRef[naLeft.VarUid]
-					_, srcIsCondition := currentNodeSource.Statement.(*statements.ConditionStatement)
-					if naReadDownstream && !srcIsCondition {
-						d.tracef("var-fold", "skip dup-collapse (sequential chained slot read downstream) ref=%s naLeft=%s",
-							traceRef(ref, d.FunctionContext), naLeft.VarUid)
-						return
-					}
+			// value-faithful).=1.
+
+			if naLeft, ok := nextAssign.LeftValue.(*values.JavaRef); ok {
+				_, naReadDownstream := uidToRef[naLeft.VarUid]
+				_, srcIsCondition := currentNodeSource.Statement.(*statements.ConditionStatement)
+				if naReadDownstream && !srcIsCondition {
+					d.tracef("var-fold", "skip dup-collapse (sequential chained slot read downstream) ref=%s naLeft=%s",
+						traceRef(ref, d.FunctionContext), naLeft.VarUid)
+					return
 				}
 			}
+
 			if !d.canInlineValue(val, currentNode, nextNode, idToOpcode, ref, idToOpcode[currentNode.Id]) {
 				return
 			}
@@ -7946,7 +7851,7 @@ func (d *Decompiler) ParseStatement() error {
 					traceRef(ref, d.FunctionContext), traceValue(val, d.FunctionContext))
 				return true
 			}
-			if sourceNode != nil && node != nil && d.getenv("JDEC_T4B_LIVE_STORE_FOLD_OFF") == "" {
+			if sourceNode != nil && node != nil {
 				var storeOp *OpCode
 				if assignStmt, ok := sourceNode.Statement.(*statements.AssignStatement); ok && assignStmt != nil && assignStmt.HasOriginPC {
 					storeOp = d.opcodeAtOffset(assignStmt.OriginPC)
@@ -8230,8 +8135,8 @@ func (d *Decompiler) ParseStatement() error {
 				// successor list and left JmpNode dangling on the now-detached body, inverting the if.
 				// Replace the edge in place and re-point JmpNode/HideNext instead. Equivalent to the old
 				// behavior for single-successor anchors (OP_START / plain statement). Kill-switch:
-				// JDEC_TRY_JUMP_ANCHOR_OFF=1 restores the legacy steal.
-				preserveBranchOrder := d.getenv("JDEC_TRY_JUMP_ANCHOR_OFF") == ""
+				// legacy option restores the legacy steal.
+
 				currentTryNode := tryStartNode
 				for _, endIndex := range endIndexes {
 					catchNodes := catchNodeMap[endIndex]
@@ -8268,24 +8173,19 @@ func (d *Decompiler) ParseStatement() error {
 							break
 						}
 					}
-					if preserveBranchOrder {
-						for _, n := range slices.Clone(currentTryNode.Source) {
-							n.ReplaceNext(currentTryNode, tryNode)
-							if n.JmpNode == currentTryNode {
-								n.JmpNode = tryNode
-							}
-							if n.HideNext == currentTryNode {
-								n.HideNext = tryNode
-							}
-							tryNode.Source = append(tryNode.Source, n)
+
+					for _, n := range slices.Clone(currentTryNode.Source) {
+						n.ReplaceNext(currentTryNode, tryNode)
+						if n.JmpNode == currentTryNode {
+							n.JmpNode = tryNode
 						}
-						currentTryNode.Source = nil
-					} else {
-						for _, n := range currentTryNode.Source {
-							currentTryNode.RemoveSource(n)
-							tryNode.AddSource(n)
+						if n.HideNext == currentTryNode {
+							n.HideNext = tryNode
 						}
+						tryNode.Source = append(tryNode.Source, n)
 					}
+					currentTryNode.Source = nil
+
 					tryNode.AddNext(currentTryNode)
 					statementsIndex++
 					for _, catchNode := range catchNodes {
@@ -8319,7 +8219,7 @@ func (d *Decompiler) ParseStatement() error {
 				// 	tryNode.AddSource(n)
 				// }
 			}
-			node.recordLoweredTryDispatch(loweredRegions, d.ExceptionTable, d.getenv("JDEC_TRY_JUMP_ANCHOR_OFF") == "")
+			node.recordLoweredTryDispatch(loweredRegions, d.ExceptionTable, true)
 		}
 		return node.Next, nil
 	})
@@ -8424,9 +8324,7 @@ func DumpOpcodesToDotExp(code *OpCode) string {
 // a cast to the field owner. A '$' naming prefix is nesting syntax, not evidence
 // of inheritance; unrelated nested classes must never be treated as subtypes.
 func castAnonSubclassReceiverForOwnField(recv values.JavaValue, member *values.JavaClassMember, funcCtx *class_context.ClassContext) values.JavaValue {
-	if funcCtx.Getenv("JDEC_NO_PRIV_FIELD_CAST") != "" {
-		return recv
-	}
+
 	if recv == nil || member == nil || funcCtx == nil {
 		return recv
 	}

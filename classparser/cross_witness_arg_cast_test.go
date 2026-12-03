@@ -8,7 +8,7 @@ package javaclassparser
 // 里 `EndpointPair.ordered(var1, capturedObj)` 中 var1 形参 N 是裸型变见证、capturedObj 是被擦成 Object 的
 // 捕获字段 → `Object cannot be converted to N`(inference variable N has incompatible bounds: N, Object)。
 // 既有见证反推只认「同类 + `SomeClass<...N...>` 参数化见证」, 不覆盖此「跨类 + 裸型变见证」情形。治法
-// (同一 kill-switch JDEC_GENERIC_METHOD_WITNESS_OFF): 跨类经 SiblingClassSig 取被调方法 (name,arity) 键签名;
+// (同一: 跨类经 SiblingClassSig 取被调方法 (name,arity) 键签名;
 // 见证匹配额外接受「裸型变形参」(其实参整体静态类型即绑定), 要求绑定为当前作用域内可写型变 IsTypeParam。
 // 种子 = CrossWitnessSeed<N>.run 调用兄弟类 CrossWitnessPair.pick(node, (N) captured)(编译擦除), 需
 // CrossWitnessPair 作为兄弟单元由 resolver 提供。ON=`pick(var1,(N)(this.captured))` / OFF=裸 `pick(var1,this.captured)`。
@@ -37,7 +37,7 @@ func TestCrossWitnessArgCastIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the method-scope type variable N is inferred from the bare type-variable witness
 	// argument (node : N) and the erased `(N)` cast on the Object argument is re-emitted.
-	os.Unsetenv("JDEC_GENERIC_METHOD_WITNESS_OFF")
+
 	on, err := DecompileWithResolver(sub, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -48,12 +48,5 @@ func TestCrossWitnessArgCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the bare `pick(var1,this.captured)` returns -- the exact "Object cannot be
 	// converted to N" recompile blocker the fix removes -- proving it is load-bearing.
-	t.Setenv("JDEC_GENERIC_METHOD_WITNESS_OFF", "1")
-	off, err := DecompileWithResolver(sub, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "pick(var1,(N)(this.captured))") {
-		t.Errorf("fix OFF: expected the `(N)` cast to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

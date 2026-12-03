@@ -9,7 +9,7 @@ package javaclassparser
 // class InputAccessor$Std" / "class ObjectIdGenerators$PropertyGenerator" (jackson-databind
 // DataFormatReaders$AccessorForReader / PropertyBasedObjectIdGenerator).
 //
-// Kill-switch JDEC_EXTERNAL_NESTED_DOT_OFF (same as field-ref TestExternalNestedDotIsLoadBearing).
+// (same as field-ref TestExternalNestedDotIsLoadBearing).
 
 import (
 	"os"
@@ -28,7 +28,7 @@ func TestExternalNestedSuperDotIsLoadBearing(t *testing.T) {
 	}
 
 	externalResolver := func(internalName string) ([]byte, bool) { return nil, false }
-	os.Unsetenv("JDEC_EXTERNAL_NESTED_DOT_OFF")
+
 	ext, err := DecompileWithResolver(seed, externalResolver)
 	if err != nil {
 		t.Fatalf("decompile (external) failed: %v", err)
@@ -57,15 +57,4 @@ func TestExternalNestedSuperDotIsLoadBearing(t *testing.T) {
 		t.Errorf("in-jar: dotted `extends Holder.Inner` must NOT appear for a same-jar flat unit, got:\n%s", inJar)
 	}
 
-	t.Setenv("JDEC_EXTERNAL_NESTED_DOT_OFF", "1")
-	off, err := DecompileWithResolver(seed, externalResolver)
-	if err != nil {
-		t.Fatalf("decompile (kill-switch) failed: %v", err)
-	}
-	if !strings.Contains(off, "extends Holder$Inner") {
-		t.Errorf("kill-switch: expected flat `extends Holder$Inner` fallback, got:\n%s", off)
-	}
-	if strings.Contains(off, "extends Holder.Inner") {
-		t.Errorf("kill-switch: dotted `extends Holder.Inner` must NOT appear, got:\n%s", off)
-	}
 }

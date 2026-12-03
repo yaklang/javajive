@@ -36,6 +36,9 @@ func (v *checkCastObjectView) String(ctx *class_context.ClassContext) string {
 	return "((java.lang.Object)(" + v.Value.String(ctx) + "))"
 }
 func (v *checkCastObjectView) ReplaceVar(old, next *utils.VariableId) { v.Value.ReplaceVar(old, next) }
+func (v *checkCastObjectView) replaceVarBudget(old, next *utils.VariableId, visits *int) {
+	replaceVarChild(v.Value, old, next, visits)
+}
 
 func (c *CastExpression) needsObjectCheckCastView(operand JavaValue, ctx *class_context.ClassContext) bool {
 	if c == nil || c.Binding || !c.OriginalCheckCast || c.OriginPC < 0 || operand == nil || ctx == nil || ctx.InvocationMetadata == nil {

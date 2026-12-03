@@ -19,9 +19,7 @@ func (f *FunctionCallExpression) lexicalParameterizedReceiver(ctx *class_context
 			return pt
 		}
 	}
-	if ctx.Getenv("JDEC_GENERIC_PARAM_FIELD_OFF") != "" {
-		return nil
-	}
+
 	typ := RecoverThisFieldInstantiatedType(ctx, f.Object)
 	if typ == nil {
 		typ = recoverParameterizedFieldReceiver(ctx, f.Object)

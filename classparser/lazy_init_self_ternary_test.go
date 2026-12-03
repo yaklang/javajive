@@ -7,7 +7,7 @@ import (
 )
 
 // TestLazyInitSelfTernaryNarrowIsLoadBearing pins the lazy-init self-guard narrowing fix
-// (JDEC_LAZY_INIT_SELF_TERNARY_OFF). The idiom `x = (x != null) ? x : new Concrete()` compiles to a
+// (legacy option). The idiom `x = (x != null) ? x : new Concrete()` compiles to a
 // conditional store whose control-flow merge types the slot as the LUB of its null-init (Object) arm
 // and the concrete `new` arm — i.e. Object. The reconstructed ternary then reads `x` back at Object and
 // a later `x.add(..)` fails to recompile ("cannot find symbol"; spring-core StringDecoder). Because the
@@ -20,7 +20,6 @@ func TestLazyInitSelfTernaryNarrowIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_LAZY_INIT_SELF_TERNARY_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -29,12 +28,4 @@ func TestLazyInitSelfTernaryNarrowIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected `ArrayList var2 = null;` declaration, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LAZY_INIT_SELF_TERNARY_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "ArrayList var2 = null;") {
-		t.Errorf("core web must preserve the concrete lazy-init type, got:\n%s", off)
-	}
 }

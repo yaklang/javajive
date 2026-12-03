@@ -21,7 +21,7 @@ func TestAdversarialEnumMemberLedgerRequiresWholeOriginalRegenerationProtocol(t 
 				t.Fatal(err)
 			}
 			d := NewClassObjectDumper(object)
-			d.options = DecompileOptions{SourceCompiler: ModernJavac, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+			d.options = DecompileOptions{SourceCompiler: ModernJavac, TargetSourceVersion: 8}
 			d.report = &DecompileResult{Members: newMemberLedger(object)}
 			source, err := d.DumpClass()
 			if err != nil {

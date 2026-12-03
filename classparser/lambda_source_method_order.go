@@ -343,3 +343,88 @@ func (c *ClassObjectDumper) lambdaScheduleHasNoLexicalEvents(body *dumpedMethods
 	}
 	return true
 }
+
+// proposeLeadingStaticInitializerOrder moves <clinit> (static { ... }) to index 0
+// ahead of ordinary methods when <clinit> emits lambda$static$0..m-1 and was placed
+// later in constant-pool / method-table order, without moving or reordering any
+// other methods. The caller still validates native8LambdaSourceIdentitiesClosed on
+// the re-assembled source before accepting.
+//=1.
+func (c *ClassObjectDumper) proposeLeadingStaticInitializerOrder(methods []*dumpedMethods) ([]*dumpedMethods, bool) {
+	if c == nil || c.obj == nil || len(methods) <= 1 || len(methods) > 4096 ||
+		c.obj.AccessFlags&0x6200 != 0 ||
+		c.nativeMemberCurrent != nil || c.nativeMethodLocalCurrent != nil ||
+		c.nativeEnumConstantCurrent != nil || c.nativeCaptureFields != nil ||
+		len(c.lambdaMethodSourceBodies) == 0 {
+		return nil, false
+	}
+	if c.nativeMemberRoot != nil && (c.nativeMemberRoot.failed || (!c.nativeMemberRoot.declarationLookupOnly && c.nativeMemberRoot.owner != "" && c.nativeMemberRoot.owner != c.obj.GetClassName())) {
+		return nil, false
+	}
+	if c.options.SourceCompiler != NativeJavac8 && c.options.SourceCompiler != ModernJavac {
+		return nil, false
+	}
+	clinitIdx := -1
+	var clinit *dumpedMethods
+	for i, m := range methods {
+		if m == nil || m.member == nil {
+			continue
+		}
+		name, nk := sourceBridgeUTF8(c.obj, m.member.NameIndex)
+		desc, dk := sourceBridgeUTF8(c.obj, m.member.DescriptorIndex)
+		if nk && dk && name == "<clinit>" && desc == "()V" && m.member.AccessFlags == 8 {
+			if clinitIdx >= 0 {
+				return nil, false
+			}
+			clinitIdx = i
+			clinit = m
+		}
+	}
+	if clinitIdx <= 0 || clinit == nil || clinit.code == "" ||
+		!clinit.lambdaEmission.closed() || len(clinit.lambdaEmission.children) == 0 {
+		return nil, false
+	}
+	ordinal := 0
+	nodes := 0
+	seen := map[*dumpedMethods]bool{}
+	var walkChildren func(*dumpedMethods, int) bool
+	walkChildren = func(parent *dumpedMethods, depth int) bool {
+		if parent == nil || parent.member == nil || depth >= methodSourceLambdaDepthLimit ||
+			nodes >= methodSourceLambdaRequestLimit || seen[parent] || !parent.lambdaEmission.closed() ||
+			!nativeProofWork(c.Work, 1) {
+			return false
+		}
+		seen[parent] = true
+		nodes++
+		for _, child := range parent.lambdaEmission.children {
+			if child.body == nil || !walkChildren(child.body, depth+1) {
+				return false
+			}
+			implName, ok := sourceBridgeUTF8(c.obj, child.body.member.NameIndex)
+			if !ok {
+				return false
+			}
+			suffix, prefixed := strings.CutPrefix(implName, "lambda$static$")
+			if !prefixed {
+				return false
+			}
+			num, err := strconv.Atoi(suffix)
+			if err != nil || num != ordinal || suffix != strconv.Itoa(num) {
+				return false
+			}
+			ordinal++
+		}
+		return true
+	}
+	if !walkChildren(clinit, 0) || ordinal == 0 {
+		return nil, false
+	}
+	reordered := make([]*dumpedMethods, 0, len(methods))
+	reordered = append(reordered, clinit)
+	for i, m := range methods {
+		if i != clinitIdx {
+			reordered = append(reordered, m)
+		}
+	}
+	return reordered, true
+}

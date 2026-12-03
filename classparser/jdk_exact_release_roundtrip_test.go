@@ -42,14 +42,8 @@ class ExactReleaseDriver {public static void main(String[]args)throws Exception{
 					if oracle != "10:2\n" {
 						t.Fatalf("independent oracle: %q", oracle)
 					}
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							z := nativeArchive(t, files)
 							src, err := z.ReadFile("ExactReleaseSubject.class")
 							if err != nil || strings.Contains(string(src), DecompileStubMarker) {

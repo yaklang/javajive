@@ -10,7 +10,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -82,18 +82,18 @@ func TestAdversarialMixedReferenceFinalSourceReopensOrdinaryOccurrences(t *testi
 		t.Run(variant, func(t *testing.T) {
 			obj := mustParseLowering(t, bytes.Clone(files["LocalReceiverOwner.class"]))
 			d := NewClassObjectDumper(obj)
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { b, ok := files[name+".class"]; return bytes.Clone(b), ok }}
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { b, ok := files[name+".class"]; return bytes.Clone(b), ok }}
 			d.foldSiblingResolver = d.options.Resolve
 			var source string
 			var methods []*dumpedMethods
-			err := jdecenv.Run(map[string]string{}, func() error {
+			err := func() error {
 				var e error
 				source, e = d.DumpClass()
 				if e == nil {
 					methods, e = d.DumpMethods()
 				}
 				return e
-			})
+			}()
 			if err != nil || !d.native8LambdaSourceIdentitiesClosed(source, nil, methods) {
 				t.Fatal("original mixed source did not close", err)
 			}

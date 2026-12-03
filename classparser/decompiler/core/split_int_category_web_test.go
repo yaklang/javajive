@@ -716,13 +716,9 @@ func TestSplitIntCategoryWebIntegerAndFailClosed(t *testing.T) {
 		"iinc_outside_slot_rejected",
 		"ternary_escape_rejected",
 		"missing_return_type_rejected",
-		"kill_switch",
 	}
 	for _, scenario := range negatives {
 		t.Run(scenario, func(t *testing.T) {
-			if scenario == "kill_switch" {
-				t.Setenv("JDEC_SPLIT_INTCAT_WEB_OFF", "1")
-			}
 			intType := types.NewJavaPrimer(types.JavaInteger)
 			boolType := types.NewJavaPrimer(types.JavaBoolean)
 			ref1 := values.NewJavaRef(utils.NewRootVariableId(), nil, boolType)
@@ -798,6 +794,46 @@ func TestSplitIntCategoryWebIntegerAndFailClosed(t *testing.T) {
 
 			if d.opcodeIdToRef[s1][0][0] != ref1 || d.opcodeIdToRef[s2][0][0] != ref2 || outSlot.GetValue() != ref2 {
 				t.Fatalf("expected fail-closed no-op for scenario %s", scenario)
+			}
+		})
+	}
+}
+
+func TestSplitIntCategoryWebBooleanFieldAndReturnConsumers(t *testing.T) {
+	boolType := types.NewJavaPrimer(types.JavaBoolean)
+	intType := types.NewJavaPrimer(types.JavaInteger)
+	fnBoolRet := &types.JavaFuncType{ReturnType: boolType}
+	fieldBool := values.NewJavaClassMember("Owner", "flag", "Z", boolType)
+	fieldInt := values.NewJavaClassMember("Owner", "count", "I", intType)
+
+	for _, tc := range []struct {
+		name     string
+		cons     *OpCode
+		fnType   *types.JavaFuncType
+		cpMember *values.JavaClassMember
+		want     bool
+	}{
+		{"putfield_bool_rejected_on", op(OP_PUTFIELD, 1), fnBoolRet, fieldBool, false},
+		{"putstatic_bool_rejected_on", op(OP_PUTSTATIC, 1), fnBoolRet, fieldBool, false},
+		{"putfield_int_accepted", op(OP_PUTFIELD, 1), fnBoolRet, fieldInt, true},
+		{"ireturn_bool_rejected_on", op(OP_IRETURN, 1), fnBoolRet, nil, false},
+		{"ireturn_int_accepted", op(OP_IRETURN, 1), &types.JavaFuncType{ReturnType: intType}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cons.Data = []byte{0, 1}
+			d := &Decompiler{
+				FunctionType:    tc.fnType,
+				FunctionContext: &class_context.ClassContext{FunctionType: tc.fnType},
+				constantPoolGetter: func(idx int) values.JavaValue {
+					if idx == 1 && tc.cpMember != nil {
+						return tc.cpMember
+					}
+					return nil
+				},
+			}
+			idx := &splitWebIndex{d: d, funcCtx: d.FunctionContext}
+			if got := idx.isIntegerModeConsumer(splitWebConsumer{op: tc.cons, idx: 0}); got != tc.want {
+				t.Fatalf("isIntegerModeConsumer(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}

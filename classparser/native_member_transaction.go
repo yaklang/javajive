@@ -2,7 +2,6 @@ package javaclassparser
 
 import (
 	"encoding/json"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 	"sync"
 )
@@ -12,7 +11,6 @@ type nativeMemberTransaction struct {
 	completed   bool // guarded by nativeMembersMu; entries immutable after completion
 	once        sync.Once
 	owners      []string
-	snapshot    map[string]string
 	entries     map[string]*nativeMemberCacheEntry
 }
 
@@ -32,18 +30,8 @@ func (z *JarFS) nativeMemberTransactionEntry(obj *ClassObject) *nativeMemberCach
 	if !known {
 		return nil
 	}
-	snap, bound := jdecenv.Current()
-	if !bound || snap == nil {
-		snap = snapshotJDECEnv()
-	}
-	snap = jdecPolicyMap(snap)
-	if snap["JDEC_NATIVE_MEMBER_OFF"] != "" {
-		return nil
-	}
-	policy, _ := json.Marshal(snap)
-	ownerKey := owner + "\x00" + string(policy)
 	z.nativeMembersMu.Lock()
-	cached := z.nativeMembersCache[ownerKey]
+	cached := z.nativeMembersCache[owner]
 	if cached != nil && cached.transaction != nil {
 		transaction := cached.transaction
 		z.nativeMembersMu.Unlock()
@@ -56,30 +44,30 @@ func (z *JarFS) nativeMemberTransactionEntry(obj *ClassObject) *nativeMemberCach
 	// dependency discovery for every source reference to its parent. Keep only
 	// the immutable admission result: a failed finish may have changed its local
 	// rendering plan, so the transaction prepares fresh plans for its members.
-	standalone := z.nativeMemberPolicyEntry(ownerKey)
+	standalone := z.nativeMemberPolicyEntry(owner)
 	if standalone == nil {
 		return nil
 	}
-	z.admitNativeMemberLocal(standalone, obj, owner, snap)
+	z.admitNativeMemberLocal(standalone, obj, owner)
 	if !standalone.planKnown {
 		return nil
 	}
 	work := z.nativeMemberReader(obj).Work
-	participants, cyclic, known := z.nativeMemberDependencyAdmission(owner, work, snap)
+	participants, cyclic, known := z.nativeMemberDependencyAdmission(owner, work)
 	if !known || !cyclic {
 		return nil
 	}
 	if len(participants) == 0 || len(participants) > nativeMemberDependencyComponentLimit {
 		return nil
 	}
-	if work != nil && work.CheckAlloc(nativeMemberDependencyRetainedBytes(participants)*8+int64(len(policy))*2+1024) != nil {
+	if work != nil && work.CheckAlloc(nativeMemberDependencyRetainedBytes(participants)*8+1024) != nil {
 		return nil
 	}
 	identity, _ := json.Marshal(participants)
-	key := string(identity) + "\x00" + string(policy)
+	key := string(identity)
 	z.nativeMembersMu.Lock()
 	for _, name := range participants {
-		if entry := z.nativeMembersCache[name+"\x00"+string(policy)]; entry != nil && entry.flatSourceCommitted {
+		if entry := z.nativeMembersCache[name]; entry != nil && entry.flatSourceCommitted {
 			z.nativeMembersMu.Unlock()
 			return nil
 		}
@@ -88,7 +76,7 @@ func (z *JarFS) nativeMemberTransactionEntry(obj *ClassObject) *nativeMemberCach
 	if transaction == nil {
 		missing := 0
 		for _, name := range participants {
-			if z.nativeMembersCache[name+"\x00"+string(policy)] == nil {
+			if z.nativeMembersCache[name] == nil {
 				missing++
 			}
 		}
@@ -102,14 +90,13 @@ func (z *JarFS) nativeMemberTransactionEntry(obj *ClassObject) *nativeMemberCach
 		if z.nativeMembersCache == nil {
 			z.nativeMembersCache = map[string]*nativeMemberCacheEntry{}
 		}
-		transaction = &nativeMemberTransaction{owners: participants, snapshot: snap}
+		transaction = &nativeMemberTransaction{owners: participants}
 		z.nativeMemberTransactions[key] = transaction
 		for _, name := range participants {
-			k := name + "\x00" + string(policy)
-			if z.nativeMembersCache[k] == nil {
-				z.nativeMembersCache[k] = &nativeMemberCacheEntry{}
+			if z.nativeMembersCache[name] == nil {
+				z.nativeMembersCache[name] = &nativeMemberCacheEntry{}
 			}
-			z.nativeMembersCache[k].transaction = transaction
+			z.nativeMembersCache[name].transaction = transaction
 		}
 	}
 	z.nativeMembersMu.Unlock()
@@ -119,9 +106,9 @@ func (z *JarFS) nativeMemberTransactionEntry(obj *ClassObject) *nativeMemberCach
 func (z *JarFS) loadNativeMemberTransaction(transaction *nativeMemberTransaction, owner string) *nativeMemberCacheEntry {
 	transaction.once.Do(func() {
 		if transaction.independent {
-			transaction.entries = z.buildNativeIndependentTransaction(transaction.owners, transaction.snapshot)
+			transaction.entries = z.buildNativeIndependentTransaction(transaction.owners)
 		} else {
-			transaction.entries = z.buildNativeMemberTransaction(transaction.owners, transaction.snapshot)
+			transaction.entries = z.buildNativeMemberTransaction(transaction.owners)
 		}
 		z.nativeMembersMu.Lock()
 		transaction.completed = true
@@ -130,12 +117,8 @@ func (z *JarFS) loadNativeMemberTransaction(transaction *nativeMemberTransaction
 	return transaction.entries[owner]
 }
 
-func (z *JarFS) buildNativeMemberTransaction(participants []string, snap map[string]string) map[string]*nativeMemberCacheEntry {
+func (z *JarFS) buildNativeMemberTransaction(participants []string) map[string]*nativeMemberCacheEntry {
 	work := z.nativeMemberReader(nil).Work
-	policy, err := json.Marshal(snap)
-	if err != nil {
-		return nil
-	}
 
 	prepared := map[string]*nativeMemberPrepared{}
 	retained := nativeMemberTransactionInputs{}
@@ -161,16 +144,16 @@ func (z *JarFS) buildNativeMemberTransaction(participants []string, snap map[str
 		// change a flat declaration into a lexical one after another unit had
 		// already bound its source name. Fresh rendering plans remain private;
 		// only the admission result is shared across the two publication paths.
-		entry := z.nativeMemberPolicyEntry(name + "\x00" + string(policy))
+		entry := z.nativeMemberPolicyEntry(name)
 		if entry == nil {
 			return nil
 		}
-		plan := z.admitNativeMemberLocal(entry, root, name, snap)
+		plan := z.admitNativeMemberLocal(entry, root, name)
 		if !entry.planKnown {
 			return nil
 		}
 		if plan == nil {
-			plan = z.prepareNativeMemberFamilyUnpublished(root, snap)
+			plan = z.prepareNativeMemberFamilyUnpublished(root)
 		}
 		if plan == nil {
 			return nil

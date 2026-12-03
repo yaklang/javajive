@@ -8,7 +8,7 @@ package javaclassparser
 // complete ownership transaction instead.
 func (c *ClassObjectDumper) standaloneEnumSwitchSource() (string, bool, error) {
 	if c == nil || c.obj == nil || c.foldSiblingResolver == nil || c.nativeMemberLookup != nil ||
-		c.nativeMemberRoot != nil || c.nativeAnonymousRoot != nil || c.getenv("JDEC_NO_ENUM_SWITCH_FOLD") != "" {
+		c.nativeMemberRoot != nil || c.nativeAnonymousRoot != nil {
 		return "", false, nil
 	}
 	candidateRow := false

@@ -55,7 +55,7 @@ func (c *ClassObjectDumper) nativeEnumSwitchOwnedTables(owner string) (map[strin
 				continue
 			}
 			table := nativeEnumSwitchTableProof(obj, c.Work)
-			if c.getenv("JDEC_NO_ENUM_SWITCH_FOLD") != "" || table == nil || len(out) > 0 || !nativeEnumSwitchReferencedMetadata(table, owner, resolve, c.Work) {
+			if table == nil || len(out) > 0 || !nativeEnumSwitchReferencedMetadata(table, owner, resolve, c.Work) {
 				return nil, false
 			}
 			out[name] = table

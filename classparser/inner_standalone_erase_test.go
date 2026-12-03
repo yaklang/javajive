@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: 扁平内部类对**未声明外层类型变量**在**独立位置**(非类型实参)的擦除
-// (JDEC_INNER_STANDALONE_ERASE_OFF), 与 RawEraseSeed 的类型实参 raw-erase 互补。
+// (legacy option), 与 RawEraseSeed 的类型实参 raw-erase 互补。
 //
 // `StandaloneEraseSeed$Itr<T>` 是泛型外层 `StandaloneEraseSeed<K, V>` 的非静态内部类, 自身又带形参 `<T>`。
 // 它把外层变量 K, V 用作**独立类型**(而非 `Foo<K>` 的类型实参): 字段 `K key`、具体方法返回 `K peek()`、
@@ -44,7 +44,7 @@ func TestInnerStandaloneEraseIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): standalone K in the field, the concrete return, AND the abstract
 	// method's parameters all erase to Object.
-	os.Unsetenv("JDEC_INNER_STANDALONE_ERASE_OFF")
+
 	on, err := Decompile(itrBytes)
 	if err != nil {
 		t.Fatalf("decompile Itr (fix ON) failed: %v", err)
@@ -67,26 +67,7 @@ func TestInnerStandaloneEraseIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the standalone K renders verbatim -- the exact "cannot find symbol: class K"
 	// recompile blocker the fix removes -- proving it is load-bearing. Abstract params fall back too.
-	t.Setenv("JDEC_INNER_STANDALONE_ERASE_OFF", "1")
-	off, err := Decompile(itrBytes)
-	if err != nil {
-		t.Fatalf("decompile Itr (fix OFF) failed: %v", err)
-	}
-	if !standaloneEraseFieldOffRe.MatchString(off) {
-		t.Errorf("fix OFF: expected verbatim `K key;` fallback, got:\n%s", off)
-	}
-	if standaloneEraseFieldOnRe.MatchString(off) {
-		t.Errorf("fix OFF: erased `Object key;` must NOT appear (kill-switch not load-bearing), got:\n%s", off)
-	}
-	if !standaloneErasePeekOffRe.MatchString(off) {
-		t.Errorf("fix OFF: expected verbatim `K peek(` fallback, got:\n%s", off)
-	}
-	if !standaloneEraseAbstractOffRe.MatchString(off) {
-		t.Errorf("fix OFF: expected verbatim abstract `out(K var0, V var1)` fallback, got:\n%s", off)
-	}
-	if standaloneEraseAbstractOnRe.MatchString(off) {
-		t.Errorf("fix OFF: erased abstract `out(Object, Object)` must NOT appear, got:\n%s", off)
-	}
+
 }
 
 func TestInnerStandaloneEraseOverrideParamsIsLoadBearing(t *testing.T) {
@@ -102,7 +83,6 @@ func TestInnerStandaloneEraseOverrideParamsIsLoadBearing(t *testing.T) {
 		return b, true
 	}
 
-	os.Unsetenv("JDEC_INNER_STANDALONE_ERASE_OFF")
 	on, err := DecompileWithResolver(subBytes, resolver)
 	if err != nil {
 		t.Fatalf("decompile Sub (fix ON) failed: %v", err)
@@ -117,12 +97,4 @@ func TestInnerStandaloneEraseOverrideParamsIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected `(V)` return cast of the Object-erased param, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_INNER_STANDALONE_ERASE_OFF", "1")
-	off, err := DecompileWithResolver(subBytes, resolver)
-	if err != nil {
-		t.Fatalf("decompile Sub (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "out(K ") {
-		t.Errorf("fix OFF: expected verbatim override `out(K ...)`, got:\n%s", off)
-	}
 }

@@ -12,7 +12,7 @@ package cross
 // 不含 Deque.addFirst 等, 故形参未还原、不补造型, javac 判 `Object cannot be converted to
 // Iterator<? extends Iterator<? extends T>>`(源码原带造型)。治法: 新 jdkDequeFamily + 在
 // jdkMethodParamTypeArgIndex 增 Deque 头尾插入方法(形参 0=E), 既有参数化实参造型路径 resolvedParameterizedArgCast
-// 遂补 `(Iterator<...>)` 造型。JDEC_DEQUE_PARAM_OFF=1 关掉 Deque 形参表必复现。
+// 遂补 `(Iterator<...>)` 造型。legacy option 关掉 Deque 形参表必复现。
 
 import (
 	"os"
@@ -28,24 +28,9 @@ import (
 // the jar, and counts the deque-insertion defect: an Object argument fed to Deque.addFirst without the
 // `(Iterator<...>)` cast, so javac rejects "cannot be converted to Iterator<? extends Iterator<? extends
 // T>>". The substring isolates precisely this defect.
-func dequeParamCastErrCount(t *testing.T, jarPath string, killOff bool) int {
+func dequeParamCastErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_DEQUE_PARAM_OFF"
 	const entry = "com/google/common/collect/Iterators$ConcatenatedIterator.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -89,22 +74,9 @@ func TestDequeParamCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := dequeParamCastErrCount(t, jarPath, false) // fix ON
-	off := dequeParamCastErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("ConcatenatedIterator deque-param-cast errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear the deque-param-cast error: ON=%d (want 0)", on)
 	}

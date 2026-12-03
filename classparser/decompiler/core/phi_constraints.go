@@ -100,11 +100,11 @@ func (d *Decompiler) constrainWebDeclaration(joined types.JavaType, stores []*Op
 	// and every parameterized use with the same erasure agrees, the use target
 	// is authoritative.  This is the same target-typing rule javac applied at
 	// the original assignment (not a best-effort generic cast).
-	if d.getenv("JDEC_GENERIC_USE_CONSTRAINT_OFF") == "" {
-		if target := d.uniqueParameterizedUseConstraint(name, stores, uses); target != nil && webHasOnlyPolyFunctionalDefinitions(stores) {
-			return target.Copy()
-		}
+
+	if target := d.uniqueParameterizedUseConstraint(name, stores, uses); target != nil && webHasOnlyPolyFunctionalDefinitions(stores) {
+		return target.Copy()
 	}
+
 	var bounds []types.JavaType
 	seen := map[string]bool{}
 	// Traverse the bytecode-owned refs in opcode order, never map iteration order.

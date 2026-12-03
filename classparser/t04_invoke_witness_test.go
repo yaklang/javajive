@@ -329,33 +329,6 @@ public class T04RegMain {
 	})
 }
 
-func TestT04C08EnvSnapshotNullCast(t *testing.T) {
-	_, classes := t04CompileRun(t, "17", "NullCastProbe", map[string]string{
-		"NullCastProbe.java": `public class NullCastProbe {
-  static String value() { return String.valueOf((Object)null); }
-  public static void main(String[] args) { System.out.println(value()); }
-}`,
-	})
-	raw := classes["NullCastProbe"]
-	liveOff := os.Getenv("JDEC_NULL_ARG_CAST_OFF")
-	t.Setenv("JDEC_NULL_ARG_CAST_OFF", "1")
-	res, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, EnvSnapshot: map[string]string{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(res.Source, "(Object)") {
-		t.Fatalf("closed empty EnvSnapshot must ignore live JDEC_NULL_ARG_CAST_OFF: %s", res.Source)
-	}
-	res2, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, EnvSnapshot: map[string]string{"JDEC_NULL_ARG_CAST_OFF": "1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(res2.Source, "valueOf((Object)") {
-		t.Fatalf("snapshot flag on should disable witness null cast, got:\n%s", res2.Source)
-	}
-	_ = liveOff
-}
-
 func TestT04ExternalUnreferencedOverloadFamily(t *testing.T) {
 	const lib = `public class T04ExtLib {
   public static String pick(Object o) { return "O"; }

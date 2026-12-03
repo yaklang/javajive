@@ -38,8 +38,8 @@ func TestLambdaRawReceiverCastIsLoadBearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReviewedSAMInstantiation(t, data, "(Ljava/lang/Object;)V => (LElem;)V")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_LAMBDA_RAWRECV_CAST_OFF", setting)
+	{
+		const setting = ""
 		source := rawRecvLambdaDecompile(t)
 		carrier := reviewedFunctionalCarrier(t, source, "Consumer<Elem>", `(`)
 		compact := compactReviewedGenericSource(source)

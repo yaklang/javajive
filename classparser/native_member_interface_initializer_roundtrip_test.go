@@ -39,14 +39,8 @@ func TestNativeMemberInterfaceInitializerPreservesMethodABIAndFailures(t *testin
 			if oracles[0] != "ABNTL:2\n" || oracles[1] != "AB:2\n" {
 				t.Fatalf("original initialization %q", oracles)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					z := nativeArchive(t, files)
 					defer z.Close()
 					src, e := z.ReadFile("InterfaceOwner.class")

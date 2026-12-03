@@ -10,7 +10,7 @@ import (
 )
 
 func TestFunctionalTargetThroughGenericMethodUsesOriginalArgumentWitnesses(t *testing.T) {
-	for _, kind := range []string{"typed", "erased", "erased first", "static", "static erased first", "renamed caller", "method shadows class", "same bounded erasure", "new payload check", "missing caller bound", "dependent caller bound", "concrete payload", "raw invariant", "conflicting invariant", "missing declaration", "other descriptor", "contradictory descriptor", "foreign result", "renderer disabled", "budget", "cancelled"} {
+	for _, kind := range []string{"typed", "erased", "erased first", "static", "static erased first", "renamed caller", "method shadows class", "same bounded erasure", "new payload check", "missing caller bound", "dependent caller bound", "concrete payload", "raw invariant", "conflicting invariant", "missing declaration", "other descriptor", "contradictory descriptor", "foreign result", "budget", "cancelled"} {
 		t.Run(kind, func(t *testing.T) {
 			desc := "(Lwitness/Box;Ljava/lang/Object;)Ljava/util/Optional;"
 			sig := "<T:Ljava/lang/Object;>(Lwitness/Box<TT;>;TT;)Ljava/util/Optional<TT;>;"
@@ -53,8 +53,6 @@ func TestFunctionalTargetThroughGenericMethodUsesOriginalArgumentWitnesses(t *te
 				sig = "<T:Ljava/lang/Number;>(Lwitness/Box<TT;>;TT;)Ljava/util/Optional<TT;>;"
 			case "foreign result":
 				sig = "<T:Ljava/lang/Object;>(Lwitness/Box<TT;>;TT;)Ljava/util/Optional<TX;>;"
-			case "renderer disabled":
-				t.Setenv("JDEC_GENERIC_METHOD_WITNESS_OFF", "1")
 			case "budget":
 				ctx.Work = workbudget.New(nil, workbudget.Limits{MaxGraphScans: 1})
 			case "cancelled":

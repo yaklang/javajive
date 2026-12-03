@@ -20,7 +20,7 @@ func ordinaryConstructorClassFrameSetup(t *testing.T, files map[string][]byte) (
 		t.Fatal(err)
 	}
 	d := NewClassObjectDumper(obj)
-	d.options = DecompileOptions{Mode: Compatibility, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+	d.options = DecompileOptions{Mode: Compatibility, TargetSourceVersion: 8}
 	d.foldSiblingResolver = func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }
 	source, err := d.DumpClass()
 	if err != nil || strings.Contains(source, DecompileStubMarker) {

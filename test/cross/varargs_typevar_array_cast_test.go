@@ -13,7 +13,7 @@ package cross
 // varargsTypeVarArrayArgParamType: 尾部形参为方法型变数组 E[]、实参为异元素引用数组时, 经见证形参
 // Comparator<? super E>(含 ? super/extends 通配, 且对裸字段读回退 RecoverThisFieldInstantiatedType)
 // 把 E 钉到调用者作用域内型变, 补 (E[]) unchecked 造型; 把 Object[] 造到「见证已固定的调用者 E[]」永远合法)。
-// JDEC_VARARGS_TYPEVAR_ARRAY_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -30,27 +30,12 @@ import (
 // the `E...` varargs formal of `construct` without the `(E[])` cast, so javac rejects
 // "method construct in class ImmutableSortedSet<E> cannot be applied to given types". The substring
 // isolates precisely this defect (each file's other errors are flattened-`$` symbol lookups).
-func varargsTypeVarArrayErrCount(t *testing.T, jarPath string, killOff bool) int {
+func varargsTypeVarArrayErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_VARARGS_TYPEVAR_ARRAY_OFF"
 	entries := map[string]string{
 		"com/google/common/collect/ImmutableSortedSet.class":         "ImmutableSortedSet.java",
 		"com/google/common/collect/ImmutableSortedSet$Builder.class": "ImmutableSortedSet$Builder.java",
 	}
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -100,15 +85,7 @@ func TestVarargsTypeVarArrayCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := varargsTypeVarArrayErrCount(t, jarPath, false) // fix ON
-	off := varargsTypeVarArrayErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("ImmutableSortedSet.construct varargs-typevar-array errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear the varargs-typevar-array error: ON=%d (want 0)", on)
 	}

@@ -18,14 +18,8 @@ func testFinalParameterDefinition(t *testing.T, source, owner, driver, want stri
 	t.Helper()
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		t.Run(debug, func(t *testing.T) {
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					javac, java := t04Tools(t)
 					original := t.TempDir()
 					input := filepath.Join(original, "Authored.java")

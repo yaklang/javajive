@@ -17,8 +17,7 @@ func TestArrayParamRefArgCastIsLoadBearing(t *testing.T) {
 	}
 	assertReviewedTypeVarMethod(t, data, "sizeOf", "([BIII)I", "")
 	assertReviewedTypeVarInvoke(t, "testdata/regression/ArrayParamRefArgSeed.class", "size", "()I", 15, core.OP_INVOKEVIRTUAL, "ArrayParamRefArgSeed", "sizeOf", "([BIII)I")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_ARRAY_PARAM_REF_ARG_CAST_OFF", setting)
+	{
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

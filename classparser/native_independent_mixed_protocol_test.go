@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -34,15 +33,15 @@ class MixedB{MixedA.Capsule peer;class Inner{MixedA.Capsule get(){return peer;}}
 				if z.nativeMemberReader(cut).originalNativeMemberIndependentRoot() == nil {
 					t.Fatal("independent root positive certificate")
 				}
-				participants, cyclic, known := z.nativeMemberDependencyAdmission(cut.GetClassName(), nil, snapshotJDECEnv())
+				participants, cyclic, known := z.nativeMemberDependencyAdmission(cut.GetClassName(), nil)
 				if !known || !cyclic || strings.Join(participants, ",") != "MixedA$Capsule,MixedB" {
 					t.Fatal("original mixed component", participants, cyclic, known)
 				}
 				if result := z.nativeMemberIndependentEntry(cut); result != nil {
 					t.Fatal("ordinary peer granted independent source ownership")
 				}
-				policy, _ := json.Marshal(snapshotJDECEnv())
-				entry := z.nativeMembersCache["MixedB\x00"+string(policy)]
+
+				entry := z.nativeMembersCache["MixedB"]
 				if entry != nil && entry.transaction != nil {
 					t.Fatal("refused mixed component took the ordinary completion protocol")
 				}

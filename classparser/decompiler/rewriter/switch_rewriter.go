@@ -2,7 +2,7 @@ package rewriter
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"slices"
 	"sort"
 	"strings"
@@ -515,7 +515,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		// before that fallback wrongly promotes the default/throw node to the merge.
 		mergeNode = node.SwitchEmptyCaseMergeNode
 	}
-	if mergeNode == nil && jdecenv.Get("JDEC_SWITCH_EMPTY_CASE_MERGE_OFF") == "" {
+	if mergeNode == nil {
 		// Empty case whose target is the switch's merge (commons-codec Base64/Base32 EOF switch). The
 		// start node of an empty `case K:` is just `goto merge` in bytecode, so after goto-folding its
 		// start node IS the post-switch merge. The dominator-based search excludes it (it is a case
@@ -525,7 +525,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		// merge is the case start that >=2 OTHER case bodies EXIT (break/goto) to. Without this the
 		// merge/tail code was absorbed into that case and every case `break` dropped, so cases fell
 		// through into `default: throw` ("Impossible modulus N"). Kill-switch:
-		// JDEC_SWITCH_EMPTY_CASE_MERGE_OFF=1.
+		// legacy option.
 		caseStarts := caseMap.Values()
 		jumpOnly := switchJumpOnlyTargets(node, caseMap)
 		var best *core.Node
@@ -576,8 +576,8 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			// leaf emits `break` with no enclosing switch ("break outside switch or loop"). Only the
 			// switch's OWN case bodies (transitively dominated by the switch node) may break to the
 			// merge; leave external edges intact so control flows naturally into the merge.
-			// Kill-switch: JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF=1 restores the legacy (buggy) behavior.
-			if jdecenv.Get("JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF") == "" && !utils.IsDominate(manager.DominatorMap, node, source) {
+			//=1 restores the legacy (buggy) behavior.
+			if !utils.IsDominate(manager.DominatorMap, node, source) {
 				continue
 			}
 			breakNode := manager.NewNode(statements.NewSourceTransferStatement("break", ""))
@@ -942,29 +942,28 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	// reach the point after the inner switch) and that does NOT fall through to a sibling case must end
 	// with a `break`. The nested-switch + completes-normally guards keep this from emitting unreachable
 	// code after a loop, a return/throw, or a switch all of whose arms return.
-	if jdecenv.Get("JDEC_SWITCH_NO_BREAK_FIX") == "" {
-		for idx, ci := range caseItems {
-			if idx == len(caseItems)-1 {
-				continue // the last case exits to the merge naturally; no break needed.
-			}
-			if len(ci.Body) == 0 {
-				continue // empty grouped label (case A: case B:) carries no body to break out of.
-			}
-			if !sharedSwitchTailCompletes(ci.Body[len(ci.Body)-1]) {
-				continue
-			}
-			fallsThrough := false
-			for _, ex := range caseExitsMap[ci] {
-				if _, isCaseStart := caseStartNodesMap[ex]; isCaseStart {
-					fallsThrough = true
-					break
-				}
-			}
-			if fallsThrough {
-				continue
-			}
-			ci.Body = append(ci.Body, statements.NewSourceTransferStatement("break", ""))
+
+	for idx, ci := range caseItems {
+		if idx == len(caseItems)-1 {
+			continue // the last case exits to the merge naturally; no break needed.
 		}
+		if len(ci.Body) == 0 {
+			continue // empty grouped label (case A: case B:) carries no body to break out of.
+		}
+		if !sharedSwitchTailCompletes(ci.Body[len(ci.Body)-1]) {
+			continue
+		}
+		fallsThrough := false
+		for _, ex := range caseExitsMap[ci] {
+			if _, isCaseStart := caseStartNodesMap[ex]; isCaseStart {
+				fallsThrough = true
+				break
+			}
+		}
+		if fallsThrough {
+			continue
+		}
+		ci.Body = append(ci.Body, statements.NewSourceTransferStatement("break", ""))
 	}
 
 	endNodes = utils.NodeFilter(endNodes, func(node *core.Node) bool {
