@@ -71,6 +71,12 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 		case *CodeAttribute, *ExceptionsAttribute:
 		case *UnparsedAttribute:
 			if parameters == nil || attribute != parameters.table {
+				// A retained-unproved body may drop the names of its physical
+				// formals (the table holds names and modifier bits only).
+				raw, _ := attribute.(*UnparsedAttribute)
+				if parameters == nil && allowSerializable && raw != nil && raw.Name == "MethodParameters" {
+					continue
+				}
 				return false
 			}
 		default:
@@ -233,6 +239,9 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 	}
 	sites := 0
 	usedRows := map[int]bool{}
+	var implementationWrites []int
+	var captureTypesKnown bool
+	var sitesCaptures []string
 	var factory *lambdaSourceFactory
 	for _, method := range object.Methods {
 		if allowSerializable && isSyntheticDeserializeLambdaMethod(object, method) {
@@ -256,11 +265,16 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 					return false
 				}
 				if method == implementation && parameters != nil && core.LocalAccessOf(op.Instr.OpCode).Write {
-					// A fixed SAM binder is not later local-slot storage. Keep this
-					// first domain to unchanged entry words, including both wide words.
-					if slot := core.GetStoreIdx(op); slot < 0 || slot < parameters.words {
+					// A captured word is effectively final in the lexical scope
+					// (JLS 15.27.2) and a source SAM formal declared final is
+					// immutable, but an ordinary SAM formal is a mutable local
+					// (JLS 15.27.1). Which words are captures is only known at the
+					// factory below, so the write set is judged after the scan.
+					slot := core.GetStoreIdx(op)
+					if slot < 0 {
 						return false
 					}
+					implementationWrites = append(implementationWrites, slot)
 				}
 				if op.Instr.OpCode != core.OP_INVOKEDYNAMIC {
 					continue
@@ -307,6 +321,7 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 						parameters.captureTypes = captures
 						factory = origin
 					}
+					captureTypesKnown, sitesCaptures = true, captures
 				}
 				usedRows[row] = true
 				sites++
@@ -314,6 +329,9 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 		}
 	}
 	closed := sites != 0 && len(usedRows) == len(allowed)
+	if closed && parameters != nil && len(implementationWrites) != 0 && !lambdaWritesOnlyMutableFormals(parameters, implementationWrites, captureTypesKnown, sitesCaptures) {
+		return false
+	}
 	if closed && parameters != nil && !declarationOnly {
 		if factory == nil || len(factory.code.Code) > 65535 || work != nil && work.CheckAlloc(int64(len(factory.code.Code))) != nil {
 			return false
@@ -392,6 +410,35 @@ func nativeLambdaBodyMarkerArgumentsWithOptions(args []uint16, constant func(uin
 		index++
 	}
 	return index == len(args)
+}
+
+// lambdaWritesOnlyMutableFormals reports whether every local-word store in the
+// implementation hits an ordinary (non-final) source SAM formal. The first
+// receiver word and every physical capture word keep their entry value.
+func lambdaWritesOnlyMutableFormals(parameters *lambdaParameterMetadata, writes []int, capturesKnown bool, captures []string) bool {
+	if parameters == nil || !capturesKnown || len(captures) > len(parameters.parameters) || len(parameters.flags) != len(parameters.parameters) {
+		return false
+	}
+	words := parameters.receiverWords
+	owner := make(map[int]int, parameters.words)
+	for index, descriptor := range parameters.parameters {
+		owner[words] = index
+		words++
+		if descriptor == "J" || descriptor == "D" {
+			owner[words] = index
+			words++
+		}
+	}
+	for _, slot := range writes {
+		if slot >= words {
+			continue // an ordinary local of the lambda body
+		}
+		index, ok := owner[slot]
+		if !ok || index < len(captures) || parameters.flags[index]&0x0010 != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Shared by the original native scope proof and the source-body declaration

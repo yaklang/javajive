@@ -157,6 +157,18 @@ func getMethodAccessFlagsVerbose(u uint16) ([]string, string) {
 	return result, strings.TrimSpace(target.String())
 }
 
+// dropSourceModifier removes one whole-word modifier from a space separated modifier list.
+func dropSourceModifier(modifiers, drop string) string {
+	fields := strings.Fields(modifiers)
+	kept := fields[:0]
+	for _, field := range fields {
+		if field != drop {
+			kept = append(kept, field)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
 // 用于解析字段的访问标志
 func getFieldAccessFlagsVerbose(u uint16) ([]string, string) {
 	result := []string{}

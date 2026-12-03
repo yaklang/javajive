@@ -558,7 +558,7 @@ func boolVsIntTernaryCollapse(a, b JavaValue, op string, funcCtx *class_context.
 // boolVsIntOperandCollapse handles `==`/`!=` between a boolean-typed operand and an int-typed
 // operand. An arbitrary int is not a proved 0/1 materialization. Lift the Z
 // operand to its computational word, preserving equality with 2/-1 as false.
-//.
+// .
 func boolVsIntOperandCollapse(a, b JavaValue, op string, funcCtx *class_context.ClassContext) (string, bool) {
 
 	try := func(boolCand, intCand JavaValue, booleanFirst bool) (string, bool) {
@@ -653,7 +653,7 @@ func (j *JavaExpression) incomparableGenericFieldVsCallCast(funcCtx *class_conte
 // incomparableClassCmpRawCast detects `Class<A> == Class<B>` / `!=` where A and B differ
 // (jackson NumberSerializer `this.handledType() == BigDecimal.class`: Class<Number> vs
 // Class<BigDecimal>). A raw `(Class)` on the non-literal operand restores comparability.
-//.
+// .
 func (j *JavaExpression) incomparableClassCmpRawCast(funcCtx *class_context.ClassContext) (string, int) {
 	if funcCtx == nil || len(j.Values) != 2 {
 		return "", -1
@@ -1516,7 +1516,7 @@ func (f *FunctionCallExpression) ctorWildcardArgCast(i int, funcCtx *class_conte
 // against the ctor's `(String, T)` signature ("Object cannot be converted to T"; spring PropertySource).
 // Re-emitting the `(T)` unchecked cast makes it recompile. A `this(...)` self-call only runs inside an
 // instance constructor, where the class type parameters are always in scope, so the cast is denotable.
-//.
+// .
 func (f *FunctionCallExpression) thisCtorTypeVarArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if funcCtx == nil || f.FunctionName != "<init>" {
 		return ""
@@ -1640,7 +1640,7 @@ func (f *FunctionCallExpression) sameClassStaticMethodTypeVarArgCast(i int, func
 // AsMap's class type parameter. Without `(K)` javac infers immutableEntry's K from Object
 // ("inference variable K#1 has incompatible bounds"). SiblingClassSig recovers the callee
 // Signature (jar path); a single-class decompile without resolver does not fire.
-//.
+// .
 func (f *FunctionCallExpression) enclosingTypeVarArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if funcCtx == nil ||
 		funcCtx.SiblingClassSig == nil {
@@ -1850,7 +1850,7 @@ func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *c
 // WILDCARD parameterization of the same raw class (`Cell<? extends R, ? extends C, ? extends V>`).
 // javac captures the wildcard to CAP#1 and rejects the add; a raw `(Cell)` cast is an unchecked
 // conversion. Real hit: guava ImmutableTable$Builder.put(Cell) `this.cells.add(var1)`.
-//.
+// .
 func (f *FunctionCallExpression) wildcardArgInvariantAddCast(i int, funcCtx *class_context.ClassContext) string {
 	if f.IsStatic || f.Object == nil {
 		return ""
@@ -2080,19 +2080,32 @@ func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context
 	// current class's override) and, via ResolveInstantiatedParamType, follows deeper chains too.
 	// restores the legacy skip.
 	if f.IsSpecialInvoke && !f.isCurrentClass(funcCtx) {
-		if funcCtx.ClassSig == "" {
-			return nil
-		}
 		ref, ok := UnpackSoltValue(f.Object).(*JavaRef)
 		if !ok || !ref.IsThis {
 			return nil
 		}
-		sup, _ := types.ParseClassSignatureSupers(funcCtx.ClassSig)
-		pt, ok := types.AsParameterizedType(sup)
-		if !ok {
+		// The direct superclass fixes the arguments of its own generic
+		// ancestors even when it is itself non-generic (`B extends A<String>`
+		// makes `class C extends B` resolve A's formals to String), so a class
+		// without a generic Signature still enters the hierarchy walk at its
+		// erased direct superclass.
+		var superRaw string
+		var superArgs []types.JavaType
+		if funcCtx.ClassSig != "" {
+			sup, _ := types.ParseClassSignatureSupers(funcCtx.ClassSig)
+			if pt, parameterized := types.AsParameterizedType(sup); parameterized {
+				superRaw, superArgs = pt.RawClassName, pt.TypeArgs
+			} else if raw, known := types.RawClassFQN(sup); known {
+				superRaw = raw
+			}
+		}
+		if superRaw == "" {
+			superRaw = strings.ReplaceAll(funcCtx.SupperClassName, "/", ".")
+		}
+		if superRaw == "" {
 			return nil
 		}
-		return types.ResolveInstantiatedParamType(funcCtx, funcCtx.SiblingClassSig, pt.RawClassName, pt.TypeArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
+		return types.ResolveInstantiatedParamType(funcCtx, funcCtx.SiblingClassSig, superRaw, superArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
 	}
 	// Preserve the enclosing arguments of Outer<K>.Member: they are not
 	// part of the leaf's TypeArgs. Only original native ownership grants this.
@@ -2366,7 +2379,7 @@ func typeArgVar(ta types.JavaType) (types.JavaType, string, bool) {
 // `Ecaller[]` is returned so ArgumentStrings re-emits the erased `(E[])` cast. Only fires when the
 // binding is itself an IN-SCOPE type variable (denotable). Neither genericMethodWitnessArgParamType (bare
 // type-var formal only, skips arrays) nor the other resolvers cover a varargs type-var array formal.
-//.
+// .
 func (f *FunctionCallExpression) varargsTypeVarArrayArgParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
 	if funcCtx == nil {
 		return nil
@@ -2662,7 +2675,7 @@ func suppressTypeVarArgCast(funcCtx *class_context.ClassContext, argRaw, expectR
 //   - the recovered name is a type parameter in the CURRENT scope (so `(T)` is denotable and compiles);
 //   - the argument's static type is an array.
 //
-//=1.
+// =1.
 func (f *FunctionCallExpression) typeVarArrayArgCast(ok1, resolvedGeneric bool, expect *types.JavaClass, arg JavaValue, funcCtx *class_context.ClassContext) bool {
 
 	if !ok1 || !resolvedGeneric || expect == nil || funcCtx == nil || arg == nil {
@@ -2713,7 +2726,7 @@ func arrayParamRefArgCast(argType types.JavaType, arg JavaValue, funcCtx *class_
 // is not itself Object, and never when the argument is a bare in-scope type variable (casting `C` to a
 // concrete `Cut<C>` would be a spurious over-cast, cf. suppressTypeVarArgCast). guava
 // TreeRangeSet$RangesByUpperBound / $SubRangeSetRangesByLowerBound `rangesByLowerBound.tailMap/headMap`.
-//.
+// .
 func resolvedParameterizedArgCast(funcCtx *class_context.ClassContext, argType types.JavaType, resolvedGeneric, lowerBound bool, arg JavaValue) bool {
 	if funcCtx == nil {
 		return false
@@ -2878,7 +2891,7 @@ func jdkCalleeParamIsErasedTypeVar(className, method string, paramIndex, argc in
 // enumValueOfClassArgCast returns the raw `Class` cast that Enum.valueOf's first argument needs
 // when the static type is Class<?> / Class<X> rather than Class<T extends Enum<T>>. A raw Class
 // argument makes the invocation unchecked (legal); Class<?> does not satisfy the bound.
-//.
+// .
 func (f *FunctionCallExpression) enumValueOfClassArgCast(funcCtx *class_context.ClassContext) string {
 	if f == nil {
 		return ""
@@ -2897,7 +2910,7 @@ func (f *FunctionCallExpression) enumValueOfClassArgCast(funcCtx *class_context.
 // argument is Class<?> / Class<X> rather than Class<E extends Enum<E>>. javac rejects
 // `noneOf(Class<?>)` ("cannot be applied"). A raw Class argument is an unchecked
 // invocation. Real hit: jackson EnumSetDeserializer.constructSet.
-//.
+// .
 func (f *FunctionCallExpression) enumSetNoneOfClassArgCast(funcCtx *class_context.ClassContext) string {
 	if f == nil {
 		return ""
@@ -2916,7 +2929,7 @@ func (f *FunctionCallExpression) enumSetNoneOfClassArgCast(funcCtx *class_contex
 // the ENCLOSING constructor (more specific overload) rather than the bytecode target.
 // jackson TypeFactory: LRUMap ctor does `this(var1)` intending LookupCache, but LRUMap
 // is a subtype so javac picks the same ctor ("recursive constructor invocation").
-//.
+// .
 func (f *FunctionCallExpression) thisCtorOverloadArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if f == nil || funcCtx == nil {
 		return ""
@@ -5002,7 +5015,7 @@ func (f *FunctionCallExpression) varargsSpreadHasOneSourceDeclaration(ctx *class
 // rejects it ("incompatible types: Object cannot be converted to BiFunction" - fastjson2
 // JSONReader$BigIntegerCreator / JdbcSupport / DoubleToDecimal, all `LambdaMetafactory...getTarget()
 // .invokeExact()`). Re-emit the cast to the descriptor return type. Object/void returns need no cast.
-//=1.
+// =1.
 func (f *FunctionCallExpression) polymorphicSignatureCastType(funcCtx *class_context.ClassContext) (string, bool) {
 
 	if f.FunctionName != "invoke" && f.FunctionName != "invokeExact" {
@@ -5479,7 +5492,7 @@ func NewFunctionCallExpression(object JavaValue, methodMember *JavaClassMember, 
 // bounded type parameter (such as `<T extends Derivative<T>>`) when an argument
 // was widened to java.lang.Object and passed to a method formal whose own type
 // parameter erased to that same bound.
-//=1.
+// =1.
 func (f *FunctionCallExpression) boundedObjectToEnclosingTypeVarArgCast(i int, atc, expect *types.JavaClass, resolvedGeneric bool, arg JavaValue, funcCtx *class_context.ClassContext) string {
 	if resolvedGeneric || funcCtx == nil || atc == nil || expect == nil ||
 		atc.Name != "java.lang.Object" || expect.Name == "java.lang.Object" ||

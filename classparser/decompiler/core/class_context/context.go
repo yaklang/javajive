@@ -57,6 +57,9 @@ type ClassContext struct {
 	// in a self type, including when an own formal shadows an outer formal.
 	LexicalClassName string
 	LexicalTypeNames map[string]bool
+	// InheritedMemberTypes maps the simple name of every accessible member type
+	// inherited from the current class's supertypes to its binary name.
+	InheritedMemberTypes map[string]string
 	// SourceClassDenotable reports original lexical ownership evidence. An
 	// anonymous runtime class has no Java declaration name, even when package
 	// access permits its JVM name. Nil/unknown preserves ordinary inference.
@@ -1125,6 +1128,12 @@ func (f *ClassContext) ShortTypeName(name string) string {
 		// to the formal; bare type-variable inputs returned above stay bare.
 		return SafePackageName(pkg) + "." + dotted
 	}
+	if inherited := f.InheritedMemberTypes[first]; inherited != "" && strings.ReplaceAll(name, ".", "/") != inherited {
+		// A member type inherited from a supertype is in scope throughout the
+		// class body and shadows any imported or same-package type of the same
+		// simple name (JLS 6.4.1, 8.5). Only the qualified spelling is stable.
+		return SafePackageName(pkg) + "." + dotted
+	}
 	if pkg == f.PackageName || pkg == "java.lang" {
 		// A same-package (or java.lang) type is normally reachable by its bare simple name with no
 		// import. But when this class ALSO references a DIFFERENT-package type of the same simple name,
@@ -1255,6 +1264,7 @@ func (f *ClassContext) CloneForRetry() *ClassContext {
 	out.SamePkgFQNames = maps.Clone(f.SamePkgFQNames)
 	out.typeImportOwners = maps.Clone(f.typeImportOwners)
 	out.LexicalTypeNames = maps.Clone(f.LexicalTypeNames)
+	out.InheritedMemberTypes = maps.Clone(f.InheritedMemberTypes)
 	out.StaticMethodImports = f.StaticMethodImports.Clone()
 	out.staticImportScopeMemo = maps.Clone(f.staticImportScopeMemo)
 	out.BuildInLibsMap = f.BuildInLibsMap.Copy()

@@ -34,6 +34,35 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v0.14.0 验证
+
+使用最终的纯 Go `CGO_ENABLED=0` 二进制（OpenJDK 21.0.2 + `android-34.jar`），按四个防过拟合维度实测。
+所有修复都不引用任何类名、包名、方法名或样本形状；每项改动都建立在 JVM/DEX 规范、支配树/CFG 分析或
+JLS 类型系统的不变量上，`Precision` 模式证明能力不变。版本结论：**定版 v0.14.0，而非 v1.0.0 GA** ——
+下列边界仍未收敛。
+
+| 维度 | 结果（最终 v0.14.0 二进制） |
+|---|---|
+| 1 · 盲测集（从未用于测试或调优） | **9 个 JAR、4,041 个单元：97.6% 干净（3,943）**，相同依赖下 v0.13.0 为 97.5%（3,940）；方法桩 92 → 86；无单元回退。**3 个 APK（35,996 类）** 文件级结果与 v0.13.0 一致。 |
+| 2 · `javac` + `java -Xverify:all` | 已知 **13 个 JAR、7,326 个单元：99.2% 干净（7,271）**，0 语法错，5 个方法桩（v0.13.0 为 25）。每个可编译子集的校验：22 个 JAR 中 20 个 **0 VerifyError / ClassFormatError / IncompatibleClassChangeError**（janino 与 kotlinx-coroutines 未收敛出可校验子集）。**11 个 APK（91,386 类，DEX 035–039）：0 VerifyError、0 DEX 桩、0 `javac` 语法错。** |
+| 3 · 运行时差分预言机 | **8 / 8 个库逐字节一致**（原始 JAR 对比“反编译→重编译”类）：xz、jheaps、RoaringBitmap、asm、apfloat、jts、sat4j 均已把原始库 JAR 从类路径移除；jgrapht 以原始 JAR 为回退（重编译 80 个 / 原始 27 个类）。 |
+| 4 · 仓库门禁 | `go build ./...`、`go build -tags javajive_full_jdk ./...`、`go vet ./...`、`requiredci -check` 与 `-run contract|corpus|algorithm|dex`、`./test/cross`、`./test/complexjar`、`./test/external` 全部通过。 |
+
+- **预言机抓到的缺陷。** RoaringBitmap 的 `RunContainer.xor` 能通过重编译与校验，却在运行时抛出
+  `ArrayIndexOutOfBoundsException`：共享同一外层循环出口的两个并列内层循环丢失了 `break`。已在 CFG 层
+  修复（结构化 `if` 在其唯一的正常落空边上持有循环 `break`），并附带去掉修复即失败的回归测试。
+- **其他通用修复。** 循环体不再吸收循环头的严格支配者；`super.m(...)` 的泛型形参可穿过非泛型子类解析；
+  构造器不再输出 `strictfp`（JLS 8.8.3）；class 版本 ≥ 52 的 lambda `-parameters` 元数据与可赋值的非 final
+  lambda 形参（JLS 15.27.1）；继承的成员类型遮蔽 import（JLS 6.4.1、8.5）；Java 11+ 接口私有方法的
+  nestmate 桥接；R8 剥离的 `ACC_ENUM` 在直接继承 `java.lang.Enum` 的类上恢复。
+- **诚实的剩余边界。** Kotlin 协程 `invokeSuspend` 状态机 84 个桩（kotlinx-coroutines）；多态方法引用的
+  静态泛型见证与自限定矩阵泛型（vavr 88.3%、ejml-ddense 81.8%）；编译器中的确定赋值/重载边界；整包 APK 重编译
+  受 R8 混淆与 Kotlin 擦除限制 —— 每个 APK 的常量池幻影类路径通过率为 73.5%–95.9%（91,386 类整体 85.3%），
+  且为保守下界；运行时预言机是确定性负载，不是对每个方法的证明；v0.14.0 在 APK 上新增 3 个“失败即关闭”的
+  方法桩（815 → 818）。
+
+完整逐产物表格见 [BENCHMARK.md](BENCHMARK.md)。
+
 ## v0.13.0 验证
 
 在彻底移除所有历史 `JDEC_*` 环境变量开关与 `internal/jdecenv` 汇编代码之后，于

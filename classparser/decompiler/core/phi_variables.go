@@ -114,7 +114,7 @@ func (d *Decompiler) unifyReferenceWebs() {
 				if value == values.JavaNull || values.IsNullLiteral(value) {
 					continue
 				}
-				for _, typ := range webDefinitionTypes(value, refs) {
+				for _, typ := range d.webStoreDefinitionTypes(value, refs) {
 					if typ != nil && d.traceEnabled("var-fold") {
 						d.tracef("var-fold", "phi type pc=%d web=%d rhs=%s ref=%s", store.CurrentOffset, web, typ.String(d.FunctionContext), ref.Type().String(d.FunctionContext))
 					}
@@ -611,6 +611,37 @@ func joinWebTypes(a, b types.JavaType, provider types.SuperTypeProvider) types.J
 // A recurrence contributes no new type constraint. In particular, the cached
 // type of `x != null ? x : new T()` includes the provisional Object type of x;
 // only the concrete arm and the web's other definitions constrain the solution.
+// webStoreDefinitionTypes is webDefinitionTypes for one store RHS. A copy of
+// `this` inside a generic class has the identity parameterization of that
+// class (JLS 8.4.3.1: the type of `this` is C<F1..Fn>), not its erasure; a
+// local declared from it must keep the class formals so later uses (method
+// references and generic call arguments) stay well-typed.
+func (d *Decompiler) webStoreDefinitionTypes(value values.JavaValue, self map[*values.JavaRef]bool) []types.JavaType {
+	if ref, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && ref != nil && ref.IsThis {
+		if this := d.thisParameterizedType(); this != nil {
+			return []types.JavaType{this}
+		}
+	}
+	return webDefinitionTypes(value, self)
+}
+
+func (d *Decompiler) thisParameterizedType() types.JavaType {
+	ctx := d.FunctionContext
+	if ctx == nil || ctx.ClassSig == "" || ctx.ClassName == "" || d.FunctionType == nil {
+		return nil
+	}
+	formals := types.ClassFormalTypeParamNames(ctx.ClassSig)
+	if len(formals) == 0 {
+		return nil
+	}
+	arguments := make([]types.JavaType, len(formals))
+	for index, name := range formals {
+		arguments[index] = types.NewJavaTypeVariable(name)
+	}
+	return types.NewParameterizedType(ctx.ClassName, arguments)
+}
+
+// webDefinitionTypes is the type contribution of a stored value.
 func webDefinitionTypes(value values.JavaValue, self map[*values.JavaRef]bool) []types.JavaType {
 	return webDefinitionTypesWithBudget(value, self, nil)
 }

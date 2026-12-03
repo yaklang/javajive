@@ -153,7 +153,7 @@ public static void main(String[]args){`)
 		t.Fatalf("all-unit literal compilation failed: %v\n%s", err, out)
 	}
 	out, err := exec.CommandContext(ctx, java, "-Xverify:all", "-cp", dir, "LiteralWordOracle").CombinedOutput()
-	if err != nil || string(out) != fmt.Sprintf("%d\n", wantRows) {
+	if err != nil || strings.ReplaceAll(string(out), "\r\n", "\n") != fmt.Sprintf("%d\n", wantRows) {
 		t.Fatalf("literal word oracle: %v output=%q", err, out)
 	}
 	t.Logf("65536 UTF-16 unit literals and %d escape-eligibility boundary strings checked by javac and JVM", len(cases))
