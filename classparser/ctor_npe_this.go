@@ -12,7 +12,7 @@ import (
 // `Objects.requireNonNull(ident);`). Those statements make `this()` not the
 // first constructor call (illegal before Java 22). Lucene Analyzer$TokenStreamComponents
 // is `var1.getClass(); this(var1::setReader,…)`.
-//=1.
+// =1.
 func fixCtorNPECheckBeforeThis(body string) string {
 
 	body = stripPreludeBeforeCtorCall(body, "this(")
@@ -28,7 +28,7 @@ func fixCtorNPECheckBeforeThis(body string) string {
 // Substitution keeps every expression at its original argument index, so Java
 // still evaluates direct calls and restored initializer expressions left to
 // right in the same order.
-//=1.
+// =1.
 func fixCtorDelegationArgumentSpills(body string) string {
 
 	searchEnd := len(body)
@@ -872,7 +872,7 @@ func stripPreludeBeforeCtorCall(body, call string) string {
 // is insufficient: the source constant must receive the source arguments,
 // with any proven one-use local initializer substituted at that argument's
 // original position so allocation and side effects keep their order.
-//=1.
+// =1.
 var enumClinitNewRe = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z_$][A-Za-z0-9_$]*) = new [A-Za-z0-9_.$]+\("([A-Za-z_$][A-Za-z0-9_$]*)",\d+(?:,(.*))?\);\r?\n`)
 
 type enumSourceRange struct{ start, end int }
@@ -889,7 +889,11 @@ func fixEnumClinitIllegalNew(body string) string {
 	for _, match := range matches {
 		lhs := body[match[2]:match[3]]
 		name := body[match[4]:match[5]]
-		if lhs != name {
+		if lhs != name && !strings.Contains(body, " "+lhs+" = "+name+";") {
+			// An obfuscated enum names its constant by the ctor's string while the
+			// field has another identifier. Source can only express that as the
+			// constant `name` plus an alias field `lhs = name`; without that
+			// alias declaration the assignment is not the same constant.
 			continue
 		}
 		args := ""
@@ -2097,7 +2101,7 @@ func enumMatchingDelimiter(source string, start int, open, close byte) int {
 // starts with an uppercase letter. Those are dotted nested types missing their
 // package (`import Advice.OnMethodEnter` instead of `import net.bytebuddy.asm.Advice`).
 // Real packages are lowercase. Mockito MockMethodAdvice$ForEquals.
-//=1.
+// =1.
 var bareNestedImportRe = regexp.MustCompile(`(?m)^import [A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)+;\n`)
 
 func fixBareNestedImports(body string) string {

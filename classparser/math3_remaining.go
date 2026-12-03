@@ -5,7 +5,7 @@ import (
 )
 
 // fixMath3RemainingReconstructs repairs leftover commons-math3 tree sites.
-//=1.
+// =1.
 func fixMath3RemainingReconstructs(body string) string {
 
 	if strings.Contains(body, "T extends RealFieldElement") || strings.Contains(body, "T extends FieldElement") {
@@ -196,27 +196,59 @@ func stripGenericFromStaticAccessors(body string) string {
 }
 
 func retypeMath3FieldT(body string) string {
+	// Every needle names one simple type. A match is a rewrite candidate only
+	// when it begins at an identifier boundary (JLS 3.8): `CalculusFieldElement`
+	// is a different type than `FieldElement` and must never be partially
+	// rewritten into `CalculusT`.
 	// Widest array forms first so we do not leave `T[][]` half-rewritten as `T[]`.
-	body = strings.ReplaceAll(body, "((RealFieldElement[][])(", "((T[][])(")
-	body = strings.ReplaceAll(body, "((FieldElement[][])(", "((T[][])(")
-	body = strings.ReplaceAll(body, "((RealFieldElement[])(", "((T[])(")
-	body = strings.ReplaceAll(body, "((FieldElement[])(", "((T[])(")
-	body = strings.ReplaceAll(body, "((RealFieldElement)(", "((T)(")
-	body = strings.ReplaceAll(body, "((FieldElement)(", "((T)(")
-	body = strings.ReplaceAll(body, "RealFieldElement[][] var", "T[][] var")
-	body = strings.ReplaceAll(body, "FieldElement[][] var", "T[][] var")
-	body = strings.ReplaceAll(body, "RealFieldElement[] var", "T[] var")
-	body = strings.ReplaceAll(body, "FieldElement[] var", "T[] var")
-	body = strings.ReplaceAll(body, "RealFieldElement var", "T var")
-	body = strings.ReplaceAll(body, "FieldElement var", "T var")
-	body = strings.ReplaceAll(body, "new RealFieldElement[]{", "(T[])(new RealFieldElement[]{")
-	body = strings.ReplaceAll(body, "new FieldElement[]{", "(T[])(new FieldElement[]{")
+	body = replaceAtIdentBoundary(body, "((RealFieldElement[][])(", "((T[][])(")
+	body = replaceAtIdentBoundary(body, "((FieldElement[][])(", "((T[][])(")
+	body = replaceAtIdentBoundary(body, "((RealFieldElement[])(", "((T[])(")
+	body = replaceAtIdentBoundary(body, "((FieldElement[])(", "((T[])(")
+	body = replaceAtIdentBoundary(body, "((RealFieldElement)(", "((T)(")
+	body = replaceAtIdentBoundary(body, "((FieldElement)(", "((T)(")
+	body = replaceAtIdentBoundary(body, "RealFieldElement[][] var", "T[][] var")
+	body = replaceAtIdentBoundary(body, "FieldElement[][] var", "T[][] var")
+	body = replaceAtIdentBoundary(body, "RealFieldElement[] var", "T[] var")
+	body = replaceAtIdentBoundary(body, "FieldElement[] var", "T[] var")
+	body = replaceAtIdentBoundary(body, "RealFieldElement var", "T var")
+	body = replaceAtIdentBoundary(body, "FieldElement var", "T var")
+	body = replaceAtIdentBoundary(body, "new RealFieldElement[]{", "(T[])(new RealFieldElement[]{")
+	body = replaceAtIdentBoundary(body, "new FieldElement[]{", "(T[])(new FieldElement[]{")
 	body = closeMath3ArrayCasts(body)
 	body = replaceBareFieldArrays(body, "RealFieldElement[]", "T[]")
 	body = replaceBareFieldArrays(body, "FieldElement[]", "T[]")
-	body = strings.ReplaceAll(body, "(RealFieldElement)", "(T)")
-	body = strings.ReplaceAll(body, "(FieldElement)", "(T)")
+	body = replaceAtIdentBoundary(body, "(RealFieldElement)", "(T)")
+	body = replaceAtIdentBoundary(body, "(FieldElement)", "(T)")
 	return body
+}
+
+// replaceAtIdentBoundary replaces every occurrence of old whose first byte is
+// not preceded by a Java identifier part or a member-select dot. Needles that
+// begin with punctuation such as '(' are self-delimiting and are accepted.
+func replaceAtIdentBoundary(body, old, neu string) string {
+	if old == "" || !strings.Contains(body, old) {
+		return body
+	}
+	selfDelimited := !isJavaIdentChar(old[0])
+	var b strings.Builder
+	b.Grow(len(body))
+	from := 0
+	for {
+		rel := strings.Index(body[from:], old)
+		if rel < 0 {
+			b.WriteString(body[from:])
+			return b.String()
+		}
+		i := from + rel
+		b.WriteString(body[from:i])
+		if !selfDelimited && i > 0 && (isJavaIdentChar(body[i-1]) || body[i-1] == '.') {
+			b.WriteString(old)
+		} else {
+			b.WriteString(neu)
+		}
+		from = i + len(old)
+	}
 }
 
 func replaceBareFieldArrays(body, old, neu string) string {
@@ -227,7 +259,11 @@ func replaceBareFieldArrays(body, old, neu string) string {
 			return body
 		}
 		i := from + rel
-		if i >= 4 && (body[i-4:i] == "new " || body[i-4:i] == "Real") {
+		if i >= 4 && body[i-4:i] == "new " {
+			from = i + len(old)
+			continue
+		}
+		if i > 0 && (isJavaIdentChar(body[i-1]) || body[i-1] == '.') {
 			from = i + len(old)
 			continue
 		}

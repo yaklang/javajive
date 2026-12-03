@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.14.0 — 2026-12-04
+
+Four-dimension, anti-overfitting convergence release. No `JDEC_*` switch, no
+class/package/method-keyed rule and no source-text rewrite was added; every fix is an
+invariant of the JVM/DEX specification, dominance/CFG analysis or the JLS type system,
+and `Precision` mode proofs are unchanged. **Released as v0.14.0, not v1.0.0 GA**:
+the measured boundaries listed below remain open.
+
+- **CFG / loops**
+  - Found by the new differential runtime oracle: two sibling inner loops that share
+    one outer-loop exit lost their `break` (the outer `do { … } while (true)` never
+    terminated and the following `return` was pruned as unreachable) — code that
+    still compiled and verified but crashed at runtime (`RunContainer.xor` in
+    RoaringBitmap; present in v0.13.0). A loop whose boundary only becomes provable
+    after a sibling loop is structured now materializes that exit once, and an
+    already structured `if` owns the `break` on its sole normal fall-through edge.
+    Regression test: `TestSiblingInnerLoopsSharingOuterLoopExitKeepBreaks` (fails
+    without the fix).
+  - Loop bodies never absorb strict dominators of their header (dominance
+    antisymmetry), so a pre-header whose outer loop re-enters the header no longer
+    severs the outer back edge.
+- **Types and generics**
+  - `super.m(...)` resolves generic parameters through non-generic subclasses
+    (JLS 8.4.8); `this` copies are typed `C<F1..Fn>` in generic classes; poly
+    returned calls unwrap casts; `T[]` re-assignment casts are restricted to
+    `Object`/`Object[]` targets of bounded rank and never touch primitive arrays;
+    simple type retyping respects identifier boundaries.
+  - Inherited member types of archive-resident supertypes shadow imports, so the
+    shadowed type stays qualified (JLS 6.4.1, 8.5).
+- **Modifiers, lambdas, nestmates, R8**
+  - `strictfp` is dropped from constructors and static initializers (JLS 8.8.3).
+  - Lambda `-parameters` metadata is read for class files ≥ 52; non-captured,
+    non-final lambda formals may be assigned (JLS 15.27.1).
+  - Java 11+ private interface methods get nestmate `default` bridges.
+  - R8-stripped `ACC_ENUM` is restored on direct `java.lang.Enum` subclasses, and the
+    duplicated `new Enum("NAME", ord)` store is dropped when its alias exists.
+- **Validation (final v0.14.0 binary, pure Go, OpenJDK 21.0.2)**
+  - **Known 13 JARs (7,326 units): 99.2%** (`7,271`), 0 syntax errors, 5 method stubs
+    (25 in v0.13.0), 0 verify errors on every clean subset.
+  - **Unseen holdout 9 JARs (4,041 units): 97.6%** (`3,943`; v0.13.0 on identical
+    dependencies 97.5%), method stubs 92 → 86, `jts-core` and `sat4j-core` 100.0%,
+    `ecj-3.38.0` (Java 17) 99.0%. VerifyJar: 0 errors on 7 of 9 (janino and
+    kotlinx-coroutines did not converge to a verifiable subset).
+  - **Differential runtime oracle: 8 / 8 byte-identical** (xz, jheaps, RoaringBitmap,
+    asm, apfloat, jts, sat4j with the original JAR excluded; jgrapht with fallback).
+  - **11 production APKs (8 known + 3 unseen, 91,386 classes, DEX 035–039):** 0
+    `VerifyError`, 0 DEX stubs, 0 `javac` syntax errors; constant-pool phantom
+    classpath `javac` clean rate ≥ 85.3% (73.5%–95.9% per app, a conservative lower
+    bound); 3 additional fail-closed method stubs (815 → 818 on the known 8).
+  - Gates: `go build`, `-tags javajive_full_jdk`, `go vet`, `requiredci -check` and
+    `-run contract|corpus|algorithm|dex`, `./test/cross`, `./test/complexjar`,
+    `./test/external`.
+- **Remaining boundaries toward v1.0.0:** 84 Kotlin coroutine `invokeSuspend` state
+  machine stubs; static generic witnesses for poly method references and F-bounded
+  matrix generics (vavr, ejml-ddense); definite-assignment/overload edges in compilers
+  (janino, ecj, hipparchus); whole-APK recompilation bounded by R8 minification and
+  Kotlin erasure; missing verification evidence for janino and kotlinx-coroutines.
+- Updated `site/index.html` (EN/ZH parity), `README.md`, `README.zh-CN.md`,
+  `BENCHMARK.md`.
+
 ## v0.13.0 — 2026-12-03
 
 Algorithmic/compiler `.class` & Android APK recovery improvements, complete retirement

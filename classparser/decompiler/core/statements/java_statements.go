@@ -1424,7 +1424,7 @@ var jdkNonGenericParamSubtypes = map[string]bool{
 // cast is always legal (never inconvertible), and raw `Map` -> `Map<String,Object>` is an unchecked
 // conversion javac accepts. A generic subtype (`ArrayList` -> `List<E>`, or a jar-internal generic
 // class) converts implicitly and is deliberately excluded so no covariant return is over-cast.
-//.
+// .
 func concreteParamReturnSubtypeRawCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -1718,7 +1718,7 @@ func parameterizedReturnCastValueEligible(v values.JavaValue) bool {
 // unchecked cast is legal (a concrete type argument would be provably distinct = inconvertible, so those
 // are excluded). Behavior-preserving, matches CFR/Fernflower. Ordered AFTER objectReturnDowncast (whose
 // Object-erased value it never overlaps, since Object's erasure differs from the parameterized target).
-//.
+// .
 func parameterizedReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -2179,7 +2179,7 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 // is excluded by the wildcard gate. Complements the two existing field-store casts, which never see this
 // shape: wildcardFieldStoreCast needs a WILDCARD-bearing field (this one is concrete),
 // parameterizedFieldStoreRawCast needs the VALUE to already RENDER parameterized (this call renders raw).
-//.
+// .
 func wildcardReturnFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -2749,7 +2749,7 @@ func (a *AssignStatement) ReplaceVar(oldId *utils.VariableId, newId *utils.Varia
 //   - the value is a non-null reference whose rendered type is not already that type variable (a null
 //     literal and an already-T value need no cast; a primitive cannot reach an aastore).
 //
-//=1.
+// =1.
 func typeVarArrayElementStoreCast(funcCtx *class_context.ClassContext, member *values.JavaArrayMember, value values.JavaValue) string {
 
 	if funcCtx == nil || member == nil || value == nil {
@@ -3348,7 +3348,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 // objectToConcreteFieldStoreCast emits an unchecked cast to the field's concrete
 // type when the RHS local was widened to java.lang.Object across slot/web merges
 // (e.g. `((Node)(var2)).next = var2;` in SimpleFibonacciHeap).
-//=1.
+// =1.
 func objectToConcreteFieldStoreCast(funcCtx *class_context.ClassContext, left, rhs values.JavaValue) string {
 	if funcCtx == nil || left == nil || rhs == nil {
 		return ""
@@ -3409,7 +3409,7 @@ func objectToConcreteFieldStoreCast(funcCtx *class_context.ClassContext, left, r
 //     `Linked.withNext` -> `Linked<CAP#1>`) and rejects the store; a raw `(Foo)` cast is an
 //     unchecked conversion.
 //
-//.
+// .
 func wildcardObjectAssignRawBridge(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -3515,7 +3515,7 @@ func sameClassFieldGenericType(funcCtx *class_context.ClassContext, left values.
 // classTypeVarFieldStoreCast wraps a store into `Class<T>` (T a class type variable) when
 // the RHS is Class<?> / raw Class / Class<CAP> (jackson StdSerializer._handledType =
 // var1.getRawClass() / var1._handledType). A raw `(Class)` is an unchecked conversion.
-//.
+// .
 func classTypeVarFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -3728,7 +3728,11 @@ func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value v
 		// return is the denotable target (commons-collections4 EntrySet / UnmodifiableEntrySet).
 		if ft, ok := funcCtx.FunctionType.(*types.JavaFuncType); ok && ft != nil && ft.ReturnType != nil {
 			retStr := ft.ReturnType.String(funcCtx)
-			if isArrayOfTypeParam(retStr, funcCtx.TypeParams) {
+			// The enclosing `T[]` return is a legal target only for a slot that the
+			// merge widened to Object / Object[]...: a slot already typed as a
+			// primitive array or a concrete reference array is not an erasure of T[]
+			// (JLS 4.6) and an unchecked T[] cast of it is not convertible.
+			if isArrayOfTypeParam(retStr, funcCtx.TypeParams) && isObjectArrayOfRankAtMost(ltStr, strings.Count(retStr, "[]")) {
 				ltStr = retStr
 			} else {
 				return ""
@@ -3751,6 +3755,17 @@ func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value v
 	if _, isPrim := raw.(*types.JavaPrimer); isPrim {
 		return ""
 	}
+	// A primitive-element array (double[][] ...) can never be an array of a type
+	// variable, however many dimensions it has.
+	elemType := vt
+	for depth := 0; elemType != nil && elemType.IsArray() && depth < 32; depth++ {
+		elemType = elemType.ElementType()
+	}
+	if elemType != nil {
+		if _, isPrim := elemType.RawType().(*types.JavaPrimer); isPrim {
+			return ""
+		}
+	}
 	rawStr := raw.String(funcCtx)
 	if rawStr == ltStr {
 		return ""
@@ -3759,6 +3774,17 @@ func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value v
 		return ""
 	}
 	return ltStr
+}
+
+// isObjectArrayOfRankAtMost reports whether typeStr is java.lang.Object (rank 0) or
+// an array of Object with at most maxRank dimensions.
+func isObjectArrayOfRankAtMost(typeStr string, maxRank int) bool {
+	rank := 0
+	for strings.HasSuffix(typeStr, "[]") {
+		typeStr = strings.TrimSuffix(typeStr, "[]")
+		rank++
+	}
+	return (typeStr == "Object" || typeStr == "java.lang.Object") && rank <= maxRank
 }
 
 // valueNeedsTypeVarCast reports whether value should be wrapped in an unchecked `(elem)` cast

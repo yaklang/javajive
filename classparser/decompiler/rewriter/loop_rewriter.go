@@ -249,6 +249,28 @@ func convertSplitContinueToLatch(manager *RewriteManager, circleNode *core.Node)
 	return changed
 }
 
+// structuredIfOwesLoopBreak reports whether an already structured if is the
+// last owner of a loop's normal boundary: loopEnd is one of its successors, it
+// is the only successor reached by ordinary control flow, every other
+// successor is an abrupt transfer already encoded inside the if, the if is
+// owned by the loop, and loopEnd is neither a handler entry nor an enclosing
+// loop's header (that edge is a continue, not an exit).
+func structuredIfOwesLoopBreak(manager *RewriteManager, circleNode, node, loopEnd *core.Node) bool {
+	if manager == nil || loopEnd == nil || node == circleNode || loopEnd.IsCatchStart ||
+		!utils.IsDominate(manager.DominatorMap, circleNode, node) || !slices.Contains(node.Next, loopEnd) || encodedJumpTo(node, loopEnd) {
+		return false
+	}
+	if slices.Contains(manager.WhileNode, loopEnd) && utils.IsDominate(manager.DominatorMap, loopEnd, circleNode) {
+		return false
+	}
+	for _, other := range node.Next {
+		if other != loopEnd && !encodedJumpTo(node, other) {
+			return false
+		}
+	}
+	return true
+}
+
 func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 	changed := materializeSwitchLatchContinues(manager, circleNode)
 	changed = convertSplitContinueToLatch(manager, circleNode) || changed
@@ -279,7 +301,12 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 			manager.qualifyLoopTransfer(node, circleNode)
 			return nil, nil
 		}
-		if _, ok := node.Statement.(*statements.IfStatement); ok {
+		// A structured if is already a closed region: its arms carry their own
+		// transfers. The one edge it may still owe this loop is its sole normal
+		// fall-through when that edge is the loop's boundary and every other
+		// edge is an abrupt transfer (a continue). Nothing else is rewritten.
+		_, structuredIf := node.Statement.(*statements.IfStatement)
+		if structuredIf && !structuredIfOwesLoopBreak(manager, circleNode, node, loopEnd) {
 			return nil, nil
 		}
 		if !utils.IsDominate(manager.DominatorMap, circleNode, node) {
@@ -292,6 +319,9 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 			// paths. Emitting another continue/break here would make that
 			// transfer unconditional and discard its normal continuation.
 			if encodedJumpTo(node, next) {
+				continue
+			}
+			if structuredIf && next != loopEnd {
 				continue
 			}
 			// An exception-handler entry (catch / finally-desugar / try-with-resources suppress handler)
@@ -392,6 +422,9 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 				}
 				continue
 			}
+			if structuredIf {
+				continue
+			}
 			if node != circleNode {
 				matched := utils.NodeFilter(manager.WhileNode, func(node *core.Node) bool {
 					return node == next
@@ -452,6 +485,9 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 				}
 			}
 			nextList = append(nextList, next)
+		}
+		if structuredIf {
+			return nil, nil
 		}
 		return nextList, nil
 	}
@@ -934,6 +970,38 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 	if circleIndexed {
 		visited[circleIndex] = true
 	}
+	// Dominance antisymmetry (Cooper/Harvey/Kennedy; Dragon book 9.6): a node m != h
+	// that strictly dominates the header h lies on every entry path to h, so it is an
+	// enclosing construct or earlier code and can never belong to the body of the loop
+	// headed by h, reducible or not. Seeding the reverse search from such an m (a
+	// pre-header whose own outer loop reaches h again through a `continue OUTER`)
+	// would absorb the enclosing loop header into the inner body and sever the
+	// outer back edge. The dominator chain of h is only materialized when a
+	// predecessor of h is not dominated by h, the sole situation in which a strict
+	// dominator can be a seed; nested natural loops never pay for it.
+	var strictDominatorsOfHeader map[*core.Node]struct{}
+	isStrictDominator := func(candidate *core.Node) bool {
+		if domTree == nil || excludePreHeader || candidate == circleNode {
+			return false
+		}
+		if strictDominatorsOfHeader == nil {
+			parent := make(map[*core.Node]*core.Node, len(domTree))
+			for dominator, dominated := range domTree {
+				for _, child := range dominated {
+					parent[child] = dominator
+				}
+			}
+			strictDominatorsOfHeader = map[*core.Node]struct{}{}
+			for up, steps := parent[circleNode], 0; up != nil && steps <= len(parent); up, steps = parent[up], steps+1 {
+				if up == circleNode {
+					break
+				}
+				strictDominatorsOfHeader[up] = struct{}{}
+			}
+		}
+		_, ok := strictDominatorsOfHeader[candidate]
+		return ok
+	}
 	for index, node := range sc.nodes {
 		if index == circleIndex {
 			continue
@@ -951,6 +1019,9 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 			// reachability leaks through the pre-header into an outer loop.
 			continue
 		}
+		if domTree != nil && !excludePreHeader && !utils.IsDominate(domTree, circleNode, node) && isStrictDominator(node) {
+			continue
+		}
 		if !visited[index] {
 			visited[index] = true
 			queue = append(queue, index)
@@ -959,6 +1030,9 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 	for head := 0; head < len(queue); head++ {
 		for _, pred := range reverseAdj[queue[head]] {
 			if pred == circleIndex {
+				continue
+			}
+			if strictDominatorsOfHeader != nil && isStrictDominator(sc.nodes[pred]) {
 				continue
 			}
 			if !visited[pred] {

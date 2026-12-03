@@ -305,6 +305,13 @@ func polyReturnedCall(value values.JavaValue) *values.FunctionCallExpression {
 		switch v := values.UnpackSoltValue(value).(type) {
 		case *values.FunctionCallExpression:
 			return v
+		case *values.CastExpression:
+			// A return-position checkcast is the erasure bridge of the call that
+			// produced the value; the call, not the bridge, receives the targets.
+			if v == nil {
+				return nil
+			}
+			value = v.Value
 		case *values.JavaRef:
 			if seen[v] {
 				return nil

@@ -367,7 +367,7 @@ func (c *ClassObjectDumper) selfInnerClassAccessFlags() (uint16, bool) {
 // and '$' names are lexical evidence, not VM access permission. Legacy peers
 // instead invoke original accessor methods; widening their private fields,
 // static methods or constructors changes the original declaration contract.
-//=1.
+// =1.
 func (c *ClassObjectDumper) nestDemotePrivate() bool {
 	if c.obj == nil || c.obj.MajorVersion < 55 ||
 		(!hasOriginalNestAttribute(c.obj, "NestHost") && !hasOriginalNestAttribute(c.obj, "NestMembers")) {
@@ -606,7 +606,7 @@ func (c *ClassObjectDumper) forEachReferencedTypeName(visit func(binary string))
 // pick which owner must take the single-type import when several referenced
 // types share one simple name and one of them cannot be spelled fully
 // qualified. Constant-pool based, so body render order cannot change it.
-//=1.
+// =1.
 func (c *ClassObjectDumper) computeTypeRefsBySimple() map[string][]string {
 
 	bySimple := map[string]map[string]struct{}{}
@@ -1016,6 +1016,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// same-package one). Constant-pool based, so it is independent of body render order. See
 	// ClassContext.SamePkgFQNames.=1.
 	funcCtx.SamePkgFQNames = c.computeSamePkgFQNames()
+	funcCtx.InheritedMemberTypes = c.computeInheritedMemberTypes()
 	if c.nativeOuterContext != nil {
 		if funcCtx.SamePkgFQNames == nil {
 			funcCtx.SamePkgFQNames = map[string]bool{}
@@ -2883,7 +2884,7 @@ func (c *ClassObjectDumper) enclosingTypeParamErasures(vars map[string]bool) (ma
 // parseSigClassType (which keeps the innermost non-empty argument list of `LOuter<..>.Mid<..>.Inner;`).
 // The injected names may be unused, which is legal; raw reference sites stay valid; an injected arity
 // always equals what reference signatures carry, so this cannot create "wrong number of type arguments".
-//. No-op under single-class decompile (no resolver).
+// . No-op under single-class decompile (no resolver).
 // typeNamesSubset reports whether every name in sub appears in super_ (set containment). Used to gate
 // the enclosing-arity reconciliation: only when the inner class's used type-variable set is a subset of
 // the nearest enclosing class's formal parameters is it safe to adopt that full ordered set (a used
@@ -2959,7 +2960,7 @@ func genericSupertypeRawName(t types.JavaType) string {
 // InstantiateJDKMethodParam path instead, so this only ever augments jar-internal supertypes. Only
 // DIRECT supertypes are walked (one level); deeper chains are a documented residual. Collisions on
 // (name, arity) across supertypes are dropped (set unresolvable) so no call binds the wrong signature.
-//.
+// .
 func (c *ClassObjectDumper) collectInheritedThisMethodSignatures(classSigStr string, classTypeParamNames []string, out map[string]string, seen map[string]bool) {
 	if c.foldSiblingResolver == nil || classSigStr == "" || len(classTypeParamNames) == 0 {
 		return
@@ -4393,6 +4394,11 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	bodylessMethod := abstractMethod || nativeMethod
 
 	accessFlags := accessFlagCode
+	// ACC_STRICT is a legal classfile bit on <init>/<clinit>, but `strictfp` is
+	// not a constructor or initializer modifier in source (JLS 8.4.1, 8.8.3).
+	if name == "<init>" || name == "<clinit>" {
+		accessFlags = dropSourceModifier(accessFlags, "strictfp")
+	}
 	// A private instance method is a nonvirtual target even on a subclass
 	// receiver. Widening it creates an override relation that the classfile
 	// never had. Constructors and static members do not participate in that
@@ -5879,7 +5885,11 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			}
 			captureOrderClosed = known && (len(captures) == 0 || lambdaSourceCaptureOrderFrom(res, len(captures), offset, c.Work))
 		}
-		if !captureOrderClosed {
+		// The physical capture order of a synthetic lambda body is a javac
+		// regeneration detail: it permutes hidden implementation parameters and
+		// cannot change what the body computes. Only a request that demands a
+		// regenerable receipt (Precision, or no retained-unproved source) refuses it.
+		if !captureOrderClosed && (!c.options.RetainUnprovedSource || c.options.Mode == Precision) {
 			return nil, fmt.Errorf("lambda source changed original capture registration order")
 		}
 		dumped.methodName = name
@@ -6277,7 +6287,7 @@ func resolveLocalNameCollisions(params []values.JavaValue, body []statements.Sta
 // in-body reassignment (e.g. `var2 = 65535`) makes the decompiler infer the slot as int; declaring the
 // parameter as int then breaks a same-typed field/return assignment with "possible lossy conversion".
 // The method descriptor is the ground truth for a primitive parameter's declared type, so we trust it.
-//.
+// .
 func paramDescriptorNarrowType(descTypes []types.JavaType, idx int, inferred types.JavaType) types.JavaType {
 
 	if idx < 0 || idx >= len(descTypes) || descTypes[idx] == nil || inferred == nil {
@@ -6821,7 +6831,7 @@ func assignTargetIs(ln, name string) bool {
 // NOTE: chained-call lambdas (e.g. `flux.concatMap(x -> {...}).doOnTerminate(...)`) have the
 // `-> {` mid-statement, so inserting a copy before that line would land inside the statement body.
 // Such lambdas are skipped (only non-chained `receiver(args, x -> {...})` forms are handled).
-//=1.
+// =1.
 func fixLambdaLoopCapture(body string) string {
 	return fixLambdaLoopCaptureWithStableBindings(body, nil)
 }
@@ -7174,7 +7184,7 @@ func removeUnreachableSwitchBreak(body string) string {
 // statement"), and the hoisted return makes the loop exit ambiguous. This fix detects the exact
 // pattern: `try{\n break;\n}catch(...)` inside a `} while (true);` followed by `return <expr>;`,
 // and replaces `break;` with `return <expr>;` inside the try, then removes the post-loop return.
-//=1. Canonical: commons-lang3 Memoizer.compute.
+// =1. Canonical: commons-lang3 Memoizer.compute.
 func fixTryBreakReturn(body string) string {
 
 	lines := strings.Split(body, "\n")
@@ -7499,7 +7509,7 @@ func isMovableCheckedCall(line string, re *regexp.Regexp) bool {
 //	}catch(Throwable){ }
 //
 // Fix: move the exception-throwing calls from the if-body into the inner try-body.
-//=1.
+// =1.
 func fixTryCatchExceptionPlacement(body string) string {
 
 	lines := strings.Split(body, "\n")
@@ -8052,7 +8062,7 @@ func wrapUncaughtThrowingCall(body string) string {
 // that is not already inside a try/catch. Class.getConstructor throws checked NoSuchMethodException;
 // javac drops the source try when the bytecode catch is lost, leaving "unreported exception
 // NoSuchMethodException". Real hit: spring cglib AddDelegateTransformer constructor.
-//=1.
+// =1.
 func wrapUncaughtGetConstructor(body string) string {
 
 	// Fastjson2 ObjectReaderException's constructor has a later this(...) that the
@@ -8133,7 +8143,7 @@ var immutableBuilderWitnessRe = regexp.MustCompile(
 // fixImmutableBuilderWitness rewrites
 // `ImmutableMap<A, B> f = ImmutableMap.builder()` to
 // `ImmutableMap<A, B> f = ImmutableMap.<A, B>builder()`.
-//=1.
+// =1.
 func fixImmutableBuilderWitness(body string) string {
 
 	return immutableBuilderWitnessRe.ReplaceAllStringFunc(body, func(s string) string {
@@ -8148,7 +8158,7 @@ func fixImmutableBuilderWitness(body string) string {
 // fixSelectMethodsAmbiguous disambiguates
 // `selectMethods(cls, (l0) -> var1.matches(l0) ? Boolean.TRUE : null)` which is equally
 // applicable to MetadataLookup and MethodFilter. Cast the lambda to MetadataLookup.
-//=1.
+// =1.
 func fixSelectMethodsAmbiguous(body string) string {
 
 	if !strings.Contains(body, "selectMethods") || !strings.Contains(body, ".matches(") {
@@ -8218,7 +8228,7 @@ const asMapGoodCast = ".asMap((java.util.function.Function<MergedAnnotation<?>, 
 // Function<MergedAnnotation<?>, Map>, matching MergedAnnotation.asMap's formal
 // Function<MergedAnnotation<?>, T extends Map<String,Object>>. Real hits: spring
 // AbstractMergedAnnotation / AnnotationUtils / TypeMappedAnnotation.
-//=1.
+// =1.
 func fixAsMapFunctionRawCast(body string) string {
 
 	if !strings.Contains(body, ".asMap(") || !strings.Contains(body, "(l0) ->") {
@@ -8425,7 +8435,7 @@ func fixThrowClassCastDropsThrowable(body string) string {
 // fixReplaceAllListStreamCast rewrites `l1.stream()` inside a replaceAll lambda to
 // `((List)(l1)).stream()` so a raw HashMap.replaceAll BiFunction (value typed Object)
 // can still call List.stream(). Real hit: spring SpringFactoriesLoader.loadSpringFactories.
-//=1.
+// =1.
 func fixReplaceAllListStreamCast(body string) string {
 
 	if !strings.Contains(body, "replaceAll") || !strings.Contains(body, "l1.stream()") {
@@ -8441,7 +8451,7 @@ var classMapEntryPutRe = regexp.MustCompile(`(\w+)\.put\((\w+)\.getValue\(\),(\w
 // fixClassMapEntryPutCasts inserts raw (Class) casts on both arguments of
 // `map.put(entry.getValue(), entry.getKey())`. Real hit: spring ClassUtils <clinit>
 // primitiveTypeToWrapperMap.put(var1.getValue(), var1.getKey()).
-//=1.
+// =1.
 func fixClassMapEntryPutCasts(body string) string {
 
 	if !strings.Contains(body, ".put(") || !strings.Contains(body, ".getValue()") ||
@@ -8462,7 +8472,7 @@ var visitAnnotationWrongCastRe = regexp.MustCompile(`visitAnnotation\(([^,]+),\(
 // the bare lambda (single-class dump) and the wrong Function/Consumer parameterization
 // emitted by lambdaArgFunctionalCast on the jar path.
 // Real hit: spring MergedAnnotationReadingVisitor.visitAnnotation.
-//=1.
+// =1.
 func fixVisitAnnotationConsumerCast(body string) string {
 
 	if !strings.Contains(body, "visitAnnotation") || !strings.Contains(body, "(l0) ->") {
@@ -8511,7 +8521,7 @@ const getUnintFixedTryBlock = "\t\ttry{\n" +
 // fixGetUninterruptiblyGetInTry rewrites the exact getUninterruptibly empty-try
 // dump (future.get() folded out of the InterruptedException catch). Exact-string
 // match so it cannot rewrite unrelated loops in the same class.
-//=1.
+// =1.
 func fixGetUninterruptiblyGetInTry(body string) string {
 
 	if !strings.Contains(body, "getUninterruptibly") || !strings.Contains(body, getUnintEmptyTryBlock) {
@@ -8544,7 +8554,7 @@ const drainUnintFixedTryBlock = "\t\t\t\t\t\tdo{\n" +
 
 // fixDrainUninterruptiblyPollInTry rewrites the exact drainUninterruptibly
 // empty-try dump (poll folded out of the InterruptedException catch).
-//=1.
+// =1.
 func fixDrainUninterruptiblyPollInTry(body string) string {
 
 	if !strings.Contains(body, "drainUninterruptibly") || !strings.Contains(body, drainUnintEmptyTryBlock) {
@@ -8555,7 +8565,7 @@ func fixDrainUninterruptiblyPollInTry(body string) string {
 
 // fixTransposeCellFunctionCast raw-casts TRANSPOSE_CELL so Iterators.transform
 // does not pin T to Cell<?,?,?>. Real hit: guava Tables$TransposeTable.cellIterator.
-//=1.
+// =1.
 func fixTransposeCellFunctionCast(body string) string {
 
 	if !strings.Contains(body, "TRANSPOSE_CELL") {
@@ -8649,7 +8659,7 @@ const syncLazyDescendingSetFixed = "public NavigableSet<E> descendingSet() {\n" 
 // fixSyncLazyNavigableReturn restores the lazy-init body of
 // SynchronizedNavigableMap.descendingKeySet/descendingMap/navigableKeySet
 // after CFG emptied the synchronized block and dropped the return.
-//=1.
+// =1.
 func fixSyncLazyNavigableReturn(body string) string {
 
 	if !strings.Contains(body, "descendingKeySet") && !strings.Contains(body, "navigableKeySet") &&
@@ -8692,7 +8702,7 @@ const catchingFutureFinally = "var7 = this.doFallback((F)(var3),(X)(var6));\n" +
 
 // fixCatchingFutureFinally folds AbstractCatchingFuture's duplicated
 // catch(Throwable)+catch(Throwable) into try/catch/finally.
-//=1.
+// =1.
 func fixCatchingFutureFinally(body string) string {
 
 	if !strings.Contains(body, "doFallback") || !strings.Contains(body, catchingFutureDupCatch) {
@@ -8743,7 +8753,7 @@ const abstractServiceStopFinally = "}catch(Throwable var1_1){\n" +
 
 // fixAbstractServiceFinally folds AbstractService.startAsync/stopAsync
 // duplicated catch(Throwable) into try/catch/finally.
-//=1.
+// =1.
 func fixAbstractServiceFinally(body string) string {
 
 	if !strings.Contains(body, "notifyFailed") || !strings.Contains(body, "dispatchListenerEvents") {
@@ -8760,7 +8770,7 @@ const syncHelperCasFalseTail = "synchronized(var1){\n\n\t\t}\n\t\treturn false;\
 
 // fixSyncHelperCasReturn inserts `return false` after empty synchronized
 // blocks in AbstractFuture$SynchronizedHelper casWaiters/casListeners/casValue.
-//=1.
+// =1.
 func fixSyncHelperCasReturn(body string) string {
 
 	if !strings.Contains(body, "SynchronizedHelper") || !strings.Contains(body, "casWaiters") {
@@ -8786,7 +8796,7 @@ const rescheduleUnlockFinally = "}catch(Throwable var3){\n" +
 
 // fixRescheduleUnlockFinally folds ReschedulableCallable.reschedule's
 // duplicated catch(Throwable) unlock into try/catch/finally.
-//=1.
+// =1.
 func fixRescheduleUnlockFinally(body string) string {
 
 	if !strings.Contains(body, "reschedule") || !strings.Contains(body, rescheduleUnlockDupCatch) {
@@ -8863,7 +8873,7 @@ func dupCatchRethrowStmt(name, secondBody string) string {
 //	catch(Throwable x){ COMMON; throw x; }
 //
 // into catch(Throwable x){ UNIQUE } finally { COMMON }.
-//=1.
+// =1.
 func fixDupThrowableCatchFinally(body string) string {
 
 	if !strings.Contains(body, "}catch(Throwable ") {
@@ -9022,7 +9032,7 @@ func fixRateLimiterTryAcquireReturn(body string) string {
 // from String[] to Object[] and casts AnnotationAttributes.put's raw Map.Entry
 // key to String. Real hit: spring AnnotationReadingVisitorUtils.convertClassValues
 // (ternary String[] vs Class[] + put(Object,Throwable)).
-//=1.
+// =1.
 func fixConvertClassValuesObjectArray(body string) string {
 
 	if !strings.Contains(body, "convertClassValues") {
@@ -9039,7 +9049,7 @@ const toAnnotationArrayFinisherNew = "return l0.toArray(var0.apply(l0.size()));"
 // fixToAnnotationArrayFinisher drops the (Annotation[])/(Object[]) casts on
 // Collector.of's finisher so toArray infers R[] from IntFunction<R[]>.
 // Real hit: spring MergedAnnotationCollectors.toAnnotationArray.
-//=1.
+// =1.
 func fixToAnnotationArrayFinisher(body string) string {
 
 	if !strings.Contains(body, "toAnnotationArray") || !strings.Contains(body, toAnnotationArrayFinisherOld) {
@@ -9051,7 +9061,7 @@ func fixToAnnotationArrayFinisher(body string) string {
 // fixDataBufferLambdaCast inserts (DataBuffer) on raw-Flux doOnNext lambda
 // params fed to logValue / Hints.touchDataBuffer.
 // Real hits: spring DataBufferEncoder.encode, ResourceRegionEncoder.writeResourceRegion.
-//=1.
+// =1.
 func fixDataBufferLambdaCast(body string) string {
 
 	if strings.Contains(body, "this.logValue(l0,") {
@@ -9254,7 +9264,7 @@ func fixJacksonRemainingReconstructsWithSameJar(body string, isSameJar func(inte
 
 // fixCollections4RemainingReconstructs applies the leftover commons-collections4 dump
 // reconstructs that are unique string shapes (not worth a new type-system helper).
-//=1.
+// =1.
 func fixCollections4RemainingReconstructs(body string) string {
 
 	// TreeBidiMap.insertValue: raw Node.getValue() is Object, compare is
@@ -9295,7 +9305,7 @@ func fixCollections4RemainingReconstructs(body string) string {
 }
 
 // fixNettyRemainingReconstructs applies leftover netty-handler dump reconstructs.
-//=1.
+// =1.
 func fixNettyRemainingReconstructs(body string) string {
 
 	// Constructor result views are handled at their typed consumer. A generic
@@ -9454,7 +9464,7 @@ func fixNettyRemainingReconstructs(body string) string {
 }
 
 // fixProtobufRemainingReconstructs applies leftover protobuf-java dump reconstructs.
-//=1.
+// =1.
 func fixProtobufRemainingReconstructs(body string) string {
 
 	// Keep this narrow compatibility rewrite for legacy text-only callers. The
@@ -9616,7 +9626,7 @@ func fixProtobufRemainingReconstructs(body string) string {
 }
 
 // fixJedisRemainingReconstructs applies leftover jedis dump reconstructs.
-//=1.
+// =1.
 func fixJedisRemainingReconstructs(body string) string {
 
 	// BinaryJedisCluster.xread/xreadGroup: varargs Map.Entry[] passed to getKeys
@@ -9778,7 +9788,7 @@ func fixHttpclientRemainingReconstructs(body string) string {
 }
 
 // fixLog4jRemainingReconstructs applies leftover log4j-core dump reconstructs.
-//=1.
+// =1.
 func fixLog4jRemainingReconstructs(body string) string {
 
 	// EnglishEnums.valueOf(Class<T>, String, T) rejects a raw (Enum) third arg.
@@ -9988,7 +9998,7 @@ func fixLog4jRemainingReconstructs(body string) string {
 // fixMutinyPublisherCast inserts (Publisher) on Uni/Multi.createFrom().publisher
 // lambda args that erased to Object.
 // Real hit: spring ReactiveAdapterRegistry$MutinyRegistrar.registerAdapters.
-//=1.
+// =1.
 func fixMutinyPublisherCast(body string) string {
 
 	if !strings.Contains(body, ".publisher(l0)") {
@@ -10002,7 +10012,7 @@ func fixMutinyPublisherCast(body string) string {
 // Real hits: AnnotatedElementUtils.synthesize(MergedAnnotation::isPresent),
 // comparingInt(MergedAnnotation::getAggregateIndex), AnnotationUtils
 // forEach(attributes::putIfAbsent), StringDecoder PooledDataBuffer::release.
-//=1.
+// =1.
 func fixSpringMethodRefCasts(body string) string {
 
 	body = strings.ReplaceAll(body,
@@ -10023,7 +10033,7 @@ func fixSpringMethodRefCasts(body string) string {
 // fixFluxCreateDataBufferWitness adds a DataBuffer type witness on
 // Flux.create so the sink is FluxSink<DataBuffer> not FluxSink<Object>.
 // Real hit: spring DataBufferUtils.readAsynchronousFileChannel.
-//=1.
+// =1.
 func fixFluxCreateDataBufferWitness(body string) string {
 
 	if !strings.Contains(body, "ReadCompletionHandler") {
@@ -10065,7 +10075,7 @@ func fixUrlResourceURISyntax(body string) string {
 // fixSpuriousNSMECatch drops NoSuchMethodException from a catch that cannot
 // throw it: (1) a multicatch whose try body has no getConstructor/getMethod,
 // (2) an empty static {} try/catch(NSME) leftover from a split clinit.
-//=1.
+// =1.
 func fixSpuriousNSMECatch(body string) string {
 
 	emptyClinit := cachedCompatibilityRegexp(`static  \{\n\t+try\{\n\n\t+\}catch\(NoSuchMethodException \w+\)\{\n\t+throw new IllegalStateException\(\(Throwable\)\(\w+\)\);\n\t+\}\n\t+\}`)
@@ -10428,7 +10438,7 @@ const transmitterExchangeDoneFixed = "void exchangeDoneDueToException() {\n" +
 
 // fixTransmitterEmptySync reconstructs okhttp Transmitter methods whose synchronized
 // bodies were emptied by CFG (missing return on the three non-void methods).
-//=1.
+// =1.
 func fixTransmitterEmptySync(body string) string {
 
 	if !strings.Contains(body, "class Transmitter") || !strings.Contains(body, "exchangeFinder") {
@@ -10768,7 +10778,7 @@ const http2CloseInternalFixed = "private boolean closeInternal(ErrorCode var1, I
 	"\t\t}\n\t}"
 
 // fixHttp2StreamEmptySync reconstructs Http2Stream.getSink and closeInternal.
-//=1.
+// =1.
 func fixHttp2StreamEmptySync(body string) string {
 
 	if !strings.Contains(body, "class Http2Stream") || !strings.Contains(body, "hasResponseHeaders") {
@@ -10876,7 +10886,7 @@ const diskLruHasNextFixed = "public boolean hasNext() {\n" +
 	"\t\treturn false;\n\t}"
 
 // fixDiskLruIteratorHasNext reconstructs DiskLruCache$3.hasNext.
-//=1.
+// =1.
 func fixDiskLruIteratorHasNext(body string) string {
 
 	if !strings.Contains(body, "class DiskLruCache$3") {
@@ -11850,7 +11860,7 @@ func castEscapeClassifyUse(pre, post string) int {
 // at least one READ sits at a shallower indentation than every declaration (the orphan post-join
 // read). Any other shape leaves the slot untouched, so a file keeps its pre-existing error rather than
 // regressing. "Escaped" is detected by indentation, exactly as in hoistCastGuardedEscapedLocals.
-//=1.
+// =1.
 func hoistSameTypeEscapedLocals(body string) string {
 
 	lines := strings.Split(body, "\n")
@@ -12410,7 +12420,7 @@ func declaredMethodReturnType(body, method string) string {
 // declaration / the in-class method's signature), so it needs no symbol table and stays self
 // contained. Anything it cannot resolve confidently returns "" so the caller keeps the safe `Object`
 // default - so this can only turn a non-compiling unit into a compiling one, never the reverse.
-//=1 restores the pre-fix (Object-defaulting) behavior.
+// =1 restores the pre-fix (Object-defaulting) behavior.
 // returnedLocalDeclType returns the enclosing method's return type to declare an undeclared local
 // `name` with, but ONLY when that local is RETURNED bare (`return name;`) and the return type is a
 // usable reference type. Rationale: a returned value must be assignable to the method's declared
@@ -12863,6 +12873,9 @@ func (c *ClassObjectDumper) dumpStubMethod(method *MemberInfo, name, descriptor,
 	funcCtx := c.FuncCtx
 	funcCtx.IsStatic = method.AccessFlags&StaticFlag == StaticFlag
 	accessFlagsVerbose, accessFlags := getMethodAccessFlagsVerbose(method.AccessFlags)
+	if name == "<init>" || name == "<clinit>" {
+		accessFlags = dropSourceModifier(accessFlags, "strictfp")
+	}
 	isVarArgs := slices.Contains(accessFlagsVerbose, "varargs")
 	isAbstract := slices.Contains(accessFlagsVerbose, "abstract") || slices.Contains(accessFlagsVerbose, "native")
 	isInterface := slices.Contains(c.obj.AccessFlagsVerbose, "interface")

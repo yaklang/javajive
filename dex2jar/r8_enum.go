@@ -26,6 +26,38 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 		file *model.File
 		cls  *model.Class
 	}
+	// A class whose direct superclass is java.lang.Enum can only have been an
+	// enum declaration: javac forbids extending Enum explicitly (JLS 8.1.4,
+	// 8.9) and the JVM gives Enum.<init> to enum classes alone. R8 may drop the
+	// ACC_ENUM bit when it merges or un-privatizes members, which would make
+	// the class unprintable as source (`class X extends Enum`).
+	var diags []ConversionDiagnostic
+	for _, f := range app.Files {
+		if f == nil {
+			continue
+		}
+		for ci := range f.Classes {
+			cls := &f.Classes[ci]
+			if cls.Superclass != "Ljava/lang/Enum;" || cls.AccessFlags&r8DexEnum != 0 || cls.AccessFlags&(0x0200|0x2000) != 0 {
+				continue
+			}
+			cls.AccessFlags |= r8DexEnum
+			diags = append(diags, ConversionDiagnostic{
+				Entry:    f.Entry,
+				Class:    cls.Descriptor,
+				Category: "recovery",
+				Action:   "restore_enum_flag",
+				Feature:  "r8-enum-normalization",
+				Code:     "r8.enum_flag_restored",
+				Kind:     "recovery",
+				Scope:    "class",
+				Stage:    "recover",
+				Severity: "warning",
+				Offset:   -1,
+				Message:  fmt.Sprintf("restored ACC_ENUM on %s, whose direct superclass is java.lang.Enum", cls.Descriptor),
+			})
+		}
+	}
 	candidates := make(map[string]enumTarget)
 	for _, f := range app.Files {
 		if f == nil {
@@ -40,7 +72,7 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 		}
 	}
 	if len(candidates) == 0 {
-		return nil
+		return diags
 	}
 
 	hasSubclass := make(map[string]bool)
@@ -116,7 +148,6 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 		}
 	}
 
-	var diags []ConversionDiagnostic
 	for _, f := range app.Files {
 		if f == nil {
 			continue

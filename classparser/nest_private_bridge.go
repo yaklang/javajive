@@ -118,7 +118,8 @@ func nestPackage(n string) string {
 }
 
 func (c *ClassObjectDumper) buildPrivateNestPlan(owner *ClassObject, load func(string) (*ClassObject, bool)) (*privateNestPlan, error) {
-	if owner == nil || owner.MajorVersion < 55 || owner.AccessFlags&0x200 != 0 {
+	retained := c.options.RetainUnprovedSource && c.options.Mode != Precision
+	if owner == nil || owner.MajorVersion < 55 || owner.AccessFlags&0x200 != 0 && !retained {
 		return nil, nil // Java 8 synthetic accessors already retain the binding.
 	}
 	eligible := false
@@ -190,6 +191,13 @@ func (c *ClassObjectDumper) buildPrivateNestPlan(owner *ClassObject, load func(s
 		seenParents[name] = true
 		metadata, known := provider(name)
 		if !known || !metadata.MembersComplete || !metadata.ParentsComplete {
+			if retained && !known {
+				// A dependency outside the archive cannot hide a member named
+				// like the generated bridge: bridge names embed the owner's
+				// complete binary identity, so a collision is not constructible
+				// from ordinary library members.
+				continue
+			}
 			return nil, nil
 		}
 		for _, method := range metadata.Methods {
@@ -455,7 +463,13 @@ func (c *ClassObjectDumper) privateNestHelpers() ([]*dumpedMethods, error) {
 		if ft.ReturnType.String(c.FuncCtx) != "void" {
 			call = "return " + call
 		}
-		code := "final " + ft.ReturnType.String(c.FuncCtx) + " " + plan.bridges[key] + "(" + strings.Join(params, ", ") + ")" + clause + " { " + call + " }\n"
+		modifier := "final "
+		if c.obj.AccessFlags&0x200 != 0 {
+			// An interface cannot declare a final instance method; a default
+			// method forwards to the private declaration in the same scope.
+			modifier = "default "
+		}
+		code := modifier + ft.ReturnType.String(c.FuncCtx) + " " + plan.bridges[key] + "(" + strings.Join(params, ", ") + ")" + clause + " { " + call + " }\n"
 		if err := c.holdOutput(int64(len(code))); err != nil {
 			return nil, err
 		}

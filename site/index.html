@@ -56,7 +56,7 @@
     <a href="#" class="brand" aria-label="JavaJive home">
       <img class="brand-mark" src="assets/img/icon.png" alt="" width="22" height="22" decoding="async" />
       <span class="brand-text">java<span class="brand-dot">·</span>jive</span>
-      <span class="brand-version">v0.13.0</span>
+      <span class="brand-version">v0.14.0</span>
     </a>
 
     <nav class="nav-links" aria-label="Primary">
@@ -193,48 +193,48 @@
 
 <section class="section" id="benchmarks">
   <div class="section-head">
-    <h2 data-i18n="v013.h2">Current validation · v0.13.0</h2>
-    <p data-i18n="v013.p">Measured after retiring all legacy <code>JDEC_*</code> env switches and <code>internal/jdecenv</code> assembly (<code>CGO_ENABLED=0</code> pure Go). Challenged against <strong>13 open-source algorithmic, compiler, crypto &amp; numerical JARs</strong> (7,326 units) and <strong>8 production Android APKs</strong> (55,390 classes across DEX 035–039) with live JDK 21 compilation and <code>java -Xverify:all</code>.</p>
+    <h2 data-i18n="v014.h2">Current validation · v0.14.0</h2>
+    <p data-i18n="v014.p">Four-dimension, anti-overfitting validation of the pure-Go (<code>CGO_ENABLED=0</code>, zero <code>JDEC_*</code> switches) build: <strong>13 known + 9 unseen holdout open-source JARs</strong> (11,367 units), <strong>8 known + 3 unseen holdout production Android APKs</strong> (91,386 classes), live JDK 21 <code>javac</code>, <code>java -Xverify:all</code>, and a <strong>differential runtime oracle</strong> that runs the original JAR and the decompile&rarr;recompile JAR on identical workloads. Every number below is the output of the final <code>v0.14.0</code> binary.</p>
   </div>
   <div class="section-wrap">
     <div class="stat-grid">
       <div class="stat">
-        <div class="stat-num">99.1%</div>
-        <div class="stat-label" data-i18n="v013.s1">unit-clean rate across 13 open-source algorithmic/compiler/crypto JARs — 7,261 / 7,326 units (8/13 at 100.0% verified)</div>
+        <div class="stat-num">99.2%</div>
+        <div class="stat-label" data-i18n="v014.s1">unit-clean rate on the 13 known JARs — 7,271 / 7,326 units, 0 syntax errors, 5 method stubs (25 in v0.13.0), 0 JVM verify errors</div>
       </div>
       <div class="stat">
-        <div class="stat-num">55,390</div>
-        <div class="stat-label" data-i18n="v013.s2">Android APK classes across 8 real apps translated with <strong>0</strong> JVM <code>VerifyError</code>s &amp; <strong>0</strong> DEX stubs</div>
+        <div class="stat-num">97.6%</div>
+        <div class="stat-label" data-i18n="v014.s2">unit-clean rate on 9 unseen holdout JARs never used in tuning — 3,943 / 4,041 units (v0.13.0: 3,940); jts-core and sat4j-core at 100.0%</div>
       </div>
       <div class="stat">
-        <div class="stat-num">99.72%</div>
-        <div class="stat-label" data-i18n="v013.s3">APK concrete method bodies structured cleanly (290,163 / 290,978 DEX methods, 0 whole-class stub files)</div>
+        <div class="stat-num">8 / 8</div>
+        <div class="stat-label" data-i18n="v014.s3">libraries byte-identical under the differential runtime oracle (original JAR vs rebuilt JAR, 7 of 8 with the original library excluded from the classpath)</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num">91,386</div>
+        <div class="stat-label" data-i18n="v014.s4">Android APK classes in 11 apps (8 known + 3 unseen) with 0 JVM <code>VerifyError</code>, 0 DEX stubs and 0 <code>javac</code> syntax errors</div>
+      </div>
+      <div class="stat">
+        <div class="stat-num">20 / 22</div>
+        <div class="stat-label" data-i18n="v014.s5">verified JARs with <code>java -Xverify:all</code> = 0 errors (20 of 22 JARs; the other two did not converge to a verifiable subset)</div>
       </div>
       <div class="stat">
         <div class="stat-num">0</div>
-        <div class="stat-label" data-i18n="v013.s4"><code>javac</code> syntax errors across all 7,326 JAR units and all 55,390 APK <code>.java</code> files — unmasked type checking</div>
-      </div>
-      <div class="stat">
-        <div class="stat-num">7 / 7</div>
-        <div class="stat-label" data-i18n="v013.s5">modern Java 8–21 &amp; irreducible CFG suites pass end-to-end (records, sealed, pattern switch, 100-class scale)</div>
-      </div>
-      <div class="stat">
-        <div class="stat-num">0</div>
-        <div class="stat-label" data-i18n="v013.s6"><code>JDEC_*</code> env vars &amp; assembly files remaining — pure-Go <code>DecompileOptions</code> &amp; CLI <code>--mode</code></div>
+        <div class="stat-label" data-i18n="v014.s6"><code>JDEC_*</code> env vars &amp; assembly files remaining — pure-Go <code>DecompileOptions</code> &amp; CLI <code>--mode</code>; <code>Precision</code> proofs unchanged</div>
       </div>
     </div>
 
-    <p class="bench-note dim" data-i18n="v013.jar.cap" style="margin:1.6rem 0 .6rem">v0.13.0 Open-source algorithmic, compiler, numerical &amp; crypto JAR corpus (JDK 21.0.2, zero stubs, zero syntax errors):</p>
+    <p class="bench-note dim" data-i18n="v014.jar.cap" style="margin:1.6rem 0 .6rem">Dimension 1+2 · 13 known open-source algorithmic, compiler, numerical &amp; crypto JARs (JDK 21.0.2):</p>
     <div class="cmp-wrap">
       <table class="cmp-table">
         <thead>
           <tr>
-            <th data-i18n="v013.jar.col1">JAR</th>
+            <th data-i18n="v014.jar.col1">JAR</th>
             <th class="col-jj" data-i18n="acc.clean">clean / total</th>
             <th data-i18n="acc.pct">clean %</th>
-            <th data-i18n="v013.jar.col4">err lines</th>
+            <th data-i18n="v014.jar.col4">err lines</th>
             <th data-i18n="acc.syn">syntax err</th>
-            <th data-i18n="v013.jar.col6">JVM -Xverify:all</th>
+            <th class="col-jj" data-i18n="v014.jar.col6">JVM -Xverify:all</th>
           </tr>
         </thead>
         <tbody>
@@ -246,49 +246,123 @@
           <tr><td>asm-commons-9.7</td><td class="col-jj">27 / 27</td><td>100.0%</td><td>0</td><td>0</td><td class="col-jj">27 ok / 0 err</td></tr>
           <tr><td>antlr4-runtime-4.13.1</td><td class="col-jj">215 / 215</td><td>100.0%</td><td>0</td><td>0</td><td class="col-jj">215 ok / 0 err</td></tr>
           <tr><td>RoaringBitmap-1.0.6</td><td class="col-jj">174 / 174</td><td>100.0%</td><td>0</td><td>0</td><td class="col-jj">174 ok / 0 err</td></tr>
-          <tr><td>bcprov-jdk18on-1.78.1</td><td class="col-jj">4,239 / 4,245</td><td>99.9%</td><td>7</td><td>0</td><td class="dim">— (6 failing)</td></tr>
-          <tr><td>apfloat-1.10.1</td><td class="col-jj">338 / 340</td><td>99.4%</td><td>14</td><td>0</td><td class="dim">— (2 failing)</td></tr>
-          <tr><td>javaparser-core-3.25.10</td><td class="col-jj">653 / 666</td><td>98.0%</td><td>31</td><td>0</td><td class="dim">— (13 failing)</td></tr>
-          <tr><td>jgrapht-core-1.5.2 (<code>--release 11</code>)</td><td class="col-jj">672 / 689</td><td>97.5%</td><td>28</td><td>0</td><td class="dim">— (17 failing)</td></tr>
-          <tr><td>hipparchus-core-3.1</td><td class="col-jj">649 / 676</td><td>96.0%</td><td>136</td><td>0</td><td class="dim">— (27 failing)</td></tr>
-          <tr><td data-i18n="acc.total"><strong>total</strong></td><td class="col-jj"><strong>7,261 / 7,326</strong></td><td><strong>99.1%</strong></td><td><strong>216</strong></td><td><strong>0</strong></td><td class="col-jj"><strong data-i18n="v013.jar.sum">8 / 13 full verified</strong></td></tr>
+          <tr><td>apfloat-1.10.1</td><td class="col-jj">339 / 340</td><td>99.7%</td><td>12</td><td>0</td><td class="col-jj">334 ok / 0 err</td></tr>
+          <tr><td>jgrapht-core-1.5.2</td><td class="col-jj">674 / 689</td><td>97.8%</td><td>25</td><td>0</td><td class="col-jj">507 ok / 0 err</td></tr>
+          <tr><td>hipparchus-core-3.1</td><td class="col-jj">650 / 676</td><td>96.2%</td><td>133</td><td>0</td><td class="col-jj">597 ok / 0 err</td></tr>
+          <tr><td>bcprov-jdk18on-1.78.1</td><td class="col-jj">4,240 / 4,245</td><td>99.9%</td><td>5</td><td>0</td><td class="col-jj">4,232 ok / 0 err</td></tr>
+          <tr><td>javaparser-core-3.25.10</td><td class="col-jj">658 / 666</td><td>98.8%</td><td>14</td><td>0</td><td class="col-jj">646 ok / 0 err</td></tr>
+          <tr><td data-i18n="acc.total"><strong>total</strong></td><td class="col-jj"><strong>7,271 / 7,326</strong></td><td><strong>99.2%</strong></td><td><strong>189</strong></td><td><strong>0</strong></td><td class="col-jj"><strong data-i18n="v014.jar.sum">8 / 13 fully recompiled; 13 / 13 verified</strong></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="bench-note dim" data-i18n="v013.jar.note">
-      Every single unit across all 13 JARs emitted zero decompiler stubs (0/7,326) and zero <code>javac</code> syntax errors. The 8 verified libraries (710 units total, spanning lossless LZMA compression, heaps, bytecode frameworks, parser runtimes, and compressed bitmaps) recompiled in full and passed external JVM <code>-Xverify:all</code> with 0 errors. Remaining 65/7,326 failing units trace cleanly to heavy generic witness inference / enum overload / access-visibility edges (no hidden syntax masking).
+    <p class="bench-note dim" data-i18n="v014.jar.note">
+      Zero <code>javac</code> syntax errors across all 7,326 units. Verification ran on the clean subset of every JAR (rebuilt against the original JAR for signatures only, which is absent from the verified classpath): <strong>0 VerifyError, 0 ClassFormatError, 0 IncompatibleClassChangeError</strong>. The 55 failing units are generic witness inference (hipparchus, jgrapht, apfloat), enum/overload edges and access visibility; 5 method stubs remain (hipparchus 2, javaparser 3).
     </p>
 
-    <p class="bench-note dim" data-i18n="v013.apk.cap" style="margin:1.6rem 0 .6rem">v0.13.0 Real-world Android production APK recovery (<code>dex2jar --best-effort</code> &rarr; JVM <code>-Xverify:all</code> &rarr; decompile &rarr; <code>javac</code> syntax gate):</p>
+    <p class="bench-note dim" data-i18n="v014.ho.cap" style="margin:1.6rem 0 .6rem">Dimension 1 · 9 unseen holdout JARs (never present in tests or tuning; Java 7–17, compilers, parsers, geometry, SAT, collections, coroutines) — v0.13.0 vs v0.14.0 on identical dependencies:</p>
     <div class="cmp-wrap">
       <table class="cmp-table">
         <thead>
           <tr>
-            <th data-i18n="v013.apk.col1">APK</th>
-            <th data-i18n="v013.apk.col2">DEX (ver)</th>
-            <th data-i18n="v013.apk.col3">classes</th>
-            <th class="col-jj" data-i18n="v013.apk.col4">DEX stubs (C/M)</th>
-            <th class="col-jj" data-i18n="v013.apk.col5">JVM VerifyError</th>
-            <th data-i18n="v013.apk.col6">method stubs</th>
-            <th data-i18n="acc.syn">syntax err</th>
+            <th data-i18n="v014.jar.col1">JAR</th>
+            <th class="col-jj" data-i18n="acc.clean">clean / total</th>
+            <th data-i18n="v014.ho.col2">v0.13.0 clean</th>
+            <th class="col-jj" data-i18n="v014.ho.col3">v0.14.0 clean</th>
+            <th data-i18n="v014.ho.col4">method stubs (v0.13 &rarr; v0.14)</th>
+            <th class="col-jj" data-i18n="v014.jar.col6">JVM -Xverify:all</th>
           </tr>
         </thead>
         <tbody>
-          <tr><td>Camera-94.apk</td><td>1 (039)</td><td>2,622</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>36</td><td>0</td></tr>
-          <tr><td>Magisk-v31.1.apk</td><td>2 (037)</td><td>4,803</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>91</td><td>0</td></tr>
-          <tr><td>PdfViewer-33.apk</td><td>1 (038)</td><td>3,092</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>52</td><td>0</td></tr>
-          <tr><td>Seal-1.13.1-arm64-v8a-release.apk</td><td>1 (035)</td><td>6,124</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>102</td><td>0</td></tr>
-          <tr><td>mihon-v0.21.3-foss.apk</td><td>3 (038)</td><td>18,505</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>280</td><td>0</td></tr>
-          <tr><td>aegis-v3.4.3.apk</td><td>2 (035)</td><td>4,405</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>32</td><td>0</td></tr>
-          <tr><td>breezy-weather-v6.2.2.apk</td><td>1 (035)</td><td>8,602</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>125</td><td>0</td></tr>
-          <tr><td>gallery-foss-1.14.3.apk</td><td>1 (038)</td><td>7,237</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>97</td><td>0</td></tr>
-          <tr><td data-i18n="acc.total"><strong>total</strong></td><td><strong>12 (035–039)</strong></td><td><strong>55,390</strong></td><td class="col-jj"><strong>0 / 0</strong></td><td class="col-jj"><strong>0</strong></td><td><strong>815 (99.72% clean)</strong></td><td><strong>0</strong></td></tr>
+          <tr><td>ejml-ddense-0.43.1</td><td class="col-jj">121 / 148</td><td>81.8%</td><td class="col-jj">81.8%</td><td>2 &rarr; 0</td><td class="col-jj">104 ok / 0 err</td></tr>
+          <tr><td>jts-core-1.19.0</td><td class="col-jj">662 / 662</td><td>99.8%</td><td class="col-jj">100.0%</td><td>0 &rarr; 0</td><td class="col-jj">662 ok / 0 err</td></tr>
+          <tr><td>janino-3.1.12</td><td class="col-jj">515 / 519</td><td>99.2%</td><td class="col-jj">99.2%</td><td>0 &rarr; 0</td><td class="col-jj">&mdash;</td></tr>
+          <tr><td>vavr-0.10.4</td><td class="col-jj">339 / 384</td><td>88.3%</td><td class="col-jj">88.3%</td><td>3 &rarr; 0</td><td class="col-jj">72 ok / 0 err</td></tr>
+          <tr><td>sat4j-core-2.3.6</td><td class="col-jj">277 / 277</td><td>100.0%</td><td class="col-jj">100.0%</td><td>0 &rarr; 0</td><td class="col-jj">277 ok / 0 err</td></tr>
+          <tr><td>classgraph-4.8.174</td><td class="col-jj">263 / 266</td><td>98.9%</td><td class="col-jj">98.9%</td><td>0 &rarr; 0</td><td class="col-jj">234 ok / 0 err</td></tr>
+          <tr><td>aircompressor-2.0.2</td><td class="col-jj">115 / 125</td><td>92.0%</td><td class="col-jj">92.0%</td><td>0 &rarr; 0</td><td class="col-jj">109 ok / 0 err</td></tr>
+          <tr><td>kotlinx-coroutines-core-jvm-1.8.1</td><td class="col-jj">866 / 867</td><td>99.9%</td><td class="col-jj">99.9%</td><td>84 &rarr; 84</td><td class="col-jj">&mdash;</td></tr>
+          <tr><td>ecj-3.38.0 (Java 17)</td><td class="col-jj">785 / 793</td><td>98.7%</td><td class="col-jj">99.0%</td><td>3 &rarr; 2</td><td class="col-jj">439 ok / 0 err</td></tr>
+          <tr><td data-i18n="acc.total"><strong>total</strong></td><td class="col-jj"><strong>3,943 / 4,041</strong></td><td><strong>97.5%</strong></td><td class="col-jj"><strong>97.6%</strong></td><td><strong>92 &rarr; 86</strong></td><td class="col-jj"><strong>7 of 9 verified</strong></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="bench-note dim" data-i18n="v013.apk.note">
-      Stage A (<code>dex2jar</code>) translated 290,978 concrete DEX methods (304,754 total) with 0 class shells, 0 DEX method stubs, and 0 JVM <code>VerifyError</code> / <code>ClassFormatError</code> across all 55,390 classes (55,286 verified <code>ok</code>; 104 <code>missing_dep</code> for optional OEM/SDK extensions outside <code>android-34.jar</code>). Stage B emitted 55,390 <code>.java</code> files with 0 whole-class stub files, structuring 99.72% of concrete method bodies with 0 <code>javac</code> syntax errors. Whole-APK Stage C recompilation remains bounded by R8 identifier minification/repackaging, Kotlin erasure clashes, and optional third-party SDK dependencies.
+    <p class="bench-note dim" data-i18n="v014.ho.note">
+      Generalization is real but modest: the holdout rate moved 97.5% &rarr; 97.6%, method stubs fell 92 &rarr; 86 and no unit regressed. <code>jts-core</code> (Java 8, <code>strictfp</code> constructors) went 661/662 &rarr; 662/662 and was verified 662/0. <code>janino</code> and <code>kotlinx-coroutines</code> have no verification figure because their partial recompile subset did not converge. The unseen set exposed boundaries that are listed below rather than hidden.
     </p>
+
+    <p class="bench-note dim" data-i18n="v014.dr.cap" style="margin:1.6rem 0 .6rem">Dimension 3 · differential runtime oracle: deterministic workloads and exception boundaries run on the original JAR and on the JavaJive-rebuilt classes:</p>
+    <div class="cmp-wrap">
+      <table class="cmp-table">
+        <thead>
+          <tr>
+            <th data-i18n="v014.dr.col1">library</th>
+            <th data-i18n="v014.dr.col2">workload</th>
+            <th data-i18n="v014.dr.col3">output lines / bytes</th>
+            <th class="col-jj" data-i18n="v014.dr.col4">classes loaded (rebuilt / original)</th>
+            <th class="col-jj" data-i18n="v014.dr.col5">result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>xz-1.9</td><td>XZ/LZMA2 filter chains, round trips, corrupt and truncated streams, memory-limit errors</td><td>57 / 6,697</td><td class="col-jj">88 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>jheaps-0.14</td><td>seeded heap families: insert, decrease-key, extract order</td><td>41 / 2,592</td><td class="col-jj">41 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>RoaringBitmap-1.0.6</td><td>bitmap and/or/xor/andNot/flip/rank/select, serialize round trip</td><td>82 / 6,518</td><td class="col-jj">27 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>asm-9.7 (+tree, analysis)</td><td>class generation, tree round trip, frame computation, verifier failure</td><td>25 / 1,482</td><td class="col-jj">66 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>apfloat-1.10.1</td><td>arbitrary precision integer/rational/complex arithmetic, division-by-zero and domain errors</td><td>26 / 2,542</td><td class="col-jj">87 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>jgrapht-core-1.5.2</td><td>Dijkstra/Bellman-Ford, max flow, SCC, PageRank, bipartite partitioning, MST</td><td>31 / 1,501</td><td class="col-jj">80 / 27 (fallback)</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>jts-core-1.19.0 (holdout)</td><td>double-double arithmetic, polygon overlay, buffer, convex hull, Delaunay, Voronoi, STRtree</td><td>19 / 920</td><td class="col-jj">169 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+          <tr><td>sat4j-core-2.3.6 (holdout)</td><td>random 3-SAT, pigeonhole UNSAT, assumptions</td><td>46 / 1,809</td><td class="col-jj">93 / 0</td><td class="col-jj" data-i18n="v014.dr.same">identical</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="bench-note dim" data-i18n="v014.dr.note">
+      Both runs print to stdout and stderr, so return values, state, and uncaught exceptions (type, message, stack shape) are compared as one byte stream; exit codes also match (0/0). Seven libraries ran with the original library JAR removed from the classpath. <code>jgrapht</code> ran with the original JAR as a fallback for classes that did not recompile (80 rebuilt / 27 original). This oracle caught a real defect: <code>RunContainer.xor</code> in RoaringBitmap recompiled and verified but crashed at runtime because two sibling inner loops sharing one outer-loop exit lost their <code>break</code>; it is fixed in the CFG layer with a regression test. A deterministic workload is evidence, not a proof of equivalence for every method.
+    </p>
+
+    <p class="bench-note dim" data-i18n="v014.apk.cap" style="margin:1.6rem 0 .6rem">Dimension 2 · 11 production Android APKs (8 known + 3 unseen holdout): <code>dex2jar --best-effort</code> &rarr; JVM <code>-Xverify:all</code> &rarr; decompile &rarr; <code>javac</code> with a constant-pool phantom classpath:</p>
+    <div class="cmp-wrap">
+      <table class="cmp-table">
+        <thead>
+          <tr>
+            <th data-i18n="v014.apk.col1">APK</th>
+            <th data-i18n="v014.apk.col2">DEX (ver)</th>
+            <th data-i18n="v014.apk.col3">classes</th>
+            <th class="col-jj" data-i18n="v014.apk.col4">DEX stubs (C/M)</th>
+            <th class="col-jj" data-i18n="v014.apk.col5">JVM VerifyError</th>
+            <th data-i18n="v014.apk.col6">method stubs</th>
+            <th data-i18n="acc.syn">syntax err</th>
+            <th data-i18n="v014.apk.col7">phantom-classpath javac clean &ge;</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>Camera-94.apk</td><td>1 (039)</td><td>2,622</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>36</td><td>0</td><td>80.7%</td></tr>
+          <tr><td>Magisk-v31.1.apk</td><td>2 (037)</td><td>4,803</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>91</td><td>0</td><td>95.9%</td></tr>
+          <tr><td>PdfViewer-33.apk</td><td>1 (038)</td><td>3,092</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>52</td><td>0</td><td>90.3%</td></tr>
+          <tr><td>Seal-1.13.1-arm64-v8a-release.apk</td><td>1 (035)</td><td>6,124</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>102</td><td>0</td><td>82.9%</td></tr>
+          <tr><td>mihon-v0.21.3-foss.apk</td><td>3 (038)</td><td>18,505</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>281</td><td>0</td><td>88.7%</td></tr>
+          <tr><td>aegis-v3.4.3.apk</td><td>2 (035)</td><td>4,405</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>33</td><td>0</td><td>82.0%</td></tr>
+          <tr><td>breezy-weather-v6.2.2.apk</td><td>1 (035)</td><td>8,602</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>125</td><td>0</td><td>73.5%</td></tr>
+          <tr><td>gallery-foss-1.14.3.apk</td><td>1 (038)</td><td>7,237</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>98</td><td>0</td><td>75.8%</td></tr>
+          <tr><td>KeePassDX-4.5.9-libre.apk (unseen)</td><td>3 (035)</td><td>18,278</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>122</td><td>0</td><td>88.9%</td></tr>
+          <tr><td>NewPipe_v0.29.3.apk (unseen)</td><td>3 (035)</td><td>11,501</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>124</td><td>0</td><td>86.9%</td></tr>
+          <tr><td>florisboard-0.5.2-stable.apk (unseen)</td><td>1 (038)</td><td>6,217</td><td class="col-jj">0 / 0</td><td class="col-jj">0</td><td>89</td><td>0</td><td>84.3%</td></tr>
+          <tr><td data-i18n="acc.total"><strong>total</strong></td><td><strong>19 (035&ndash;039)</strong></td><td><strong>91,386</strong></td><td class="col-jj"><strong>0 / 0</strong></td><td class="col-jj"><strong>0</strong></td><td><strong>1,153</strong></td><td><strong>0</strong></td><td><strong>85.3%</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="bench-note dim" data-i18n="v014.apk.note">
+      Stage A translated every class with 0 class shells, 0 DEX method stubs and 0 <code>VerifyError</code> / <code>ClassFormatError</code> / <code>IncompatibleClassChangeError</code>; Stage B emitted every <code>.java</code> file with 0 whole-class stubs and 0 <code>javac</code> syntax errors. The phantom classpath is generated only from the translated JAR's own constant pools, signatures, <code>InnerClasses</code>, annotations and invoke/field opcodes, which isolates classes that R8 pruned from third-party SDKs. It cannot know hierarchy edges between two absent external types, so the clean percentage is a <strong>conservative lower bound</strong>; what remains is dominated by R8 identifier minification, Kotlin erasure clashes and optional SDK dependencies. Compared with v0.13.0 on the three unseen APKs the file-level result is essentially unchanged (86.9% / 88.9% / 84.3% in both), and v0.14.0 adds 3 fail-closed method stubs across mihon, aegis and gallery (815 &rarr; 818 on the 8 known APKs). Real APKs in the corpus are DEX 035&ndash;039; DEX 040/041 are covered by fixed corpus tests, not by a measured app.
+    </p>
+
+    <div class="section-head" style="margin-top:3.25rem">
+      <h2 data-i18n="v014.gap.h2">Why v0.14.0 and not v1.0.0 — exact remaining boundaries</h2>
+    </div>
+    <ul class="bench-note dim">
+      <li data-i18n="v014.gap.1">Kotlin coroutine <code>invokeSuspend</code> irreducible state machines: 84 method stubs in kotlinx-coroutines (plus one Kotlin elvis join in <code>LimitedDispatcher</code> that does not parse).</li>
+      <li data-i18n="v014.gap.2">Method-scope generic inference: static generic witnesses for poly method references and F-bounded matrix generics (vavr 88.3%, ejml-ddense 81.8%).</li>
+      <li data-i18n="v014.gap.3">Definite-assignment and overload edges in compilers (janino 4 files, ecj 8 files, hipparchus 26 files).</li>
+      <li data-i18n="v014.gap.4">Whole-APK source recompilation is bounded by R8 minification and Kotlin erasure (phantom-classpath clean rate 73.5%&ndash;95.9% per app).</li>
+      <li data-i18n="v014.gap.5">Verification evidence is missing for janino and kotlinx-coroutines; the runtime oracle covers 8 libraries with deterministic workloads, not every method.</li>
+    </ul>
 
     <div class="section-head" style="margin-top:3.25rem">
       <h2 data-i18n="ga.h2">Cross-audit &amp; semantic baseline · v0.4.0 / v0.3.0</h2>
@@ -610,21 +684,48 @@ out := javajive.<span class="k">MarshalSerialized</span>(restored...)</code></pr
         "install.lib.foot": 'See the <a href="#library">library quickstart</a> below for usage.',
         "install.src.lead": 'Clone and build the CLI from source (<code>CGO_ENABLED=0</code> by default).',
         "install.src.foot": 'Requires Go 1.22+. Optional <code>-tags javajive_full_jdk</code> embeds the full 7.7 MiB JDK constructor bundle for strict offline <code>javac</code> proofs.',
-        "v013.h2": "Current validation · v0.13.0",
-        "v013.p": 'Measured after retiring all legacy <code>JDEC_*</code> env switches and <code>internal/jdecenv</code> assembly (<code>CGO_ENABLED=0</code> pure Go). Challenged against <strong>13 open-source algorithmic, compiler, crypto &amp; numerical JARs</strong> (7,326 units) and <strong>8 production Android APKs</strong> (55,390 classes across DEX 035–039) with live JDK 21 compilation and <code>java -Xverify:all</code>.',
-        "v013.s1": "unit-clean rate across 13 open-source algorithmic/compiler/crypto JARs — 7,261 / 7,326 units (8/13 at 100.0% verified)",
-        "v013.s2": 'Android APK classes across 8 real apps translated with <strong>0</strong> JVM <code>VerifyError</code>s &amp; <strong>0</strong> DEX stubs',
-        "v013.s3": "APK concrete method bodies structured cleanly (290,163 / 290,978 DEX methods, 0 whole-class stub files)",
-        "v013.s4": '<code>javac</code> syntax errors across all 7,326 JAR units and all 55,390 APK <code>.java</code> files — unmasked type checking',
-        "v013.s5": "modern Java 8–21 &amp; irreducible CFG suites pass end-to-end (records, sealed, pattern switch, 100-class scale)",
-        "v013.s6": '<code>JDEC_*</code> env vars &amp; assembly files remaining — pure-Go <code>DecompileOptions</code> &amp; CLI <code>--mode</code>',
-        "v013.jar.cap": "v0.13.0 Open-source algorithmic, compiler, numerical &amp; crypto JAR corpus (JDK 21.0.2, zero stubs, zero syntax errors):",
-        "v013.jar.col1": "JAR", "v013.jar.col4": "err lines", "v013.jar.col6": "JVM -Xverify:all", "v013.jar.sum": "8 / 13 full verified",
-        "v013.jar.note": 'Every single unit across all 13 JARs emitted zero decompiler stubs (0/7,326) and zero <code>javac</code> syntax errors. The 8 verified libraries (710 units total, spanning lossless LZMA compression, heaps, bytecode frameworks, parser runtimes, and compressed bitmaps) recompiled in full and passed external JVM <code>-Xverify:all</code> with 0 errors. Remaining 65/7,326 failing units trace cleanly to heavy generic witness inference / enum overload / access-visibility edges (no hidden syntax masking).',
-        "v013.apk.cap": 'v0.13.0 Real-world Android production APK recovery (<code>dex2jar --best-effort</code> &rarr; JVM <code>-Xverify:all</code> &rarr; decompile &rarr; <code>javac</code> syntax gate):',
-        "v013.apk.col1": "APK", "v013.apk.col2": "DEX (ver)", "v013.apk.col3": "classes",
-        "v013.apk.col4": "DEX stubs (C/M)", "v013.apk.col5": "JVM VerifyError", "v013.apk.col6": "method stubs",
-        "v013.apk.note": 'Stage A (<code>dex2jar</code>) translated 290,978 concrete DEX methods (304,754 total) with 0 class shells, 0 DEX method stubs, and 0 JVM <code>VerifyError</code> / <code>ClassFormatError</code> across all 55,390 classes (55,286 verified <code>ok</code>; 104 <code>missing_dep</code> for optional OEM/SDK extensions outside <code>android-34.jar</code>). Stage B emitted 55,390 <code>.java</code> files with 0 whole-class stub files, structuring 99.72% of concrete method bodies with 0 <code>javac</code> syntax errors. Whole-APK Stage C recompilation remains bounded by R8 identifier minification/repackaging, Kotlin erasure clashes, and optional third-party SDK dependencies.',
+        "v014.h2": "Current validation · v0.14.0",
+        "v014.p": "Four-dimension, anti-overfitting validation of the pure-Go (<code>CGO_ENABLED=0</code>, zero <code>JDEC_*</code> switches) build: <strong>13 known + 9 unseen holdout open-source JARs</strong> (11,367 units), <strong>8 known + 3 unseen holdout production Android APKs</strong> (91,386 classes), live JDK 21 <code>javac</code>, <code>java -Xverify:all</code>, and a <strong>differential runtime oracle</strong> that runs the original JAR and the decompile&rarr;recompile JAR on identical workloads. Every number below is the output of the final <code>v0.14.0</code> binary.",
+        "v014.s1": "unit-clean rate on the 13 known JARs — 7,271 / 7,326 units, 0 syntax errors, 5 method stubs (25 in v0.13.0), 0 JVM verify errors",
+        "v014.s2": "unit-clean rate on 9 unseen holdout JARs never used in tuning — 3,943 / 4,041 units (v0.13.0: 3,940); jts-core and sat4j-core at 100.0%",
+        "v014.s3": "libraries byte-identical under the differential runtime oracle (original JAR vs rebuilt JAR, 7 of 8 with the original library excluded from the classpath)",
+        "v014.s4": "Android APK classes in 11 apps (8 known + 3 unseen) with 0 JVM <code>VerifyError</code>, 0 DEX stubs and 0 <code>javac</code> syntax errors",
+        "v014.s5": "verified JARs with <code>java -Xverify:all</code> = 0 errors (20 of 22 JARs; the other two did not converge to a verifiable subset)",
+        "v014.s6": "<code>JDEC_*</code> env vars &amp; assembly files remaining — pure-Go <code>DecompileOptions</code> &amp; CLI <code>--mode</code>; <code>Precision</code> proofs unchanged",
+        "v014.jar.cap": "Dimension 1+2 · 13 known open-source algorithmic, compiler, numerical &amp; crypto JARs (JDK 21.0.2):",
+        "v014.jar.col1": "JAR",
+        "v014.jar.col4": "err lines",
+        "v014.jar.col6": "JVM -Xverify:all",
+        "v014.jar.sum": "8 / 13 fully recompiled; 13 / 13 verified",
+        "v014.jar.note": "Zero <code>javac</code> syntax errors across all 7,326 units. Verification ran on the clean subset of every JAR (rebuilt against the original JAR for signatures only, which is absent from the verified classpath): <strong>0 VerifyError, 0 ClassFormatError, 0 IncompatibleClassChangeError</strong>. The 55 failing units are generic witness inference (hipparchus, jgrapht, apfloat), enum/overload edges and access visibility; 5 method stubs remain (hipparchus 2, javaparser 3).",
+        "v014.ho.cap": "Dimension 1 · 9 unseen holdout JARs (never present in tests or tuning; Java 7–17, compilers, parsers, geometry, SAT, collections, coroutines) — v0.13.0 vs v0.14.0 on identical dependencies:",
+        "v014.ho.col2": "v0.13.0 clean",
+        "v014.ho.col3": "v0.14.0 clean",
+        "v014.ho.col4": "method stubs (v0.13 → v0.14)",
+        "v014.ho.note": "Generalization is real but modest: the holdout rate moved 97.5% &rarr; 97.6%, method stubs fell 92 &rarr; 86 and no unit regressed. <code>jts-core</code> (Java 8, <code>strictfp</code> constructors) went 661/662 &rarr; 662/662 and was verified 662/0. <code>janino</code> and <code>kotlinx-coroutines</code> have no verification figure because their partial recompile subset did not converge. The unseen set exposed boundaries that are listed below rather than hidden.",
+        "v014.dr.cap": "Dimension 3 · differential runtime oracle: deterministic workloads and exception boundaries run on the original JAR and on the JavaJive-rebuilt classes:",
+        "v014.dr.col1": "library",
+        "v014.dr.col2": "workload",
+        "v014.dr.col3": "output lines / bytes",
+        "v014.dr.col4": "classes loaded (rebuilt / original)",
+        "v014.dr.col5": "result",
+        "v014.dr.same": "identical",
+        "v014.dr.note": "Both runs print to stdout and stderr, so return values, state, and uncaught exceptions (type, message, stack shape) are compared as one byte stream; exit codes also match (0/0). Seven libraries ran with the original library JAR removed from the classpath. <code>jgrapht</code> ran with the original JAR as a fallback for classes that did not recompile (80 rebuilt / 27 original). This oracle caught a real defect: <code>RunContainer.xor</code> in RoaringBitmap recompiled and verified but crashed at runtime because two sibling inner loops sharing one outer-loop exit lost their <code>break</code>; it is fixed in the CFG layer with a regression test. A deterministic workload is evidence, not a proof of equivalence for every method.",
+        "v014.apk.cap": "Dimension 2 · 11 production Android APKs (8 known + 3 unseen holdout): <code>dex2jar --best-effort</code> &rarr; JVM <code>-Xverify:all</code> &rarr; decompile &rarr; <code>javac</code> with a constant-pool phantom classpath:",
+        "v014.apk.col1": "APK",
+        "v014.apk.col2": "DEX (ver)",
+        "v014.apk.col3": "classes",
+        "v014.apk.col4": "DEX stubs (C/M)",
+        "v014.apk.col5": "JVM VerifyError",
+        "v014.apk.col6": "method stubs",
+        "v014.apk.col7": "phantom-classpath javac clean &ge;",
+        "v014.apk.note": "Stage A translated every class with 0 class shells, 0 DEX method stubs and 0 <code>VerifyError</code> / <code>ClassFormatError</code> / <code>IncompatibleClassChangeError</code>; Stage B emitted every <code>.java</code> file with 0 whole-class stubs and 0 <code>javac</code> syntax errors. The phantom classpath is generated only from the translated JAR's own constant pools, signatures, <code>InnerClasses</code>, annotations and invoke/field opcodes, which isolates classes that R8 pruned from third-party SDKs. It cannot know hierarchy edges between two absent external types, so the clean percentage is a <strong>conservative lower bound</strong>; what remains is dominated by R8 identifier minification, Kotlin erasure clashes and optional SDK dependencies. Compared with v0.13.0 on the three unseen APKs the file-level result is essentially unchanged (86.9% / 88.9% / 84.3% in both), and v0.14.0 adds 3 fail-closed method stubs across mihon, aegis and gallery (815 &rarr; 818 on the 8 known APKs). Real APKs in the corpus are DEX 035&ndash;039; DEX 040/041 are covered by fixed corpus tests, not by a measured app.",
+        "v014.gap.h2": "Why v0.14.0 and not v1.0.0 — exact remaining boundaries",
+        "v014.gap.1": "Kotlin coroutine <code>invokeSuspend</code> irreducible state machines: 84 method stubs in kotlinx-coroutines (plus one Kotlin elvis join in <code>LimitedDispatcher</code> that does not parse).",
+        "v014.gap.2": "Method-scope generic inference: static generic witnesses for poly method references and F-bounded matrix generics (vavr 88.3%, ejml-ddense 81.8%).",
+        "v014.gap.3": "Definite-assignment and overload edges in compilers (janino 4 files, ecj 8 files, hipparchus 26 files).",
+        "v014.gap.4": "Whole-APK source recompilation is bounded by R8 minification and Kotlin erasure (phantom-classpath clean rate 73.5%&ndash;95.9% per app).",
+        "v014.gap.5": "Verification evidence is missing for janino and kotlinx-coroutines; the runtime oracle covers 8 libraries with deterministic workloads, not every method.",
         "ga.h2": "Cross-audit &amp; semantic baseline · v0.4.0 / v0.3.0",
         "ga.p": 'JavaJive also retains its fixed <strong>38 historical JAR audit</strong> and <strong>250 isolated semantic round trips</strong> from v0.4.0, plus the historical v0.3.0 34-JAR baseline (18,759 / 18,759 units, 2026-09-05). Compilation, JVM verification, method stubs and runtime results are recorded separately. See the <a href="https://github.com/yaklang/javajive/blob/main/docs/historical-jar-audit.md">historical JAR audit</a>, <a href="https://github.com/yaklang/javajive/blob/main/docs/decompiler-semantic-audit.md">semantic audit</a>, and <a href="https://github.com/yaklang/javajive/blob/main/BENCHMARK.md">BENCHMARK.md</a>.',
         "bench.s1": 'historical v0.3.0 clean rate — 18,759 / 18,759 flattened units recompile with zero <code>javac</code> errors',
@@ -693,21 +794,48 @@ out := javajive.<span class="k">MarshalSerialized</span>(restored...)</code></pr
         "install.lib.foot": '用法见下方<a href="#library">库快速上手</a>。',
         "install.src.lead": '克隆仓库并从源码构建命令行（默认支持 <code>CGO_ENABLED=0</code>）。',
         "install.src.foot": '需要 Go 1.22+。需要严格离线 <code>javac</code> 构造器/注解证明时，可加构建标签 <code>-tags javajive_full_jdk</code>。',
-        "v013.h2": "当前验证 · v0.13.0",
-        "v013.p": '在彻底清理全部历史 <code>JDEC_*</code> 环境变量与 <code>internal/jdecenv</code> 汇编代码后（<code>CGO_ENABLED=0</code> 纯 Go）实测：挑战 <strong>13 个开源算法/编译器/密码/数值计算 JAR</strong>（7,326 单元）与 <strong>8 个真实生产 Android APK</strong>（55,390 类，覆盖 DEX 035–039），经 JDK 21 编译与 <code>java -Xverify:all</code> 校验。',
-        "v013.s1": "13 个开源算法/编译器/密码 JAR 单元干净率 —— 7,261 / 7,326 单元（8/13 库达 100.0% 校验通过）",
-        "v013.s2": '8 个真实 Android APK 翻译共 55,390 类，<strong>0</strong> 例 JVM <code>VerifyError</code>，<strong>0</strong> DEX stub',
-        "v013.s3": "APK 实体方法体结构化还原率（290,163 / 290,978 DEX 方法，0 个整类 stub 文件）",
-        "v013.s4": '全部 7,326 个 JAR 单元与 55,390 个 APK <code>.java</code> 文件 <code>javac</code> 语法错为 0 —— 无阶段遮蔽',
-        "v013.s5": "现代 Java 8–21 与非规约 CFG 套件全通过（record、sealed、模式 switch、百类规模与多版本 JAR）",
-        "v013.s6": '剩余 <code>JDEC_*</code> 环境变量与汇编文件数为 0 —— 统一由纯 Go <code>DecompileOptions</code> 与 CLI <code>--mode</code> 控制',
-        "v013.jar.cap": "v0.13.0 开源算法、编译器、数值计算与密码学 JAR 评测集（JDK 21.0.2，零 stub，零语法错）：",
-        "v013.jar.col1": "JAR", "v013.jar.col4": "错误行", "v013.jar.col6": "JVM -Xverify:all", "v013.jar.sum": "8 / 13 全类校验通过",
-        "v013.jar.note": '全部 13 个 JAR 共 7,326 个单元产出零反编译 stub、零 <code>javac</code> 语法错。其中 8 个库（共 710 个单元，涵盖 LZMA 无损压缩、多种堆结构、ASM 字节码框架、ANTLR 运行时与压缩位图）整树重编译 0 错并通过外部 JVM <code>-Xverify:all</code>（0 校验错误）；其余 65/7,326 失败单元清晰收束于深层泛型 witness 推导、enum 重载或跨包可见性边界。',
-        "v013.apk.cap": 'v0.13.0 真实 Android 生产 APK 还原评测（<code>dex2jar --best-effort</code> &rarr; JVM <code>-Xverify:all</code> &rarr; 反编译 &rarr; <code>javac</code> 语法门禁）：',
-        "v013.apk.col1": "APK", "v013.apk.col2": "DEX（版本）", "v013.apk.col3": "类数",
-        "v013.apk.col4": "DEX stub (类/方法)", "v013.apk.col5": "JVM VerifyError", "v013.apk.col6": "反编译方法 stub",
-        "v013.apk.note": 'Stage A（<code>dex2jar</code>）共翻译 290,978 个实体 DEX 方法（总计 304,754），全集 55,390 个类产出了 0 个类壳、0 个 DEX 方法 stub、0 例 JVM <code>VerifyError</code>/<code>ClassFormatError</code>（55,286 类校验 <code>ok</code>，104 类因引用厂商扩展 SDK 报 <code>missing_dep</code>）。Stage B 输出 55,390 个 <code>.java</code> 文件（0 个整类 stub 文件），99.72% 实体方法完成结构化还原且 <code>javac</code> 语法错为 0；全包重编译主要受限于 R8 混淆重构、Kotlin 擦除冲突与 <code>android-34.jar</code> 之外的外部依赖。',
+        "v014.h2": "当前验证 · v0.14.0",
+        "v014.p": "四维防过拟合验证（纯 Go <code>CGO_ENABLED=0</code>，零 <code>JDEC_*</code> 开关）：<strong>13 个已知 + 9 个从未见过的盲测开源 JAR</strong>（11,367 个单元）、<strong>8 个已知 + 3 个盲测的真实生产 Android APK</strong>（91,386 个类）、实机 JDK 21 <code>javac</code>、<code>java -Xverify:all</code>，以及<strong>运行时差分等价预言机</strong>：原始 JAR 与“反编译→重编译”JAR 在相同负载下逐字节比对。下列所有数字均来自最终 <code>v0.14.0</code> 二进制的真实输出。",
+        "v014.s1": "13 个已知 JAR 的单元通过率 — 7,271 / 7,326 个单元，0 语法错误，5 个方法桩（v0.13.0 为 25），0 JVM 校验错误",
+        "v014.s2": "9 个从未参与调优的盲测 JAR 的单元通过率 — 3,943 / 4,041 个单元（v0.13.0 为 3,940）；jts-core 与 sat4j-core 达 100.0%",
+        "v014.s3": "个库在运行时差分预言机下逐字节一致（原始 JAR 对比重编译 JAR，其中 7 个库的原始 JAR 已从类路径中排除）",
+        "v014.s4": "个 Android APK 类（11 个应用：8 个已知 + 3 个盲测），0 JVM <code>VerifyError</code>、0 DEX 桩、0 <code>javac</code> 语法错误",
+        "v014.s5": "个 JAR 通过 <code>java -Xverify:all</code> 校验且 0 错误（共 22 个中的 20 个；另外 2 个未收敛出可校验子集）",
+        "v014.s6": "个 <code>JDEC_*</code> 环境变量与汇编文件 — 纯 Go <code>DecompileOptions</code> 与 CLI <code>--mode</code>；<code>Precision</code> 形式化证明不变",
+        "v014.jar.cap": "维度 1+2 · 13 个已知开源算法、编译器、数值计算与密码学 JAR（JDK 21.0.2）：",
+        "v014.jar.col1": "JAR",
+        "v014.jar.col4": "错误行数",
+        "v014.jar.col6": "JVM -Xverify:all",
+        "v014.jar.sum": "8 / 13 完整重编译；13 / 13 通过校验",
+        "v014.jar.note": "全部 7,326 个单元 <code>javac</code> 语法错误为 0。校验在每个 JAR 的“可编译子集”上进行（仅用原始 JAR 提供签名，校验类路径中不含原始库）：<strong>0 VerifyError、0 ClassFormatError、0 IncompatibleClassChangeError</strong>。55 个未通过单元集中在泛型见证推断（hipparchus、jgrapht、apfloat）、枚举/重载边界与访问可见性；仍有 5 个方法桩（hipparchus 2、javaparser 3）。",
+        "v014.ho.cap": "维度 1 · 9 个盲测 JAR（从未出现在测试或调优中；Java 7–17，涵盖编译器、解析器、几何、SAT、集合与协程）— 相同依赖下 v0.13.0 与 v0.14.0 对比：",
+        "v014.ho.col2": "v0.13.0 通过",
+        "v014.ho.col3": "v0.14.0 通过",
+        "v014.ho.col4": "方法桩（v0.13 → v0.14）",
+        "v014.ho.note": "泛化效果真实但有限：盲测通过率 97.5% &rarr; 97.6%，方法桩 92 &rarr; 86，且无单元回退。<code>jts-core</code>（Java 8，带 <code>strictfp</code> 构造器）由 661/662 提升为 662/662，并通过 662/0 校验。<code>janino</code> 与 <code>kotlinx-coroutines</code> 因部分重编译子集未收敛而没有校验数字。盲测集暴露出的边界已在下方如实列出，没有隐藏。",
+        "v014.dr.cap": "维度 3 · 运行时差分预言机：同一确定性负载与异常边界分别在原始 JAR 与 JavaJive 重编译类上运行：",
+        "v014.dr.col1": "库",
+        "v014.dr.col2": "负载",
+        "v014.dr.col3": "输出行数 / 字节",
+        "v014.dr.col4": "加载类数（重编译 / 原始）",
+        "v014.dr.col5": "结果",
+        "v014.dr.same": "完全一致",
+        "v014.dr.note": "两次运行都输出到 stdout/stderr，因此返回值、状态与未捕获异常（类型、消息、栈形态）作为同一字节流比对；退出码同样一致（0/0）。其中 7 个库运行时已把原始库 JAR 从类路径移除；<code>jgrapht</code> 以原始 JAR 作为未能重编译类的回退（重编译 80 个 / 原始 27 个）。该预言机抓到了一个真实缺陷：RoaringBitmap 的 <code>RunContainer.xor</code> 能通过重编译与校验，却在运行时崩溃——共享同一外层循环出口的两个并列内层循环丢失了 <code>break</code>；已在 CFG 层修复并加入回归测试。确定性负载是证据，不是对每个方法等价的证明。",
+        "v014.apk.cap": "维度 2 · 11 个真实生产 Android APK（8 个已知 + 3 个盲测）：<code>dex2jar --best-effort</code> &rarr; JVM <code>-Xverify:all</code> &rarr; 反编译 &rarr; 带常量池幻影类路径的 <code>javac</code>：",
+        "v014.apk.col1": "APK",
+        "v014.apk.col2": "DEX（版本）",
+        "v014.apk.col3": "类数",
+        "v014.apk.col4": "DEX 桩（类/方法）",
+        "v014.apk.col5": "JVM VerifyError",
+        "v014.apk.col6": "方法桩",
+        "v014.apk.col7": "幻影类路径 javac 通过率 &ge;",
+        "v014.apk.note": "A 阶段翻译所有类，0 个类外壳、0 个 DEX 方法桩、0 个 <code>VerifyError</code> / <code>ClassFormatError</code> / <code>IncompatibleClassChangeError</code>；B 阶段输出全部 <code>.java</code> 文件，0 个整类桩、0 个 <code>javac</code> 语法错误。幻影类路径仅由翻译后 JAR 自身的常量池、签名、<code>InnerClasses</code>、注解与调用/字段指令生成，用来隔离被 R8 裁剪的第三方 SDK 类。它无法得知两个缺失外部类型之间的继承边，因此通过率是<strong>保守下界</strong>；剩余问题主要来自 R8 标识符混淆、Kotlin 擦除冲突与可选 SDK 依赖。与 v0.13.0 相比，3 个盲测 APK 的文件级结果基本不变（两版均为 86.9% / 88.9% / 84.3%），v0.14.0 在 mihon、aegis、gallery 上新增 3 个“失败即关闭”的方法桩（8 个已知 APK 由 815 &rarr; 818）。语料中真实 APK 为 DEX 035&ndash;039；DEX 040/041 由固定语料测试覆盖，不是实测应用。",
+        "v014.gap.h2": "为何是 v0.14.0 而非 v1.0.0 — 精确的剩余边界",
+        "v014.gap.1": "Kotlin 协程 <code>invokeSuspend</code> 不可约状态机：kotlinx-coroutines 中有 84 个方法桩（另有 <code>LimitedDispatcher</code> 中一处 Kotlin elvis 汇合无法解析）。",
+        "v014.gap.2": "方法级泛型推断：多态方法引用的静态泛型见证与自限定矩阵泛型（vavr 88.3%，ejml-ddense 81.8%）。",
+        "v014.gap.3": "编译器中的确定赋值与重载边界（janino 4 个文件、ecj 8 个文件、hipparchus 26 个文件）。",
+        "v014.gap.4": "整包 APK 源码重编译受 R8 混淆与 Kotlin 擦除限制（每个应用的幻影类路径通过率为 73.5%&ndash;95.9%）。",
+        "v014.gap.5": "janino 与 kotlinx-coroutines 缺少校验证据；运行时预言机覆盖 8 个库的确定性负载，而非全部方法。",
         "ga.h2": "跨版本审计与历史基线 · v0.4.0 / v0.3.0",
         "ga.p": '项目继续保留 v0.4.0 的 <strong>38 个历史 JAR 审计</strong>、<strong>250 项隔离语义往返</strong>，以及 v0.3.0 的 34-JAR 基线（18,759 / 18,759 单元，2026-09-05）。编译、JVM 校验、方法 stub 与运行一致性各自独立记录；详见 <a href="https://github.com/yaklang/javajive/blob/main/docs/historical-jar-audit.md">历史 JAR 审计</a>、<a href="https://github.com/yaklang/javajive/blob/main/docs/decompiler-semantic-audit.md">语义审计</a>与 <a href="https://github.com/yaklang/javajive/blob/main/BENCHMARK.md">BENCHMARK.md</a>。',
         "bench.s1": '历史 v0.3.0 类级干净率 — 18,759 / 18,759 个摊平单元零 <code>javac</code> 错误可重编译',

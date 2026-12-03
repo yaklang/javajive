@@ -43,6 +43,45 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v0.14.0
+
+Measured with the final pure-Go `CGO_ENABLED=0` binary (OpenJDK 21.0.2 +
+`android-34.jar`), under four anti-overfitting dimensions. No fix names a class,
+package, method or sample; every change is an invariant of the JVM/DEX
+specification, dominance/CFG analysis or the JLS type system, and `Precision`
+mode proofs are unchanged. Release decision: **v0.14.0, not v1.0.0 GA** — the
+boundaries below are still open.
+
+| Dimension | Result (final v0.14.0 binary) |
+|---|---|
+| 1 · Unseen holdout (never used in tests or tuning) | **9 JARs, 4,041 units: 97.6% clean (3,943)**, v0.13.0 on identical dependencies 97.5% (3,940); method stubs 92 → 86; no unit regressed. **3 APKs (35,996 classes)** with the same file-level result as v0.13.0. |
+| 2 · `javac` + `java -Xverify:all` | Known **13 JARs, 7,326 units: 99.2% clean (7,271)**, 0 syntax errors, 5 method stubs (25 in v0.13.0). Verification of every clean subset: **0 VerifyError / ClassFormatError / IncompatibleClassChangeError** on 20 of 22 JARs (janino and kotlinx-coroutines did not converge to a verifiable subset). **11 APKs (91,386 classes, DEX 035–039): 0 VerifyError, 0 DEX stubs, 0 `javac` syntax errors.** |
+| 3 · Differential runtime oracle | **8 / 8 libraries byte-identical** between the original JAR and the decompile → recompile classes: xz, jheaps, RoaringBitmap, asm, apfloat, jts, sat4j with the original library JAR removed from the classpath; jgrapht with the original JAR as a fallback (80 rebuilt / 27 original classes). |
+| 4 · Repository gates | `go build ./...`, `go build -tags javajive_full_jdk ./...`, `go vet ./...`, `requiredci -check` and `-run contract|corpus|algorithm|dex`, `./test/cross`, `./test/complexjar`, `./test/external`: all pass. |
+
+- **What the oracle found.** `RunContainer.xor` in RoaringBitmap recompiled and
+  verified but threw `ArrayIndexOutOfBoundsException` at runtime: two sibling
+  inner loops sharing one outer-loop exit had lost their `break`. It is fixed in
+  the CFG layer (a structured `if` now owns the loop break on its sole normal
+  fall-through edge) with a regression test that fails without the fix.
+- **Other general fixes.** Loop bodies never absorb strict dominators of their
+  header; `super.m(...)` generic parameters resolve through non-generic
+  subclasses; `strictfp` is dropped from constructors (JLS 8.8.3); lambda
+  `-parameters` metadata for class files ≥ 52 and assignable non-final lambda
+  formals (JLS 15.27.1); inherited member types shadow imports (JLS 6.4.1, 8.5);
+  Java 11+ private interface nestmate bridges; R8-stripped `ACC_ENUM` restored on
+  direct `java.lang.Enum` subclasses.
+- **Honest remaining boundaries.** 84 Kotlin coroutine `invokeSuspend` state
+  machine stubs (kotlinx-coroutines); static generic witnesses for poly method
+  references and F-bounded matrix generics (vavr 88.3%, ejml-ddense 81.8%);
+  definite-assignment/overload edges in compilers; whole-APK recompilation is
+  bounded by R8 minification and Kotlin erasure — the constant-pool phantom
+  classpath clean rate per APK is 73.5%–95.9% (85.3% over 91,386 classes) and is a
+  conservative lower bound; the runtime oracle is a deterministic workload, not a
+  proof for every method; v0.14.0 adds 3 fail-closed APK method stubs (815 → 818).
+
+See [BENCHMARK.md](BENCHMARK.md) for all per-artifact tables.
+
 ## Validation of v0.13.0
 
 Measured in pure-Go `CGO_ENABLED=0` builds after removing all legacy `JDEC_*`

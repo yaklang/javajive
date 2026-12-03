@@ -95,7 +95,7 @@ func readLambdaParameterMetadata(object *ClassObject, method *MemberInfo, work *
 	}
 	// ClassWriter adds ACC_SYNTHETIC to each implementation parameter. The
 	// source formal controls only its name and FINAL bit (OpenJDK javac8).
-	if object.MajorVersion != 52 || method.AccessFlags != 0x100a && method.AccessFlags != 0x1002 {
+	if object.MajorVersion < 52 || method.AccessFlags != 0x100a && method.AccessFlags != 0x1002 {
 		return nil, false
 	}
 	name, named := sourceBridgeUTF8(object, method.NameIndex)
@@ -167,13 +167,25 @@ func (c *ClassObjectDumper) lambdaParameterMetadataInScope(method *MemberInfo, w
 }
 
 func (c *ClassObjectDumper) retainLambdaParameterMetadataAllowed(flags uint16) bool {
-	return c != nil && c.obj != nil && c.obj.MajorVersion == 52 &&
+	return c != nil && c.obj != nil && c.obj.MajorVersion >= 52 &&
 		c.options.RetainUnprovedSource && c.options.Mode != Precision &&
 		sourceLambdaImplementationFlags(flags)
 
 }
 
 func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScope(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {
+	projection, known := c.lambdaParameterMetadataInFactoryScopeStrict(method, work, active, factory)
+	if known || c == nil || !c.options.RetainUnprovedSource || c.options.Mode == Precision || c.checkWork() != nil {
+		return projection, known
+	}
+	// A parameter table names the physical formals; it carries no behavior. When
+	// the selected compiler cannot regenerate it, a retained-unproved request
+	// keeps the arrow with its canonical synthesized formal names. Strict and
+	// Precision requests never take this branch.
+	return nil, true
+}
+
+func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScopeStrict(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {
 	if c == nil {
 		return nil, false
 	}

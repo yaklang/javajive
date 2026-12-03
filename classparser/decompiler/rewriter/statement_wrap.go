@@ -1163,10 +1163,18 @@ func (s *RewriteManager) Rewrite() error {
 							// until a nested terminal loop has been wrapped.
 							// Materialize newly exposed exits before this
 							// continuation becomes an opaque IfStatement.
-							if protectedRetryOnly || len(n.Next) == 0 || slices.Contains(n.Next, node) || s.searchLoopEnd(n, n.Next[0], s.LoopRegionReducible) != node {
-								// A loop that already owns this continuation
-								// needs no second pass. Keep looking for an
-								// enclosing loop whose branch also exits here.
+							if protectedRetryOnly || len(n.Next) == 0 || slices.Contains(n.Next, node) {
+								continue
+							}
+							end := s.searchLoopEnd(n, n.Next[0], s.LoopRegionReducible)
+							// A loop that already owns this continuation needs no
+							// second pass. A loop whose earlier pass saw no exit at
+							// all (a sibling nested loop was still cyclic, so no
+							// normal boundary was provable) and which now has one
+							// must materialize it exactly once, whether or not that
+							// boundary is itself a container awaiting rewrite.
+							newlyExposed := len(n.Next) == 1 && end != nil && !slices.Contains(n.Next, end)
+							if end != node && !newlyExposed {
 								continue
 							}
 						}
