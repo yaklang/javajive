@@ -55,7 +55,6 @@ func TestAdversarialMemberEntryKeepsEnclosingGenericSignatures(t *testing.T) {
 		for _, profile := range []SourceCompilerProfile{NativeJavac8, ModernJavac} {
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", name, profile, debug), func(t *testing.T) {
-					t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 					fixture := strings.ReplaceAll(memberEntrySignatureFixture, "EntryOwner", name)
 					constructorSuffixFamilyWithOriginalCompilerRoundTrip(t, fixture, debug, []string{name, name + "$Entry"}, "16:member-entry:lexical:bridge:identity\n", 8, 8, ModernJavac, profile)
 				})

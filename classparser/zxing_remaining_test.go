@@ -17,7 +17,7 @@ func TestCharacterSetECIEnumFoldIsLoadBearing(t *testing.T) {
 	if object.AccessFlags&0x4000 == 0 {
 		t.Fatal("original declaration no longer is an enum")
 	}
-	assertReviewedSources(t, raw, "JDEC_ZXING_REMAINING_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		requireReviewedPattern(t, source, `public enum CharacterSetECI\b`)
 		// Spaces around the comma have no bearing on the two alias values.
 		requireReviewedPattern(t, source, `Cp437\(new int\[\]\{\s*0\s*,\s*2\s*\}\s*,\s*new String\[0\]\)`)
@@ -28,55 +28,55 @@ func TestCharacterSetECIEnumFoldIsLoadBearing(t *testing.T) {
 }
 
 func TestMultiFormatReaderPreservesAssignmentArrayLength(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/MultiFormatReader.class", "JDEC_ZXING_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/MultiFormatReader.class",
 		"Reader[] var2 = null;", "int var1 = (var2 = this.readers).length;", "var2[var2_1].reset();")
 }
 
 func TestISBNResultParserPreservesStringAssignmentReceiver(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/ISBNResultParser.class", "JDEC_ZXING_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/ISBNResultParser.class",
 		"String var3 = null;", "(var3 = getMassagedText(var1)).length()", "return new ISBNParsedResult(var3);")
 }
 
 func TestPDF417BarcodeMetadataObjectRetypeIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/PDF417ScanningDecoder.class", "JDEC_ZXING_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/PDF417ScanningDecoder.class",
 		"BarcodeMetadata var5 = null;",
-		"Object var5 = null;")
+	)
 }
 
 func TestDetectionResultCodewordObjectRetypeIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/DetectionResult.class", "JDEC_ZXING_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/DetectionResult.class",
 		"Codeword var8 = null;",
-		"Object var8 = null;")
+	)
 }
 
 func TestGenericGFPolyPreservesDistinctCoefficientLocals(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/GenericGFPoly.class", "JDEC_ZXING_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/GenericGFPoly.class",
 		"int[] var3 = null;", "int var2 = (var3 = this.coefficients).length;",
 		"int[] var3_1 = var1.coefficients;", "int[] var4 = var3_1;", "int var8 = var3[var7];", "this.field.multiply(var8,var4[var9])")
 }
 
 func TestURIResultParserMatcherFindIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/URIResultParser.class", "JDEC_ZXING_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/URIResultParser.class",
 		"(var2 = URL_WITH_PROTOCOL_PATTERN.matcher((CharSequence)(var0))).find()",
-		"var2 = URL_WITH_PROTOCOL_PATTERN.matcher((CharSequence)(var0)).find()")
+	)
 }
 
 func TestGeneralAppIdBlockParsedResultIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/GeneralAppIdDecoder.class", "JDEC_ZXING_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/GeneralAppIdDecoder.class",
 		"BlockParsedResult var3 = null;",
-		"DecodedInformation var3 = null;")
+	)
 }
 
 func TestAztecDetectorBullsEyeFloatIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/AztecDetector.class", "JDEC_ZXING_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/AztecDetector.class",
 		"float var12 = 0.0F;",
-		"int var12 = 0;")
+	)
 }
 
 func TestPDF417GenerateBarcodeLogicStringSlotIsLoadBearing(t *testing.T) {
 	raw, code, _ := reviewedFixtureMethod(t, "testdata/regression/PDF417.class", "generateBarcodeLogic", "")
 	assertReviewedOpcode(t, code, 166, core.OP_INVOKEVIRTUAL)
-	assertReviewedSources(t, raw, "JDEC_ZXING_REMAINING_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public void generateBarcodeLogic\(`)
 		// The StringBuilder result is both an error-correction input and the
 		// later barcode payload, independent of shifted temporary numbering.
@@ -92,7 +92,7 @@ func TestQRDecoderSavedExceptionCatchIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 27, core.OP_ASTORE, 5)
 	assertReviewedOpcode(t, code, 83, core.OP_ATHROW)
 	assertReviewedOpcode(t, code, 86, core.OP_ATHROW)
-	assertReviewedSources(t, raw, "JDEC_ZXING_REMAINING_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public DecoderResult decode\(BitMatrix \w+, Map<`)
 		for _, exception := range []string{"FormatException", "ChecksumException"} {
 			caught := requireReviewedPattern(t, body, `catch\(`+exception+`\s+(\w+)\)\s*\{\s*(\w+)\s*=\s*(\w+)\s*;`)
@@ -105,24 +105,24 @@ func TestQRDecoderSavedExceptionCatchIsLoadBearing(t *testing.T) {
 }
 
 func TestEAN13WriterChecksumTryIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/EAN13Writer.class", "JDEC_ZXING_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/EAN13Writer.class",
 		"try{\n\t\t\t\tvar4 = UPCEANReader.getStandardUPCEANChecksum((CharSequence)(var1));",
-		"try{\n\t\t\t\ttry{\n\t\t\t\t\tif (!(UPCEANReader.checkStandardUPCEANChecksum((CharSequence)(var1)))){")
+	)
 }
 
 func TestPDF417MacroBlockSwitchBreaksAreLoadBearing(t *testing.T) {
-	assertDecompileBothPreserve(t, "testdata/regression/PDF417DecodedBitStreamParser.class", "JDEC_ZXING_REMAINING_OFF",
+	assertDecompileBothPreserve(t, "testdata/regression/PDF417DecodedBitStreamParser.class",
 		"var2.setLastSegment(true);\n\t\t\t\t\t\tcontinue;", "return var1;")
 }
 
 func TestDetectionResultToStringThrowRuntimeIsLoadBearing(t *testing.T) {
 	// The old golden demanded a newly allocated wrapper. Original ATHROW and
 	// try-with-resources cleanup instead require the same throwable identity.
-	assertReviewedThrowableResource(t, "testdata/regression/DetectionResult.class", "JDEC_ZXING_REMAINING_OFF", `public String toString\(\)`, 211, 242)
+	assertReviewedThrowableResource(t, "testdata/regression/DetectionResult.class", `public String toString\(\)`, 211, 242)
 }
 
 func TestPDF417ScanningDecoderToStringThrowRuntimeIsLoadBearing(t *testing.T) {
-	assertReviewedThrowableResource(t, "testdata/regression/PDF417ScanningDecoder.class", "JDEC_ZXING_REMAINING_OFF", `public static String toString\(BarcodeValue\[\]\[\]`, 151, 182)
+	assertReviewedThrowableResource(t, "testdata/regression/PDF417ScanningDecoder.class", `public static String toString\(BarcodeValue\[\]\[\]`, 151, 182)
 }
 
 func TestZxingSnippetBullsEyeAndPDF417(t *testing.T) {

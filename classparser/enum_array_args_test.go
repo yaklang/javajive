@@ -260,10 +260,7 @@ func TestEnumClinitArrayTempDoesNotMoveAcrossEffects(t *testing.T) {
 			}
 		})
 	}
-	t.Setenv("JDEC_ENUM_CLINIT_NEW_OFF", "1")
-	if got := fixEnumClinitIllegalNew(cases["intervening side effect"]); got != cases["intervening side effect"] {
-		t.Fatalf("kill-switch changed source:\n%s", got)
-	}
+
 }
 
 func TestEnumClinitFoldsMultipleContiguousArgumentSpills(t *testing.T) {

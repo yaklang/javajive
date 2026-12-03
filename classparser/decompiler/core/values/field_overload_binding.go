@@ -12,7 +12,7 @@ import (
 // a widening view. The field read, receiver, null check and evaluation count
 // are unchanged. Declaring bounds must erase correctly BEFORE instantiation.
 func (f *FunctionCallExpression) instantiatedFieldOverloadCast(i int, ctx *class_context.ClassContext) string {
-	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil || ctx.SiblingFieldSig == nil || ctx.Getenv("JDEC_GENERIC_FIELD_CHAIN_OFF") != "" || ctx.Getenv("JDEC_INHERITED_FIELD_SIG_OFF") != "" ||
+	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil || ctx.SiblingFieldSig == nil ||
 		f.FunctionName == "<init>" || f.IsSpecialInvoke || f.Kind == InvokeSpecial || f.Kind == InvokeDynamic || !f.HasOriginPC || f.OriginPC < 0 || f.OriginPC > 65535 ||
 		i < 0 || i >= len(f.Arguments) {
 		return ""

@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -146,7 +145,7 @@ func nativeMemberOriginalAccessorAncestorScan(object *ClassObject, load func(str
 // contributes its actual getter choices. A flat archive class retains ordinary
 // methods. External binary declarations retain their original access flags.
 func (z *JarFS) nativeMemberAccessorAncestorFlagsClosed(prepared *nativeMemberPrepared, dependencyGraphClosed bool, peers ...map[string]*nativeMemberPrepared) bool {
-	if z == nil || prepared == nil || prepared.reader == nil || prepared.family == nil || prepared.family.failed || prepared.root == nil || prepared.snapshot == nil || prepared.family.owner != prepared.root.GetClassName() || prepared.snapshot["JDEC_NATIVE_MEMBER_OFF"] != "" {
+	if z == nil || prepared == nil || prepared.reader == nil || prepared.family == nil || prepared.family.failed || prepared.root == nil || prepared.family.owner != prepared.root.GetClassName() {
 		return false
 	}
 	p, d := prepared.family, prepared.reader
@@ -164,14 +163,8 @@ func (z *JarFS) nativeMemberAccessorAncestorFlagsClosed(prepared *nativeMemberPr
 	}
 	for _, component := range peers {
 		for _, peer := range component {
-			if peer == nil || peer.family == nil || peer.family.failed || peer.snapshot == nil || len(peer.snapshot) != len(prepared.snapshot) || !nativeProofWork(d.Work, int64(len(prepared.snapshot))+1) {
+			if peer == nil || peer.family == nil || peer.family.failed || !nativeProofWork(d.Work, 1) {
 				return false
-			}
-			for key, value := range prepared.snapshot {
-				other, known := peer.snapshot[key]
-				if !known || other != value {
-					return false
-				}
 			}
 		}
 	}
@@ -257,23 +250,19 @@ func (z *JarFS) nativeMemberAccessorAncestorFlagsClosed(prepared *nativeMemberPr
 			// Only an actual foreign source-cache query introduces a recursive
 			// dependency. A complete original absence proof needs no such query.
 			if !dependencyChecked {
-				_, cyclic, known := z.nativeMemberDependencyAdmission(p.owner, d.Work, prepared.snapshot)
+				_, cyclic, known := z.nativeMemberDependencyAdmission(p.owner, d.Work)
 				if !known || cyclic {
 					return false
 				}
 				dependencyChecked = true
 			}
-			var entry *nativeMemberCacheEntry
-			jdecenv.Run(prepared.snapshot, func() error {
-				entry = z.nativeMemberEntry(match.object)
-				if entry == nil || entry.family == nil {
-					entry = z.nativeMemberTransactionEntry(match.object)
-				}
-				if entry == nil || entry.family == nil {
-					entry = z.nativeMemberIndependentEntry(match.object)
-				}
-				return nil
-			})
+			entry := z.nativeMemberEntry(match.object)
+			if entry == nil || entry.family == nil {
+				entry = z.nativeMemberTransactionEntry(match.object)
+			}
+			if entry == nil || entry.family == nil {
+				entry = z.nativeMemberIndependentEntry(match.object)
+			}
 			if entry == nil || entry.family == nil || entry.source == "" {
 				return false
 			}

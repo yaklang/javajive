@@ -113,11 +113,6 @@ func TestResolveInstantiatedSignatureRecoversJDKLeafFormal(t *testing.T) {
 		t.Fatalf("JDK leaf formal = %q, want %q", got, want)
 	}
 
-	t.Setenv("JDEC_GENERIC_PARAM_INFER_OFF", "1")
-	params, _ = ResolveInstantiatedSignature(ctx, provider, "example.LocalMap", recvArgs, "computeIfPresent", 2)
-	if len(params) != 0 {
-		t.Fatalf("generic-inference kill switch retained JDK leaf formals: %#v", params)
-	}
 }
 
 func TestResolveInstantiatedSignatureExactSelectsOverloadThroughHierarchy(t *testing.T) {

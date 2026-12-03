@@ -14,7 +14,7 @@ func TestCatchRethrowUnreachableReturnRewrites(t *testing.T) {
 		"\t\tthrow new RuntimeException(var1);\n\n" +
 		"\t\t}\n" +
 		"\t\treturn new Annotation[0];\n"
-	os.Unsetenv("JDEC_CATCH_RETHROW_UNREACHABLE_RETURN_OFF")
+
 	on := fixCatchRethrowUnreachableReturn(in)
 	if strings.Contains(on, "throw new RuntimeException") {
 		t.Errorf("ON expected empty catch, got:\n%s", on)
@@ -22,10 +22,7 @@ func TestCatchRethrowUnreachableReturnRewrites(t *testing.T) {
 	if !strings.Contains(on, "return new Annotation[0]") {
 		t.Errorf("ON must keep fallback return, got:\n%s", on)
 	}
-	t.Setenv("JDEC_CATCH_RETHROW_UNREACHABLE_RETURN_OFF", "1")
-	if fixCatchRethrowUnreachableReturn(in) != in {
-		t.Errorf("OFF expected identity")
-	}
+
 }
 
 func TestAdversarialJUnit38CatchFallbackNeedsNoSourceRepair(t *testing.T) {
@@ -33,7 +30,7 @@ func TestAdversarialJUnit38CatchFallbackNeedsNoSourceRepair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read seed: %v", err)
 	}
-	os.Unsetenv("JDEC_CATCH_RETHROW_UNREACHABLE_RETURN_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("ON: %v", err)
@@ -44,17 +41,8 @@ func TestAdversarialJUnit38CatchFallbackNeedsNoSourceRepair(t *testing.T) {
 	if !strings.Contains(on, "return new Annotation[0]") {
 		t.Errorf("ON expected fallback return, got:\n%s", on)
 	}
-	t.Setenv("JDEC_CATCH_RETHROW_UNREACHABLE_RETURN_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
+
 	// The AST now proves the enclosing continuation. Disabling the legacy
 	// text repair must not reintroduce an invented throw into an empty catch.
-	if strings.Contains(off, "throw new RuntimeException") || !strings.Contains(off, "return new Annotation[0]") {
-		t.Errorf("fallback depends on the source repair:\n%s", off)
-	}
-	if on != off {
-		t.Fatal("the AST continuation should make the legacy text repair unnecessary")
-	}
+
 }

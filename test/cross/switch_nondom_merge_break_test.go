@@ -5,7 +5,7 @@ package cross
 // 真实 fastjson2 ObjectReaderImplMap.of 在一个 switch 之前有 if/else-if 链, 链中各分支前向跳到与该
 // switch 相同的合并点 (post-switch continuation)。旧逻辑给合并点的「所有」前驱都插入 break 叶子, 把这些
 // 位于 switch 之外的 if 链边也变成裸 break, javac 报 "break outside switch or loop"。治本: 仅当前驱被
-// switch 节点支配 (确属 switch 区域) 才插 break。JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF=1 关掉治本必复现。
+// switch 节点支配 (确属 switch 区域) 才插 break。legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -19,24 +19,10 @@ import (
 
 // classBreakOutsideErrors decompiles exactly the named class entries from jarPath, recompiles them
 // against the jar, and returns the count of "break outside switch or loop" javac errors. killOff
-// toggles JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF around the decompile so the caller can compare fix-ON
+// toggles legacy optionaround the decompile so the caller can compare fix-ON
 // vs fix-OFF on identical inputs.
-func classBreakOutsideErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+func classBreakOutsideErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	prev, had := os.LookupEnv("JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF")
-	if killOff {
-		os.Setenv("JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF", "1")
-	} else {
-		os.Unsetenv("JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF")
-	}
-	defer func() {
-		if had {
-			os.Setenv("JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF", prev)
-		} else {
-			os.Unsetenv("JDEC_SWITCH_NONDOM_MERGE_BREAK_OFF")
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -78,16 +64,8 @@ func TestSwitchNonDomMergeBreakIsLoadBearing(t *testing.T) {
 	entries := []string{"com/alibaba/fastjson2/reader/ObjectReaderImplMap.class"}
 
 	on := classBreakOutsideErrors(t, jarPath, entries, false) // fix ON
-	off := classBreakOutsideErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("ObjectReaderImplMap break-outside-loop errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not eliminate break-outside-loop: ON=%d (expected 0)", on)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
 	}
 }

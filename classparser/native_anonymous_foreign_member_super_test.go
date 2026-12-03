@@ -237,7 +237,7 @@ func TestNativeForeignAnonymousMemberSuperProtectedScopeRequiresWholePreparedFor
 			z := nativeArchive(t, files)
 			defer z.Close()
 			root, _ := Parse(files["CurrentNamespace.class"])
-			peer := z.prepareNativeMemberFamilyUnpublished(root, nil)
+			peer := z.prepareNativeMemberFamilyUnpublished(root)
 			if peer == nil {
 				t.Fatal("original prepared lexical forest")
 			}
@@ -287,7 +287,7 @@ func TestNativeForeignAnonymousMemberSuperProtectedNamedScopeRequiresOriginalSpe
 			z := nativeArchive(t, files)
 			defer z.Close()
 			root, _ := Parse(files["CurrentNamespace.class"])
-			peer := z.prepareNativeMemberFamilyUnpublished(root, nil)
+			peer := z.prepareNativeMemberFamilyUnpublished(root)
 			if peer == nil {
 				t.Fatal("original mixed named/anonymous forest")
 			}

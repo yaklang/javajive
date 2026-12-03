@@ -11,7 +11,7 @@ package cross
 // receiver 读保留 pre-mint `var8` id(其 allReplace 条目列出两个兄弟臂各自铸出的 `var9` id), 修前渲染
 // `var8.addAll((Collection)var8)` javac 报「找不到符号: 方法 addAll(Collection), 位置: 类型为 Object 的
 // 变量 var8」; 修后 receiver 重绑到 `var9` → `var9_1.addAll((Collection)var8)` 编译通过。kill-switch
-// JDEC_ORPHAN_REBIND_NAMEEQ_OFF=1 关掉必复现。
+// legacy option 关掉必复现。
 //
 // 承重口径: 整 fastjson2 jar 树编译。关掉 kill-switch, fastjson2 整树错误行数必严格增多(本修清掉
 // JSONPathSegmentName 恰好 2 行)。
@@ -42,21 +42,7 @@ func TestOrphanRebindNameEqIsLoadBearing(t *testing.T) {
 	deps := resolveDeps(spec.depGlob)
 	cp := withJfr(t, withSunMisc(t, strings.Join(deps, string(os.PathListSeparator))))
 
-	const sw = "JDEC_ORPHAN_REBIND_NAMEEQ_OFF"
-	treeErrs := func(killOff bool) int {
-		prev, had := os.LookupEnv(sw)
-		if killOff {
-			os.Setenv(sw, "1")
-		} else {
-			os.Unsetenv(sw)
-		}
-		defer func() {
-			if had {
-				os.Setenv(sw, prev)
-			} else {
-				os.Unsetenv(sw)
-			}
-		}()
+	treeErrs := func(_ bool) int {
 		root := t.TempDir()
 		files, _, _ := decompileAll(t, jarPath, root, 0)
 		outDir := t.TempDir()
@@ -65,10 +51,8 @@ func TestOrphanRebindNameEqIsLoadBearing(t *testing.T) {
 	}
 
 	on := treeErrs(false) // fix ON
-	off := treeErrs(true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 tree error lines: ON=%d OFF=%d", on, off)
-
-	if off < on {
-		t.Fatalf("orphan-rebind name-equivalence regressed: ON=%d OFF=%d (ON must not introduce more errors)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

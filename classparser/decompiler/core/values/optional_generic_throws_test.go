@@ -10,7 +10,7 @@ import (
 )
 
 func TestOptionalGenericThrowsViewRequiresTheExactRawReceiverCall(t *testing.T) {
-	for _, kind := range []string{"raw local", "raw chain", "parameterized", "other owner", "other name", "other descriptor", "static", "special", "wrong arity", "unknown receiver", "class literal", "disabled"} {
+	for _, kind := range []string{"raw local", "raw chain", "parameterized", "other owner", "other name", "other descriptor", "static", "special", "wrong arity", "unknown receiver", "class literal"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := &class_context.ClassContext{}
 			const desc = "(Ljava/util/function/Supplier;)Ljava/lang/Object;"
@@ -27,8 +27,6 @@ func TestOptionalGenericThrowsViewRequiresTheExactRawReceiverCall(t *testing.T) 
 				receiver = NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("java.lang.Object"))
 			case "class literal":
 				receiver = NewJavaClassValue(types.NewJavaClass(owner))
-			case "disabled":
-				t.Setenv("JDEC_OPTIONAL_GENERIC_THROWS_OFF", "1")
 			}
 			call := NewFunctionCallExpression(receiver, NewJavaClassMember(owner, "orElseThrow", desc, mt), mt.FunctionType())
 			call.Arguments = []JavaValue{NewJavaRef(utils.NewRootVariableId(), nil, types.NewParameterizedType("java.util.function.Supplier", []types.JavaType{types.NewJavaClass("java.io.IOException")}))}
@@ -59,7 +57,7 @@ func TestOptionalGenericThrowsViewRequiresTheExactRawReceiverCall(t *testing.T) 
 }
 
 func TestFunctionalReturnSignaturePreservesDescriptorAndVariableScopes(t *testing.T) {
-	for _, kind := range []string{"static", "instance", "instantiated receiver", "class variable", "shadowed class variable", "foreign method variable", "shadowed method variable", "foreign static class variable", "other descriptor", "signature erasure mismatch", "unknown signature", "raw signature", "wrong arity", "private bound", "unknown bound", "missing accessibility", "disabled"} {
+	for _, kind := range []string{"static", "instance", "instantiated receiver", "class variable", "shadowed class variable", "foreign method variable", "shadowed method variable", "foreign static class variable", "other descriptor", "signature erasure mismatch", "unknown signature", "raw signature", "wrong arity", "private bound", "unknown bound", "missing accessibility"} {
 		t.Run(kind, func(t *testing.T) {
 			const desc = "(I)Ljava/util/function/Supplier;"
 			ctx := &class_context.ClassContext{ClassName: "example.Caller"}
@@ -102,8 +100,6 @@ func TestFunctionalReturnSignaturePreservesDescriptorAndVariableScopes(t *testin
 				sig = "(I)Ljava/util/function/Supplier<Lexample/Unknown;>;"
 			case "missing accessibility":
 				ctx.SiblingClassAccessible = nil
-			case "disabled":
-				t.Setenv("JDEC_FUNCTIONAL_RETURN_SIGNATURE_OFF", "1")
 			}
 			ctx.SiblingClassSig = func(name string) (string, map[string]string, bool) {
 				return ownerSig, map[string]string{class_context.MethodDescKey("make", desc): sig}, name == "example/Factory"

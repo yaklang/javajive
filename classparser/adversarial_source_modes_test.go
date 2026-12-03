@@ -60,7 +60,7 @@ func testAuthoredOwnerAcrossSourceModes(t *testing.T, source, owner, driver, wan
 								reconstructed = string(raw)
 							} else {
 								mode := DecompileMode(policy)
-								result, err := DecompileWithOptions(files[owner+".class"], DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return raw, ok }})
+								result, err := DecompileWithOptions(files[owner+".class"], DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return raw, ok }})
 								if err != nil || result.Status != "complete" || len(result.StubMethods) != 0 || result.Mode != mode || mode == Precision && len(result.RulesApplied) != 0 {
 									t.Fatalf("policy result: %v %+v", err, result)
 								}

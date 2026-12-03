@@ -68,12 +68,17 @@ type CustomValue struct {
 
 // ReplaceVar implements JavaValue.
 func (v *CustomValue) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableId) {
+	visits := 0
+	v.replaceVarBudget(oldId, newId, &visits)
+}
+
+func (v *CustomValue) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
 	if v.sourceInstanceOf != nil {
-		v.sourceInstanceOf.operand.ReplaceVar(oldId, newId)
+		replaceVarChild(v.sourceInstanceOf.operand, oldId, newId, visits)
 		return
 	}
 	if v.sourcePrimitive != nil {
-		v.sourcePrimitive.operand.ReplaceVar(oldId, newId)
+		replaceVarChild(v.sourcePrimitive.operand, oldId, newId, visits)
 		return
 	}
 	if v.sourceCaught {

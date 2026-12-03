@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: 调用 java.lang.Enum<E>.compareTo(E) 时不再给实参补多余的 `(Enum)` 上行造型
-// (jdkCalleeParamIsErasedTypeVar, kill-switch JDEC_ENUM_COMPARETO_NOCAST_OFF)。
+// (jdkCalleeParamIsErasedTypeVar,。
 //
 // 镜像 guava AbstractService/ServiceManager `state().compareTo(State.RUNNING)`: compareTo 的描述符把
 // 类型变量 E 擦除为其 bound `java.lang.Enum`, 实参造型逻辑遂把具体枚举常量上行造型成裸 `Enum`
@@ -22,7 +22,7 @@ func TestEnumCompareToNoCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): the enum argument is rendered plainly, no `(Enum)` upcast.
-	os.Unsetenv("JDEC_ENUM_COMPARETO_NOCAST_OFF")
+
 	on, err := Decompile(seed)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -36,12 +36,5 @@ func TestEnumCompareToNoCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the spurious `(Enum)` upcast returns -- the exact "Enum cannot be converted
 	// to <ConcreteEnum>" recompile blocker the fix removes -- proving it is load-bearing.
-	t.Setenv("JDEC_ENUM_COMPARETO_NOCAST_OFF", "1")
-	off, err := Decompile(seed)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "(Enum)(EnumCompareToSeed$State.RUNNING)") {
-		t.Errorf("fix OFF: expected the `(Enum)` upcast fallback, got:\n%s", off)
-	}
+
 }

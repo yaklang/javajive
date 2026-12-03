@@ -3,7 +3,7 @@ package javaclassparser
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 	"sync"
 	"testing"
@@ -101,9 +101,9 @@ func TestNativeIndependentLeafGraphKeepsSourceBoundaries(t *testing.T) {
 					if entry == nil || entry.family == nil {
 						t.Fatal("complete cyclic leaf transaction was not recovered")
 					}
-					policy, _ := json.Marshal(snapshotJDECEnv())
-					a := z.nativeMembersCache["independent-static\x00LeafNamespace$Leaf\x00"+string(policy)]
-					b := z.nativeMembersCache["independent-static\x00LeafSupport$Base\x00"+string(policy)]
+
+					a := z.nativeMembersCache["independent-static\x00LeafNamespace$Leaf"]
+					b := z.nativeMembersCache["independent-static\x00LeafSupport$Base"]
 					if a == nil || b == nil || a.transaction == nil || a.transaction != b.transaction || !a.transaction.completed || len(a.transaction.entries) != 2 {
 						t.Fatal("cycle published without a completed common transaction")
 					}

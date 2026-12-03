@@ -81,7 +81,7 @@ func TestNativeMethodLocalLexicalCaptureKeepsUnprovedModernVersionRefusal(t *tes
 	if e != nil {
 		t.Fatal(e)
 	}
-	if z.prepareNativeMemberFamily(root, snapshotJDECEnv()) != nil {
+	if z.prepareNativeMemberFamily(root) != nil {
 		t.Fatal("local capture proof licensed unproved input namespace")
 	}
 }

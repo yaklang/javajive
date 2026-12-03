@@ -79,8 +79,7 @@ func reviewedCollectionNative(t *testing.T, jar, entry string, want []reviewedCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_HARDJAR_SHAPE_OFF", setting)
+	{
 		fs, err := NewJarFSFromLocal(filepath.Join(home, ".m2/repository", jar))
 		if err != nil {
 			t.Fatal(err)

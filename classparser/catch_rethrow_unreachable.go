@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
@@ -10,11 +9,9 @@ import (
 // That throw is inserted by wrapUncaught* around an already-caught getMethod;
 // the original catch was empty and fell through to the return (junit
 // JUnit38ClassRunner.getAnnotations). javac rejects the leftover return as
-// "unreachable statement". Kill-switch: JDEC_CATCH_RETHROW_UNREACHABLE_RETURN_OFF=1.
+// "unreachable statement".=1.
 func fixCatchRethrowUnreachableReturn(body string) string {
-	if jdecenv.Get("JDEC_CATCH_RETHROW_UNREACHABLE_RETURN_OFF") == "1" {
-		return body
-	}
+
 	from := 0
 	const head = "catch("
 	for {

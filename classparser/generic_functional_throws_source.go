@@ -117,7 +117,7 @@ func (c *ClassObjectDumper) genericFunctionalThrowsScope(code *CodeAttribute, bo
 }
 
 func (c *ClassObjectDumper) genericFunctionalThrowsLeaf(code *CodeAttribute, body []statements.Statement, method *MemberInfo) *genericFunctionalThrowsScope {
-	if c == nil || c.obj == nil || c.FuncCtx == nil || method == nil || code == nil || c.getenv("JDEC_GENERIC_FUNCTIONAL_THROWS_OFF") != "" || len(body) == 0 || len(body) > 128 || len(code.Code) > 4096 || len(code.ExceptionTable) != 0 || core.EffectiveTargetSource(c.options.TargetSourceVersion, c.obj.MajorVersion) < 8 || !nativeProofWork(c.Work, 1) {
+	if c == nil || c.obj == nil || c.FuncCtx == nil || method == nil || code == nil || len(body) == 0 || len(body) > 128 || len(code.Code) > 4096 || len(code.ExceptionTable) != 0 || core.EffectiveTargetSource(c.options.TargetSourceVersion, c.obj.MajorVersion) < 8 || !nativeProofWork(c.Work, 1) {
 		return nil
 	}
 	name, nk := sourceBridgeUTF8(c.obj, method.NameIndex)

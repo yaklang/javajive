@@ -7,7 +7,7 @@ import "github.com/yaklang/javajive/classparser/decompiler/core/values"
 // uses, changing polluted raw-interface behavior. Only a unique recorded store
 // can supply the exception type for Optional.orElseThrow's erased supplier.
 func (d *Decompiler) restoreOptionalSupplierDefinitionViews() {
-	if d.FunctionContext == nil || d.semanticCFG == nil || d.getenv("JDEC_OPTIONAL_SUPPLIER_DEFINITION_OFF") != "" {
+	if d.FunctionContext == nil || d.semanticCFG == nil {
 		return
 	}
 	// Identity may already have been unified across distinct physical refs. Count

@@ -1,18 +1,15 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixBoundedStreamWiden retypes a BoundedInputStream local that is later
 // assigned CRC32VerifyingInputStream or CheckedInputStream (neither is a
 // BoundedInputStream) to InputStream.
-// Kill-switch: JDEC_BOUNDED_STREAM_WIDEN_OFF=1.
+//=1.
 func fixBoundedStreamWiden(body string) string {
-	if jdecenv.Get("JDEC_BOUNDED_STREAM_WIDEN_OFF") == "1" {
-		return body
-	}
+
 	const prefix = "BoundedInputStream "
 	from := 0
 	for {

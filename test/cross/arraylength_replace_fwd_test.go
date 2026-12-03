@@ -15,7 +15,7 @@ package cross
 // CustomValue.ReplaceVar 是空操作:in-scope rewriteVar 与整方法 orphan-rebind 的 ReplaceVar 都无法进入
 // 闭包更新操作数,读取遂保留旧 id、渲染成 `var6.length`(var6 是 Type)-> "cannot find symbol: variable
 // length" x2。治本 (OP_ARRAYLENGTH 补 replaceFunc,转发 ReplaceVar 到操作数,与 OP_CHECKCAST /
-// OP_INSTANCEOF / 数值转换 CustomValue 一致)。JDEC_ARRAYLENGTH_REPLACE_FWD_OFF=1 关掉治本必复现。
+// OP_INSTANCEOF / 数值转换 CustomValue 一致)。legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -31,24 +31,9 @@ import (
 // the jar, and returns the count of "cannot find symbol" errors whose companion "symbol:" line names a
 // missing `variable length` -- i.e. a `.length` rendered on a NON-array variable. Standalone recompile
 // produces unrelated cannot-find-symbol noise, so the two-line pairing isolates exactly this defect.
-func varLengthSymbolErrCount(t *testing.T, jarPath string, killOff bool) int {
+func varLengthSymbolErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_ARRAYLENGTH_REPLACE_FWD_OFF"
 	const entry = "com/alibaba/fastjson2/reader/ObjectReaderProvider.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -104,15 +89,7 @@ func TestArrayLengthReplaceFwdIsLoadBearing(t *testing.T) {
 	}
 
 	on := varLengthSymbolErrCount(t, jarPath, false) // fix ON
-	off := varLengthSymbolErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("ObjectReaderProvider `.length` on non-array symbol errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all `.length` symbol errors: ON=%d (want 0)", on)
 	}

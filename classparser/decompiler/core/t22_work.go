@@ -1,19 +1,8 @@
 package core
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
-
-func (d *Decompiler) getenv(key string) string {
-	if d != nil && d.Env != nil {
-		return d.Env(key)
-	}
-	if d != nil && d.FunctionContext != nil {
-		return d.FunctionContext.Getenv(key)
-	}
-	return jdecenv.Get(key)
-}
 
 // BuildSemanticCFG is the package-level alias used by T22 tests.
 // Production T24/T32 timing uses (*Decompiler).BuildSemanticCFG.

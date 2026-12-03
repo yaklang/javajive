@@ -2,18 +2,14 @@ package javaclassparser
 
 import (
 	"strings"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // fixObjectUsedAsInt retypes `Object varN = null` to `int varN = 0` when the
 // local is used as an int (compared with -1, added, or passed as a write
 // length). commons-io IOUtils.copyLarge: a read() int reuses an Object slot.
-// Kill-switch: JDEC_OBJECT_AS_INT_OFF=1.
+//=1.
 func fixObjectUsedAsInt(body string) string {
-	if jdecenv.Get("JDEC_OBJECT_AS_INT_OFF") == "1" {
-		return body
-	}
+
 	from := 0
 	for {
 		rel := strings.Index(body[from:], "Object var")
@@ -38,9 +34,7 @@ func fixObjectUsedAsInt(body string) string {
 }
 
 func fixIntUsedAsInstanceof(body string) string {
-	if jdecenv.Get("JDEC_INT_INSTANCEOF_OBJECT_OFF") == "1" {
-		return body
-	}
+
 	from := 0
 	for {
 		rel := strings.Index(body[from:], "int var")
@@ -66,7 +60,7 @@ func fixIntUsedAsInstanceof(body string) string {
 
 func objectUsedAsInt(chunk, ident string) bool {
 	embeddedRef, embeddedInt := embeddedAssignComparisonEvidence(chunk, ident)
-	localEvidence := jdecenv.Get("JDEC_OBJECT_AS_INT_LOCAL_EVIDENCE_OFF") != "1"
+
 	// A local used as a monitor, assigned `new`, or compared to null is a
 	// reference slot. Those coinciding with `) > (` elsewhere in the member
 	// must not flip it back to int (ConstructorResolver lock object).
@@ -74,7 +68,7 @@ func objectUsedAsInt(chunk, ident string) bool {
 		strings.Contains(chunk, ident+" = new ") ||
 		strings.Contains(chunk, ident+") == (null)") ||
 		strings.Contains(chunk, ident+") != (null)") ||
-		(localEvidence && embeddedRef) {
+		embeddedRef {
 		return false
 	}
 	direct := strings.Contains(chunk, "(-1) != ("+ident) ||
@@ -96,15 +90,8 @@ func objectUsedAsInt(chunk, ident string) bool {
 		strings.Contains(chunk, "("+ident+") / (") ||
 		(strings.Contains(chunk, ident+") == (") && !strings.Contains(chunk, ident+") == (null)")) ||
 		(strings.Contains(chunk, "("+ident+") == (") && !strings.Contains(chunk, "("+ident+") == (null)"))
-	if localEvidence {
-		return direct || embeddedInt
-	}
-	// Legacy compatibility path retained only for the load-bearing kill switch.
-	// It joined two unrelated facts from anywhere in the method: an embedded
-	// assignment to ident and an arbitrary comparison involving another value.
-	return direct ||
-		(strings.Contains(chunk, "("+ident+" = ") && strings.Contains(chunk, ") > (")) ||
-		(strings.Contains(chunk, "("+ident+" = ") && strings.Contains(chunk, ") == (") && !strings.Contains(chunk, "== (null)"))
+
+	return direct || embeddedInt
 }
 
 // embeddedAssignComparisonEvidence classifies only the comparison immediately

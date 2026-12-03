@@ -61,8 +61,8 @@ func TestBoolIntOperandCmpIsLoadBearing(t *testing.T) {
 		t.Fatal("equality field is not original Z receiver member")
 	}
 	var enabledCondition, local string
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_BOOL_INT_OPERAND_CMP_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)
@@ -101,15 +101,7 @@ func TestBoolIntOperandCmpIsLoadBearing(t *testing.T) {
 		if condition == "" || strings.Count(condition, "_nonMerging") != 1 || len(regexp.MustCompile(`\b`+regexp.QuoteMeta(local)+`\b`).FindAllString(condition, -1)) != 1 {
 			t.Fatal("original field/local comparison def-use relationship missing")
 		}
-		if setting == "" {
-			enabledCondition = condition
-			continue
-		}
-		compact := compactReviewedGenericSource(condition)
-		plain := strings.NewReplacer("(", "", ")", "").Replace(compact)
-		if plain != "this._nonMerging!="+local && plain != local+"!=this._nonMerging" {
-			t.Fatalf("gateOFF no longer pins raw int/Z comparison: %s", condition)
-		}
+		enabledCondition = condition
 	}
 	// Compile and execute only the extracted condition in an authored tiny
 	// receiver. Historical Jackson code and dependencies are never executed.

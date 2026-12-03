@@ -9,7 +9,6 @@ import (
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 	"github.com/yaklang/javajive/dex2jar/ir"
 	"github.com/yaklang/javajive/dex2jar/model"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 type polySlotKey struct {
@@ -2154,6 +2153,19 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 			targetDesc = resolved
 			useInterfaceRef = isIface
 		}
+	} else if !isStaticInvoke(instruction.Opcode) && !isInterfaceInvoke(instruction.Opcode) && !isSpecialInvoke(instruction.Opcode) &&
+		callee.Class == "Ljava/lang/Object;" && callee.Name == "clone" && descriptor == "()Ljava/lang/Object;" &&
+		len(instruction.Regs) > 0 {
+		recvCat := l.resolvedUseCategoryAt(l.index, instruction.Regs[0])
+		if recvCat.Kind == ir.Reference && recvCat.Descriptor != "" && recvCat.Descriptor != "Ljava/lang/Object;" {
+			if strings.HasPrefix(recvCat.Descriptor, "[") {
+				targetDesc = recvCat.Descriptor
+			} else if strings.HasPrefix(recvCat.Descriptor, "L") {
+				if target, ok := l.classIndex()[recvCat.Descriptor]; !ok || target.AccessFlags&dexInterface == 0 {
+					targetDesc = recvCat.Descriptor
+				}
+			}
+		}
 	} else if (instruction.Opcode == 0x70 || instruction.Opcode == 0x76) && callee.Name != "<init>" && l.class.AccessFlags&dexInterface != 0 {
 		useInterfaceRef = true
 	} else if isStaticInvoke(instruction.Opcode) {
@@ -2724,7 +2736,7 @@ func (l *methodLowerer) isDelegationSite(index int) bool {
 // receiver remain unmodified between store.index and l.delegationIndex, so the
 // pre-delegation temporary copy can be elided safely.
 func (l *methodLowerer) canDirectDeferredStore(store *deferredStore) bool {
-	if jdecenv.Get("JDEC_DEX_DIRECT_DEFERRED_OFF") == "1" || len(l.delegationSites) > 1 || l.delegationIndex < 0 || store.index < 0 || store.index >= l.delegationIndex {
+	if len(l.delegationSites) > 1 || l.delegationIndex < 0 || store.index < 0 || store.index >= l.delegationIndex {
 		return false
 	}
 	startBlock := l.blockOfInstruction(store.index)

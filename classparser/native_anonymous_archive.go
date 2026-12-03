@@ -1,8 +1,6 @@
 package javaclassparser
 
 import (
-	"encoding/json"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 	"sync"
 )
@@ -59,13 +57,7 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 	if z.archive != nil && z.archive.budget != nil && z.archive.budget.Work().CheckAlloc(0) != nil {
 		return nil, false
 	}
-	snap, bound := jdecenv.Current()
-	if !bound || snap == nil {
-		snap = snapshotJDECEnv()
-	}
-	snap = jdecPolicyMap(snap)
-	policy, _ := json.Marshal(snap)
-	key := owner + "\x00" + string(policy)
+	key := owner
 	if independent {
 		key = "independent\x00" + key
 	}
@@ -112,7 +104,6 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 			d.options.Context = z.archive.ctx
 			d.options.TargetRelease = z.archive.targetRelease
 		}
-		d.options.EnvSnapshot = snap
 		var p *nativeAnonymousFamily
 		if independent {
 			root := d.originalNativeAnonymousIndependentRoot()
@@ -142,9 +133,7 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 			return
 		}
 		d.nativeAnonymousRoot = p
-		var source string
-		var err error
-		jdecenv.Run(snap, func() error { source, err = d.DumpClass(); return err })
+		source, err := d.DumpClass()
 		if err != nil || !p.completeSource(source) || d.sourceDegraded {
 			return
 		}

@@ -4,7 +4,7 @@ package javaclassparser
 // 的类型变量 C (描述符把它擦成边界 Comparable) 时, 给实参补 `(Comparable)` 只是无操作的向上造型, 却会让
 // javac 在调用点把 C 推断成 Comparable 而非精确的 Integer, 破坏后续推断 (guava Range.closed /
 // ContiguousSet.create 一族)。修复后这类造型被丢弃, 让精确实参类型驱动推断。kill-switch
-// JDEC_NO_ERASED_TYPEVAR_NOCAST 置位后造型回归, 证明承重于本修复。
+// legacy option置位后造型回归, 证明承重于本修复。
 
 import (
 	"os"
@@ -31,7 +31,7 @@ func TestErasedTypeVarCastSuppressionIsLoadBearing(t *testing.T) {
 	plainArg := regexp.MustCompile(`pick\(Integer\.valueOf`)
 
 	// Fix ON (default): the no-op `(Comparable)` upcast on a type-variable parameter is dropped.
-	os.Unsetenv("JDEC_NO_ERASED_TYPEVAR_NOCAST")
+
 	on, err := DecompileWithResolver(impl, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -44,12 +44,5 @@ func TestErasedTypeVarCastSuppressionIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the legacy no-op upcast reappears, proving the suppression is load-bearing.
-	t.Setenv("JDEC_NO_ERASED_TYPEVAR_NOCAST", "1")
-	off, err := DecompileWithResolver(impl, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !comparableCast.MatchString(off) {
-		t.Errorf("fix OFF: expected legacy `(Comparable)` upcast (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

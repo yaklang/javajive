@@ -38,7 +38,7 @@ import (
 )
 
 // Version is the javajive library/CLI version.
-const Version = "0.12.3"
+const Version = "0.13.0"
 
 // HasEmbeddedJDKConstructorBundle reports whether this binary was compiled with
 // `-tags javajive_full_jdk` (embedding the 7.7 MiB JDK constructor classfile
@@ -210,6 +210,7 @@ func Decompile(classBytes []byte) (string, error) {
 type DecompileOptions = classparser.DecompileOptions
 type DecompileResult = classparser.DecompileResult
 type DecompileMode = classparser.DecompileMode
+type TraceConfig = classparser.TraceConfig
 type Limits = classparser.Limits
 type WorkBudget = classparser.WorkBudget
 

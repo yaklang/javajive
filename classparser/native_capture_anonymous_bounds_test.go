@@ -28,7 +28,7 @@ func TestNativeCapturedAnonymousBoundsCannotBorrowCallerFormals(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
 			owner, _ := Parse(files["DependentCaptureOwner.class"])
-			prepared := z.prepareNativeMemberFamily(owner, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(owner)
 			if prepared == nil || prepared.family == nil || prepared.family.anonymous == nil {
 				t.Fatal("original dependent-bound family")
 			}

@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialSharedFallbackReturnRetainsItsSelectedEdge(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class FastDecision {
  public static int commits,early,fallbacks;

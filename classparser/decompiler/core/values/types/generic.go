@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -294,7 +293,7 @@ func lowerBoundedWildcard(t JavaType) (*JavaWildcardType, bool) {
 // core of Phase 3 generic inference (Bug AH): the JDK signatures are stable API, so substituting the
 // receiver's type args is sound, e.g. Iterable<T>.iterator() -> Iterator<T>, Iterator<T>.next() -> T.
 // Returns nil (caller keeps the erased descriptor return) for anything not in the table, for raw
-// (no-type-arg) receivers, or for wildcard type args. Gated by the caller's JDEC_GENERIC_INFER_OFF.
+// (no-type-arg) receivers, or for wildcard type args. Gated by the caller's legacy option.
 func InstantiateJDKMethodReturn(rawClass, method string, argc int, typeArgs []JavaType) JavaType {
 	if len(typeArgs) == 0 {
 		return nil
@@ -400,7 +399,7 @@ var jdkSortedMapFamily = map[string]bool{
 // or a method outside the set). The JDK signatures are stable API, so substituting the receiver's
 // type args is sound -- this is the parameter analogue of InstantiateJDKMethodReturn. ntype is the
 // number of receiver type args, used to disambiguate arities.
-func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype int, getenv func(string) string) int {
+func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype int) int {
 	switch rawClass {
 	case "java.util.function.Consumer":
 		if method == "accept" && argc == 1 && ntype == 1 && paramIndex == 0 {
@@ -461,8 +460,8 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 	// cannot be converted to K"; guava Maps$FilteredEntrySortedMap.lastKey `sortedMap().headMap(objKey)`).
 	// Only KEY positions resolve to K; NavigableMap's boolean inclusivity flags and the value-typed
 	// get/remove/containsKey(Object) are left as fixed (fall through to -1). Kill-switch
-	// JDEC_SORTED_MAP_KEY_PARAM_OFF.
-	if jdkSortedMapFamily[rawClass] && ntype == 2 && getenv("JDEC_SORTED_MAP_KEY_PARAM_OFF") == "" {
+	// legacy option.
+	if jdkSortedMapFamily[rawClass] && ntype == 2 {
 		switch method {
 		case "headMap", "tailMap":
 			// SortedMap.headMap(K) [argc 1]; NavigableMap.headMap(K, boolean) [argc 2, only param0=K].
@@ -494,7 +493,7 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 	// descriptor erases E to its bound, so an Object-typed value flows in without the source's `(E)` cast;
 	// guava Iterators$ConcatenatedIterator `this.metaIterators.addFirst(rawDeque.removeLast())`).
 	if (method == "addFirst" || method == "addLast" || method == "offerFirst" || method == "offerLast" || method == "push") &&
-		argc == 1 && ntype == 1 && paramIndex == 0 && jdkDequeFamily[rawClass] && getenv("JDEC_DEQUE_PARAM_OFF") == "" {
+		argc == 1 && ntype == 1 && paramIndex == 0 && jdkDequeFamily[rawClass] {
 		return 0
 	}
 	// List<E>.set(int, E) / add(int, E): the SECOND parameter is the element type arg (the first is the
@@ -505,7 +504,7 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 	// the List sub-family: only List declares 2-arg set/add(int, E); Set/Queue/Deque never do, so a
 	// same-named 2-arg call on them cannot exist in verified bytecode, but the family gate keeps it
 	// provably scoped.
-	if (method == "set" || method == "add") && argc == 2 && ntype == 1 && paramIndex == 1 && jdkListFamily[rawClass] && getenv("JDEC_LIST_SET_PARAM_OFF") == "" {
+	if (method == "set" || method == "add") && argc == 2 && ntype == 1 && paramIndex == 1 && jdkListFamily[rawClass] {
 		return 0
 	}
 	// AtomicReference<V>: the V-typed value-parameter methods whose descriptor erases V to Object. The
@@ -519,9 +518,8 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 	// type arg, so all qualifying params map to 0. Restricted to ntype==1 (a bare or
 	// non-wildcard-parameterized AtomicReference<V>); the existing wildcard gate in
 	// InstantiateJDKMethodParam already returns nil for `AtomicReference<?>`. Kill-switch
-	// JDEC_ATOMIC_REF_PARAM_OFF.
-	if rawClass == "java.util.concurrent.atomic.AtomicReference" && ntype == 1 &&
-		getenv("JDEC_ATOMIC_REF_PARAM_OFF") == "" {
+	// legacy option.
+	if rawClass == "java.util.concurrent.atomic.AtomicReference" && ntype == 1 {
 		switch method {
 		case "compareAndSet", "weakCompareAndSet", "weakCompareAndSetPlain":
 			if argc == 2 && (paramIndex == 0 || paramIndex == 1) {
@@ -562,39 +560,18 @@ func InstantiateJDKMethodParam(rawClass, method string, argc, paramIndex int, ty
 // argument was `? super X` and the returned type is X. If X is itself parameterized while the argument
 // retains only X's raw erasure, javac capture conversion requires an explicit `(X)` cast even though
 // the raw classes match. Ordinary concrete receiver arguments do not need that same-erasure cast.
+// InstantiateJDKMethodParamInfo is InstantiateJDKMethodParam with provenance for the one case where
+// the returned type came from a `? super X` wildcard's lower bound rather than a direct type arg.
 func InstantiateJDKMethodParamInfo(rawClass, method string, argc, paramIndex int, typeArgs []JavaType) (instantiated JavaType, lowerBound bool) {
-	return InstantiateJDKMethodParamInfoWithEnv(rawClass, method, argc, paramIndex, typeArgs, jdecenv.Lookup())
-}
-
-// InstantiateJDKMethodParamInfoWithEnv threads an explicit request policy through
-// the complete JDK leaf resolution. Never rediscover ambient goroutine bindings
-// inside a hierarchy walk; a nested request must not change its caller policy.
-func InstantiateJDKMethodParamInfoWithEnv(rawClass, method string, argc, paramIndex int, typeArgs []JavaType, getenv func(string) string) (instantiated JavaType, lowerBound bool) {
-	if getenv == nil {
-		getenv = jdecenv.Lookup()
-	}
-	// This helper is also the leaf reached when the unified hierarchy resolver
-	// walks out of the input jar and hits a JDK declaration. Keep the public
-	// umbrella switch authoritative at that boundary too; otherwise
-	// JDEC_GENERIC_PARAM_INFER_OFF disables direct call-site inference but leaves
-	// inherited JDK fallbacks active (e.g. jar class -> List<String>.add).
-	if getenv("JDEC_GENERIC_PARAM_INFER_OFF") != "" || len(typeArgs) == 0 {
+	if len(typeArgs) == 0 {
 		return nil, false
 	}
-	idx := jdkMethodParamTypeArgIndex(rawClass, method, argc, paramIndex, len(typeArgs), getenv)
+	idx := jdkMethodParamTypeArgIndex(rawClass, method, argc, paramIndex, len(typeArgs))
 	if idx < 0 || idx >= len(typeArgs) {
 		return nil, false
 	}
-	// Only the SELECTED type argument must be a denotable target. A sibling
-	// wildcard (`Map<E, ? super V>.put`) used to abort the whole method, dropping the
-	// perfectly-denotable `E` key cast (commons-collections4 MapBackedSet.addAll). A wildcard
-	// at idx itself ordinarily bails because `(? extends V)` / `?` have an unnameable capture.
-	// The lower-bounded `? super V` exception is safe for the methods in this table: every mapped
-	// position consumes that type argument, so V is exactly the value type accepted by the capture.
-	// This is the direct-JDK counterpart of ResolveInstantiatedParamType's hierarchy path.
 	if isWildcardType(typeArgs[idx]) {
-		if wildcard, ok := lowerBoundedWildcard(typeArgs[idx]); ok &&
-			getenv("JDEC_GENERIC_SUPERWILDCARD_OFF") == "" {
+		if wildcard, ok := lowerBoundedWildcard(typeArgs[idx]); ok {
 			return wildcard.Bound, true
 		}
 		return nil, false
@@ -609,18 +586,6 @@ func InstantiateJDKMethodParamInfoWithEnv(rawClass, method string, argc, paramIn
 // recovering their formal signatures exposes when a materialized lambda kept
 // only the erased types from LambdaMetafactory's instantiated method descriptor.
 func InstantiateJDKMethodParamType(rawClass, method string, argc, paramIndex int, typeArgs []JavaType) JavaType {
-	return InstantiateJDKMethodParamTypeWithEnv(rawClass, method, argc, paramIndex, typeArgs, jdecenv.Lookup())
-}
-
-// InstantiateJDKMethodParamTypeWithEnv is the nested-formal counterpart of
-// InstantiateJDKMethodParamInfoWithEnv and preserves the same explicit policy.
-func InstantiateJDKMethodParamTypeWithEnv(rawClass, method string, argc, paramIndex int, typeArgs []JavaType, getenv func(string) string) JavaType {
-	if getenv == nil {
-		getenv = jdecenv.Lookup()
-	}
-	if getenv("JDEC_GENERIC_PARAM_INFER_OFF") != "" {
-		return nil
-	}
 	// Consumer-taking JDK declarations are target-typed just like Map's
 	// remapping functions. Their descriptors expose only raw Consumer, while
 	// the receiver fixes the complete source formal. Keep this table bounded to
@@ -1690,7 +1655,7 @@ func internalToDot(name string) string {
 // non-in-scope variable would not compile, and the erasure blocker bucket is scalar casts only. A JDK
 // supertype reached after jar-internal substitution is resolved through the bounded JDK declaration
 // table; other external provider misses yield nil. provider==nil disables the walk. Gated upstream by
-// JDEC_GENERIC_RESOLVE_OFF.
+// legacy option.
 func ResolveInstantiatedParamType(funcCtx *class_context.ClassContext, provider ClassSigProvider, recvRaw string, recvArgs []JavaType, method, descriptor string, argc, paramIndex int) JavaType {
 	if funcCtx == nil || provider == nil || recvRaw == "" || method == "" || paramIndex < 0 {
 		return nil
@@ -1717,7 +1682,7 @@ func resolveParamWalk(funcCtx *class_context.ClassContext, provider ClassSigProv
 		// A jar-internal hierarchy may terminate at a parameterized JDK
 		// declaration (ProtocolStrings -> List<String>). Reuse the bounded JDK
 		// method table after composing the arguments along the preceding edges.
-		instantiated, _ := InstantiateJDKMethodParamInfoWithEnv(internalToDot(internal), method, argc, paramIndex, args, funcCtx.Getenv)
+		instantiated, _ := InstantiateJDKMethodParamInfo(internalToDot(internal), method, argc, paramIndex, args)
 		return instantiated
 	}
 	// sigma: this node's formal type params -> actual args (positional; raw receiver -> empty sigma).
@@ -1991,7 +1956,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 		params := make([]JavaType, argc)
 		found := false
 		for i := range params {
-			if p := InstantiateJDKMethodParamTypeWithEnv(internalToDot(internal), method, argc, i, args, funcCtx.Getenv); p != nil {
+			if p := InstantiateJDKMethodParamType(internalToDot(internal), method, argc, i, args); p != nil {
 				params[i] = p
 				found = true
 			}
@@ -2302,9 +2267,7 @@ func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType,
 	// Function<? super F,...>.apply(F) / Collections2$FilteredCollection family. A concrete or out-of-scope
 	// bound is rarer and riskier, so it stays nil.
 	if w, isW := lowerBoundedWildcard(res); isW {
-		if funcCtx.Getenv("JDEC_GENERIC_SUPERWILDCARD_OFF") != "" {
-			return nil
-		}
+
 		if bjc, okb := w.Bound.RawType().(*JavaClass); okb && funcCtx.IsTypeParam(bjc.Name) {
 			return w.Bound
 		}

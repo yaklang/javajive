@@ -3,7 +3,7 @@ package javaclassparser
 import (
 	"errors"
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"io"
 	"maps"
 	"os"
@@ -126,20 +126,16 @@ type ClassObjectDumper struct {
 	rewriteIndex          *rewriteApplicabilityIndex
 	rewriteHashes         map[string]string
 	rewriteSchedulerStats rewriteSchedulerMetrics
-	// rewriteSchedulerDisabled is a test/benchmark override. Production
-	// bisection uses JDEC_REWRITE_SCHEDULER_OFF through jdecenv. The
-	// environment is read once per dumper: sourceRewrite runs this check on
-	// every one of the hundred-plus rules in the Compatibility chain.
-	rewriteSchedulerDisabled    bool
-	rewriteSchedulerSwitchReady bool
-	rewriteSchedulerSwitchOff   bool
-	Work                        *workbudget.Budget
-	diagTruncated               bool
+	// rewriteSchedulerDisabled is a test/benchmark override alongside
+	// DecompileOptions.DisableRewriteScheduler.
+	rewriteSchedulerDisabled bool
+	Work                     *workbudget.Budget
+	diagTruncated            bool
 	// Set by actual degraded output, never by scanning user literals/comments.
 	sourceDegraded                  bool
 	overloadFamilyUnproven          bool
 	reconciledGenericSuperInterface bool
-	overloadUnknownSeen    map[string]bool
+	overloadUnknownSeen             map[string]bool
 	// Set only inside one constructor effect proof after checking the exact
 	// final receiver and its complete original finalizer ancestry.
 	constructorReceiverFinalizerSilent bool
@@ -203,7 +199,7 @@ type ClassObjectDumper struct {
 	// nesting strictly increases depth, and two lambdas at the SAME depth are always siblings in
 	// DISJOINT scopes (safe to share names). Top-level lambdas (depth 1) keep `l<i>`, so the common
 	// case is byte-for-byte unchanged. See DumpMethodWithInitialId. Kill-switch:
-	// JDEC_LAMBDA_PARAM_SCOPE_OFF=1 restores the flat `l<i>` naming.
+	// legacy option restores the flat `l<i>` naming.
 	lambdaDepth       int
 	fieldDefaultValue map[string]string
 	// enumConstantSourceName maps a bytecode ACC_ENUM field to the distinct
@@ -371,7 +367,7 @@ func (c *ClassObjectDumper) selfInnerClassAccessFlags() (uint16, bool) {
 // and '$' names are lexical evidence, not VM access permission. Legacy peers
 // instead invoke original accessor methods; widening their private fields,
 // static methods or constructors changes the original declaration contract.
-// Kill-switch: JDEC_NEST_PRIVATE_PACKAGE_OFF=1.
+//=1.
 func (c *ClassObjectDumper) nestDemotePrivate() bool {
 	if c.obj == nil || c.obj.MajorVersion < 55 ||
 		(!hasOriginalNestAttribute(c.obj, "NestHost") && !hasOriginalNestAttribute(c.obj, "NestMembers")) {
@@ -382,9 +378,7 @@ func (c *ClassObjectDumper) nestDemotePrivate() bool {
 	if c.nativeCaptureFields != nil || c.nativeMethodLocalCurrent != nil || c.nativeMemberCurrent != nil || c.nativeEnumConstantCurrent != nil || c.nativeMemberRoot != nil && c.nativeMemberRoot.owner == c.obj.GetClassName() {
 		return false
 	}
-	if c.getenv("JDEC_NEST_PRIVATE_PACKAGE_OFF") == "1" {
-		return false
-	}
+
 	if strings.Contains(c.obj.GetClassName(), "$") {
 		return true
 	}
@@ -509,7 +503,7 @@ func innerSelfAccessFlags(obj *ClassObject) (uint16, bool) {
 // type gets (JLS 7.5.1), so its bare simple name must be rendered fully-qualified. Being constant-pool
 // based, the result is independent of body render order (the streaming importer could otherwise decide
 // too late). Returns nil (strict no-op) when the kill-switch is set, the pool is unavailable, or no
-// cross-package simple-name clash exists -- the common case. Kill-switch: JDEC_SAMEPKG_FQ_OFF=1.
+// cross-package simple-name clash exists -- the common case.=1.
 // extractDescriptorClassNames pulls every reference-type internal name out of a JVM descriptor or
 // generic Signature string. A reference type is spelled `L<binary/name>;` in a descriptor and
 // `L<binary/name>...` (terminated by `;`, `<`, or `.`) inside a generic Signature. Type variables
@@ -612,11 +606,9 @@ func (c *ClassObjectDumper) forEachReferencedTypeName(visit func(binary string))
 // pick which owner must take the single-type import when several referenced
 // types share one simple name and one of them cannot be spelled fully
 // qualified. Constant-pool based, so body render order cannot change it.
-// Kill-switch: JDEC_CROSSPKG_IMPORT_OWNER_OFF=1.
+//=1.
 func (c *ClassObjectDumper) computeTypeRefsBySimple() map[string][]string {
-	if c.getenv("JDEC_CROSSPKG_IMPORT_OWNER_OFF") != "" {
-		return nil
-	}
+
 	bySimple := map[string]map[string]struct{}{}
 	c.forEachReferencedTypeName(func(binary string) {
 		dotted := strings.ReplaceAll(binary, "/", ".")
@@ -651,9 +643,7 @@ func (c *ClassObjectDumper) computeTypeRefsBySimple() map[string][]string {
 }
 
 func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
-	if c.getenv("JDEC_SAMEPKG_FQ_OFF") != "" {
-		return nil
-	}
+
 	if c.obj == nil || c.obj.ConstantPoolManager == nil {
 		return nil
 	}
@@ -702,22 +692,6 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 }
 
 func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
-	// Type() asks for JDEC_* on every call. An unbound dump used os.Getenv
-	// and the process env lock serialized every decompile worker. Copy the
-	// environment once for this class. A caller that already bound a snapshot
-	// keeps it; EnterLive below is only for that nested case.
-	if c != nil && c.options.EnvSnapshot == nil {
-		if _, bound := jdecenv.Current(); !bound {
-			snap := jdecenv.CaptureProcess()
-			c.options.EnvSnapshot = snap
-			defer func() { c.options.EnvSnapshot = nil }()
-			_ = jdecenv.Run(snap, func() error {
-				rendered, dumpError = c.DumpClass()
-				return nil
-			})
-			return rendered, dumpError
-		}
-	}
 	recoveryComments := javaJiveRecoveryComments(c.obj)
 	if recoveryComments != "" {
 		defer func() {
@@ -764,15 +738,6 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			}
 			releaseClassDumpScratch(obj)
 		}()
-	}
-	if c.options.EnvSnapshot == nil {
-		// Nested legacy Dump (Dump/Decompile inside DecompileWithOptions) must
-		// push a live-env sentinel and restore the outer snapshot. A top-level
-		// Dump has no outer frame: EnterLive would still bind, forcing every
-		// jdecenv.Get to parse runtime.Stack for goid (CoverUndeclared 70x).
-		if _, ok := jdecenv.Current(); ok {
-			defer jdecenv.EnterLive()()
-		}
 	}
 	if source, committed, err := c.standaloneEnumSwitchSource(); committed || err != nil {
 		return source, err
@@ -876,16 +841,16 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// `... is defined in an inaccessible class or interface` and `package Outer$Inner does not exist`
 	// (the single biggest fastjson2 blocker: JSONReader$Feature / JSONWriter$Feature / JSONReader$Context).
 	// Recover ACC_PUBLIC from InnerClasses (this is exactly what javap consults) and keep `public` for a
-	// genuinely public nested type. Kill-switch: JDEC_NESTED_PUBLIC_OFF=1 restores legacy stripping.
+	// genuinely public nested type.=1 restores legacy stripping.
 	if strings.Contains(rawClassName, "$") {
 		// `protected` is illegal at top level (a flattened nested unit is emitted as a top-level class),
 		// so always drop it.
 		accessFlags = strings.TrimSpace(strings.ReplaceAll(accessFlags, "protected", ""))
 		innerFlags, isNested := c.selfInnerClassAccessFlags()
 		switch {
-		case c.getenv("JDEC_NESTED_PUBLIC_OFF") != "":
-			// Legacy: strip `public` from every '$'-named class (kept for A/B comparison).
-			accessFlags = strings.TrimSpace(strings.ReplaceAll(accessFlags, "public", ""))
+
+		// Legacy: strip `public` from every '$'-named class (kept for A/B comparison).
+
 		case !isNested:
 			// A GENUINE top-level class whose name merely contains '$' (gson's `$Gson$Preconditions` /
 			// `$Gson$Types`, deliberately '$'-named to avoid collisions): it appears in NO InnerClasses
@@ -907,7 +872,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			if !strings.Contains(accessFlags, "public") {
 				accessFlags = strings.TrimSpace("public " + accessFlags)
 			}
-		case innerFlags&0x0004 == 0x0004 && c.getenv("JDEC_NESTED_PROTECTED_PUBLIC_OFF") == "":
+		case innerFlags&0x0004 == 0x0004:
 			// Genuinely nested AND `protected` per InnerClasses. A protected nested type is reachable
 			// from subclasses in OTHER packages via inheritance (e.g. cglib's
 			// AbstractClassGenerator.Source / .ClassLoaderData, used by subclasses in the beans/proxy/
@@ -917,15 +882,15 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			// package" -- the single biggest spring-core cglib blocker, 44 error lines across ~15
 			// classes). `protected` is illegal at top level, so the only faithful-enough, recompile-safe
 			// top-level encoding is to WIDEN it to `public` (widening visibility never breaks a compile).
-			// Kill-switch: JDEC_NESTED_PROTECTED_PUBLIC_OFF=1 restores the legacy package-private stripping.
+			//=1 restores the legacy package-private stripping.
 			if !strings.Contains(accessFlags, "public") {
 				accessFlags = strings.TrimSpace("public " + accessFlags)
 			}
 		default:
 			// Package-private nested only (neither ACC_PUBLIC nor ACC_PROTECTED).
-			// Protected with JDEC_NESTED_PROTECTED_PUBLIC_OFF set falls here and
-			// must stay non-public. Kill-switch: JDEC_NESTED_PACKAGE_PUBLIC_OFF=1.
-			if innerFlags&0x0004 == 0 && c.getenv("JDEC_NESTED_PACKAGE_PUBLIC_OFF") == "" {
+			// Protected with legacy optionset falls here and
+			// must stay non-public.=1.
+			if innerFlags&0x0004 == 0 {
 				if !strings.Contains(accessFlags, "public") {
 					accessFlags = strings.TrimSpace("public " + accessFlags)
 				}
@@ -996,7 +961,6 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		c.ClassName = packageName + "." + identityName
 	}
 	funcCtx := &class_context.ClassContext{
-		Env:                  c.getenv,
 		Work:                 c.Work,
 		ClassName:            c.ClassName,
 		SupperClassName:      supperClassName,
@@ -1043,14 +1007,14 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// `ObjectIdGenerators.PropertyGenerator`). The later assignment (method-signature setup)
 	// overwrites with a fresh cache of the same provider. Without this, header-time refs stay
 	// flat while GetAllImported (after wiring) imports the OUTER class -- javac "cannot find
-	// symbol". Kill-switch JDEC_EXTERNAL_NESTED_DOT_OFF still applies inside nestedTypeShouldDot.
+	// symbol". still applies inside nestedTypeShouldDot.
 	funcCtx.SiblingSuperTypes = c.buildSiblingSuperTypes()
 	funcCtx.SiblingClassAccessible = c.buildSiblingClassAccessible()
 	funcCtx.SiblingClassSig = c.buildSiblingClassSig()
 	// Precompute the same-package simple names that must be rendered fully-qualified because the class
 	// also references a different-package type of the same simple name (whose import would shadow the
 	// same-package one). Constant-pool based, so it is independent of body render order. See
-	// ClassContext.SamePkgFQNames. Kill-switch: JDEC_SAMEPKG_FQ_OFF=1.
+	// ClassContext.SamePkgFQNames.=1.
 	funcCtx.SamePkgFQNames = c.computeSamePkgFQNames()
 	if c.nativeOuterContext != nil {
 		if funcCtx.SamePkgFQNames == nil {
@@ -1064,7 +1028,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// ClassContext can decide which owner must take the single-type import when
 	// one of them cannot be spelled fully qualified. Constant-pool based, so the
 	// decision cannot depend on body render order. Kill-switch:
-	// JDEC_CROSSPKG_IMPORT_OWNER_OFF=1.
+	// legacy option.
 	funcCtx.TypeRefsBySimple = c.computeTypeRefsBySimple()
 	// The backing-array protocol proved this enum's compiler array field. Source
 	// regenerates it, so its read-only uses render through the clone factory.
@@ -1089,45 +1053,44 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// Converter<Integer, Integer>` or `enum LexicographicalComparator implements Comparator<int[]>`
 	// would otherwise render with raw supertypes and fail to override the erased generic methods.
 	// Keyed by the raw dotted class name so it can be matched against each erased supertype below.
-	// Kill-switch: JDEC_GENERIC_SUPERS_OFF=1 restores the erased supertypes.
+	//=1 restores the erased supertypes.
 	origSuperClassName := supperClassName
 	buildSuperHeader := func(superName string) (string, bool) {
 		genericSuperByRaw := map[string]string{}
 		genericSuperTypeByRaw := map[string]types.JavaType{}
 		hadGeneric := false
-		if c.getenv("JDEC_GENERIC_SUPERS_OFF") == "" {
-			for _, attr := range c.obj.Attributes {
-				sigAttr, ok := attr.(*SignatureAttribute)
-				if !ok {
-					continue
-				}
-				sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex)
-				if err != nil || sigStr == "" {
-					break
-				}
-				sup, sigIfaces := types.ParseClassSignatureSupers(sigStr)
-				recordGeneric := func(t types.JavaType) {
-					raw := genericSupertypeRawName(t)
-					if raw == "" {
-						return
-					}
-					rendered := t.String(funcCtx)
-					// Only override when the recovered type actually carries type arguments; a raw
-					// supertype in the signature adds nothing and must not shadow the erased name.
-					if strings.Contains(rendered, "<") {
-						genericSuperByRaw[raw] = rendered
-						genericSuperTypeByRaw[raw] = t
-						hadGeneric = true
-					}
-				}
-				if sup != nil {
-					recordGeneric(sup)
-				}
-				for _, it := range sigIfaces {
-					recordGeneric(it)
-				}
+
+		for _, attr := range c.obj.Attributes {
+			sigAttr, ok := attr.(*SignatureAttribute)
+			if !ok {
+				continue
+			}
+			sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex)
+			if err != nil || sigStr == "" {
 				break
 			}
+			sup, sigIfaces := types.ParseClassSignatureSupers(sigStr)
+			recordGeneric := func(t types.JavaType) {
+				raw := genericSupertypeRawName(t)
+				if raw == "" {
+					return
+				}
+				rendered := t.String(funcCtx)
+				// Only override when the recovered type actually carries type arguments; a raw
+				// supertype in the signature adds nothing and must not shadow the erased name.
+				if strings.Contains(rendered, "<") {
+					genericSuperByRaw[raw] = rendered
+					genericSuperTypeByRaw[raw] = t
+					hadGeneric = true
+				}
+			}
+			if sup != nil {
+				recordGeneric(sup)
+			}
+			for _, it := range sigIfaces {
+				recordGeneric(it)
+			}
+			break
 		}
 
 		rawSuper := ""
@@ -1154,7 +1117,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			}
 			rawIfaceNames = append(rawIfaceNames, rawIfaceName)
 		}
-		if c.options.RetainUnprovedSource && c.getenv("JDEC_GENERIC_IFACE_RECONCILE_OFF") == "" {
+		if c.options.RetainUnprovedSource {
 			if c.reconcileGenericSuperInterfaces(funcCtx, rawSuper, rawIfaceNames, genericSuperByRaw, genericSuperTypeByRaw) {
 				c.reconciledGenericSuperInterface = true
 				hadGeneric = len(genericSuperByRaw) > 0
@@ -1217,11 +1180,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 				// non-java.lang package (java.lang.annotation.Annotation, java.lang.reflect.Type) gets
 				// its import registered; a throwaway context loses it and the class header recompiles as
 				// "cannot find symbol" (spring MergedAnnotationSelector / FirstRunOfPredicate). Kill-switch
-				// JDEC_TYPEPARAM_BOUND_IMPORT_OFF restores the (import-less) throwaway rendering.
+				// legacy optionrestores the (import-less) throwaway rendering.
 				boundCtx := funcCtx
-				if c.getenv("JDEC_TYPEPARAM_BOUND_IMPORT_OFF") != "" {
-					boundCtx = nil
-				}
+
 				if tp := types.ParseClassSignature(sigStr, boundCtx); tp != "" {
 					classTypeParams = tp
 				}
@@ -1240,7 +1201,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// enclosing METHOD formals. Original EnclosingMethod ownership and full descriptors establish their
 	// lexical binding, including Object-bound shadowing, static cuts and bound dependencies. Only class
 	// declarations without a method scope use the older enclosing-class projection. Kill-switch:
-	// JDEC_INNER_TYPEVAR_OFF=1.
+	// legacy option.
 	//
 	// RESTRICTED to classes that declare NO formal type parameters of their own. For such a
 	// pure-inherited inner class the flattened reference sites still carry the enclosing type arguments
@@ -1259,8 +1220,8 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		classTypeParamNames = append(classTypeParamNames, c.nativeTypeParams...)
 	}
 	var unprovedDroppedFree []string
-	if c.nativeCaptureFields == nil && c.getenv("JDEC_INNER_TYPEVAR_OFF") == "" && len(classTypeParamNames) == 0 {
-		free := flattenedFreeTypeVariables(c.obj, classSigStr, c.getenv("JDEC_INNER_METHODPARAM_TYPEVAR_INJECT_OFF") == "")
+	if c.nativeCaptureFields == nil && len(classTypeParamNames) == 0 {
+		free := flattenedFreeTypeVariables(c.obj, classSigStr, true)
 		// Variables are emitted in first-seen (supertype-then-field) order. The canonical enclosing order
 		// is NOT recoverable from single-class bytecode (the synthetic this$0 field is erased to the raw
 		// enclosing type with no Signature, and InnerClasses carries only names), so a sibling override
@@ -1277,7 +1238,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// When the used set is a SUBSET of the NEAREST generic enclosing class's formal parameters (which
 		// is exactly what a singly-nested reference carries), adopt that full ordered set so declaration
 		// and reference arities AND order agree. The `free ⊆ encl` guard keeps deeper-nesting and
-		// method-level residuals on the existing usage-based path. Kill-switch JDEC_INNER_ENCLOSING_ARITY_OFF.
+		// method-level residuals on the existing usage-based path..
 		projected, methodBounds, _, methodScope, projectionErr := c.projectFlattenedMethodFormals(free)
 		if projectionErr != nil {
 			if !c.options.RetainUnprovedSource || isRequestWorkError(projectionErr) {
@@ -1298,14 +1259,12 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			// (Range requires `C extends Comparable`) fails javac with "type argument C is not within
 			// bounds of type-variable C". Bounds default to bare names when no enclosing bound is found
 			// (single-class decompile, Object bound, or a bound referencing an out-of-scope variable).
-			// Kill-switch JDEC_INNER_TYPEVAR_BOUND_OFF restores the bare-name behavior.
+			// restores the bare-name behavior.
 			bounds := methodBounds
 			if !methodScope {
 				bounds = c.enclosingTypeParamBounds(free)
 			}
-			if c.getenv("JDEC_INNER_TYPEVAR_BOUND_OFF") != "" {
-				bounds = nil
-			}
+
 			decls := make([]string, len(free))
 			for i, n := range free {
 				if clause, ok := bounds[n]; ok && clause != "" {
@@ -1342,9 +1301,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// signatures that is NOT one of its own formal parameters) and mark them for raw-erasure at
 	// parameterized type-argument render sites (`Node<K,V>` -> `Node`): legal, runtime-identical, and
 	// matching the local var already emitted raw. Derived from THIS class's own bytecode only (no sibling
-	// resolver), so it works under single-class decompile too. Kill-switch: JDEC_INNER_RAW_ERASE_OFF.
+	// resolver), so it works under single-class decompile too..
 	var rawEraseTypeVars map[string]bool
-	if ownFormalNames := types.ClassFormalTypeParamNames(classSigStr); c.getenv("JDEC_INNER_RAW_ERASE_OFF") == "" && c.nativeCaptureFields == nil {
+	if ownFormalNames := types.ClassFormalTypeParamNames(classSigStr); c.nativeCaptureFields == nil {
 		if flags, ok := c.selfInnerClassAccessFlags(); ok && flags&StaticFlag == 0 {
 			own := make(map[string]bool, len(ownFormalNames))
 			for _, n := range ownFormalNames {
@@ -1404,7 +1363,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			// LinkedCaseInsensitiveMap$EntrySet extends AbstractSet, overriding Iterable.forEach(
 			// Consumer<? super Entry>)) is EXCLUDED (its super has no `$`), so a genuine JDK-generic
 			// override keeps its parameterized parameter and is not broken. Kill-switch
-			// JDEC_INNER_RAW_ERASE_METHOD_PARAM_OFF.
+			// legacy option.
 			eraseMethodParams := len(ownFormalNames) > 0
 			// Case (b): a NO-own-formal flattened class whose SUPERCLASS is an own-formal `$`-named
 			// SIBLING (same top-level nest) that itself raw-erased its method params via case (a). The
@@ -1414,12 +1373,12 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			// subclass's override params to match the base restores the override relation. Gated on the
 			// super ACTUALLY being own-formal (so it went through case (a)); a no-own-formal `$` super
 			// declares+renders those vars generically, so erasing here would instead CREATE a clash.
-			if !eraseMethodParams && c.getenv("JDEC_INNER_RAW_ERASE_METHOD_PARAM_OFF") == "" {
+			if !eraseMethodParams {
 				if c.superIsOwnFormalFlattenedSibling() {
 					eraseMethodParams = true
 				}
 			}
-			if eraseMethodParams && c.getenv("JDEC_INNER_RAW_ERASE_METHOD_PARAM_OFF") == "" {
+			if eraseMethodParams {
 				for _, method := range c.obj.Methods {
 					for _, mattr := range method.Attributes {
 						if sa, ok := mattr.(*SignatureAttribute); ok {
@@ -1451,7 +1410,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			}
 		}
 	}
-	if c.options.RetainUnprovedSource && c.getenv("JDEC_INNER_RAW_ERASE_OFF") == "" &&
+	if c.options.RetainUnprovedSource &&
 		c.nativeCaptureFields == nil && c.nativeOuterContext == nil &&
 		c.nativeMemberCurrent == nil && c.nativeMethodLocalCurrent == nil {
 		declaredClass := make(map[string]bool, len(classTypeParamNames))
@@ -1518,9 +1477,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// enclosing chain (`E extends InternalEntry<..>` -> InternalEntry, so `nextEntry.getNext()` still
 	// resolves), defaulting to java.lang.Object for an unbounded variable (or with no resolver, where a
 	// bare undeclared name failed anyway). Runtime-identical, and sibling overrides erase to the same
-	// signature so the override relation is preserved. Kill-switch: JDEC_INNER_STANDALONE_ERASE_OFF.
+	// signature so the override relation is preserved..
 	var standaloneEraseTypeVars map[string]string
-	if len(rawEraseTypeVars) > 0 && c.getenv("JDEC_INNER_STANDALONE_ERASE_OFF") == "" {
+	if len(rawEraseTypeVars) > 0 {
 		// A variable this class actually DECLARES (own formal params, or enclosing vars injected onto a
 		// flattened no-own-formal inner class) is in scope and must NOT be standalone-erased: doing so
 		// turns a legitimate `V execute(...)` return into `Object`, breaking the override against the
@@ -1560,7 +1519,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// Own bounds are rendered only after hidden enclosing bindings have
 		// their proved source erasures. Rendering them during signature discovery
 		// leaves an out-of-scope outer variable in a physical member's class head.
-		if len(standaloneEraseTypeVars) != 0 && len(types.ClassFormalTypeParamNames(classSigStr)) != 0 && c.getenv("JDEC_TYPEPARAM_BOUND_IMPORT_OFF") == "" {
+		if len(standaloneEraseTypeVars) != 0 && len(types.ClassFormalTypeParamNames(classSigStr)) != 0 {
 			classTypeParams = types.ParseClassSignature(classSigStr, c.FuncCtx)
 		}
 		// A no-own-formal subclass that DECLARES the enclosing vars (injected) must still
@@ -1568,7 +1527,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// standalone-erased those same names (Itr.output(Object,Object) vs $1.output(K,V)).
 		// Only names that were skipped from StandaloneEraseTypeVars because they are
 		// declared here. Gated on the same kill-switch as standalone erase.
-		if c.getenv("JDEC_INNER_STANDALONE_ERASE_OFF") == "" && len(rawEraseTypeVars) > 0 {
+		if len(rawEraseTypeVars) > 0 {
 			declaredHere := map[string]bool{}
 			for _, n := range classTypeParamNames {
 				declaredHere[n] = true
@@ -1666,13 +1625,13 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// Descriptor-keyed companion: (name, EXACT descriptor) is unique in the JVM, so unlike the
 		// arity-keyed map it keeps same-arity overloads that the arity path must drop as ambiguous, letting
 		// a same-class call recover its erased argument cast via its exact descriptor. Kill-switch
-		// JDEC_SAMECLASS_DESC_SIG_OFF disables population (so the consumer degrades to the arity path).
+		// legacy optiondisables population (so the consumer degrades to the arity path).
 		methodSignaturesByDesc := map[string]string{}
 		// All-method (name, descriptor) presence set (regardless of Signature), so a renderer can detect
 		// genuine overload ambiguity (a second same-arity overload with a different descriptor). Populated
-		// for every non-<init>/non-<clinit> method. Kill-switch consumer: JDEC_NULL_ARG_CAST_OFF.
+		// for every non-<init>/non-<clinit> method. Kill-switch consumer: legacy option.
 		methodDescriptors := map[string]bool{}
-		recordByDesc := c.getenv("JDEC_SAMECLASS_DESC_SIG_OFF") == ""
+
 		for _, m := range c.obj.Methods {
 			name, err := c.obj.getUtf8(m.NameIndex)
 			// <init>/<clinit> are NOT recorded: a non-static inner class's constructor Signature OMITS the
@@ -1697,10 +1656,10 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 				if err != nil || sigStr == "" || !strings.HasPrefix(sigStr, "(") && !strings.HasPrefix(sigStr, "<") {
 					continue
 				}
-				if recordByDesc {
-					// (name, descriptor) is unique -- no collision handling needed.
-					methodSignaturesByDesc[class_context.MethodDescKey(name, descriptor)] = sigStr
-				}
+
+				// (name, descriptor) is unique -- no collision handling needed.
+				methodSignaturesByDesc[class_context.MethodDescKey(name, descriptor)] = sigStr
+
 				key := class_context.MethodSigKey(name, len(methodParamFieldDescriptors(descriptor)))
 				if methodSigSeen[key] {
 					// (name, arity) collision: ambiguous, drop so no call resolves it.
@@ -1762,10 +1721,10 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// Augment with DIRECT-supertype (inherited) generic method signatures so a `this.m(objVal)`
 		// call to an inherited generic method recovers its erased `(K)` argument cast too. Same-class
 		// signatures (already in methodSignatures/methodSigSeen) always win. Kill-switch
-		// JDEC_GENERIC_SUPER_METHOD_OFF.
-		if c.getenv("JDEC_GENERIC_SUPER_METHOD_OFF") == "" {
-			c.collectInheritedThisMethodSignatures(classSigStr, classTypeParamNames, methodSignatures, methodSigSeen)
-		}
+		// legacy option.
+
+		c.collectInheritedThisMethodSignatures(classSigStr, classTypeParamNames, methodSignatures, methodSigSeen)
+
 		if len(methodSignatures) > 0 {
 			c.FuncCtx.MethodSignatures = methodSignatures
 		}
@@ -1776,53 +1735,53 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// leading this$0/outer-capture parameters, so its signature-param count is LESS than the descriptor
 		// (= call argument) count; recording it would mis-index arguments (guava TreeBasedTable$TreeRow).
 		// Only record when the two counts MATCH (top-level / static-nested constructors). Overloads
-		// colliding on arity are dropped. Kill-switch JDEC_CTOR_WILDCARD_CAST_OFF.
-		if c.getenv("JDEC_CTOR_WILDCARD_CAST_OFF") == "" {
-			ctorSignatures := map[int]string{}
-			ctorSeen := map[int]bool{}
-			ctorByDesc := map[string]string{}
-			for _, m := range c.obj.Methods {
-				name, err := c.obj.getUtf8(m.NameIndex)
-				if err != nil || name != "<init>" {
+		// colliding on arity are dropped..
+
+		ctorSignatures := map[int]string{}
+		ctorSeen := map[int]bool{}
+		ctorByDesc := map[string]string{}
+		for _, m := range c.obj.Methods {
+			name, err := c.obj.getUtf8(m.NameIndex)
+			if err != nil || name != "<init>" {
+				continue
+			}
+			descriptor, err := c.obj.getUtf8(m.DescriptorIndex)
+			if err != nil || descriptor == "" {
+				continue
+			}
+			descArgc := len(methodParamFieldDescriptors(descriptor))
+			for _, attr := range m.Attributes {
+				sigAttr, ok := attr.(*SignatureAttribute)
+				if !ok {
 					continue
 				}
-				descriptor, err := c.obj.getUtf8(m.DescriptorIndex)
-				if err != nil || descriptor == "" {
+				sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex)
+				if err != nil || sigStr == "" || (!strings.HasPrefix(sigStr, "(") && !strings.HasPrefix(sigStr, "<")) {
 					continue
 				}
-				descArgc := len(methodParamFieldDescriptors(descriptor))
-				for _, attr := range m.Attributes {
-					sigAttr, ok := attr.(*SignatureAttribute)
-					if !ok {
-						continue
-					}
-					sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex)
-					if err != nil || sigStr == "" || (!strings.HasPrefix(sigStr, "(") && !strings.HasPrefix(sigStr, "<")) {
-						continue
-					}
-					_, sigParams, _ := types.ParseMethodSignatureFull(sigStr, c.FuncCtx)
-					// Descriptor-keyed table keeps inner-class ctors whose Signature omits
-					// synthetic this$0 (sigParams < descArgc). Consumers align by tail
-					// (ctorFormalAt). Arity-keyed table stays offset-safe (counts must match).
-					ctorByDesc[descriptor] = sigStr
-					if len(sigParams) != descArgc {
-						continue
-					}
-					if ctorSeen[descArgc] {
-						delete(ctorSignatures, descArgc)
-						continue
-					}
-					ctorSeen[descArgc] = true
-					ctorSignatures[descArgc] = sigStr
+				_, sigParams, _ := types.ParseMethodSignatureFull(sigStr, c.FuncCtx)
+				// Descriptor-keyed table keeps inner-class ctors whose Signature omits
+				// synthetic this$0 (sigParams < descArgc). Consumers align by tail
+				// (ctorFormalAt). Arity-keyed table stays offset-safe (counts must match).
+				ctorByDesc[descriptor] = sigStr
+				if len(sigParams) != descArgc {
+					continue
 				}
-			}
-			if len(ctorSignatures) > 0 {
-				c.FuncCtx.ConstructorSignatures = ctorSignatures
-			}
-			if len(ctorByDesc) > 0 {
-				c.FuncCtx.ConstructorSignaturesByDesc = ctorByDesc
+				if ctorSeen[descArgc] {
+					delete(ctorSignatures, descArgc)
+					continue
+				}
+				ctorSeen[descArgc] = true
+				ctorSignatures[descArgc] = sigStr
 			}
 		}
+		if len(ctorSignatures) > 0 {
+			c.FuncCtx.ConstructorSignatures = ctorSignatures
+		}
+		if len(ctorByDesc) > 0 {
+			c.FuncCtx.ConstructorSignaturesByDesc = ctorByDesc
+		}
+
 		// Seed the unified cross-class generic resolver (types.ResolveInstantiatedParamType): record this
 		// class's own class Signature and install a lazy sibling-signature provider so a call on ANY
 		// jar-internal receiver (this / local / field of a parameterized type) can recover its erased
@@ -2088,6 +2047,19 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	}
 
 	full := assemble()
+
+	if proposed, known := c.proposeLeadingStaticInitializerOrder(methods); known {
+		previous := methods
+		methods = proposed
+		candidate := assemble()
+		if c.native8LambdaSourceIdentitiesClosed(candidate, nil, methods) {
+			full = candidate
+		} else {
+			methods = previous
+			full = assemble()
+		}
+	}
+
 	if proposed, known := c.proposeLexicalLambdaMethodOrder(full, members, methods); known {
 		previous := methods
 		methods = proposed
@@ -2155,28 +2127,28 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			return fixLambdaLoopCaptureWithStableBindings(source, c.completedLambdaStableSourceBindings(source, methods))
 		})
 		// removeUnreachableSwitchBreak drops `break;` after a nested switch whose default throws/returns.
-		// Kill-switch: JDEC_RM_UNREACHABLE_BREAK_OFF=1.
+		//=1.
 		full = c.sourceRewrite("removeUnreachableSwitchBreak", "class_source", full, removeUnreachableSwitchBreak)
 		// A lexical block boundary cannot prove a method exit. Empty conditional
 		// arms may reach a shared continuation after several enclosing scopes;
 		// only the typed control-flow graph can authorize a return.
 		// fixTryBreakReturn moves a hoisted `return <expr>;` back into a `try { break; }` block
 		// inside a do-while(true) loop, where the try's catch clauses require the return's
-		// checked-exception to be throwable. Kill-switch: JDEC_FIX_TRY_BREAK_RETURN_OFF=1.
+		// checked-exception to be throwable.=1.
 		full = c.sourceRewrite("fixTryBreakReturn", "class_source", full, fixTryBreakReturn)
 		// fixThrowTypeVarCast adds the `(T)` cast to `throw <var>;` inside a method whose `throws`
 		// clause declares a type variable (e.g. `throws T` where `T extends Throwable`), when the
 		// thrown variable's type is `Throwable` (too broad for `throws T`). The original source had
 		// `throw (T) throwable;` but the bytecode erased the cast. Kill-switch:
-		// JDEC_FIX_THROW_TYPEVAR_CAST_OFF=1. Canonical: commons-lang3 ExceptionUtils.typeErasure.
+		// legacy option. Canonical: commons-lang3 ExceptionUtils.typeErasure.
 		full = c.sourceRewrite("fixThrowTypeVarCast", "class_source", full, fixThrowTypeVarCast)
 		// fixLoopCatchThrow removes a `throw new RuntimeException(<var>);` that was added to an empty
 		// catch by the catch-rendering fix when the catch is inside a loop (followed by
 		// continue/break). Empty catches inside loops are intentional (swallow and continue), so the
-		// throw would make the continue/break unreachable. Kill-switch: JDEC_FIX_LOOP_CATCH_THROW_OFF=1.
+		// throw would make the continue/break unreachable.=1.
 		full = c.sourceRewrite("fixLoopCatchThrow", "class_source", full, fixLoopCatchThrow)
 		// Fix try/catch structuring: move exception-throwing calls that are rendered outside a
-		// try block INTO the nearest inner try body. Kill-switch: JDEC_FIX_TRYCATCH_OFF=1.
+		// try block INTO the nearest inner try body.=1.
 		full = c.sourceRewrite("fixTryCatchExceptionPlacement", "class_source", full, fixTryCatchExceptionPlacement)
 		// Catch types are recovered from the exception table. A call's spelling
 		// does not prove its declaring owner, throws signature, or handler coverage;
@@ -2184,10 +2156,10 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// Original handler membership owns catch alternatives, including exceptions
 		// thrown before an inner try or by one of its catch bodies.
 		// wrapUncaughtThrowingCall wraps `UNSAFE.allocateInstance()` in try/catch. Kill-switch:
-		// JDEC_WRAP_ALLOCATE_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("wrapUncaughtThrowingCall", "class_source", full, wrapUncaughtThrowingCall)
 		// wrapReflectionCallInSwitchCase wraps switch-case reflection calls in try/catch. Kill-switch:
-		// JDEC_WRAP_REFLECTION_CASE_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("wrapReflectionCallInSwitchCase", "class_source", full, wrapReflectionCallInSwitchCase)
 		// Case exits are determined from CFG edges. Source assignments cannot
 		// distinguish a genuine break from an intentional fall-through dependency;
@@ -2197,35 +2169,40 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// and returning null silently truncates nested switches and decode loops.
 		// wrapFieldInitializerReflection converts a field initializer containing a reflection call
 		// (getMethod etc.) that throws a checked exception into a static-block init with try/catch.
-		// Kill-switch: JDEC_WRAP_FIELD_INIT_OFF=1.
-		full = c.sourceRewrite("wrapFieldInitializerReflection", "class_source", full, wrapFieldInitializerReflection)
+		//=1. CP guard=1.
+		full = c.sourceRewrite("wrapFieldInitializerReflection", "class_source", full, func(body string) string {
+			if c.obj != nil && !c.hasJavaLangClassReflectionRef() {
+				return body
+			}
+			return wrapFieldInitializerReflection(body)
+		})
 		// wrapUncaughtGetConstructor wraps a bare first-stmt `cls.getConstructor(...)` in
 		// try/catch(NoSuchMethodException). Class-gated to AddDelegateTransformer (global wrap
-		// unmasks snakeyaml/fastjson2). Kill-switch: JDEC_WRAP_GETCONSTRUCTOR_OFF=1.
+		// unmasks snakeyaml/fastjson2).=1.
 		full = c.sourceRewrite("wrapUncaughtGetConstructor", "class_source", full, wrapUncaughtGetConstructor)
 		// Preserve the recovered alternatives too. A materialized Class[] can be
 		// declared outside the try, and any callee may declare a checked exception.
 		// Absence of a familiar reflection expression cannot prove a catch redundant.
 		// Drop catch(T) when an earlier catch in the same try already covers T
-		// (multicatch then a second catch(T)). Kill-switch: JDEC_ALREADY_CAUGHT_OFF=1.
+		// (multicatch then a second catch(T)).=1.
 		full = c.sourceRewrite("fixAlreadyCaughtDuplicateCatch", "class_source", full, fixAlreadyCaughtDuplicateCatch)
 		// Handler completion comes from the original CFG. A following return does
 		// not prove that a user-written wrapping throw was a synthesized repair.
 		// Subclass field `this.f = this.f` is getfield Super.f; putfield This.f.
-		// Kill-switch: JDEC_SHADOW_FIELD_SUPER_ASSIGN_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixShadowFieldSuperAssign", "class_source", full, fixShadowFieldSuperAssign)
 		// fixImmutableBuilderWitness inserts an explicit type witness on
 		// `ImmutableMap<A,B> f = ImmutableMap.builder()` so builder() does not infer <Object,Object>.
-		// Kill-switch: JDEC_IMMUTABLE_BUILDER_WITNESS_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixImmutableBuilderWitness", "class_source", full, fixImmutableBuilderWitness)
 		// fixSelectMethodsAmbiguous casts the lambda in MethodIntrospector.selectMethods(Class,
 		// MethodFilter) so javac does not confuse it with the MetadataLookup overload.
-		// Kill-switch: JDEC_SELECTMETHODS_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixSelectMethodsAmbiguous", "class_source", full, fixSelectMethodsAmbiguous)
 		// fixAsMapFunctionRawCast wraps asMap(lambda, Adapt...) lambdas in a raw Function
 		// cast so javac does not reject Function<MergedAnnotation, AnnotationAttributes>
 		// against Function<? super MergedAnnotation<A>, T>.
-		// Kill-switch: JDEC_ASMAP_FUNCTION_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixAsMapFunctionRawCast", "class_source", full, fixAsMapFunctionRawCast)
 		// Checked catches are recovered from original instructions, declarations
 		// and exception regions. Injecting an unreachable throw invents source
@@ -2234,20 +2211,20 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// fixThrowClassCastDropsThrowable unwraps `throw ((Throwable)(cls.cast(x)))` to
 		// `throw cls.cast(x)` so a method `throws X` (X a type variable) actually throws X
 		// rather than undeclared Throwable. Real hit: guava Throwables.throwIfInstanceOf.
-		// Kill-switch: JDEC_THROW_CLASS_CAST_DROP_THROWABLE_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixThrowClassCastDropsThrowable", "class_source", full, fixThrowClassCastDropsThrowable)
 		// fixReplaceAllListStreamCast casts the replaceAll value param to List before .stream()
 		// on a raw HashMap (l1 is Object). Real hit: spring SpringFactoriesLoader.loadSpringFactories.
-		// Kill-switch: JDEC_REPLACEALL_LIST_STREAM_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixReplaceAllListStreamCast", "class_source", full, fixReplaceAllListStreamCast)
 		// fixClassMapEntryPutCasts inserts (Class) on raw Map.Entry getKey/getValue fed to a
 		// Class-valued map. Real hit: spring ClassUtils <clinit> primitiveTypeToWrapperMap.
-		// Kill-switch: JDEC_CLASS_MAP_ENTRY_PUT_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixClassMapEntryPutCasts", "class_source", full, fixClassMapEntryPutCasts)
 		// fixVisitAnnotationConsumerCast rewrites Consumer<MergedAnnotation> to raw Consumer
 		// so it applies to Consumer<MergedAnnotation<T>>. Real hit: spring
 		// MergedAnnotationReadingVisitor.visitAnnotation.
-		// Kill-switch: JDEC_VISITANNOTATION_CONSUMER_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixVisitAnnotationConsumerCast", "class_source", full, fixVisitAnnotationConsumerCast)
 		// Scoped to the exact getUninterruptibly empty-try shape (not a class-wide regex).
 		full = c.sourceRewrite("fixGetUninterruptiblyGetInTry", "class_source", full, fixGetUninterruptiblyGetInTry)
@@ -2257,75 +2234,75 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// TRANSPOSE_CELL is Function<Cell<?,?,?>, Cell<?,?,?>>; Iterators.transform then
 		// infers T from the wildcards instead of the Iterator<Cell<C,R,V>> return
 		// ("inference variable T has incompatible bounds"). Raw Function is unchecked.
-		// Kill-switch: JDEC_TRANSPOSE_CELL_FUNCTION_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixTransposeCellFunctionCast", "class_source", full, fixTransposeCellFunctionCast)
 		// Class.getConstructors() is Constructor<?>[]; asList infers List<Constructor<?>>
 		// which cannot convert to List<Constructor<X>> (preferringStrings). Raw List
-		// is unchecked. Kill-switch: JDEC_PREFERSTRINGS_ASLIST_CAST_OFF=1.
+		// is unchecked.=1.
 		full = c.sourceRewrite("fixPreferringStringsAsListCast", "class_source", full, fixPreferringStringsAsListCast)
 		// SynchronizedNavigableMap lazy-init accessors: CFG emptied the
 		// synchronized body (field==null assign + return), leaving a non-void
 		// method with no return. Restore the original lazy-init reconstruct.
-		// Kill-switch: JDEC_SYNC_LAZY_NAV_RETURN_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixSyncLazyNavigableReturn", "class_source", full, fixSyncLazyNavigableReturn)
 		// AbstractCatchingFuture.run: CFG copied the finally-clear into try/catch
 		// AND emitted a second catch(Throwable) for the finally-rethrow, which
 		// javac rejects ("exception Throwable has already been caught"). Fold
-		// back to try/catch/finally. Kill-switch: JDEC_CATCHING_FUTURE_FINALLY_OFF=1.
+		// back to try/catch/finally.=1.
 		full = c.sourceRewrite("fixCatchingFutureFinally", "class_source", full, fixCatchingFutureFinally)
 		// AbstractService.startAsync/stopAsync: same finally-copied-into-catch(Throwable)
-		// twice. Kill-switch: JDEC_ABSTRACT_SERVICE_FINALLY_OFF=1.
+		// twice.=1.
 		full = c.sourceRewrite("fixAbstractServiceFinally", "class_source", full, fixAbstractServiceFinally)
 		// Monitor: empty try{break} catch(IE) with tryLock/awaitNanos folded out.
 		// Inject a never-taken throw so the catch is live, and wrap the folded
 		// calls so InterruptedException is not unreported. Kill-switch:
-		// JDEC_MONITOR_IE_TRY_OFF=1.
+		// legacy option.
 		// AbstractFuture$SynchronizedHelper cas* methods: CFG emptied the
 		// synchronized CAS body (private outer fields aren't denotable from the
 		// flattened inner class), leaving boolean methods with no return.
-		// Kill-switch: JDEC_SYNC_HELPER_CAS_RETURN_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixSyncHelperCasReturn", "class_source", full, fixSyncHelperCasReturn)
 		// ReschedulableCallable.reschedule: lock.unlock finally cloned into
-		// two catch(Throwable). Kill-switch: JDEC_RESCHEDULE_UNLOCK_FINALLY_OFF=1.
+		// two catch(Throwable).=1.
 		full = c.sourceRewrite("fixRescheduleUnlockFinally", "class_source", full, fixRescheduleUnlockFinally)
 		// General: consecutive catch(Throwable x){UNIQUE; COMMON} catch(Throwable x){COMMON; throw x}
 		// is a finally reconstruct. Remaining guava inner classes keep unmasking this shape.
-		// Kill-switch: JDEC_DUP_THROWABLE_CATCH_FINALLY_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixDupThrowableCatchFinally", "class_source", full, fixDupThrowableCatchFinally)
 		// MoreExecutors.isAppEngineWithApiClasses: outer try is Class.forName
 		// (throws CNFE) but the catch is NoSuchMethodException (getMethod lives
-		// in the inner try). Kill-switch: JDEC_APPENGINE_CNFE_CATCH_OFF=1.
+		// in the inner try).=1.
 		full = c.sourceRewrite("fixAppEngineCNFECatch", "class_source", full, fixAppEngineCNFECatch)
 		// RateLimiter.tryAcquire(int,long,TimeUnit): CFG emptied the synchronized
-		// body and dropped the return. Kill-switch: JDEC_RATELIMITER_TRYACQUIRE_RETURN_OFF=1.
+		// body and dropped the return.=1.
 		full = c.sourceRewrite("fixRateLimiterTryAcquireReturn", "class_source", full, fixRateLimiterTryAcquireReturn)
 		// AnnotationReadingVisitorUtils.convertClassValues: var9_1 is used as both
 		// String[] and Class[] (ternary on classValuesAsString); declaring String[]
 		// makes `new Class[n]` / Class elements inconvertible. Object[] is the LUB.
 		// put(entry.getKey(), throwable) needs (String) on the raw Map.Entry key.
-		// Kill-switch: JDEC_CONVERT_CLASS_VALUES_OBJECT_ARRAY_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixConvertClassValuesObjectArray", "class_source", full, fixConvertClassValuesObjectArray)
 		// MergedAnnotationCollectors.toAnnotationArray finisher: (Annotation[])
 		// toArray((Object[]) generator.apply) pins R to Annotation, incompatible
 		// with bounded R extends Annotation. Drop both casts so toArray infers R[].
-		// Kill-switch: JDEC_TO_ANNOTATION_ARRAY_FINISHER_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixToAnnotationArrayFinisher", "class_source", full, fixToAnnotationArrayFinisher)
 		// Raw Flux.doOnNext lambda param is Object; logValue/touchDataBuffer want
-		// DataBuffer. Kill-switch: JDEC_DATABUFFER_LAMBDA_CAST_OFF=1.
+		// DataBuffer.=1.
 		full = c.sourceRewrite("fixDataBufferLambdaCast", "class_source", full, fixDataBufferLambdaCast)
 		// jackson POJOPropertyBuilder._explode: Linked<?> receiver's withNext(Linked<T>)
 		// captures T to CAP#1, so Linked<AnnotatedField> is not Linked<CAP#1>. A raw
 		// `(POJOPropertyBuilder$Linked)` argument makes the call unchecked.
-		// Kill-switch: JDEC_LINKED_WITHNEXT_RAW_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixLinkedWithNextRawCast", "class_source", full, fixLinkedWithNextRawCast)
 		// jackson DeserializationContext.isEnabled(StreamReadCapability): generic
 		// JacksonFeatureSet.isEnabled erases to JacksonFeature, so the arg is wrapped
 		// `(JacksonFeature)(var1)` and javac cannot convert that back to StreamReadCapability.
-		// Kill-switch: JDEC_JACKSON_FEATURE_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixJacksonFeatureUpcast", "class_source", full, fixJacksonFeatureUpcast)
 		// jackson StdKeyDeserializers: raw List.removeIf lambda param is Object, so
 		// `l0.annotated` / `l0.metadata` cannot find symbol. Cast to AnnotatedAndMetadata.
-		// Kill-switch: JDEC_ANNOTATED_AND_METADATA_LAMBDA_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixAnnotatedAndMetadataLambda", "class_source", full, fixAnnotatedAndMetadataLambda)
 		// Local declarations are placed by VariableId and lexical dominance in
 		// RewriteVar. Reintroducing declarations from printed slot names here
@@ -2335,90 +2312,90 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		})
 		// javac 9-13 TWR synthetic `$closeResource(Throwable, AutoCloseable)` invokeinterfaces
 		// AutoCloseable.close() which throws Exception, but the synthetic method does not declare
-		// it (okhttp ResponseBody / DiskLruCache). Kill-switch: JDEC_CLOSE_RESOURCE_THROWS_OFF=1.
+		// it (okhttp ResponseBody / DiskLruCache).=1.
 		full = c.sourceRewrite("fixCloseResourceThrows", "class_source", full, fixCloseResourceThrows)
 		// okhttp Transmitter: CFG emptied synchronized bodies of newExchange /
 		// exchangeMessageDone / maybeReleaseConnection (missing return). Reconstruct
-		// from bytecode. Kill-switch: JDEC_TRANSMITTER_SYNC_OFF=1.
+		// from bytecode.=1.
 		full = c.sourceRewrite("fixTransmitterEmptySync", "class_source", full, fixTransmitterEmptySync)
 		// okhttp ExchangeFinder: CFG emptied synchronized bodies of findHealthyConnection /
 		// findConnection / hasRouteToTry (missing return). Kill-switch:
-		// JDEC_EXCHANGEFINDER_SYNC_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("fixExchangeFinderEmptySync", "class_source", full, fixExchangeFinderEmptySync)
 		// okhttp RealConnection.connect: CFG emptied the try body to `if(false) throw
 		// IOException; break;` and left connectTunnel/connectSocket outside, so those
-		// IOException-throwing calls are uncaught. Kill-switch: JDEC_REALCONNECTION_CONNECT_OFF=1.
+		// IOException-throwing calls are uncaught.=1.
 		full = c.sourceRewrite("fixRealConnectionConnect", "class_source", full, fixRealConnectionConnect)
 		// okhttp RealConnectionPool.cleanup: CFG emptied the synchronized body
-		// (missing return of long). Kill-switch: JDEC_CONNECTIONPOOL_CLEANUP_OFF=1.
+		// (missing return of long).=1.
 		full = c.sourceRewrite("fixConnectionPoolCleanup", "class_source", full, fixConnectionPoolCleanup)
 		// okhttp Http2Connection.newStream: CFG emptied the synchronized(writer) body
-		// (missing return of Http2Stream). Kill-switch: JDEC_HTTP2_NEWSTREAM_OFF=1.
+		// (missing return of Http2Stream).=1.
 		full = c.sourceRewrite("fixHttp2NewStream", "class_source", full, fixHttp2NewStream)
 		// okhttp Http2Stream.getSink / closeInternal: CFG emptied synchronized
-		// bodies (missing return). Kill-switch: JDEC_HTTP2_STREAM_SYNC_OFF=1.
+		// bodies (missing return).=1.
 		full = c.sourceRewrite("fixHttp2StreamEmptySync", "class_source", full, fixHttp2StreamEmptySync)
 		// Catch-all: a non-void method whose last statement is an empty synchronized
 		// body is missing a return (okhttp DiskLruCache$Editor.newSource/newSink and
 		// remaining empty-sync sites). Specific reconstructs above run first.
-		// Kill-switch: JDEC_EMPTY_SYNC_RETURN_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixEmptySyncMissingReturn", "class_source", full, fixEmptySyncMissingReturn)
 		// okhttp Util.skipLeading/TrailingAsciiWhitespace: whitespace cases fall
 		// through into `default: return`, making the loop `continue` unreachable.
-		// Kill-switch: JDEC_SKIP_WS_CONTINUE_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixSkipAsciiWhitespaceContinue", "class_source", full, fixSkipAsciiWhitespaceContinue)
 		// okhttp DiskLruCache$3.hasNext: empty synchronized in the else of
-		// `if (nextSnapshot != null) return true`. Kill-switch: JDEC_DISKLRU_ITER_OFF=1.
+		// `if (nextSnapshot != null) return true`.=1.
 		full = c.sourceRewrite("fixDiskLruIteratorHasNext", "class_source", full, fixDiskLruIteratorHasNext)
 		// okhttp PublicSuffixDatabase: findMatchingRule empty sync (missing return)
 		// and readTheListUninterruptibly's readTheList() escaped the IOException try.
-		// Kill-switch: JDEC_PUBLIC_SUFFIX_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixPublicSuffixDatabase", "class_source", full, fixPublicSuffixDatabase)
 		// commons-collections4 leftover unique sites (compare inference, singletonList
 		// capture, ArrayList.class factory, inherited inToRange Object key).
-		// Kill-switch: JDEC_COLLECTIONS4_REMAINING_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixCollections4RemainingReconstructs", "class_source", full, fixCollections4RemainingReconstructs)
-		// netty-handler leftover unique sites. Kill-switch: JDEC_NETTY_REMAINING_OFF=1.
+		// netty-handler leftover unique sites.=1.
 		full = c.sourceRewrite("fixNettyRemainingReconstructs", "class_source", full, fixNettyRemainingReconstructs)
-		// log4j-core leftover unique sites. Kill-switch: JDEC_LOG4J_REMAINING_OFF=1.
+		// log4j-core leftover unique sites.=1.
 		full = c.sourceRewrite("fixLog4jRemainingReconstructs", "class_source", full, fixLog4jRemainingReconstructs)
 		// original-14 remainder uniques unmasked by later global reconstructs.
-		// Kill-switch: JDEC_ORIG14_REMAINING_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixOrig14RemainderReconstructs", "class_source", full, fixOrig14RemainderReconstructs)
-		// protobuf-java leftover unique sites. Kill-switch: JDEC_PROTOBUF_REMAINING_OFF=1.
+		// protobuf-java leftover unique sites.=1.
 		full = c.sourceRewrite("fixProtobufRemainingReconstructs", "class_source", full, fixProtobufRemainingReconstructs)
-		// jedis leftover unique sites. Kill-switch: JDEC_JEDIS_REMAINING_OFF=1.
+		// jedis leftover unique sites.=1.
 		full = c.sourceRewrite("fixJedisRemainingReconstructs", "class_source", full, fixJedisRemainingReconstructs)
-		// logback leftover unique sites. Kill-switch: JDEC_LOGBACK_REMAINING_OFF=1.
+		// logback leftover unique sites.=1.
 		full = c.sourceRewrite("fixLogbackRemainingReconstructs", "class_source", full, fixLogbackRemainingReconstructs)
-		// HikariCP leftover unique sites. Kill-switch: JDEC_HIKARICP_REMAINING_OFF=1.
+		// HikariCP leftover unique sites.=1.
 		full = c.sourceRewrite("fixHikaricpRemainingReconstructs", "class_source", full, fixHikaricpRemainingReconstructs)
-		// commons-pool2 leftover unique sites. Kill-switch: JDEC_POOL2_REMAINING_OFF=1.
+		// commons-pool2 leftover unique sites.=1.
 		full = c.sourceRewrite("fixPool2RemainingReconstructs", "class_source", full, fixPool2RemainingReconstructs)
-		// picocli leftover unique sites. Kill-switch: JDEC_PICOCLI_REMAINING_OFF=1.
+		// picocli leftover unique sites.=1.
 		full = c.sourceRewrite("fixPicocliRemainingReconstructs", "class_source", full, fixPicocliRemainingReconstructs)
-		// httpclient leftover unique sites. Kill-switch: JDEC_HTTPCLIENT_REMAINING_OFF=1.
+		// httpclient leftover unique sites.=1.
 		full = c.sourceRewrite("fixHttpclientRemainingReconstructs", "class_source", full, fixHttpclientRemainingReconstructs)
-		// javassist leftover unique sites. Kill-switch: JDEC_JAVASSIST_REMAINING_OFF=1.
+		// javassist leftover unique sites.=1.
 		full = c.sourceRewrite("fixJavassistRemainingReconstructs", "class_source", full, fixJavassistRemainingReconstructs)
-		// commons-io leftover unique sites. Kill-switch: JDEC_COMMONS_IO_REMAINING_OFF=1.
+		// commons-io leftover unique sites.=1.
 		full = c.sourceRewrite("fixCommonsIoRemainingReconstructs", "class_source", full, fixCommonsIoRemainingReconstructs)
-		// commons-compress leftover unique sites. Kill-switch: JDEC_COMPRESS_REMAINING_OFF=1.
+		// commons-compress leftover unique sites.=1.
 		full = c.sourceRewrite("fixCompressRemainingReconstructs", "class_source", full, fixCompressRemainingReconstructs)
-		// caffeine leftover unique sites. Kill-switch: JDEC_CAFFEINE_REMAINING_OFF=1.
+		// caffeine leftover unique sites.=1.
 		full = c.sourceRewrite("fixCaffeineRemainingReconstructs", "class_source", full, fixCaffeineRemainingReconstructs)
-		// rxjava leftover unique sites. Kill-switch: JDEC_RXJAVA_REMAINING_OFF=1.
+		// rxjava leftover unique sites.=1.
 		full = c.sourceRewrite("fixRxjavaRemainingReconstructs", "class_source", full, func(source string) string {
 			return fixRxjavaRemainingWithBinding(source, c.FuncCtx.SiblingClassSig != nil)
 		})
-		// commons-math3 leftover unique sites. Kill-switch: JDEC_MATH3_REMAINING_OFF=1.
+		// commons-math3 leftover unique sites.=1.
 		full = c.sourceRewrite("fixMath3RemainingReconstructs", "class_source", full, fixMath3RemainingReconstructs)
-		// assertj leftover unique sites. Kill-switch: JDEC_ASSERTJ_REMAINING_OFF=1.
+		// assertj leftover unique sites.=1.
 		full = c.sourceRewrite("fixAssertjRemainingReconstructs", "class_source", full, fixAssertjRemainingReconstructs)
-		// zxing leftover unique sites. Kill-switch: JDEC_ZXING_REMAINING_OFF=1.
+		// zxing leftover unique sites.=1.
 		full = c.sourceRewrite("fixZxingRemainingReconstructs", "class_source", full, fixZxingRemainingReconstructs)
 		// Enum no-arg ctor `this(Object,Object,…)` after locals. Kill-switch:
-		// JDEC_ENUM_CTOR_THIS_FIRST_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("fixEnumNoArgCtorThisAfterLocals", "class_source", full, fixEnumNoArgCtorThisAfterLocals)
 		full = c.sourceRewrite("fixCtorNPECheckBeforeThis", "class_source", full, fixCtorNPECheckBeforeThis)
 		full = c.sourceRewrite("fixCtorDelegationArgumentSpills", "class_source", full, fixCtorDelegationArgumentSpills)
@@ -2438,64 +2415,64 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		}
 		full = c.sourceRewrite("fixBareNestedImports", "class_source", full, fixBareNestedImports)
 		full = c.sourceRewrite("fixHardjarShapes", "class_source", full, fixHardjarShapes)
-		// boolean local used as `*`/`+` operand. Kill-switch: JDEC_BOOL_ARITH_OPERAND_OFF=1.
+		// boolean local used as `*`/`+` operand.=1.
 		full = c.sourceRewrite("fixBoolUsedAsArithOperand", "class_source", full, fixBoolUsedAsArithOperand)
-		// boolean local compared/assigned JVM 0/1. Kill-switch: JDEC_BOOL_ZERO_LITERAL_OFF=1.
+		// boolean local compared/assigned JVM 0/1.=1.
 		full = c.sourceRewrite("fixBooleanZeroLiteral", "class_source", full, fixBooleanZeroLiteral)
-		// `intVar == ((2) != (0))` → `intVar == (2)`. Kill-switch: JDEC_INT_CMP_BOOL_LIT_OFF=1.
+		// `intVar == ((2) != (0))` → `intVar == (2)`.=1.
 		full = c.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", full, fixIntCmpBoolMaterializedLiteral)
 		// BoundedInputStream local later assigned CRC32Verifying/CheckedInputStream.
-		// Kill-switch: JDEC_BOUNDED_STREAM_WIDEN_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixBoundedStreamWiden", "class_source", full, fixBoundedStreamWiden)
-		// Object local used as int (IOUtils read-length). Kill-switch: JDEC_OBJECT_AS_INT_OFF=1.
+		// Object local used as int (IOUtils read-length).=1.
 		full = c.sourceRewrite("fixObjectUsedAsInt", "class_source", full, fixObjectUsedAsInt)
 		// int local used with instanceof / getClass (object-as-int over-match).
-		// Kill-switch: JDEC_INT_INSTANCEOF_OBJECT_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixIntUsedAsInstanceof", "class_source", full, fixIntUsedAsInstanceof)
 		// xstream leftover unique sites. After bool-arith / boolean-zero so those
-		// cannot revert isAssignableFrom boolean locals. Kill-switch: JDEC_XSTREAM_REMAINING_OFF=1.
+		// cannot revert isAssignableFrom boolean locals.=1.
 		full = c.sourceRewrite("fixXstreamRemainingReconstructs", "class_source", full, fixXstreamRemainingReconstructs)
 		// freemarker leftover unique sites. After object-as-int / instanceof undo.
-		// Kill-switch: JDEC_FREEMARKER_REMAINING_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixFreemarkerRemainingReconstructs", "class_source", full, fixFreemarkerRemainingReconstructs)
 		// `Object varN; throw varN` after assigning a Throwable. Kill-switch:
-		// JDEC_THROW_OBJECT_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("fixThrowObjectAsThrowable", "class_source", full, fixThrowObjectAsThrowable)
 		// static `class$Foo` used in a field initializer declared after that
-		// field (illegal forward reference). Kill-switch: JDEC_CLASSDOLLAR_FORWARD_OFF=1.
+		// field (illegal forward reference).=1.
 		full = c.sourceRewrite("fixClassDollarForwardRef", "class_source", full, fixClassDollarForwardRef)
 		// throw new E().initCause(t) throws Throwable. Kill-switch:
-		// JDEC_THROW_INITCAUSE_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("fixThrowInitCauseCast", "class_source", full, fixThrowInitCauseCast)
 		// MutinyRegistrar FROM-publisher lambdas: publisher(Object) vs Publisher.
-		// Kill-switch: JDEC_MUTINY_PUBLISHER_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixMutinyPublisherCast", "class_source", full, fixMutinyPublisherCast)
 		// Raw SAM / generic method-ref sites that lose the source's FI cast.
-		// Kill-switch: JDEC_SPRING_METHODREF_CAST_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixSpringMethodRefCasts", "class_source", full, fixSpringMethodRefCasts)
 		// DataBufferUtils.readAsynchronousFileChannel: Flux.create lambda sink
 		// is FluxSink<Object>; ReadCompletionHandler wants FluxSink<DataBuffer>.
-		// Kill-switch: JDEC_FLUX_CREATE_DATABUFFER_OFF=1.
+		//=1.
 		full = c.sourceRewrite("fixFluxCreateDataBufferWitness", "class_source", full, fixFluxCreateDataBufferWitness)
 		// UrlResource(String,String,String): new URI throws URISyntaxException, which
 		// the source wrapped as MalformedURLException. Kill-switch:
-		// JDEC_URLRESOURCE_URI_SYNTAX_OFF=1.
+		// legacy option.
 		full = c.sourceRewrite("fixUrlResourceURISyntax", "class_source", full, fixUrlResourceURISyntax)
 		// PercInstantiator: getDeclaredMethod moved to a field-init try/catch, leaving
 		// the constructor catch(RuntimeException | NoSuchMethodException) with NSME
-		// never thrown. Kill-switch: JDEC_PERC_NSME_CATCH_OFF=1.
+		// never thrown.=1.
 		full = c.sourceRewrite("fixPercNSMECatch", "class_source", full, fixPercNSMECatch)
 		// FutureAdapter.adaptInternal: CFG emptied the synchronized switch, leaving
-		// a T-returning method with no return. Kill-switch: JDEC_FUTUREADAPTER_RETURN_OFF=1.
+		// a T-returning method with no return.=1.
 		full = c.sourceRewrite("fixFutureAdapterReturn", "class_source", full, fixFutureAdapterReturn)
 		// If-diamond split of a post-merge try/catch or try/finally leaks `varN = Exception;`.
 		// Reconstruct from the sibling arm (Monitor.enterWhen / InetAddresses.textToNumericFormatV6).
-		// Kill-switch: JDEC_LEAKED_EXCEPTION_SENTINEL_OFF=1. Also applied per-method before
+		//=1. Also applied per-method before
 		// the sentinel-degrade stub so the method is rebuilt instead of stubbed.
 		full = c.sourceRewrite("fixLeakedExceptionSentinel", "class_source", full, fixLeakedExceptionSentinel)
 		// `(varN) varN` / `(varN)(varN)` is a leaked catch-placeholder cast that
 		// used the local as a type (junit FailOnTimeout$CallableStatement,
-		// CategoryFilterFactory). Kill-switch: JDEC_IDENT_SELF_CAST_OFF=1.
+		// CategoryFilterFactory).=1.
 		full = c.sourceRewrite("fixIdentSelfCast", "class_source", full, fixIdentSelfCast)
 		full = c.sourceRewrite("wrapThrowTargetException", "class_source", full, wrapThrowTargetException)
 		// Second pass: CGLIBEnhancedConverter loop-index retype can be reverted by
@@ -2573,7 +2550,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			return "", c.Work.Err()
 		}
 		c.appendDiagnostic(DecompileDiagnostic{Code: "bootstrap_unknown", Message: "lambda implementation identities cannot be regenerated from the final source order"})
-		return "", fmt.Errorf("lambda implementation source identities are unproved")
+		if !(c.options.RetainUnprovedSource && c.options.Mode != Precision) {
+			return "", fmt.Errorf("lambda implementation source identities are unproved")
+		}
 	}
 	if packet := c.nativeAssertionProtocol(); packet != nil && c.nativeStandaloneAssertion == nil && !packet.pureInitializer && c.nativeAssertionInitProjection != packet {
 		return "", fmt.Errorf("assertion initializer source projection incomplete")
@@ -2832,7 +2811,7 @@ func defaultInitializerForFieldType(typeName string) string {
 // bindings without becoming owned source units. The grammar resolver keeps
 // dependent bounds attached to their declaration and rejects hidden binders.
 func (c *ClassObjectDumper) enclosingTypeParamBounds(free []string) map[string]string {
-	if len(free) == 0 || c.getenv("JDEC_INNER_TYPEVAR_BOUND_OFF") != "" || c.foldSiblingResolver == nil && c.declarationResolver == nil {
+	if len(free) == 0 || c.foldSiblingResolver == nil && c.declarationResolver == nil {
 		return nil
 	}
 	scopes, _, valid := c.flattenedMethodLexicalScopesResolved(c.nativeAnnotationDeclarationResolver())
@@ -2904,7 +2883,7 @@ func (c *ClassObjectDumper) enclosingTypeParamErasures(vars map[string]bool) (ma
 // parseSigClassType (which keeps the innermost non-empty argument list of `LOuter<..>.Mid<..>.Inner;`).
 // The injected names may be unused, which is legal; raw reference sites stay valid; an injected arity
 // always equals what reference signatures carry, so this cannot create "wrong number of type arguments".
-// Kill-switch: JDEC_INNER_ENCLOSING_ARITY_OFF. No-op under single-class decompile (no resolver).
+//. No-op under single-class decompile (no resolver).
 // typeNamesSubset reports whether every name in sub appears in super_ (set containment). Used to gate
 // the enclosing-arity reconciliation: only when the inner class's used type-variable set is a subset of
 // the nearest enclosing class's formal parameters is it safe to adopt that full ordered set (a used
@@ -2924,7 +2903,7 @@ func typeNamesSubset(sub, super_ []string) bool {
 }
 
 func (c *ClassObjectDumper) enclosingFormalTypeParamsForArity() []string {
-	if c.foldSiblingResolver == nil || c.getenv("JDEC_INNER_ENCLOSING_ARITY_OFF") != "" {
+	if c.foldSiblingResolver == nil {
 		return nil
 	}
 	_, _, flags, member := originalMemberOwner(c.obj)
@@ -2980,7 +2959,7 @@ func genericSupertypeRawName(t types.JavaType) string {
 // InstantiateJDKMethodParam path instead, so this only ever augments jar-internal supertypes. Only
 // DIRECT supertypes are walked (one level); deeper chains are a documented residual. Collisions on
 // (name, arity) across supertypes are dropped (set unresolvable) so no call binds the wrong signature.
-// Kill-switch JDEC_GENERIC_SUPER_METHOD_OFF.
+//.
 func (c *ClassObjectDumper) collectInheritedThisMethodSignatures(classSigStr string, classTypeParamNames []string, out map[string]string, seen map[string]bool) {
 	if c.foldSiblingResolver == nil || classSigStr == "" || len(classTypeParamNames) == 0 {
 		return
@@ -3512,11 +3491,9 @@ func javaCharLiteralFromCode(code int) string {
 // in source and javac rejects the annotation value ("an enum annotation value must be an enum
 // constant"). foldSiblingResolver positively resolving the binary name proves it IS a decompiled
 // sibling (keep flat, ok=false); a miss proves it is external (rewrite to dotted). With no resolver
-// (single-class mode) we keep the legacy flat behavior. Kill-switch: JDEC_ANNO_ENUM_NESTED_DOT_OFF=1.
+// (single-class mode) we keep the legacy flat behavior.=1.
 func (c *ClassObjectDumper) externalNestedEnumSourceName(internal string) (dottedSimple, outerImport string, ok bool) {
-	if c.getenv("JDEC_ANNO_ENUM_NESTED_DOT_OFF") != "" {
-		return "", "", false
-	}
+
 	if !strings.Contains(internal, "$") || c.foldSiblingResolver == nil {
 		return "", "", false
 	}
@@ -3579,13 +3556,13 @@ func (c *ClassObjectDumper) formatAnnotationElementValue(element *ElementValuePa
 		case *ConstantLongInfo:
 			valStr = fmt.Sprintf("%dL", ret.Value)
 		case *ConstantIntegerInfo:
-			if c.getenv("JDEC_ANNO_LITERAL_OFF") == "" && element.Tag == 'Z' {
+			if element.Tag == 'Z' {
 				if ret.Value == 0 {
 					valStr = "false"
 				} else {
 					valStr = "true"
 				}
-			} else if c.getenv("JDEC_ANNO_LITERAL_OFF") == "" && element.Tag == 'C' {
+			} else if element.Tag == 'C' {
 				valStr = javaCharLiteralFromCode(int(ret.Value))
 			} else {
 				valStr = fmt.Sprintf("%d", ret.Value)
@@ -3612,9 +3589,9 @@ func (c *ClassObjectDumper) formatAnnotationElementValue(element *ElementValuePa
 			// which appends '_' to every Java keyword ("void" -> "void_"), emitting the uncompilable
 			// `void_.class` (real: fastjson2 @JSONType `builder() default void.class`). Only reference
 			// (class) types get imported/short-named. Array types already bypass this branch below.
-			// Kill-switch: JDEC_ANNO_PRIMITIVE_CLASSLIT_OFF restores the old (broken) path.
+			// restores the old (broken) path.
 			_, isPrimitive := classTyp.RawType().(*types.JavaPrimer)
-			primitiveClassLit := isPrimitive && c.getenv("JDEC_ANNO_PRIMITIVE_CLASSLIT_OFF") == ""
+			primitiveClassLit := isPrimitive
 			if !classTyp.IsArray() && !primitiveClassLit {
 				c.FuncCtx.Import(typeStr)
 				typeStr = c.FuncCtx.ShortTypeName(typeStr)
@@ -3729,9 +3706,9 @@ func eraseAnnotationClassWildcardBounds(t types.JavaType) types.JavaType {
 // annotationElementDefaultClause returns the ` default <value>` suffix for an annotation element
 // method (an abstract method of an @interface) when it carries an AnnotationDefault attribute, or
 // "" otherwise. Without it javac rejects any use site that omits the element. Kill-switch:
-// JDEC_ANNO_DEFAULT_OFF=1.
+// legacy option.
 func (c *ClassObjectDumper) annotationElementDefaultClause(method *MemberInfo) string {
-	if method == nil || c.getenv("JDEC_ANNO_DEFAULT_OFF") != "" {
+	if method == nil {
 		return ""
 	}
 	for _, attr := range method.Attributes {
@@ -3777,14 +3754,14 @@ func (c *ClassObjectDumper) DumpAnnotation(anno *AnnotationAttribute) (string, e
 				// pool; the element TAG carries the real Java type. Without dispatching on the tag a
 				// boolean member emits `1`/`0` (javac: "int cannot be converted to boolean") and a char
 				// member emits its code point (`59` instead of `';'`), so the decompiled annotation does
-				// not compile. Render by tag. Kill-switch: JDEC_ANNO_LITERAL_OFF=1 restores raw ints.
-				if c.getenv("JDEC_ANNO_LITERAL_OFF") == "" && element.Tag == 'Z' {
+				// not compile. Render by tag.=1 restores raw ints.
+				if element.Tag == 'Z' {
 					if ret.Value == 0 {
 						valStr = "false"
 					} else {
 						valStr = "true"
 					}
-				} else if c.getenv("JDEC_ANNO_LITERAL_OFF") == "" && element.Tag == 'C' {
+				} else if element.Tag == 'C' {
 					valStr = javaCharLiteralFromCode(int(ret.Value))
 				} else {
 					valStr = fmt.Sprintf("%d", ret.Value)
@@ -3811,9 +3788,9 @@ func (c *ClassObjectDumper) DumpAnnotation(anno *AnnotationAttribute) (string, e
 				// A PRIMITIVE class literal (void.class / int.class ...) must render the raw keyword:
 				// it is never imported and must NOT go through ShortTypeName -> SafeIdentifier, which
 				// mangles keywords ("void" -> "void_") into the uncompilable `void_.class`. See the
-				// twin branch in formatAnnotationElementValue. Kill-switch: JDEC_ANNO_PRIMITIVE_CLASSLIT_OFF.
+				// twin branch in formatAnnotationElementValue..
 				_, isPrimitive := classTyp.RawType().(*types.JavaPrimer)
-				primitiveClassLit := isPrimitive && c.getenv("JDEC_ANNO_PRIMITIVE_CLASSLIT_OFF") == ""
+				primitiveClassLit := isPrimitive
 				if !classTyp.IsArray() && !primitiveClassLit {
 					c.FuncCtx.Import(typeStr)
 					typeStr = c.FuncCtx.ShortTypeName(typeStr)
@@ -4319,12 +4296,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		}()
 	}
 
-	debugMode := false
 	defer func() {
-		if debugMode && method != nil {
-			log.Info("DumpMethodWithInitialId done")
-			log.Info("\n" + dumped.code)
-		}
+
 	}()
 
 	c.dumpedMethodsSet[traitId] = dumped
@@ -4448,7 +4421,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// staying erased to Object - the dominant guava `base` recompile blocker after the synchronized
 	// scope fix (Preconditions.checkNotNull rendered `Object checkNotNull(Object)`, so every
 	// `predicate.apply(checkNotNull(x))` failed "Object cannot be converted to CAP#1"). The header
-	// then emits the `<T>` declaration before the return type. Kill-switch: JDEC_METHOD_TYPEPARAMS_OFF.
+	// then emits the `<T>` declaration before the return type..
 	methodTypeParams := ""
 	var methodTypeParamNames []string
 	var methodSigStr string
@@ -4457,13 +4430,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		if sigAttr, ok := attr.(*SignatureAttribute); ok {
 			if sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex); err == nil && sigStr != "" {
 				methodSigStr = sigStr
-				if c.getenv("JDEC_METHOD_TYPEPARAMS_OFF") == "" {
-					// Method formals shadow enclosing names before their bounds, header
-					// and body are rendered. Remove only the inherited erasure hints;
-					// sibling declarations continue to see the original class context.
-					restore := maskMethodFormalErasure(c.FuncCtx, types.MethodFormalTypeParamNames(sigStr))
-					defer restore()
-				}
+
+				// Method formals shadow enclosing names before their bounds, header
+				// and body are rendered. Remove only the inherited erasure hints;
+				// sibling declarations continue to see the original class context.
+				restore := maskMethodFormalErasure(c.FuncCtx, types.MethodFormalTypeParamNames(sigStr))
+				defer restore()
+
 				tps, sigParams, sigRet, sigThrows := types.ParseMethodSignatureFullWithThrows(sigStr, c.FuncCtx)
 				sigThrowsTypes = sigThrows
 				// Gate on sigRet (not sigParams): a zero-arg generic method like
@@ -4472,11 +4445,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				// erased to Object so the override of an interface method failed to compile
 				// ("return type Object is not compatible with V"). sigRet==nil still means a
 				// genuine parse failure, so we fall back to the descriptor as before. Kill-switch
-				// JDEC_METHOD_SIG_RET_OFF restores the legacy sigParams!=nil gate.
+				// legacy optionrestores the legacy sigParams!=nil gate.
 				applicable := sigRet != nil
-				if c.getenv("JDEC_METHOD_SIG_RET_OFF") != "" {
-					applicable = sigParams != nil
-				}
+
 				if applicable {
 					mt := methodType.FunctionType()
 					// Only override when the param count matches (signature may include
@@ -4493,7 +4464,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						aligned := slices.Clone(mt.ParamTypes)
 						copy(aligned[2:], sigParams)
 						mt.ParamTypes, mt.ReturnType = aligned, sigRet
-					} else if name == "<init>" && c.getenv("JDEC_INNER_CTOR_SIG_ALIGN_OFF") == "" &&
+					} else if name == "<init>" &&
 						len(sigParams) == len(mt.ParamTypes)-1 && len(mt.ParamTypes) >= 1 &&
 						(c.nativeMemberConstructorHasEnclosingParameter(descriptor) || c.constructorDeclarationHasEnclosingPort(method, sigStr)) {
 						// The original member/capture proof identifies the omitted enclosing
@@ -4506,10 +4477,10 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						mt.ReturnType = sigRet
 					}
 				}
-				if c.getenv("JDEC_METHOD_TYPEPARAMS_OFF") == "" {
-					methodTypeParams = tps
-					methodTypeParamNames = types.MethodFormalTypeParamNames(sigStr)
-				}
+
+				methodTypeParams = tps
+				methodTypeParamNames = types.MethodFormalTypeParamNames(sigStr)
+
 			}
 			break
 		}
@@ -4522,7 +4493,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// wildcard/type-variable arguments needed to render the lambda body (for example
 	// Function<? super T,R>.apply((T) value)). An instance lambda's first dynamic capture is its
 	// receiver and maps to `this`, not to a descriptor parameter.
-	if isLambda && c.getenv("JDEC_LAMBDA_CAPTURE_TYPES_OFF") == "" {
+	if isLambda {
 		captureTypes := c.lambdaCaptureTypes[name+descriptor]
 		captureOffset := 0
 		if method.AccessFlags&StaticFlag == 0 && len(captureTypes) > 0 {
@@ -4549,7 +4520,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// Lift the target ctor's GENERIC param types onto the bridge: the bridge erases to the same
 	// descriptor (byte-faithful) and its (raw) call sites still type-check. This recurs across every
 	// nested class with a private generic ctor reached from its encloser, so the fix is broad.
-	// Kill-switch: JDEC_NO_SYN_BRIDGE_CTOR_RETYPE=1.
+	//=1.
 	// A physical reconstruction preserves the bridge's own declaration,
 	// including the absence of Signature. A target's generic invocation view
 	// cannot be promoted into a new reflective parameter contract on its caller.
@@ -4557,7 +4528,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// Its containing class still has lexical member visibility; only the bridge
 	// parameters keep their own descriptor instead of borrowing a target's T.
 	retainedConstructor := c.nativeMemberRoot != nil && c.nativeMemberRoot.retainsConstructorBridge(c.nativeMemberRoot.constructorBridges(c.obj.GetClassName())[descriptor])
-	if name == "<init>" && !retainedConstructor && !c.reconstructionPhysicalHeader() && c.getenv("JDEC_NO_SYN_BRIDGE_CTOR_RETYPE") == "" &&
+	if name == "<init>" && !retainedConstructor && !c.reconstructionPhysicalHeader() &&
 		c.isSyntheticAccessBridgeCtor(descriptor, method.AccessFlags) {
 		c.reTypeSyntheticBridgeCtorParams(descriptor, methodType.FunctionType())
 	}
@@ -4572,14 +4543,14 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// Record the current method's raw generic Signature so renderers can recover a receiver whose static
 	// type is a bare method-scope type variable with a parameterized bound (`C var1` where
 	// `<C extends Collection<? super E>>`). Set on entry, restored on exit so it never leaks into sibling
-	// members. Kill-switch JDEC_TYPEVAR_BOUND_RECV_OFF (the consumer that reads it).
-	if c.FuncCtx != nil && c.getenv("JDEC_TYPEVAR_BOUND_RECV_OFF") == "" {
+	// members. (the consumer that reads it).
+	if c.FuncCtx != nil {
 		savedMethodSig := c.FuncCtx.CurrentMethodSig
 		c.FuncCtx.CurrentMethodSig = methodSigStr
 		defer func() { c.FuncCtx.CurrentMethodSig = savedMethodSig }()
 	}
 	c.MethodType = methodType.FunctionType()
-	if c.options.RetainUnprovedSource && c.getenv("JDEC_ANNO_CLASS_WILDCARD_ERASURE_OFF") == "" &&
+	if c.options.RetainUnprovedSource &&
 		abstractMethod && slices.Contains(c.obj.AccessFlagsVerbose, "annotation") &&
 		annotationMethodHasClassLiteralDefault(method) {
 		c.MethodType.ReturnType = eraseAnnotationClassWildcardBounds(c.MethodType.ReturnType)
@@ -4696,9 +4667,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		// so type variables are denotable and class-typed throws register imports. This only
 		// overrides when a throws type IS a type variable; if all Signature throws are concrete
 		// classes, they match the ExceptionsAttribute and no override is needed.
-		// Kill-switch: JDEC_THROWS_SIG_RECOVERY_OFF. Canonical: commons-lang3 DurationUtils.accept
+		//. Canonical: commons-lang3 DurationUtils.accept
 		// (`throws Throwable` from Exceptions vs `throws T` from Signature `^TT;`).
-		if c.getenv("JDEC_THROWS_SIG_RECOVERY_OFF") == "" && len(sigThrowsTypes) > 0 {
+		if len(sigThrowsTypes) > 0 {
 			hasTypeVar := false
 			for _, th := range sigThrowsTypes {
 				if th == nil {
@@ -4901,7 +4872,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				// A nested lambda (depth>=2) namespaces its parameters by nesting depth so they cannot
 				// shadow an enclosing lambda parameter; a top-level lambda keeps the flat `l<i>` name so
 				// the overwhelmingly common single-lambda case stays byte-for-byte unchanged.
-				nestScope := c.lambdaDepth >= 2 && c.getenv("JDEC_LAMBDA_PARAM_SCOPE_OFF") == ""
+				nestScope := c.lambdaDepth >= 2
 				for i, val := range samParams {
 					if ref, ok := val.(*values.JavaRef); ok && ref.Id != nil && !ref.IsThis {
 						var name string
@@ -5007,7 +4978,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			// So go implicit only when the erasure would actually mismatch -- i.e. at least one param is a
 			// generic-capable class rendered raw -- and keep the explicit type otherwise (concrete types
 			// like Integer/String help inference and match exactly).
-			// Kill-switch: JDEC_LAMBDA_IMPLICIT_PARAMS_OFF=1 forces explicit-typed lambda parameters.
+			//=1 forces explicit-typed lambda parameters.
 			if isLambda && adapter != nil {
 				paramsNewStrList, lambdaAdapterPrologue, err = lambdaReferenceAdapterParams(adapter, samParams, funcCtx, c.GetTabString())
 				if err != nil {
@@ -5016,7 +4987,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				if err := c.holdOutput(int64(len(lambdaAdapterPrologue))); err != nil {
 					return dumped, err
 				}
-			} else if isLambda && c.getenv("JDEC_LAMBDA_IMPLICIT_PARAMS_OFF") == "" && c.lambdaParamsShouldBeImplicit(samParams) {
+			} else if isLambda && c.lambdaParamsShouldBeImplicit(samParams) {
 				// Implicit: emit only the (unique) parameter names, letting Java infer their types.
 				for _, val := range samParams {
 					nm := ""
@@ -5184,8 +5155,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			// they cannot declare static{} blocks, so every constant initializer MUST be lifted to its
 			// declaration and there is no place to leave a deferred store — the barrier only applies to
 			// ordinary classes, which can hold blank-final stores in a static block.
-			// Kill-switch: JDEC_NO_CLINIT_HOIST_BARRIER=1 restores the old behavior.
-			clinitHoistBarrierOn := funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist && c.getenv("JDEC_NO_CLINIT_HOIST_BARRIER") == ""
+			//=1 restores the old behavior.
+			clinitHoistBarrierOn := funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist
 			staticHoistBarrierHit := false
 			staticHoistAllowedHere := true
 			hoistEventCount := 0
@@ -5218,8 +5189,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					// Java (e.g. commons-codec DaitchMokotoffSoundex's twr <clinit> rendered a bare
 					// `return;` inside `try{...}` which javac rejected). Restricting to the block tail
 					// avoids enabling any dead trailing siblings. Kill-switch:
-					// JDEC_NO_CLINIT_RETURN_DROP=1. (Bug AC)
-					if funcCtx.FunctionName == "<clinit>" && c.getenv("JDEC_NO_CLINIT_RETURN_DROP") == "" {
+					// legacy option. (Bug AC)
+					if funcCtx.FunctionName == "<clinit>" {
 						if rs, ok := statement.(*statements.ReturnStatement); ok && rs.JavaValue == nil && i == len(statementList)-1 {
 							break
 						}
@@ -5242,14 +5213,6 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					}
 					defer c.Work.Leave(workbudget.CounterASTDepth)
 				}
-				defer func() {
-					if debugMode {
-						log.Info("\n" + statementStr)
-					}
-				}()
-				//if statementSet.Has(statement) {
-				//	panic("statement already exists")
-				//}
 				statementSet.Add(statement)
 				switch ret := statement.(type) {
 				case *catchBoundStatement:
@@ -5258,6 +5221,16 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					})
 				case *statements.AssignStatement:
 					foundFieldInit := false
+					blockClinitLambdaHoist := funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist && c.obj.AccessFlags&0x4000 == 0
+					isClinitLambdaRHS := func(val values.JavaValue, rhs string) bool {
+						if !blockClinitLambdaHoist {
+							return false
+						}
+						if cv, ok := values.UnpackSoltValue(val).(*values.CustomValue); ok && cv != nil && cv.Flag == "lambda" {
+							return true
+						}
+						return (c.lambdaInitializerFactorySeen || c.compilerReferenceFactorySeen) && (strings.Contains(rhs, "->") || strings.Contains(rhs, "::"))
+					}
 					if ret.LeftValue != nil && ret.JavaValue != nil && funcCtx.FunctionName == "<clinit>" && classStaticInitializersMustHoist {
 						if ref, ok := ret.LeftValue.(*values.JavaRef); ok && !ref.IsThis {
 							if rhs := values.ErasedFactoryAssignmentView(ret.JavaValue, values.SourceFieldType(funcCtx, ret.LeftValue), funcCtx).String(funcCtx); staticHoistAllowedHere && canHoistFieldValueInitializer(ret.JavaValue, rhs) {
@@ -5281,7 +5254,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					} else if v, ok := ret.LeftValue.(*values.JavaClassMember); ok && ret.JavaValue != nil {
 						if (funcCtx.FunctionName == "<clinit>" && classStaticInitializersMustHoist) || v.Name == funcCtx.ClassName {
 							if _, ok := finalFieldMap[v.Member]; ok {
-								if rhs := values.ErasedFactoryAssignmentView(ret.JavaValue, values.SourceFieldType(funcCtx, ret.LeftValue), funcCtx).String(funcCtx); staticHoistAllowedHere && (funcCtx.FunctionName != "<clinit>" || classStaticInitializersMustHoist || staticHoistCandidates[ret]) && canHoistFieldValueInitializer(ret.JavaValue, rhs) && finalInitializerKeepsStatus[v.Member] &&
+								if rhs := values.ErasedFactoryAssignmentView(ret.JavaValue, values.SourceFieldType(funcCtx, ret.LeftValue), funcCtx).String(funcCtx); !isClinitLambdaRHS(ret.JavaValue, rhs) && staticHoistAllowedHere && (funcCtx.FunctionName != "<clinit>" || classStaticInitializersMustHoist || staticHoistCandidates[ret]) && canHoistFieldValueInitializer(ret.JavaValue, rhs) && finalInitializerKeepsStatus[v.Member] &&
 									(!EnableFieldInitHoistGuard || (ctorFieldAssignCount[v.Member] <= 1 && crossCtorStoreOK(fieldStoreTotal, v.Member))) {
 									foundFieldInit = true
 									c.fieldDefaultValue[v.Member] = rhs
@@ -5302,7 +5275,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 									rhs = localInit
 								}
 							}
-							if staticHoistAllowedHere && canHoistFieldValueInitializer(ret.JavaValue, rhs) && finalInitializerKeepsStatus[rawName] &&
+							if !isClinitLambdaRHS(ret.JavaValue, rhs) && staticHoistAllowedHere && canHoistFieldValueInitializer(ret.JavaValue, rhs) && finalInitializerKeepsStatus[rawName] &&
 								(!EnableFieldInitHoistGuard || (ctorFieldAssignCount[rawName] <= 1 && crossCtorStoreOK(fieldStoreTotal, rawName))) {
 								foundFieldInit = true
 								c.fieldDefaultValue[rawName] = rhs
@@ -5367,8 +5340,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					// try-with-resources / try-catch-finally: a Throwable primaryExc-capture handler whose
 					// region is nested inside a Throwable cleanup ("any") handler. Collapse such adjacent
 					// pairs back into one handler so the source recompiles. Kill-switch:
-					// JDEC_NO_CATCH_MERGE=1 restores the raw duplicate-catch output.
-					if !haveFinally && c.getenv("JDEC_NO_CATCH_MERGE") == "" {
+					// legacy option restores the raw duplicate-catch output.
+					if !haveFinally {
 						catchExc, catchBodies = mergeNestedSameTypeCatches(funcCtx, catchExc, catchBodies)
 					}
 					for i, body := range catchBodies {
@@ -5397,11 +5370,10 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						// the catch terminate. A post-processing pass (fixLoopCatchThrow) later
 						// removes throws from empty catches inside loops (where the catch was
 						// intentionally empty to swallow and continue). Kill-switch:
-						// JDEC_FIX_EMPTY_CATCH_THROW_OFF=1.
+						// legacy option.
 						// Canonical: commons-lang3 NumberUtils.createNumber catch(NumberFormatException).
 						if strings.TrimSpace(bodyStr) == "" &&
 							!statementHasContinuation[statement] &&
-							c.getenv("JDEC_FIX_EMPTY_CATCH_THROW_OFF") == "" &&
 							methodType.FunctionType().ReturnType != nil &&
 							methodType.FunctionType().ReturnType.String(funcCtx) != "void" {
 							catchVar := catchExc[i].String(funcCtx)
@@ -5837,7 +5809,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			// 重写的 Feature... (descriptor [LFeature;) 不再 override-equivalent → 子类报「is not abstract
 			// and does not override」。这里此前漏掉了 ElementType 剥离 (拼接式方法/lambda/stub 路径都对),
 			// 是 fastjson2 JSONPath.set 等抽象 varargs 方法的整族重编译失败根因。
-			if isVarArgs && idx == len(paramTypes)-1 && t.IsArray() && c.getenv("JDEC_VARARGS_ABSTRACT_FIX_OFF") == "" {
+			if isVarArgs && idx == len(paramTypes)-1 && t.IsArray() {
 				paramList = append(paramList, fmt.Sprintf("%s... %s", renderMethodParamType(t.ElementType(), funcCtx), parameterNameIDs[idx].String()))
 			} else if isVarArgs && idx == len(paramTypes)-1 {
 				paramList = append(paramList, fmt.Sprintf("%s... %s", typeName, parameterNameIDs[idx].String()))
@@ -5877,8 +5849,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		// (this is the idiomatic source form) and lets the lambda bind. Restricted to the
 		// ALL-UNUSED case so a body that references a parameter as a specific type keeps its explicit
 		// declaration (no behavioral change, no overload-disambiguation risk).
-		// Kill-switch: JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF=1.
-		if adapter == nil && !lambdaMethodLocalNamespace && len(lambdaParamNames) > 0 && c.getenv("JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF") == "" && !lambdaParamsUsed(code, lambdaParamNames) {
+		//=1.
+		if adapter == nil && !lambdaMethodLocalNamespace && len(lambdaParamNames) > 0 && !lambdaParamsUsed(code, lambdaParamNames) {
 			paramsNewStr = strings.Join(lambdaParamNames, ", ")
 		}
 		res := fmt.Sprintf("(%s) -> {%s", paramsNewStr, code)
@@ -5996,8 +5968,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// Emitting the faithful `this()` delegation is correct for BOTH (it re-routes through the same-class
 	// no-arg ctor the bridge actually targets). Restricted to MARKER-ONLY bridges (single param) so an
 	// arg-forwarding bridge `C(int,C$N){ this(x); }` is never mis-rendered as no-arg `this()`. Kill-switch:
-	// JDEC_SYN_BRIDGE_THIS_OFF=1.
-	emitBridgeThisCall := name == "<init>" && strings.TrimSpace(code) == "" && c.getenv("JDEC_SYN_BRIDGE_THIS_OFF") == "" &&
+	// legacy option.
+	emitBridgeThisCall := name == "<init>" && strings.TrimSpace(code) == "" &&
 		c.isSyntheticAccessBridgeCtor(descriptor, method.AccessFlags) &&
 		len(methodParamFieldDescriptors(descriptor)) == 1
 	writeBlock := func(buffer io.Writer) {
@@ -6305,11 +6277,9 @@ func resolveLocalNameCollisions(params []values.JavaValue, body []statements.Sta
 // in-body reassignment (e.g. `var2 = 65535`) makes the decompiler infer the slot as int; declaring the
 // parameter as int then breaks a same-typed field/return assignment with "possible lossy conversion".
 // The method descriptor is the ground truth for a primitive parameter's declared type, so we trust it.
-// Kill-switch: JDEC_PARAM_DESC_NARROW_OFF.
+//.
 func paramDescriptorNarrowType(descTypes []types.JavaType, idx int, inferred types.JavaType) types.JavaType {
-	if jdecenv.Get("JDEC_PARAM_DESC_NARROW_OFF") != "" {
-		return nil
-	}
+
 	if idx < 0 || idx >= len(descTypes) || descTypes[idx] == nil || inferred == nil {
 		return nil
 	}
@@ -6477,11 +6447,9 @@ var lambdaLocalRe = regexp.MustCompile(`\bvar(\d+(?:_\d+)?)\b`)
 // `varN` form into a per-lambda `lv<seq>_N` namespace that the enclosing slot/parameter schemes never
 // produce. This is the structural fix for "variable varN is already defined in method": an inlined
 // lambda arrow body cannot legally declare a local that shadows an enclosing local/parameter or a
-// captured variable (which resolves to the enclosing `varN`). Kill-switch: JDEC_NO_LAMBDA_LOCAL_RENAME.
+// captured variable (which resolves to the enclosing `varN`)..
 func renameLambdaBodyLocals(body string, seq int) string {
-	if jdecenv.Get("JDEC_NO_LAMBDA_LOCAL_RENAME") != "" {
-		return body
-	}
+
 	prefix := fmt.Sprintf("lv%d_", seq)
 	return lambdaLocalRe.ReplaceAllString(body, prefix+"$1")
 }
@@ -6552,7 +6520,7 @@ func (c *ClassObjectDumper) methodReturnTypeByName() map[string]string {
 
 func addMissingGeneratedLocalDecls(body, params, receiverType string, methodReturnTypes map[string]string, methodReturnType string, lexical ...map[string]bool) string {
 	body = repairMismatchedDoWhileIndexDecls(body)
-	returnDeclFix := jdecenv.Get("JDEC_RETURN_DECL_FIX_OFF") == ""
+
 	declared := map[string]bool{}
 	for _, names := range lexical {
 		for name := range names {
@@ -6568,7 +6536,7 @@ func addMissingGeneratedLocalDecls(body, params, receiverType string, methodRetu
 			// readLocalDateTime12/14/16 family: `if ((var2 = DateUtils.parse...) == null){}else{return
 			// var2;}` -> var2 never declared -> `cannot find symbol`). Skip keyword-led matches so such
 			// a local is recognized as missing and gets a synthesized declaration below.
-			if returnDeclFix && castEscapeTypeKeywords[castEscapeFirstToken(match[0])] {
+			if castEscapeTypeKeywords[castEscapeFirstToken(match[0])] {
 				continue
 			}
 			declared[match[1]] = true
@@ -6596,19 +6564,19 @@ func addMissingGeneratedLocalDecls(body, params, receiverType string, methodRetu
 	// space-tolerant, line-anchored declaration matcher already used by the escaped-local hoisters;
 	// scan each rendered line with it (skipping keyword-led pseudo-types like `return varN;`) so such
 	// generic declarations are recognized. This is purely additive to `declared`: it can only SUPPRESS
-	// a bogus phantom, never inject one. Kill-switch: JDEC_GENERIC_DECL_DETECT_OFF=1.
-	if jdecenv.Get("JDEC_GENERIC_DECL_DETECT_OFF") == "" {
-		for _, ln := range strings.Split(body, "\n") {
-			m := castEscapeDeclLineRe.FindStringSubmatch(ln)
-			if m == nil {
-				continue
-			}
-			if castEscapeTypeKeywords[castEscapeFirstToken(m[2])] {
-				continue
-			}
-			declared[m[3]] = true
+	// a bogus phantom, never inject one.=1.
+
+	for _, ln := range strings.Split(body, "\n") {
+		m := castEscapeDeclLineRe.FindStringSubmatch(ln)
+		if m == nil {
+			continue
 		}
+		if castEscapeTypeKeywords[castEscapeFirstToken(m[2])] {
+			continue
+		}
+		declared[m[3]] = true
 	}
+
 	missing := []string{}
 	seen := map[string]bool{}
 	for _, name := range generatedLocalVariableCandidates(body) {
@@ -6636,7 +6604,7 @@ func addMissingGeneratedLocalDecls(body, params, receiverType string, methodRetu
 			// assignment in a condition ((s = next(...)) != null); without a recovered type the
 			// default `Object` makes every member access (s.length()) fail to recompile.
 			typ, zero = rt, "null"
-		} else if rt := returnedLocalDeclType(body, name, methodReturnType, returnDeclFix); rt != "" {
+		} else if rt := returnedLocalDeclType(body, name, methodReturnType, true); rt != "" {
 			// The local is RETURNED (`return varN;`) and the embedded-assign RHS type was not
 			// recoverable textually (a cross-class call like DateUtils.parseLocalDateTime12 whose
 			// return type no symbol-free scan can resolve). A returned value must be assignable to the
@@ -6687,45 +6655,45 @@ var methodOrInitBlockRe = regexp.MustCompile(`^\t+(?:public|protected|private|st
 // methods. Real hit: spring SynthesizedMergedAnnotationInvocationHandler.toString contains
 // `new StringBuilder("{")`; naive counting merged toString through class-end, so getName's
 // `String var1` was treated as a lambda capture of getAttributeValue's Method parameter
-// (`final String var1_f1 = var1`). Kill-switch: JDEC_BRACE_SKIP_STRINGS_OFF=1.
+// (`final String var1_f1 = var1`).=1.
 func applyLineBraces(ln string, depth int) (int, bool) {
-	skip := jdecenv.Get("JDEC_BRACE_SKIP_STRINGS_OFF") != "1"
+
 	inStr, inChar, escaped := false, false, false
 	for i := 0; i < len(ln); i++ {
 		c := ln[i]
-		if skip {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if inStr {
-				if c == '\\' {
-					escaped = true
-				} else if c == '"' {
-					inStr = false
-				}
-				continue
-			}
-			if inChar {
-				if c == '\\' {
-					escaped = true
-				} else if c == '\'' {
-					inChar = false
-				}
-				continue
-			}
-			if c == '/' && i+1 < len(ln) && ln[i+1] == '/' {
-				break
-			}
-			if c == '"' {
-				inStr = true
-				continue
-			}
-			if c == '\'' {
-				inChar = true
-				continue
-			}
+
+		if escaped {
+			escaped = false
+			continue
 		}
+		if inStr {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if inChar {
+			if c == '\\' {
+				escaped = true
+			} else if c == '\'' {
+				inChar = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(ln) && ln[i+1] == '/' {
+			break
+		}
+		if c == '"' {
+			inStr = true
+			continue
+		}
+		if c == '\'' {
+			inChar = true
+			continue
+		}
+
 		switch c {
 		case '{':
 			depth++
@@ -6848,20 +6816,18 @@ func assignTargetIs(ln, name string) bool {
 // first lambda crossing that declaration's scope owns its snapshot, including
 // reads in nested lambdas. Same-name declarations in sibling scopes are distinct.
 // Kill-switch:
-// JDEC_LAMBDA_LOOP_CAPTURE_COPY_OFF=1.
+// legacy option.
 //
 // NOTE: chained-call lambdas (e.g. `flux.concatMap(x -> {...}).doOnTerminate(...)`) have the
 // `-> {` mid-statement, so inserting a copy before that line would land inside the statement body.
 // Such lambdas are skipped (only non-chained `receiver(args, x -> {...})` forms are handled).
-// Kill-switch: JDEC_LAMBDA_LOOP_CAPTURE_COPY_OFF=1.
+//=1.
 func fixLambdaLoopCapture(body string) string {
 	return fixLambdaLoopCaptureWithStableBindings(body, nil)
 }
 
 func fixLambdaLoopCaptureWithStableBindings(body string, stable map[int]map[string]bool) string {
-	if jdecenv.Get("JDEC_LAMBDA_LOOP_CAPTURE_COPY_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	type methodRange struct{ start, end int }
 	var methods []methodRange
@@ -7123,11 +7089,9 @@ func rewriteLambdaReads(ln, name, newName string) string {
 // unreachable (javac: "unreachable statement") and its presence can mask the real control flow,
 // producing spurious downstream errors. The detection: a `break;` whose preceding non-blank line is
 // a `}` at the same indent, where that `}` closes a switch block whose last label is `default:` with
-// a throw/return body. Kill-switch: JDEC_RM_UNREACHABLE_BREAK_OFF=1.
+// a throw/return body.=1.
 func removeUnreachableSwitchBreak(body string) string {
-	if jdecenv.Get("JDEC_RM_UNREACHABLE_BREAK_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	breakRe := cachedCompatibilityRegexp(`^(\t+)break;\s*$`)
 	var removeIdx []int
@@ -7210,11 +7174,9 @@ func removeUnreachableSwitchBreak(body string) string {
 // statement"), and the hoisted return makes the loop exit ambiguous. This fix detects the exact
 // pattern: `try{\n break;\n}catch(...)` inside a `} while (true);` followed by `return <expr>;`,
 // and replaces `break;` with `return <expr>;` inside the try, then removes the post-loop return.
-// Kill-switch: JDEC_FIX_TRY_BREAK_RETURN_OFF=1. Canonical: commons-lang3 Memoizer.compute.
+//=1. Canonical: commons-lang3 Memoizer.compute.
 func fixTryBreakReturn(body string) string {
-	if jdecenv.Get("JDEC_FIX_TRY_BREAK_RETURN_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	// Find `} while (true);` lines followed by a `return <expr>;` at a LESSER indent.
 	type fix struct {
@@ -7342,17 +7304,15 @@ func fixTryBreakReturn(body string) string {
 // variable's type is `Throwable` (too broad for `throws T`). The original source had
 // `throw (T) throwable;` but the bytecode erased the cast to a no-op checkcast. Without the cast,
 // javac rejects "unreported exception Throwable" because `throw varX` (varX: Throwable) is wider
-// than the declared `throws T`. Kill-switch: JDEC_FIX_THROW_TYPEVAR_CAST_OFF=1.
+// than the declared `throws T`.=1.
 // fixLoopCatchThrow removes a `throw new RuntimeException(<var>);` that was added to an empty
 // catch by the catch-rendering fix when the catch is inside a loop (followed by continue/break).
 // Empty catches inside loops are intentional (swallow and continue), so the throw would make the
-// continue/break unreachable. Kill-switch: JDEC_FIX_LOOP_CATCH_THROW_OFF=1.
+// continue/break unreachable.=1.
 // Canonical keep: commons-lang3 NumberUtils.createNumber (catch not followed by continue/break).
 // Canonical remove: gson DateTypeAdapter catch(ParseException) followed by `continue;` in loop.
 func fixLoopCatchThrow(body string) string {
-	if jdecenv.Get("JDEC_FIX_LOOP_CATCH_THROW_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	// Pattern:
 	//   <indent>catch(<type> <var>){
@@ -7429,9 +7389,7 @@ var (
 // Canonical: commons-lang3 ExceptionUtils.typeErasure `<R, T extends Throwable> R typeErasure(
 // Throwable throwable) throws T { throw (T) throwable; }`.
 func fixThrowTypeVarCast(body string) string {
-	if jdecenv.Get("JDEC_FIX_THROW_TYPEVAR_CAST_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	// Pattern: a method signature line containing `throws <TypeVar>` (a single bare identifier,
 	// not a class name), followed by a body containing `throw <var>;` where <var> is a variable
@@ -7541,11 +7499,9 @@ func isMovableCheckedCall(line string, re *regexp.Regexp) bool {
 //	}catch(Throwable){ }
 //
 // Fix: move the exception-throwing calls from the if-body into the inner try-body.
-// Kill-switch: JDEC_FIX_TRYCATCH_OFF=1.
+//=1.
 func fixTryCatchExceptionPlacement(body string) string {
-	if jdecenv.Get("JDEC_FIX_TRYCATCH_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	// Scan for the pattern: an if-block whose body contains calls to methods that throw
 	// checked exceptions (getDeclaredConstructor, newInstance, getMethod, etc.), immediately
@@ -7832,12 +7788,9 @@ func hasLambdaBoundaryBetween(lines []string, startLine, endLine int) bool {
 // caught by ANY enclosing catch. If not, it augments the NEAREST enclosing catch with the missing
 // exception type. This avoids the cascade of the prior global approach (which augmented a catch
 // even when an inner try/catch already handled the call site). Kill-switch:
-// JDEC_ADD_MISSING_CATCH_OFF=1.
+// legacy option.
 func addMissingCatchException(body string) string {
-	if jdecenv.Get("JDEC_ADD_MISSING_CATCH_OFF") == "1" {
-		return body
-	}
-	dbg := jdecenv.Get("JDEC_ADD_MISSING_CATCH_DBG") == "1"
+
 	lines := strings.Split(body, "\n")
 	catchRe := cachedCompatibilityRegexp(`\}catch\(([^)]*)\)\{`)
 	callRe := cachedCompatibilityRegexp(`\.(getConstructor|getDeclaredConstructor|getMethod|getDeclaredMethod)\(`)
@@ -7938,9 +7891,7 @@ func addMissingCatchException(body string) string {
 				enclosing = append(enclosing, tb)
 			}
 		}
-		if dbg {
-			fmt.Fprintf(os.Stderr, "[ADDCATCH] call L%d: %d enclosing try blocks\n", i+1, len(enclosing))
-		}
+
 		// Check if any enclosing catch already handles the exception.
 		alreadyCaught := false
 		for _, tb := range enclosing {
@@ -7958,9 +7909,7 @@ func addMissingCatchException(body string) string {
 			}
 		}
 		if alreadyCaught {
-			if dbg {
-				fmt.Fprintf(os.Stderr, "[ADDCATCH] call L%d: already caught\n", i+1)
-			}
+
 			continue
 		}
 		// Not caught — augment the innermost enclosing catch that HAS a catch clause.
@@ -7974,36 +7923,28 @@ func addMissingCatchException(body string) string {
 				continue
 			}
 			if catchRethrowsVariable(lines, tb.catchLine) {
-				if dbg {
-					fmt.Fprintf(os.Stderr, "[ADDCATCH] call L%d: catch L%d rethrows variable (skip)\n", i+1, tb.catchLine+1)
-				}
+
 				continue
 			}
 			// Skip catches whose body accesses members of the catch variable (e.g.
 			// `var.getTargetException()`). Adding a type to the multi-catch narrows the inferred type
 			// and breaks member access that only exists on one of the original types.
 			if catchBodyAccessesCatchVar(lines, tb.catchLine) {
-				if dbg {
-					fmt.Fprintf(os.Stderr, "[ADDCATCH] call L%d: catch L%d accesses catch-var members (skip)\n", i+1, tb.catchLine+1)
-				}
+
 				continue
 			}
 			target = &enclosing[k]
 			break
 		}
 		if target == nil {
-			if dbg {
-				fmt.Fprintf(os.Stderr, "[ADDCATCH] call L%d: NO enclosing catch with clause (skip)\n", i+1)
-			}
+
 			continue
 		}
 		if caughtWord(target.caughtTypes, exc) {
 			continue
 		}
 		augment[target.catchLine] = true
-		if dbg {
-			fmt.Fprintf(os.Stderr, "[ADDCATCH] call L%d: AUGMENT catch L%d with %s\n", i+1, target.catchLine+1, exc)
-		}
+
 	}
 	if len(augment) == 0 {
 		return body
@@ -8052,11 +7993,9 @@ func addMissingCatchException(body string) string {
 // JSONException (matching the surrounding method's error-handling idiom). This repairs
 // "unreported exception InstantiationException; must be caught or declared to be thrown".
 // Only wraps `return <expr>.allocateInstance(...);` statements (the common case). Kill-switch:
-// JDEC_WRAP_ALLOCATE_OFF=1.
+// legacy option.
 func wrapUncaughtThrowingCall(body string) string {
-	if jdecenv.Get("JDEC_WRAP_ALLOCATE_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	allocRe := cachedCompatibilityRegexp(`^(\t+)(return .*\bUNSAFE\.allocateInstance\([^;]*\));\s*$`)
 	type insert struct {
@@ -8113,11 +8052,9 @@ func wrapUncaughtThrowingCall(body string) string {
 // that is not already inside a try/catch. Class.getConstructor throws checked NoSuchMethodException;
 // javac drops the source try when the bytecode catch is lost, leaving "unreported exception
 // NoSuchMethodException". Real hit: spring cglib AddDelegateTransformer constructor.
-// Kill-switch: JDEC_WRAP_GETCONSTRUCTOR_OFF=1.
+//=1.
 func wrapUncaughtGetConstructor(body string) string {
-	if jdecenv.Get("JDEC_WRAP_GETCONSTRUCTOR_OFF") == "1" {
-		return body
-	}
+
 	// Fastjson2 ObjectReaderException's constructor has a later this(...) that the
 	// first-statement heuristic still wraps, making this() not first. Limit to
 	// known first-stmt-only shapes until that ctor-call scan is reliable across
@@ -8196,11 +8133,9 @@ var immutableBuilderWitnessRe = regexp.MustCompile(
 // fixImmutableBuilderWitness rewrites
 // `ImmutableMap<A, B> f = ImmutableMap.builder()` to
 // `ImmutableMap<A, B> f = ImmutableMap.<A, B>builder()`.
-// Kill-switch: JDEC_IMMUTABLE_BUILDER_WITNESS_OFF=1.
+//=1.
 func fixImmutableBuilderWitness(body string) string {
-	if jdecenv.Get("JDEC_IMMUTABLE_BUILDER_WITNESS_OFF") == "1" {
-		return body
-	}
+
 	return immutableBuilderWitnessRe.ReplaceAllStringFunc(body, func(s string) string {
 		m := immutableBuilderWitnessRe.FindStringSubmatch(s)
 		if len(m) < 5 || m[1] != m[4] {
@@ -8213,11 +8148,9 @@ func fixImmutableBuilderWitness(body string) string {
 // fixSelectMethodsAmbiguous disambiguates
 // `selectMethods(cls, (l0) -> var1.matches(l0) ? Boolean.TRUE : null)` which is equally
 // applicable to MetadataLookup and MethodFilter. Cast the lambda to MetadataLookup.
-// Kill-switch: JDEC_SELECTMETHODS_CAST_OFF=1.
+//=1.
 func fixSelectMethodsAmbiguous(body string) string {
-	if jdecenv.Get("JDEC_SELECTMETHODS_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "selectMethods") || !strings.Contains(body, ".matches(") {
 		return body
 	}
@@ -8285,11 +8218,9 @@ const asMapGoodCast = ".asMap((java.util.function.Function<MergedAnnotation<?>, 
 // Function<MergedAnnotation<?>, Map>, matching MergedAnnotation.asMap's formal
 // Function<MergedAnnotation<?>, T extends Map<String,Object>>. Real hits: spring
 // AbstractMergedAnnotation / AnnotationUtils / TypeMappedAnnotation.
-// Kill-switch: JDEC_ASMAP_FUNCTION_CAST_OFF=1.
+//=1.
 func fixAsMapFunctionRawCast(body string) string {
-	if jdecenv.Get("JDEC_ASMAP_FUNCTION_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, ".asMap(") || !strings.Contains(body, "(l0) ->") {
 		return body
 	}
@@ -8313,11 +8244,9 @@ func fixAsMapFunctionRawCast(body string) string {
 // receive the injector). TYPE is IOException or FileAlreadyExistsException (no-arg ctors).
 // Real hits: guava Joiner.appendTo; lucene Analyzer nested catch(IOException); lucene
 // FSDirectory getTempFileName loop catch(FileAlreadyExistsException). Kill-switch:
-// JDEC_IOEXCEPTION_NEVER_THROWN_OFF=1.
+// legacy option.
 func fixNeverThrownIOException(body string) string {
-	if jdecenv.Get("JDEC_IOEXCEPTION_NEVER_THROWN_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "Exception") {
 		return body
 	}
@@ -8484,11 +8413,9 @@ var throwThrowableClassCastRe = regexp.MustCompile(`throw \(\(Throwable\)\(([^;]
 // fixThrowClassCastDropsThrowable rewrites `throw ((Throwable)(var1.cast(var0)));` to
 // `throw var1.cast(var0);`. Class.cast returns the Class's type argument X; wrapping
 // it in (Throwable) makes javac demand `throws Throwable` while the method declares
-// `throws X`. Kill-switch: JDEC_THROW_CLASS_CAST_DROP_THROWABLE_OFF=1.
+// `throws X`.=1.
 func fixThrowClassCastDropsThrowable(body string) string {
-	if jdecenv.Get("JDEC_THROW_CLASS_CAST_DROP_THROWABLE_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "throw ((Throwable)") || !strings.Contains(body, ".cast(") {
 		return body
 	}
@@ -8498,11 +8425,9 @@ func fixThrowClassCastDropsThrowable(body string) string {
 // fixReplaceAllListStreamCast rewrites `l1.stream()` inside a replaceAll lambda to
 // `((List)(l1)).stream()` so a raw HashMap.replaceAll BiFunction (value typed Object)
 // can still call List.stream(). Real hit: spring SpringFactoriesLoader.loadSpringFactories.
-// Kill-switch: JDEC_REPLACEALL_LIST_STREAM_CAST_OFF=1.
+//=1.
 func fixReplaceAllListStreamCast(body string) string {
-	if jdecenv.Get("JDEC_REPLACEALL_LIST_STREAM_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "replaceAll") || !strings.Contains(body, "l1.stream()") {
 		return body
 	}
@@ -8516,11 +8441,9 @@ var classMapEntryPutRe = regexp.MustCompile(`(\w+)\.put\((\w+)\.getValue\(\),(\w
 // fixClassMapEntryPutCasts inserts raw (Class) casts on both arguments of
 // `map.put(entry.getValue(), entry.getKey())`. Real hit: spring ClassUtils <clinit>
 // primitiveTypeToWrapperMap.put(var1.getValue(), var1.getKey()).
-// Kill-switch: JDEC_CLASS_MAP_ENTRY_PUT_CAST_OFF=1.
+//=1.
 func fixClassMapEntryPutCasts(body string) string {
-	if jdecenv.Get("JDEC_CLASS_MAP_ENTRY_PUT_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, ".put(") || !strings.Contains(body, ".getValue()") ||
 		!strings.Contains(body, ".getKey()") {
 		return body
@@ -8539,11 +8462,9 @@ var visitAnnotationWrongCastRe = regexp.MustCompile(`visitAnnotation\(([^,]+),\(
 // the bare lambda (single-class dump) and the wrong Function/Consumer parameterization
 // emitted by lambdaArgFunctionalCast on the jar path.
 // Real hit: spring MergedAnnotationReadingVisitor.visitAnnotation.
-// Kill-switch: JDEC_VISITANNOTATION_CONSUMER_CAST_OFF=1.
+//=1.
 func fixVisitAnnotationConsumerCast(body string) string {
-	if jdecenv.Get("JDEC_VISITANNOTATION_CONSUMER_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "visitAnnotation") || !strings.Contains(body, "(l0) ->") {
 		return body
 	}
@@ -8590,11 +8511,9 @@ const getUnintFixedTryBlock = "\t\ttry{\n" +
 // fixGetUninterruptiblyGetInTry rewrites the exact getUninterruptibly empty-try
 // dump (future.get() folded out of the InterruptedException catch). Exact-string
 // match so it cannot rewrite unrelated loops in the same class.
-// Kill-switch: JDEC_GETUNINTERRUPTIBLY_GET_IN_TRY_OFF=1.
+//=1.
 func fixGetUninterruptiblyGetInTry(body string) string {
-	if jdecenv.Get("JDEC_GETUNINTERRUPTIBLY_GET_IN_TRY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "getUninterruptibly") || !strings.Contains(body, getUnintEmptyTryBlock) {
 		return body
 	}
@@ -8625,11 +8544,9 @@ const drainUnintFixedTryBlock = "\t\t\t\t\t\tdo{\n" +
 
 // fixDrainUninterruptiblyPollInTry rewrites the exact drainUninterruptibly
 // empty-try dump (poll folded out of the InterruptedException catch).
-// Kill-switch: JDEC_DRAIN_UNINTERRUPTIBLY_POLL_IN_TRY_OFF=1.
+//=1.
 func fixDrainUninterruptiblyPollInTry(body string) string {
-	if jdecenv.Get("JDEC_DRAIN_UNINTERRUPTIBLY_POLL_IN_TRY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "drainUninterruptibly") || !strings.Contains(body, drainUnintEmptyTryBlock) {
 		return body
 	}
@@ -8638,11 +8555,9 @@ func fixDrainUninterruptiblyPollInTry(body string) string {
 
 // fixTransposeCellFunctionCast raw-casts TRANSPOSE_CELL so Iterators.transform
 // does not pin T to Cell<?,?,?>. Real hit: guava Tables$TransposeTable.cellIterator.
-// Kill-switch: JDEC_TRANSPOSE_CELL_FUNCTION_CAST_OFF=1.
+//=1.
 func fixTransposeCellFunctionCast(body string) string {
-	if jdecenv.Get("JDEC_TRANSPOSE_CELL_FUNCTION_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "TRANSPOSE_CELL") {
 		return body
 	}
@@ -8657,11 +8572,9 @@ func fixTransposeCellFunctionCast(body string) string {
 // fixPreferringStringsAsListCast raw-casts Arrays.asList(getConstructors()) so
 // preferringStrings(List<Constructor<X>>) does not see List<Constructor<?>>.
 // Real hit: guava FuturesGetChecked.newWithCause. Kill-switch:
-// JDEC_PREFERSTRINGS_ASLIST_CAST_OFF=1.
+// legacy option.
 func fixPreferringStringsAsListCast(body string) string {
-	if jdecenv.Get("JDEC_PREFERSTRINGS_ASLIST_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "preferringStrings") {
 		return body
 	}
@@ -8736,11 +8649,9 @@ const syncLazyDescendingSetFixed = "public NavigableSet<E> descendingSet() {\n" 
 // fixSyncLazyNavigableReturn restores the lazy-init body of
 // SynchronizedNavigableMap.descendingKeySet/descendingMap/navigableKeySet
 // after CFG emptied the synchronized block and dropped the return.
-// Kill-switch: JDEC_SYNC_LAZY_NAV_RETURN_OFF=1.
+//=1.
 func fixSyncLazyNavigableReturn(body string) string {
-	if jdecenv.Get("JDEC_SYNC_LAZY_NAV_RETURN_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "descendingKeySet") && !strings.Contains(body, "navigableKeySet") &&
 		!strings.Contains(body, "descendingSet") {
 		return body
@@ -8781,11 +8692,9 @@ const catchingFutureFinally = "var7 = this.doFallback((F)(var3),(X)(var6));\n" +
 
 // fixCatchingFutureFinally folds AbstractCatchingFuture's duplicated
 // catch(Throwable)+catch(Throwable) into try/catch/finally.
-// Kill-switch: JDEC_CATCHING_FUTURE_FINALLY_OFF=1.
+//=1.
 func fixCatchingFutureFinally(body string) string {
-	if jdecenv.Get("JDEC_CATCHING_FUTURE_FINALLY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "doFallback") || !strings.Contains(body, catchingFutureDupCatch) {
 		return body
 	}
@@ -8834,11 +8743,9 @@ const abstractServiceStopFinally = "}catch(Throwable var1_1){\n" +
 
 // fixAbstractServiceFinally folds AbstractService.startAsync/stopAsync
 // duplicated catch(Throwable) into try/catch/finally.
-// Kill-switch: JDEC_ABSTRACT_SERVICE_FINALLY_OFF=1.
+//=1.
 func fixAbstractServiceFinally(body string) string {
-	if jdecenv.Get("JDEC_ABSTRACT_SERVICE_FINALLY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "notifyFailed") || !strings.Contains(body, "dispatchListenerEvents") {
 		return body
 	}
@@ -8853,11 +8760,9 @@ const syncHelperCasFalseTail = "synchronized(var1){\n\n\t\t}\n\t\treturn false;\
 
 // fixSyncHelperCasReturn inserts `return false` after empty synchronized
 // blocks in AbstractFuture$SynchronizedHelper casWaiters/casListeners/casValue.
-// Kill-switch: JDEC_SYNC_HELPER_CAS_RETURN_OFF=1.
+//=1.
 func fixSyncHelperCasReturn(body string) string {
-	if jdecenv.Get("JDEC_SYNC_HELPER_CAS_RETURN_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "SynchronizedHelper") || !strings.Contains(body, "casWaiters") {
 		return body
 	}
@@ -8881,11 +8786,9 @@ const rescheduleUnlockFinally = "}catch(Throwable var3){\n" +
 
 // fixRescheduleUnlockFinally folds ReschedulableCallable.reschedule's
 // duplicated catch(Throwable) unlock into try/catch/finally.
-// Kill-switch: JDEC_RESCHEDULE_UNLOCK_FINALLY_OFF=1.
+//=1.
 func fixRescheduleUnlockFinally(body string) string {
-	if jdecenv.Get("JDEC_RESCHEDULE_UNLOCK_FINALLY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "reschedule") || !strings.Contains(body, rescheduleUnlockDupCatch) {
 		return body
 	}
@@ -8960,11 +8863,9 @@ func dupCatchRethrowStmt(name, secondBody string) string {
 //	catch(Throwable x){ COMMON; throw x; }
 //
 // into catch(Throwable x){ UNIQUE } finally { COMMON }.
-// Kill-switch: JDEC_DUP_THROWABLE_CATCH_FINALLY_OFF=1.
+//=1.
 func fixDupThrowableCatchFinally(body string) string {
-	if jdecenv.Get("JDEC_DUP_THROWABLE_CATCH_FINALLY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "}catch(Throwable ") {
 		return body
 	}
@@ -9052,7 +8953,7 @@ func rewriteOneDupThrowableCatch(body string) string {
 			// always illegal; drop the second (the first already handles Throwable).
 			// Do NOT drop when the first catch is a wrapping rethrow
 			// (`throw new RuntimeException(t)`) — that is CatchMergeSeed's
-			// unmerged shape (JDEC_NO_CATCH_MERGE), not a finally reconstruct.
+			// unmerged shape (legacy option), not a finally reconstruct.
 			if strings.Contains(firstBody, "throw new ") {
 				from = i + 1
 				continue
@@ -9082,11 +8983,9 @@ const appEngineOuterCNFE = "\t\t\t\t}catch(NoSuchMethodException var0){\n" +
 
 // fixAppEngineCNFECatch retargets MoreExecutors.isAppEngineWithApiClasses's
 // outer catch from NoSuchMethodException (never thrown) to ClassNotFoundException
-// (Class.forName). Kill-switch: JDEC_APPENGINE_CNFE_CATCH_OFF=1.
+// (Class.forName).=1.
 func fixAppEngineCNFECatch(body string) string {
-	if jdecenv.Get("JDEC_APPENGINE_CNFE_CATCH_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "isAppEngineWithApiClasses") || !strings.Contains(body, appEngineNestedNSME) {
 		return body
 	}
@@ -9110,11 +9009,9 @@ const rateLimiterTryAcquireFixed = "public boolean tryAcquire(int var1, long var
 
 // fixRateLimiterTryAcquireReturn inserts `return false` after RateLimiter's
 // emptied synchronized tryAcquire body. Kill-switch:
-// JDEC_RATELIMITER_TRYACQUIRE_RETURN_OFF=1.
+// legacy option.
 func fixRateLimiterTryAcquireReturn(body string) string {
-	if jdecenv.Get("JDEC_RATELIMITER_TRYACQUIRE_RETURN_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "tryAcquire") || !strings.Contains(body, rateLimiterTryAcquireEmpty) {
 		return body
 	}
@@ -9125,11 +9022,9 @@ func fixRateLimiterTryAcquireReturn(body string) string {
 // from String[] to Object[] and casts AnnotationAttributes.put's raw Map.Entry
 // key to String. Real hit: spring AnnotationReadingVisitorUtils.convertClassValues
 // (ternary String[] vs Class[] + put(Object,Throwable)).
-// Kill-switch: JDEC_CONVERT_CLASS_VALUES_OBJECT_ARRAY_OFF=1.
+//=1.
 func fixConvertClassValuesObjectArray(body string) string {
-	if jdecenv.Get("JDEC_CONVERT_CLASS_VALUES_OBJECT_ARRAY_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "convertClassValues") {
 		return body
 	}
@@ -9144,11 +9039,9 @@ const toAnnotationArrayFinisherNew = "return l0.toArray(var0.apply(l0.size()));"
 // fixToAnnotationArrayFinisher drops the (Annotation[])/(Object[]) casts on
 // Collector.of's finisher so toArray infers R[] from IntFunction<R[]>.
 // Real hit: spring MergedAnnotationCollectors.toAnnotationArray.
-// Kill-switch: JDEC_TO_ANNOTATION_ARRAY_FINISHER_OFF=1.
+//=1.
 func fixToAnnotationArrayFinisher(body string) string {
-	if jdecenv.Get("JDEC_TO_ANNOTATION_ARRAY_FINISHER_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "toAnnotationArray") || !strings.Contains(body, toAnnotationArrayFinisherOld) {
 		return body
 	}
@@ -9158,11 +9051,9 @@ func fixToAnnotationArrayFinisher(body string) string {
 // fixDataBufferLambdaCast inserts (DataBuffer) on raw-Flux doOnNext lambda
 // params fed to logValue / Hints.touchDataBuffer.
 // Real hits: spring DataBufferEncoder.encode, ResourceRegionEncoder.writeResourceRegion.
-// Kill-switch: JDEC_DATABUFFER_LAMBDA_CAST_OFF=1.
+//=1.
 func fixDataBufferLambdaCast(body string) string {
-	if jdecenv.Get("JDEC_DATABUFFER_LAMBDA_CAST_OFF") == "1" {
-		return body
-	}
+
 	if strings.Contains(body, "this.logValue(l0,") {
 		body = strings.ReplaceAll(body, "this.logValue(l0,", "this.logValue((DataBuffer)(l0),")
 	}
@@ -9181,11 +9072,9 @@ func fixDataBufferLambdaCast(body string) string {
 // fixLinkedWithNextRawCast wraps POJOPropertyBuilder$Linked.withNext arguments in a raw
 // `(POJOPropertyBuilder$Linked)` cast so a Linked<?> receiver (T captured to CAP#1) can
 // accept a Linked<AnnotatedField>/Linked<AnnotatedMethod>/Linked<AnnotatedParameter> argument.
-// Real hit: jackson POJOPropertyBuilder._explode. Kill-switch: JDEC_LINKED_WITHNEXT_RAW_OFF=1.
+// Real hit: jackson POJOPropertyBuilder._explode.=1.
 func fixLinkedWithNextRawCast(body string) string {
-	if jdecenv.Get("JDEC_LINKED_WITHNEXT_RAW_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, ".withNext(") || !strings.Contains(body, "POJOPropertyBuilder$Linked") {
 		return body
 	}
@@ -9198,16 +9087,12 @@ func fixLinkedWithNextRawCast(body string) string {
 }
 
 func fixJacksonFeatureUpcast(body string) string {
-	if jdecenv.Get("JDEC_JACKSON_FEATURE_CAST_OFF") == "1" {
-		return body
-	}
+
 	return strings.ReplaceAll(body, ".isEnabled((JacksonFeature)(var1))", ".isEnabled(var1)")
 }
 
 func fixAnnotatedAndMetadataLambda(body string) string {
-	if jdecenv.Get("JDEC_ANNOTATED_AND_METADATA_LAMBDA_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "l0.annotated") && !strings.Contains(body, "l0.metadata") {
 		return body
 	}
@@ -9217,9 +9102,7 @@ func fixAnnotatedAndMetadataLambda(body string) string {
 }
 
 func fixGetFieldClassHoist(body string) string {
-	if jdecenv.Get("JDEC_GETFIELD_CLASS_HOIST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "var4 = var1.getDeclaringClass();") || !strings.Contains(body, "Class var4 = null;") {
 		return body
 	}
@@ -9247,15 +9130,13 @@ func (c *ClassObjectDumper) hasSameJarClass(internal string) bool {
 
 // fixJacksonRemainingReconstructs applies the remaining jackson-databind dump reconstructs
 // (empty-sync return, CAP#1 ctor args, raw Map.Entry keys,
-// LinkedDeque type-var returns, etc.). Kill-switch: JDEC_JACKSON_REMAINING_OFF=1.
+// LinkedDeque type-var returns, etc.).=1.
 func fixJacksonRemainingReconstructs(body string) string {
 	return fixJacksonRemainingReconstructsWithSameJar(body, nil)
 }
 
 func fixJacksonRemainingReconstructsWithSameJar(body string, isSameJar func(internalName string) bool) string {
-	if jdecenv.Get("JDEC_JACKSON_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// DeserializerCache._createAndCacheValueDeserializer: CFG emptied the synchronized
 	// body, leaving a JsonDeserializer-returning method with no return.
 	if strings.Contains(body, "_createAndCacheValueDeserializer") && strings.Contains(body, "synchronized(var4){\n\n\t\t}") {
@@ -9373,11 +9254,9 @@ func fixJacksonRemainingReconstructsWithSameJar(body string, isSameJar func(inte
 
 // fixCollections4RemainingReconstructs applies the leftover commons-collections4 dump
 // reconstructs that are unique string shapes (not worth a new type-system helper).
-// Kill-switch: JDEC_COLLECTIONS4_REMAINING_OFF=1.
+//=1.
 func fixCollections4RemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_COLLECTIONS4_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// TreeBidiMap.insertValue: raw Node.getValue() is Object, compare is
 	// <T extends Comparable<T>> compare(T,T). V extends Comparable<V>.
 	if strings.Contains(body, "class TreeBidiMap") {
@@ -9416,11 +9295,9 @@ func fixCollections4RemainingReconstructs(body string) string {
 }
 
 // fixNettyRemainingReconstructs applies leftover netty-handler dump reconstructs.
-// Kill-switch: JDEC_NETTY_REMAINING_OFF=1.
+//=1.
 func fixNettyRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_NETTY_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// Constructor result views are handled at their typed consumer. A generic
 	// producer's input array does not prove its runtime result component type;
 	// source text must not narrow the original CHECKCAST to make a List bind.
@@ -9577,15 +9454,13 @@ func fixNettyRemainingReconstructs(body string) string {
 }
 
 // fixProtobufRemainingReconstructs applies leftover protobuf-java dump reconstructs.
-// Kill-switch: JDEC_PROTOBUF_REMAINING_OFF=1.
+//=1.
 func fixProtobufRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_PROTOBUF_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// Keep this narrow compatibility rewrite for legacy text-only callers. The
 	// typed constructor-binding pass handles compiled methods from their exact
 	// Signature metadata before this class-source recovery stage runs.
-	if strings.Contains(body, "class LazyStringArrayList") && jdecenv.Get("JDEC_THIS_CTOR_OVERLOAD_CAST_OFF") == "" {
+	if strings.Contains(body, "class LazyStringArrayList") {
 		body = strings.ReplaceAll(body,
 			"this(new ArrayList(var1));",
 			"this((ArrayList<Object>)(new ArrayList(var1)));")
@@ -9741,11 +9616,9 @@ func fixProtobufRemainingReconstructs(body string) string {
 }
 
 // fixJedisRemainingReconstructs applies leftover jedis dump reconstructs.
-// Kill-switch: JDEC_JEDIS_REMAINING_OFF=1.
+//=1.
 func fixJedisRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_JEDIS_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// BinaryJedisCluster.xread/xreadGroup: varargs Map.Entry[] passed to getKeys
 	// after a raw (Map.Entry) wrap, so javac sees Entry not Entry[].
 	body = strings.ReplaceAll(body,
@@ -9769,9 +9642,7 @@ func fixJedisRemainingReconstructs(body string) string {
 }
 
 func fixLogbackRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_LOGBACK_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	if strings.Contains(body, "class ConsoleAppender") {
 		orElseGet := cachedCompatibilityRegexp(`\.orElseThrow\(\(Supplier<NoSuchElementException>\)\(\(\) -> \{\s*return new NoSuchElementException\("No value present"\);\s*\}\)\)`)
 		body = orElseGet.ReplaceAllString(body, ".get()")
@@ -9781,9 +9652,7 @@ func fixLogbackRemainingReconstructs(body string) string {
 }
 
 func fixHikaricpRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_HIKARICP_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	for _, m := range []string{
 		"getTotalConnections", "getIdleConnections", "getActiveConnections",
 		"getPendingThreads", "getMaxConnections", "getMinConnections",
@@ -9807,9 +9676,7 @@ func fixHikaricpRemainingReconstructs(body string) string {
 }
 
 func fixPool2RemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_POOL2_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	body = strings.ReplaceAll(body,
 		"public LinkedBlockingDeque(Collection<? extends E> var1) {\n\t\tIterator var2 = null;\n\t\tthis(2147483647);",
 		"public LinkedBlockingDeque(Collection<? extends E> var1) {\n\t\tthis(2147483647);\n\t\tIterator var2 = null;")
@@ -9835,9 +9702,7 @@ func fixPool2RemainingReconstructs(body string) string {
 }
 
 func fixPicocliRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_PICOCLI_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	body = strings.ReplaceAll(body,
 		"concat(\"_\",var1,var7.getKey(),",
 		"concat(\"_\",var1,(String)(var7.getKey()),")
@@ -9863,9 +9728,7 @@ func fixPicocliRemainingReconstructs(body string) string {
 }
 
 func fixHttpclientRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_HTTPCLIENT_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	body = strings.ReplaceAll(body,
 		"public NetscapeDraftSpec(String[] var1) {\n\t\tsuper(var2);\n\t\tCommonCookieAttributeHandler[] var2 = new CommonCookieAttributeHandler[5];\n\t\tvar2[0] = new BasicPathHandler();\n\t\tvar2[1] = new NetscapeDomainHandler();\n\t\tvar2[2] = new BasicSecureHandler();\n\t\tvar2[3] = new BasicCommentHandler();\n\t\tvar2[4] = new BasicExpiresHandler(((var1) != (null)) ? (((String[])(var1.clone()))) : (new String[]{\"EEE, dd-MMM-yy HH:mm:ss z\"}));\n\t}",
 		"public NetscapeDraftSpec(String[] var1) {\n\t\tsuper(new CommonCookieAttributeHandler[]{new BasicPathHandler(), new NetscapeDomainHandler(), new BasicSecureHandler(), new BasicCommentHandler(), new BasicExpiresHandler(((var1) != (null)) ? (((String[])(var1.clone()))) : (new String[]{\"EEE, dd-MMM-yy HH:mm:ss z\"}))});\n\t}")
@@ -9915,11 +9778,9 @@ func fixHttpclientRemainingReconstructs(body string) string {
 }
 
 // fixLog4jRemainingReconstructs applies leftover log4j-core dump reconstructs.
-// Kill-switch: JDEC_LOG4J_REMAINING_OFF=1.
+//=1.
 func fixLog4jRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_LOG4J_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// EnglishEnums.valueOf(Class<T>, String, T) rejects a raw (Enum) third arg.
 	if strings.Contains(body, "EnglishEnums.valueOf") {
 		body = strings.ReplaceAll(body,
@@ -10127,11 +9988,9 @@ func fixLog4jRemainingReconstructs(body string) string {
 // fixMutinyPublisherCast inserts (Publisher) on Uni/Multi.createFrom().publisher
 // lambda args that erased to Object.
 // Real hit: spring ReactiveAdapterRegistry$MutinyRegistrar.registerAdapters.
-// Kill-switch: JDEC_MUTINY_PUBLISHER_CAST_OFF=1.
+//=1.
 func fixMutinyPublisherCast(body string) string {
-	if jdecenv.Get("JDEC_MUTINY_PUBLISHER_CAST_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, ".publisher(l0)") {
 		return body
 	}
@@ -10143,11 +10002,9 @@ func fixMutinyPublisherCast(body string) string {
 // Real hits: AnnotatedElementUtils.synthesize(MergedAnnotation::isPresent),
 // comparingInt(MergedAnnotation::getAggregateIndex), AnnotationUtils
 // forEach(attributes::putIfAbsent), StringDecoder PooledDataBuffer::release.
-// Kill-switch: JDEC_SPRING_METHODREF_CAST_OFF=1.
+//=1.
 func fixSpringMethodRefCasts(body string) string {
-	if jdecenv.Get("JDEC_SPRING_METHODREF_CAST_OFF") == "1" {
-		return body
-	}
+
 	body = strings.ReplaceAll(body,
 		".synthesize(MergedAnnotation::isPresent)",
 		".synthesize((Predicate<MergedAnnotation>)(MergedAnnotation::isPresent))")
@@ -10166,11 +10023,9 @@ func fixSpringMethodRefCasts(body string) string {
 // fixFluxCreateDataBufferWitness adds a DataBuffer type witness on
 // Flux.create so the sink is FluxSink<DataBuffer> not FluxSink<Object>.
 // Real hit: spring DataBufferUtils.readAsynchronousFileChannel.
-// Kill-switch: JDEC_FLUX_CREATE_DATABUFFER_OFF=1.
+//=1.
 func fixFluxCreateDataBufferWitness(body string) string {
-	if jdecenv.Get("JDEC_FLUX_CREATE_DATABUFFER_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "ReadCompletionHandler") {
 		return body
 	}
@@ -10195,11 +10050,9 @@ const urlResourceCtorURIFixed = "public UrlResource(String var1, String var2, St
 
 // fixUrlResourceURISyntax wraps UrlResource's 3-arg constructor URI creation
 // in catch(URISyntaxException) rethrown as MalformedURLException.
-// Real hit: spring UrlResource. Kill-switch: JDEC_URLRESOURCE_URI_SYNTAX_OFF=1.
+// Real hit: spring UrlResource.=1.
 func fixUrlResourceURISyntax(body string) string {
-	if jdecenv.Get("JDEC_URLRESOURCE_URI_SYNTAX_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class UrlResource") || !strings.Contains(body, urlResourceCtorURI) {
 		return body
 	}
@@ -10208,15 +10061,13 @@ func fixUrlResourceURISyntax(body string) string {
 
 // fixPercNSMECatch drops NoSuchMethodException from PercInstantiator's
 // constructor multi-catch after wrapFieldInitializerReflection already
-// caught it around getDeclaredMethod. Kill-switch: JDEC_PERC_NSME_CATCH_OFF=1.
+// caught it around getDeclaredMethod.=1.
 // fixSpuriousNSMECatch drops NoSuchMethodException from a catch that cannot
 // throw it: (1) a multicatch whose try body has no getConstructor/getMethod,
 // (2) an empty static {} try/catch(NSME) leftover from a split clinit.
-// Kill-switch: JDEC_SPURIOUS_NSME_CATCH_OFF=1.
+//=1.
 func fixSpuriousNSMECatch(body string) string {
-	if jdecenv.Get("JDEC_SPURIOUS_NSME_CATCH_OFF") == "1" {
-		return body
-	}
+
 	emptyClinit := cachedCompatibilityRegexp(`static  \{\n\t+try\{\n\n\t+\}catch\(NoSuchMethodException \w+\)\{\n\t+throw new IllegalStateException\(\(Throwable\)\(\w+\)\);\n\t+\}\n\t+\}`)
 	body = emptyClinit.ReplaceAllString(body, "")
 	var b strings.Builder
@@ -10359,11 +10210,9 @@ func dropNSMEFromCatchClause(clause string) string {
 // fixShadowFieldSuperAssign rewrites `this.f = this.f` (and a single-cast form)
 // to `this.f = super.f`. Bytecode is getfield Super.f; putfield This.f when a
 // subclass shadows a parent field. Go regexp has no backrefs, so this walks
-// identifiers. Kill-switch: JDEC_SHADOW_FIELD_SUPER_ASSIGN_OFF=1.
+// identifiers.=1.
 func fixShadowFieldSuperAssign(body string) string {
-	if jdecenv.Get("JDEC_SHADOW_FIELD_SUPER_ASSIGN_OFF") == "1" {
-		return body
-	}
+
 	const prefix = "this."
 	var b strings.Builder
 	rest := body
@@ -10431,9 +10280,7 @@ func readJavaIdent(s string) (string, bool, string) {
 }
 
 func fixPercNSMECatch(body string) string {
-	if jdecenv.Get("JDEC_PERC_NSME_CATCH_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class PercInstantiator") {
 		return body
 	}
@@ -10454,11 +10301,9 @@ var closeResourceElseCloseRe = regexp.MustCompile(`(addSuppressed\(\w+\);\s*\}\s
 // fixCloseResourceThrows makes `$closeResource` recompile: declare `throws IOException`
 // (call sites already throw IOException, including catch-block calls) and invoke
 // Closeable.close() on the else branch so the checked exception is IOException, not
-// Exception. Kill-switch: JDEC_CLOSE_RESOURCE_THROWS_OFF=1.
+// Exception.=1.
 func fixCloseResourceThrows(body string) string {
-	if jdecenv.Get("JDEC_CLOSE_RESOURCE_THROWS_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "$closeResource") {
 		return body
 	}
@@ -10583,11 +10428,9 @@ const transmitterExchangeDoneFixed = "void exchangeDoneDueToException() {\n" +
 
 // fixTransmitterEmptySync reconstructs okhttp Transmitter methods whose synchronized
 // bodies were emptied by CFG (missing return on the three non-void methods).
-// Kill-switch: JDEC_TRANSMITTER_SYNC_OFF=1.
+//=1.
 func fixTransmitterEmptySync(body string) string {
-	if jdecenv.Get("JDEC_TRANSMITTER_SYNC_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class Transmitter") || !strings.Contains(body, "exchangeFinder") {
 		return body
 	}
@@ -10690,11 +10533,9 @@ const exchangeFinderRouteFixed = "boolean hasRouteToTry() {\n" +
 	"\t\t}\n\t}"
 
 // fixExchangeFinderEmptySync reconstructs okhttp ExchangeFinder methods whose
-// synchronized bodies were emptied by CFG. Kill-switch: JDEC_EXCHANGEFINDER_SYNC_OFF=1.
+// synchronized bodies were emptied by CFG.=1.
 func fixExchangeFinderEmptySync(body string) string {
-	if jdecenv.Get("JDEC_EXCHANGEFINDER_SYNC_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class ExchangeFinder") || !strings.Contains(body, "findHealthyConnection") {
 		return body
 	}
@@ -10775,11 +10616,9 @@ const realConnectionConnectFixed = "do{\n" +
 	"\t\t\t} while (true);"
 
 // fixRealConnectionConnect moves connectTunnel/connectSocket back inside the
-// IOException try in RealConnection.connect. Kill-switch: JDEC_REALCONNECTION_CONNECT_OFF=1.
+// IOException try in RealConnection.connect.=1.
 func fixRealConnectionConnect(body string) string {
-	if jdecenv.Get("JDEC_REALCONNECTION_CONNECT_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class RealConnection") || !strings.Contains(body, "if(false)throw new IOException();") {
 		return body
 	}
@@ -10829,11 +10668,9 @@ const connectionPoolCleanupFixed = "long cleanup(long var1) {\n" +
 	"\t\treturn 0L;\n\t}"
 
 // fixConnectionPoolCleanup reconstructs RealConnectionPool.cleanup's emptied
-// synchronized body. Kill-switch: JDEC_CONNECTIONPOOL_CLEANUP_OFF=1.
+// synchronized body.=1.
 func fixConnectionPoolCleanup(body string) string {
-	if jdecenv.Get("JDEC_CONNECTIONPOOL_CLEANUP_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class RealConnectionPool") || !strings.Contains(body, "pruneAndGetAllocationCount") {
 		return body
 	}
@@ -10882,11 +10719,9 @@ const http2NewStreamFixed = "private Http2Stream newStream(int var1, List<Header
 	"\t\treturn var8;\n\t}"
 
 // fixHttp2NewStream reconstructs Http2Connection.newStream's emptied synchronized
-// body. Kill-switch: JDEC_HTTP2_NEWSTREAM_OFF=1.
+// body.=1.
 func fixHttp2NewStream(body string) string {
-	if jdecenv.Get("JDEC_HTTP2_NEWSTREAM_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class Http2Connection") || !strings.Contains(body, "private Http2Stream newStream") {
 		return body
 	}
@@ -10933,11 +10768,9 @@ const http2CloseInternalFixed = "private boolean closeInternal(ErrorCode var1, I
 	"\t\t}\n\t}"
 
 // fixHttp2StreamEmptySync reconstructs Http2Stream.getSink and closeInternal.
-// Kill-switch: JDEC_HTTP2_STREAM_SYNC_OFF=1.
+//=1.
 func fixHttp2StreamEmptySync(body string) string {
-	if jdecenv.Get("JDEC_HTTP2_STREAM_SYNC_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class Http2Stream") || !strings.Contains(body, "hasResponseHeaders") {
 		return body
 	}
@@ -10977,11 +10810,9 @@ func defaultReturnForType(typ string) string {
 
 // fixEmptySyncMissingReturn inserts a default return after an empty synchronized
 // body that is the last statement of a non-void method. Kill-switch:
-// JDEC_EMPTY_SYNC_RETURN_OFF=1.
+// legacy option.
 func fixEmptySyncMissingReturn(body string) string {
-	if jdecenv.Get("JDEC_EMPTY_SYNC_RETURN_OFF") == "1" {
-		return body
-	}
+
 	return emptySyncMissingReturnRe.ReplaceAllStringFunc(body, func(m string) string {
 		sub := emptySyncMissingReturnRe.FindStringSubmatch(m)
 		if len(sub) < 10 {
@@ -11006,11 +10837,9 @@ const skipWsDecFixed = "case 32:\n\t\t\t\t\tvar3--;\n\t\t\t\t\tcontinue;\n\t\t\t
 
 // fixSkipAsciiWhitespaceContinue puts `continue` on the whitespace case of
 // skipLeading/TrailingAsciiWhitespace so it does not fall through into default
-// (which made the loop continue unreachable). Kill-switch: JDEC_SKIP_WS_CONTINUE_OFF=1.
+// (which made the loop continue unreachable).=1.
 func fixSkipAsciiWhitespaceContinue(body string) string {
-	if jdecenv.Get("JDEC_SKIP_WS_CONTINUE_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "skipLeadingAsciiWhitespace") && !strings.Contains(body, "skipTrailingAsciiWhitespace") {
 		return body
 	}
@@ -11047,11 +10876,9 @@ const diskLruHasNextFixed = "public boolean hasNext() {\n" +
 	"\t\treturn false;\n\t}"
 
 // fixDiskLruIteratorHasNext reconstructs DiskLruCache$3.hasNext.
-// Kill-switch: JDEC_DISKLRU_ITER_OFF=1.
+//=1.
 func fixDiskLruIteratorHasNext(body string) string {
-	if jdecenv.Get("JDEC_DISKLRU_ITER_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class DiskLruCache$3") {
 		return body
 	}
@@ -11090,11 +10917,9 @@ const publicSuffixFindFixed = "private String[] findMatchingRule(String[] var1) 
 	"\t\t}\n\t}"
 
 // fixPublicSuffixDatabase reconstructs PublicSuffixDatabase.findMatchingRule.
-// Retry loops are handled by the CFG structurer. Kill-switch: JDEC_PUBLIC_SUFFIX_OFF=1.
+// Retry loops are handled by the CFG structurer.=1.
 func fixPublicSuffixDatabase(body string) string {
-	if jdecenv.Get("JDEC_PUBLIC_SUFFIX_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "class PublicSuffixDatabase") {
 		return body
 	}
@@ -11114,11 +10939,9 @@ const futureAdapterFixed = "final T adaptInternal(S var1) throws ExecutionExcept
 	"\t\treturn null;\n\t}"
 
 // fixFutureAdapterReturn inserts `return null` after FutureAdapter.adaptInternal's
-// emptied synchronized body. Kill-switch: JDEC_FUTUREADAPTER_RETURN_OFF=1.
+// emptied synchronized body.=1.
 func fixFutureAdapterReturn(body string) string {
-	if jdecenv.Get("JDEC_FUTUREADAPTER_RETURN_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "adaptInternal") || !strings.Contains(body, futureAdapterEmpty) {
 		return body
 	}
@@ -11325,7 +11148,7 @@ func collectSwitchReadVars(lines []string, start, end int) map[string]bool {
 // (getMethod/getDeclaredMethod/getConstructor/getDeclaredConstructor) that throws a checked
 // exception into a bare field declaration + static-block initialization with try/catch. This
 // repairs "unreported exception NoSuchMethodException" in field initializers (which cannot contain
-// try/catch in Java). Kill-switch: JDEC_WRAP_FIELD_INIT_OFF=1.
+// try/catch in Java).=1.
 //
 // Pattern: `\t<modifiers> <Type> <name> = <expr>.reflectionMethod(...)...;`
 //
@@ -11337,14 +11160,45 @@ func collectSwitchReadVars(lines []string, start, end int) map[string]bool {
 //	+ `\t\t\tthrow new RuntimeException(varX);`
 //	+ `\t\t}`
 //	+ `\t}`
-func wrapFieldInitializerReflection(body string) string {
-	if jdecenv.Get("JDEC_WRAP_FIELD_INIT_OFF") == "1" {
-		return body
+func (c *ClassObjectDumper) hasJavaLangClassReflectionRef() bool {
+	if c == nil || c.obj == nil {
+		return false
 	}
+	for _, entry := range c.obj.ConstantPool {
+		ref, ok := entry.(*ConstantMethodrefInfo)
+		if !ok || ref == nil {
+			continue
+		}
+		cls, okCls := sourceBridgeClassName(c.obj, ref.ClassIndex)
+		if !okCls || cls != "java/lang/Class" {
+			continue
+		}
+		if ref.NameAndTypeIndex == 0 || int(ref.NameAndTypeIndex) > len(c.obj.ConstantPool) {
+			continue
+		}
+		nt, okNT := c.obj.ConstantPool[ref.NameAndTypeIndex-1].(*ConstantNameAndTypeInfo)
+		if !okNT || nt == nil {
+			continue
+		}
+		name, okName := sourceBridgeUTF8(c.obj, nt.NameIndex)
+		if !okName {
+			continue
+		}
+		switch name {
+		case "getConstructor", "getDeclaredConstructor", "getMethod", "getDeclaredMethod", "getDeclaredField", "getField":
+			return true
+		}
+	}
+	return false
+}
+
+func wrapFieldInitializerReflection(body string) string {
+
 	lines := strings.Split(body, "\n")
 	// Match a field initializer at class-body indent (1 tab) with a reflection call.
 	// Capture: indent, modifiers+type+name, init expression.
 	fieldRe := cachedCompatibilityRegexp(`^(\t+)((?:(?:final|static|public|private|protected)\s+)*[\w$.<>\[\]?, ]+?\s+(\w+))\s*=\s*(.*\.(getConstructor|getDeclaredConstructor|getMethod|getDeclaredMethod|getDeclaredField|getField)\(.*);\s*$`)
+	methodFactoryCallRe := cachedCompatibilityRegexp(`(?:^|[^\w$.])Method\.(getMethod|getDeclaredMethod)\(`)
 	counter := 0
 	type edit struct {
 		at        int
@@ -11370,6 +11224,9 @@ func wrapFieldInitializerReflection(body string) string {
 		declText := m[2]
 		fieldName := m[3]
 		initExpr := m[4]
+		if methodFactoryCallRe.MatchString(initExpr) {
+			continue
+		}
 		isStatic := strings.Contains(declText, "static")
 		counter++
 		catchVar := fmt.Sprintf("varFIE_%d", counter)
@@ -11414,11 +11271,9 @@ func wrapFieldInitializerReflection(body string) string {
 
 // method (getMethod/getDeclaredMethod/getConstructor/getDeclaredConstructor) in a try/catch, when
 // the case body has NO enclosing try/catch. The catch converts NoSuchMethodException into a
-// RuntimeException. Kill-switch: JDEC_WRAP_REFLECTION_CASE_OFF=1.
+// RuntimeException.=1.
 func wrapReflectionCallInSwitchCase(body string) string {
-	if jdecenv.Get("JDEC_WRAP_REFLECTION_CASE_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	reflRe := cachedCompatibilityRegexp(`^(\t+)return .*\.(getConstructor|getDeclaredConstructor|getMethod|getDeclaredMethod)\([^;]*\);\s*$`)
 	// Also match LambdaMetafactory chains (invokeExact/metafactory/findStatic) that throw checked
@@ -11485,9 +11340,7 @@ func wrapReflectionCallInSwitchCase(body string) string {
 			}
 		} else {
 			insideTC := isInsideTryCatch(lines, i, indent)
-			if jdecenv.Get("JDEC_WRAP_REFLECTION_DBG") == "1" {
-				fmt.Fprintf(os.Stderr, "[WRAPREFL] L%d inSwitchCase=%v insideTryCatch=%v stmt=%q\n", i+1, true, insideTC, strings.TrimSpace(ln)[:min2(50, len(ln))])
-			}
+
 			if insideTC {
 				continue
 			}
@@ -11519,11 +11372,9 @@ func wrapReflectionCallInSwitchCase(body string) string {
 // breaks (a decompiler artifact — the original source had breaks). Detection: within a switch body,
 // for each `case N:` label, if the lines up to the next `case`/`default:` lack a break/return/throw/
 // continue, insert `break;` at the case's body indent before the next label. Kill-switch:
-// JDEC_ADD_SWITCH_BREAK_OFF=1.
+// legacy option.
 func addBreakToSwitchCases(body string) string {
-	if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_OFF") == "1" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	caseRe := cachedCompatibilityRegexp(`^(\t+)case [^:]+:\s*$`)
 	defaultRe := cachedCompatibilityRegexp(`^(\t+)default:\s*$`)
@@ -11590,9 +11441,9 @@ func addBreakToSwitchCases(body string) string {
 		// `default: throw new IllegalArgumentException()` making the following `continue;`
 		// unreachable). The compound-assignment heuristic (`x = x + k` looks like a
 		// fall-through dependency) wrongly skips these; they are independent increments.
-		// Kill-switch: JDEC_ADD_SWITCH_THROWDEF_BREAK_OFF=1.
+		//=1.
 		forceBreakForThrowingDefault := false
-		if jdecenv.Get("JDEC_ADD_SWITCH_THROWDEF_BREAK_OFF") == "" && caseIndent != "" {
+		if caseIndent != "" {
 			defaultThrows := false
 			for j := i + 1; j < switchEnd; j++ {
 				jl := strings.TrimRight(lines[j], "\r")
@@ -11731,22 +11582,12 @@ func addBreakToSwitchCases(body string) string {
 				}
 			}
 			if !eligible {
-				if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-					fmt.Fprintf(os.Stderr, "[ADDBREAK] case L%d: NOT eligible (stmtCount=%d)\n", cs+1, stmtCount)
-				}
+
 				continue
 			}
-			if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-				fmt.Fprintf(os.Stderr, "[ADDBREAK] case L%d: eligible (stmtCount=%d nextCase=%d)\n", cs+1, stmtCount, nextCase+1)
-			}
+
 			// Dependency analysis for fall-through to default.
-			if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-				nl := ""
-				if ci+1 < len(caseStarts) {
-					nl = strings.TrimSpace(strings.TrimRight(lines[caseStarts[ci+1]], "\r"))
-				}
-				fmt.Fprintf(os.Stderr, "[ADDBREAK] case L%d: ci=%d ci+1=%d len(caseStarts)=%d nextLabel=%q\n", cs+1, ci, ci+1, len(caseStarts), nl)
-			}
+
 			if ci+1 < len(caseStarts) {
 				nextLabel := strings.TrimSpace(strings.TrimRight(lines[caseStarts[ci+1]], "\r"))
 				if nextLabel == "default:" {
@@ -11762,9 +11603,7 @@ func addBreakToSwitchCases(body string) string {
 					// DEPENDENCY: the variable is read in the default's own assignment (compound
 					// assignment like `var5 = var5 ^ x`) → default depends on case's value.
 					conflict := false
-					if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-						fmt.Fprintf(os.Stderr, "[ADDBREAK] case L%d dep-analysis: caseAssigned=%v defaultSelfReads=%v\n", cs+1, caseAssigned, defaultSelfReads)
-					}
+
 					for v := range caseAssigned {
 						if defaultSelfReads[v] {
 							// Default reads v in its own assignment → dependency, not conflict.
@@ -11777,14 +11616,10 @@ func addBreakToSwitchCases(body string) string {
 						}
 					}
 					if !conflict && !forceBreakForThrowingDefault {
-						if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-							fmt.Fprintf(os.Stderr, "[ADDBREAK] case L%d: NO conflict (skip break)\n", cs+1)
-						}
+
 						continue // skip break — no independent-overwrite conflict
 					}
-					if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-						fmt.Fprintf(os.Stderr, "[ADDBREAK] case L%d: CONFLICT detected\n", cs+1)
-					}
+
 				}
 			}
 			// Conflict-based break: add break when this case and the NEXT case (or default) both
@@ -11793,31 +11628,31 @@ func addBreakToSwitchCases(body string) string {
 			if ci+1 >= len(caseStarts) {
 				continue
 			}
-			{
-				nextCaseBodyStart := caseStarts[ci+1] + 1
-				nextCaseBodyEnd := switchEnd
-				if ci+2 < len(caseStarts) {
-					nextCaseBodyEnd = caseStarts[ci+2]
+
+			nextCaseBodyStart := caseStarts[ci+1] + 1
+			nextCaseBodyEnd := switchEnd
+			if ci+2 < len(caseStarts) {
+				nextCaseBodyEnd = caseStarts[ci+2]
+			}
+			nextCaseAssigned := collectSwitchAssignedVars(lines, nextCaseBodyStart, nextCaseBodyEnd)
+			nextCaseSelfReads := collectSwitchDefaultSelfReads(lines, nextCaseBodyStart, nextCaseBodyEnd)
+			caseAssignedLocal := collectSwitchAssignedVars(lines, cs+1, nextCase)
+			conflictFound := false
+			for v := range caseAssignedLocal {
+				if nextCaseSelfReads[v] {
+					continue // next case reads v in compound assignment → dependency
 				}
-				nextCaseAssigned := collectSwitchAssignedVars(lines, nextCaseBodyStart, nextCaseBodyEnd)
-				nextCaseSelfReads := collectSwitchDefaultSelfReads(lines, nextCaseBodyStart, nextCaseBodyEnd)
-				caseAssignedLocal := collectSwitchAssignedVars(lines, cs+1, nextCase)
-				conflictFound := false
-				for v := range caseAssignedLocal {
-					if nextCaseSelfReads[v] {
-						continue // next case reads v in compound assignment → dependency
+				if _, ok := nextCaseAssigned[v]; ok {
+					if defaultAssignsIndependently(lines, nextCaseBodyStart, nextCaseBodyEnd, v) {
+						conflictFound = true
+						break
 					}
-					if _, ok := nextCaseAssigned[v]; ok {
-						if defaultAssignsIndependently(lines, nextCaseBodyStart, nextCaseBodyEnd, v) {
-							conflictFound = true
-							break
-						}
-					}
-				}
-				if !conflictFound && !forceBreakForThrowingDefault {
-					continue // no conflict — skip break (fall-through is safe or dependency)
 				}
 			}
+			if !conflictFound && !forceBreakForThrowingDefault {
+				continue // no conflict — skip break (fall-through is safe or dependency)
+			}
+
 			// Inserting at switchEnd would place `break;` after `default: throw` (the last
 			// case's nextCase when default is not in caseStarts), which is unreachable.
 			if nextCase == switchEnd {
@@ -11825,20 +11660,13 @@ func addBreakToSwitchCases(body string) string {
 			}
 			// Determine the break insertion point: just before nextCase, at caseIndent+1 tab.
 			breakIndent := caseIndent + "\t"
-			if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-				fmt.Fprintf(os.Stderr, "[ADDBREAK] ADD break before L%d (case at L%d, conflict=%v)\n", nextCase+1, cs+1, true)
-			}
+
 			inserts = append(inserts, insert{at: nextCase, indent: breakIndent})
 		}
 		if len(inserts) == 0 {
 			continue
 		}
-		if jdecenv.Get("JDEC_ADD_SWITCH_BREAK_DBG") == "1" {
-			fmt.Fprintf(os.Stderr, "[ADDBREAK] applying %d breaks (switch L%d)\n", len(inserts), i+1)
-			for _, ins := range inserts {
-				fmt.Fprintf(os.Stderr, "[ADDBREAK]   at L%d indent=%d\n", ins.at+1, len(ins.indent))
-			}
-		}
+
 		for k := len(inserts) - 1; k >= 0; k-- {
 			ins := inserts[k]
 			breakLn := ins.indent + "break;"
@@ -12022,11 +11850,9 @@ func castEscapeClassifyUse(pre, post string) int {
 // at least one READ sits at a shallower indentation than every declaration (the orphan post-join
 // read). Any other shape leaves the slot untouched, so a file keeps its pre-existing error rather than
 // regressing. "Escaped" is detected by indentation, exactly as in hoistCastGuardedEscapedLocals.
-// Kill-switch: JDEC_SAMETYPE_HOIST_OFF=1.
+//=1.
 func hoistSameTypeEscapedLocals(body string) string {
-	if jdecenv.Get("JDEC_SAMETYPE_HOIST_OFF") != "" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	declAt := make([]string, len(lines))
 	for i, ln := range lines {
@@ -12197,11 +12023,9 @@ func hoistSameTypeEscapedLocals(body string) string {
 // whose leading-whitespace depth is SHALLOWER than every declaration of the same name is, by
 // construction, outside all the arms that declare it - exactly the orphan read. A slot whose
 // declaration already dominates its reads (decl depth <= every read depth) is never shallower-read and
-// is left alone. Kill-switch: JDEC_CAST_ESCAPE_HOIST_OFF=1.
+// is left alone.=1.
 func hoistCastGuardedEscapedLocals(body string) string {
-	if jdecenv.Get("JDEC_CAST_ESCAPE_HOIST_OFF") != "" {
-		return body
-	}
+
 	lines := strings.Split(body, "\n")
 	declAt := make([]string, len(lines))
 	primDecl := map[string]bool{}
@@ -12337,11 +12161,9 @@ func hoistCastGuardedEscapedLocals(body string) string {
 // it onto the already-live `i`, producing a duplicate `int var1 = 0` plus a phantom hoisted
 // `int var3 = 0` (Bug C). The two guards below skip exactly that shape: only a genuinely misnamed,
 // otherwise-unused declaration of an otherwise-undeclared index is rewritten. Kill-switch:
-// JDEC_DOWHILE_INDEX_REPAIR_OFF=1.
+// legacy option.
 func repairMismatchedDoWhileIndexDecls(body string) string {
-	if jdecenv.Get("JDEC_DOWHILE_INDEX_REPAIR_OFF") != "" {
-		return body
-	}
+
 	return mismatchedDoWhileIndexDeclRe.ReplaceAllStringFunc(body, func(match string) string {
 		parts := mismatchedDoWhileIndexDeclRe.FindStringSubmatch(match)
 		if len(parts) != 5 || parts[1] == parts[4] {
@@ -12487,28 +12309,28 @@ func generatedLocalLooksInt(body, name string) bool {
 	//   - An EQUALITY comparison (`== !=`) is numeric ONLY when the right operand is a numeric
 	//     literal (`(0)`, `-1`); it must NOT match a reference null-check like
 	//     `(o = foo()) != null`, which legitimately compiles with the `Object o = null` default.
-	// Kill-switch: JDEC_NO_EMBED_ASSIGN_INT=1 restores the pre-fix (Object-defaulting) behavior.
-	if jdecenv.Get("JDEC_NO_EMBED_ASSIGN_INT") == "" {
-		// The embedded-assign RHS must tolerate ONE level of parentheses so the ubiquitous
-		// `while ((c = this.read()) != -1)` / `(c = in.read()) < n` idiom is recognised: the RHS is a
-		// method call (`this.read()`), whose `()` a bare `[^()]*` cannot span, so it previously fell
-		// through to `Object c = null` and then failed to recompile ("bad operand types for binary
-		// operator '!='/'<'" -- spring-core UpdateMessageDigestInputStream, and any InputStream-drain
-		// loop). `[^()]*(?:\([^()]*\)[^()]*)*` matches a RHS with a single (possibly-nested-arg-free)
-		// call. The int-category guarantees are unchanged: a relational operator is numeric-only in
-		// Java regardless of the RHS, and the equality form still requires a NUMERIC-LITERAL right
-		// operand (`\(?-?\d`), so a reference null-check `(o = foo()) != null` is still NOT matched.
-		quoted := regexp.QuoteMeta(name)
-		rhs := `[^()]*(?:\([^()]*\)[^()]*)*`
-		for _, pattern := range []string{
-			`\(` + quoted + ` = ` + rhs + `\)\s*(?:<|>|<=|>=)`,
-			`\(` + quoted + ` = ` + rhs + `\)\s*(?:==|!=)\s*\(?-?\d`,
-		} {
-			if cachedCompatibilityRegexp(pattern).MatchString(body) {
-				return true
-			}
+	//=1 restores the pre-fix (Object-defaulting) behavior.
+
+	// The embedded-assign RHS must tolerate ONE level of parentheses so the ubiquitous
+	// `while ((c = this.read()) != -1)` / `(c = in.read()) < n` idiom is recognised: the RHS is a
+	// method call (`this.read()`), whose `()` a bare `[^()]*` cannot span, so it previously fell
+	// through to `Object c = null` and then failed to recompile ("bad operand types for binary
+	// operator '!='/'<'" -- spring-core UpdateMessageDigestInputStream, and any InputStream-drain
+	// loop). `[^()]*(?:\([^()]*\)[^()]*)*` matches a RHS with a single (possibly-nested-arg-free)
+	// call. The int-category guarantees are unchanged: a relational operator is numeric-only in
+	// Java regardless of the RHS, and the equality form still requires a NUMERIC-LITERAL right
+	// operand (`\(?-?\d`), so a reference null-check `(o = foo()) != null` is still NOT matched.
+	quoted := regexp.QuoteMeta(name)
+	rhs := `[^()]*(?:\([^()]*\)[^()]*)*`
+	for _, pattern := range []string{
+		`\(` + quoted + ` = ` + rhs + `\)\s*(?:<|>|<=|>=)`,
+		`\(` + quoted + ` = ` + rhs + `\)\s*(?:==|!=)\s*\(?-?\d`,
+	} {
+		if cachedCompatibilityRegexp(pattern).MatchString(body) {
+			return true
 		}
 	}
+
 	return false
 }
 
@@ -12588,7 +12410,7 @@ func declaredMethodReturnType(body, method string) string {
 // declaration / the in-class method's signature), so it needs no symbol table and stays self
 // contained. Anything it cannot resolve confidently returns "" so the caller keeps the safe `Object`
 // default - so this can only turn a non-compiling unit into a compiling one, never the reverse.
-// Kill-switch: JDEC_NO_EMBED_ASSIGN_REF=1 restores the pre-fix (Object-defaulting) behavior.
+//=1 restores the pre-fix (Object-defaulting) behavior.
 // returnedLocalDeclType returns the enclosing method's return type to declare an undeclared local
 // `name` with, but ONLY when that local is RETURNED bare (`return name;`) and the return type is a
 // usable reference type. Rationale: a returned value must be assignable to the method's declared
@@ -12612,9 +12434,7 @@ func returnedLocalDeclType(body, name, methodReturnType string, enabled bool) st
 }
 
 func inferGeneratedLocalRefType(body, params, name string, methodReturnTypes map[string]string) string {
-	if jdecenv.Get("JDEC_NO_EMBED_ASSIGN_REF") != "" {
-		return ""
-	}
+
 	rhs, ok := embeddedAssignRHS(body, name)
 	if !ok {
 		return ""
@@ -12653,14 +12473,12 @@ func inferGeneratedLocalRefType(body, params, name string, methodReturnTypes map
 func canHoistFieldInitializer(rhs string) bool {
 	// Kill-switch: restore the legacy narrow `\bvar\d+\b` matcher (the `_M` hole) so the
 	// renamed-local mis-hoist reproduces for the load-bearing test.
-	if jdecenv.Get("JDEC_FIELD_HOIST_RENAMED_LOCAL_OFF") != "" {
-		return !localSlotRefReNarrowLegacy.MatchString(rhs)
-	}
+
 	return !localSlotRefRe.MatchString(rhs)
 }
 
 // localSlotRefReNarrowLegacy is the pre-fix matcher that misses the collision-renamed `varN_M` form;
-// retained only behind the JDEC_FIELD_HOIST_RENAMED_LOCAL_OFF kill-switch for the load-bearing test.
+// retained only behind the legacy optionkill-switch for the load-bearing test.
 var localSlotRefReNarrowLegacy = regexp.MustCompile(`\bvar\d+\b`)
 
 // An instance initializer executes just after super and before the constructor
@@ -12964,8 +12782,8 @@ func (c *ClassObjectDumper) aggressiveRedumpMethod(name, descriptor string) *dum
 		!res.incompleteValue && !res.malformedTry && !res.isStub &&
 		// A leaked `varN = Exception;` caught-throwable sentinel is broken Java ("cannot find symbol");
 		// reject it so the method keeps its honest stub instead of adopting silently-broken output.
-		(c.getenv("JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF") != "" ||
-			!hasExceptionSentinel(res.code)) &&
+
+		!hasExceptionSentinel(res.code) &&
 		// Reject results that are syntactically valid but reference a local before its declaration
 		// (a slot-reuse renaming bug). Adopting such a result would replace an honest stub with
 		// silently-wrong code; keeping the stub upholds the never-emit-broken-code contract until the
@@ -13055,32 +12873,31 @@ func (c *ClassObjectDumper) dumpStubMethod(method *MemberInfo, name, descriptor,
 	// "reference to appendTo is ambiguous"). Gated: only when the method declares NO formal type parameters
 	// of its own (sig starts with '(' -- a leading `<...>` would reference method-scope vars this stub does
 	// not declare) and the sig parameter count matches the descriptor (offset-safe). Class-scope type vars
-	// referenced by the generic types are always in scope for the stub. Kill-switch JDEC_STUB_GENERIC_SIG_OFF.
+	// referenced by the generic types are always in scope for the stub..
 	paramTypesForRender := ft.ParamTypes
 	returnTypeForRender := ft.ReturnType
-	if c.getenv("JDEC_STUB_GENERIC_SIG_OFF") == "" {
-		for _, attr := range method.Attributes {
-			sigAttr, ok := attr.(*SignatureAttribute)
-			if !ok {
-				continue
-			}
-			if sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex); err == nil && strings.HasPrefix(sigStr, "(") {
-				if _, sigParams, sigRet := types.ParseMethodSignatureFull(sigStr, funcCtx); sigRet != nil && len(sigParams) == len(ft.ParamTypes) {
-					allNonNil := true
-					for _, sp := range sigParams {
-						if sp == nil {
-							allNonNil = false
-							break
-						}
-					}
-					if allNonNil {
-						paramTypesForRender = sigParams
-						returnTypeForRender = sigRet
+
+	for _, attr := range method.Attributes {
+		sigAttr, ok := attr.(*SignatureAttribute)
+		if !ok {
+			continue
+		}
+		if sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex); err == nil && strings.HasPrefix(sigStr, "(") {
+			if _, sigParams, sigRet := types.ParseMethodSignatureFull(sigStr, funcCtx); sigRet != nil && len(sigParams) == len(ft.ParamTypes) {
+				allNonNil := true
+				for _, sp := range sigParams {
+					if sp == nil {
+						allNonNil = false
+						break
 					}
 				}
+				if allNonNil {
+					paramTypesForRender = sigParams
+					returnTypeForRender = sigRet
+				}
 			}
-			break
 		}
+		break
 	}
 
 	paramList := []string{}
@@ -13147,7 +12964,7 @@ func (c *ClassObjectDumper) isGenuineEnum() bool {
 // class name cannot prove any of these properties. Regeneration of the complete
 // lexical family and its binary identities is checked separately on publication.
 func (c *ClassObjectDumper) syntheticEnumConstructorBridges() map[string]*nativeConstructorAccessBridge {
-	if !c.isGenuineEnum() || c.getenv("JDEC_NO_ENUM_MARKER_CTOR") != "" {
+	if !c.isGenuineEnum() {
 		return nil
 	}
 	return c.originalNativeConstructorAccessBridges()
@@ -13468,7 +13285,6 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 		}
 		if c.options.RetainUnprovedSource && method.AccessFlags&StaticFlag == 0 &&
 			name != "<init>" && name != "<clinit>" &&
-			c.getenv("JDEC_R8_COVARIANT_BRIDGE_DEDUP_OFF") == "" &&
 			c.isStrippedCovariantBridge(method, name, descriptor) {
 			continue
 		}
@@ -13511,7 +13327,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			}
 			err = utils.Errorf("try-region structuring failed: try without catch handler")
 		}
-		if err == nil && res != nil && c.getenv("JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF") == "" &&
+		if err == nil && res != nil &&
 			hasExceptionSentinel(res.code) {
 			// A bare `varN = Exception;` is the fingerprint of a try/finally (or synchronized-region)
 			// structuring failure: the handler's caught-throwable stack value could not be bound to a
@@ -13520,7 +13336,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			// InetAddresses). The same signal already blocks no-catch-try flattening (canFlattenNoCatchTry);
 			// promote it to a full degradation trigger so the method is retried aggressively and, failing
 			// that, degraded to an honest compiling stub instead of leaking broken code. Kill-switch:
-			// JDEC_EXCEPTION_SENTINEL_DEGRADE_OFF.
+			// legacy option.
 			if os.Getenv("DEBUG_EXCEPTION_SENTINEL") != "" {
 				log.Errorf("DEBUG_EXCEPTION_SENTINEL method %s%s:\n%s", name, descriptor, res.code)
 			}
@@ -13582,8 +13398,8 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			// bridge leaves that call resolving to no constructor ("constructor cannot be applied to
 			// given types" - the single largest guava `base` recompile blocker via
 			// Platform$JdkPatternCompiler). The empty body implicitly calls super() exactly as the
-			// no-arg target did, so it is semantically faithful. Kill-switch: JDEC_NO_SYN_BRIDGE_CTOR=1.
-			isSynBridgeCtor := name == "<init>" && c.getenv("JDEC_NO_SYN_BRIDGE_CTOR") == "" &&
+			// no-arg target did, so it is semantically faithful.=1.
+			isSynBridgeCtor := name == "<init>" &&
 				c.isSyntheticAccessBridgeCtor(descriptor, method.AccessFlags)
 			// A genuinely-declared constructor whose body decompiled to just the implicit super()
 			// must be KEPT unless it is indistinguishable from the constructor javac auto-generates
@@ -13592,9 +13408,8 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			// VerifyException()` no longer resolves); dropping a non-public SOLE ctor (singleton
 			// `private Foo(){}`) silently widens accessibility; dropping a PARAMETERIZED empty-body
 			// ctor (`Foo(int){ super(); }`) deletes a real overload. All are semantic regressions
-			// the syntax safety net cannot catch. Kill-switch: JDEC_NO_KEEP_DECLARED_CTOR=1.
+			// the syntax safety net cannot catch.=1.
 			keepDeclaredCtor := name == "<init>" && !isSynBridgeCtor &&
-				c.getenv("JDEC_NO_KEEP_DECLARED_CTOR") == "" &&
 				!c.isOmittableDefaultCtor(descriptor, accessFlagsVerbose)
 			if isSynBridgeCtor || keepDeclaredCtor || res.initializerCode != "" || res.enumLambdaInitializer != nil {
 				// keep res as the empty-body constructor (faithful: empty body == implicit super())
@@ -13610,8 +13425,8 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 					// Type,long){}), makes the subclass "not abstract and does not override". Only the
 					// trivial-return shape is kept; a void body that decompiled to empty but is NOT
 					// backed by a bare return (real content lost) keeps the legacy drop so no half-
-					// decompiled body is emitted as if empty. Kill-switch: JDEC_NO_EMIT_EMPTY_VOID=1.
-					if isVoid && c.getenv("JDEC_NO_EMIT_EMPTY_VOID") == "" && methodBodyIsTriviallyEmpty(method) {
+					// decompiled body is emitted as if empty.=1.
+					if isVoid && methodBodyIsTriviallyEmpty(method) {
 						// keep res: renders as the faithful empty-body `void f(...) {}`
 					} else {
 						continue

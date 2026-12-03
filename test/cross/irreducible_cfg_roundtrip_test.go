@@ -129,7 +129,7 @@ func TestFixedIrreducibleCFGCorpusPureGo(t *testing.T) {
 	for _, mode := range []classparser.DecompileMode{classparser.Precision, classparser.Compatibility} {
 		for _, fixture := range manifest.Cases {
 			result, err := classparser.DecompileWithOptions(classes[fixture.Name], classparser.DecompileOptions{
-				Mode: mode, Resolve: resolver, TargetSourceVersion: 8, EnvSnapshot: map[string]string{},
+				Mode: mode, Resolve: resolver, TargetSourceVersion: 8,
 				Limits: classparser.Limits{
 					MaxInputBytes: 1 << 20, MaxReadBytes: 1 << 20, MaxParseItems: 1_000_000,
 					MaxGraphScans: 1_000_000, MaxGraphEdges: 1_000_000, MaxSetElementWork: 10_000_000,
@@ -640,7 +640,7 @@ func runIrreducibleRoundTripMode(
 			for run := 0; run < 6; run++ {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				result, err := classparser.DecompileWithOptions(classes[fixture.Name], classparser.DecompileOptions{
-					Mode: mode, Resolve: resolver, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Context: ctx,
+					Mode: mode, Resolve: resolver, TargetSourceVersion: 8, Context: ctx,
 					Limits: classparser.Limits{
 						MaxInputBytes: 1 << 20, MaxReadBytes: 1 << 20, MaxParseItems: 1_000_000,
 						MaxGraphScans: 1_000_000, MaxGraphEdges: 1_000_000, MaxSetElementWork: 10_000_000,

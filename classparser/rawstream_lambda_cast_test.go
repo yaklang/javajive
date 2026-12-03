@@ -29,8 +29,8 @@ func TestRawStreamLambdaCastIsLoadBearing(t *testing.T) {
 	assertReviewedSAMInstantiation(t, data, "(Ljava/lang/Object;)Z => (Lrawstream/RawStreamItem;)Z", "(Ljava/lang/Object;)Ljava/lang/Object; => (Lrawstream/RawStreamItem;)Ljava/lang/Object;")
 	// The original Predicate's instantiated SAM is RawStreamItem, including its
 	// entry CHECKCAST. A raw Objects::nonNull target would remove that check.
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_LAMBDA_RAW_JDK_RECV_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

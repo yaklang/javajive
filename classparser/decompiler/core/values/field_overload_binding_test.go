@@ -10,7 +10,7 @@ import (
 )
 
 func TestGenericFieldOverloadPreservesOriginalDescriptorOnlyWithBindingEvidence(t *testing.T) {
-	for _, scenario := range []string{"inherited", "parameterized local", "field chain disabled", "inherited signature disabled", "wrong symbolic receiver", "wrong current declaration", "negative invocation PC", "oversized invocation PC", "no witness", "wrong origin", "wrong field", "wrong field type", "wrong descriptor", "wrong receiver", "custom receiver", "stack receiver", "missing signature", "wrong bound", "raw generic", "free variable", "shadow", "no invocation metadata", "unique", "generic selected", "generic rival", "varargs selected", "varargs rival", "bridge selected", "bridge rival", "selected missing", "different invocation descriptor", "special invocation", "dynamic invocation", "constructor", "missing invocation origin", "unexcluded rival", "unrelated rival"} {
+	for _, scenario := range []string{"inherited", "parameterized local", "wrong symbolic receiver", "wrong current declaration", "negative invocation PC", "oversized invocation PC", "no witness", "wrong origin", "wrong field", "wrong field type", "wrong descriptor", "wrong receiver", "custom receiver", "stack receiver", "missing signature", "wrong bound", "raw generic", "free variable", "shadow", "no invocation metadata", "unique", "generic selected", "generic rival", "varargs selected", "varargs rival", "bridge selected", "bridge rival", "selected missing", "different invocation descriptor", "special invocation", "dynamic invocation", "constructor", "missing invocation origin", "unexcluded rival", "unrelated rival"} {
 		t.Run(scenario, func(t *testing.T) {
 			receiver := NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("sample.Child"))
 			receiver.IsThis = true
@@ -50,20 +50,6 @@ func TestGenericFieldOverloadPreservesOriginalDescriptorOnlyWithBindingEvidence(
 				receiver.IsThis = false
 				field.originalFieldRead.owner = "sample/Box"
 				receiver.ResetVarType(types.NewParameterizedType("sample.Box", []types.JavaType{types.NewJavaClass("java.lang.String")}))
-			case "field chain disabled":
-				ctx.Env = func(k string) string {
-					if k == "JDEC_GENERIC_FIELD_CHAIN_OFF" {
-						return "1"
-					}
-					return ""
-				}
-			case "inherited signature disabled":
-				ctx.Env = func(k string) string {
-					if k == "JDEC_INHERITED_FIELD_SIG_OFF" {
-						return "1"
-					}
-					return ""
-				}
 			case "wrong symbolic receiver":
 				field.originalFieldRead.owner = "sample/Other"
 			case "wrong current declaration":

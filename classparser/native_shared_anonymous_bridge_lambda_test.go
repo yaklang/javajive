@@ -21,7 +21,7 @@ func TestNativeSharedAnonymousBridgeLambdaRequiresOriginalFactory(t *testing.T) 
 			if e != nil {
 				t.Fatal(e)
 			}
-			prepared := z.prepareNativeMemberFamilyUnpublished(root, nil)
+			prepared := z.prepareNativeMemberFamilyUnpublished(root)
 			if prepared == nil {
 				t.Fatal("complete original marker/lambda family")
 			}

@@ -611,3 +611,27 @@ func TestNormalizeLoopFormsConstPrefixBehavioralEquivalenceAndWriteGuards(t *tes
 		}
 	})
 }
+
+func TestNormalizeLoopFormsRejectsUpdateReferencingBodyDecl(t *testing.T) {
+	intType := types.NewJavaPrimer(types.JavaInteger)
+	boolType := types.NewJavaPrimer(types.JavaBoolean)
+	idx := useTestRef("idxBodyDecl", "int")
+	idx.ResetVarType(intType)
+	step := useTestRef("stepBodyDecl", "int")
+	step.ResetVarType(intType)
+
+	init := statements.NewAssignStatement(idx, values.NewJavaLiteral(0, intType), true)
+	cond := values.NewBinaryExpression(idx, values.NewJavaLiteral(10, intType), values.LT, boolType)
+	bodyDecl := statements.NewAssignStatement(step, values.NewJavaLiteral(2, intType), true)
+	update := statements.NewAssignStatement(idx, values.NewBinaryExpression(idx, step, values.ADD, intType), false)
+	while := statements.NewWhileStatement(cond, []statements.Statement{bodyDecl, update})
+
+	out := NormalizeLoopForms([]statements.Statement{init, while})
+	if len(out) != 2 {
+		t.Fatalf("expected while loop kept when update reads body-declared local, got %d stmts (%T)", len(out), out[0])
+	}
+	if _, ok := out[1].(*statements.WhileStatement); !ok {
+		t.Fatalf("expected WhileStatement, got %T", out[1])
+	}
+
+}

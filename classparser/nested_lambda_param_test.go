@@ -7,7 +7,7 @@ import (
 )
 
 // TestNestedLambdaParamScopeIsLoadBearing pins the nested-lambda parameter scoping fix
-// (JDEC_LAMBDA_PARAM_SCOPE_OFF). javac forbids a lambda parameter from shadowing an enclosing lambda
+// (legacy option). javac forbids a lambda parameter from shadowing an enclosing lambda
 // parameter that is in scope. Because a nested lambda's arrow is materialised eagerly while the outer
 // lambda's bytecode is still being parsed, the flat `l0,l1,...` scheme names BOTH the outer and inner
 // parameter `l0`, and the recompile fails with "variable l0 is already defined" (spring-core
@@ -18,7 +18,7 @@ func TestNestedLambdaParamScopeIsLoadBearing(t *testing.T) {
 	raw := reviewedRemainingSAMRaw(t, "NestedLambdaParamSeed")
 	assertReviewedTypeVarMethod(t, raw, "nested", "(Ljava/lang/String;)Ljava/util/function/Predicate;", "(Ljava/lang/String;)Ljava/util/function/Predicate<Ljava/lang/String;>;")
 	assertReviewedSeedSAM(t, raw, "(Ljava/lang/Object;)Z", "(Ljava/lang/String;)Z")
-	t.Setenv("JDEC_LAMBDA_PARAM_SCOPE_OFF", "")
+
 	source, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -35,14 +35,5 @@ func TestNestedLambdaParamScopeIsLoadBearing(t *testing.T) {
 	if !strings.Contains(body, inner+".startsWith(") {
 		t.Fatal("inner SAM argument lost string binding")
 	}
-	t.Setenv("JDEC_LAMBDA_PARAM_SCOPE_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bad := reviewedSourceMethod(t, off, `Predicate<String>\s+nested\(`)
-	collisions := regexp.MustCompile(`Predicate<String>\s+\w+\s*=\s*\((\w+)\)\s*->`).FindAllStringSubmatch(bad, -1)
-	if len(collisions) != 2 || collisions[0][1] != collisions[1][1] {
-		t.Fatal("active OFF control lost original nested lexical shadowing counterexample")
-	}
+
 }

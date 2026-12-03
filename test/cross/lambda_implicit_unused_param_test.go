@@ -6,7 +6,7 @@ package cross
 // 接收者是裸类型 Map, 其 computeIfAbsent 的 SAM 退化为 raw Function(apply(Object)), 而 lambda 形参带显式
 // Integer 类型, javac 报 "incompatible parameter types in lambda expression"。由于 lambda 体根本没用到该
 // 形参, 去掉显式类型(隐式 `(l0) -> ...`)既更贴近源码也让 javac 从目标类型推断从而通过编译。
-// JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -20,23 +20,10 @@ import (
 
 // classLambdaParamErrors decompiles the named class entries from jarPath, recompiles them against the
 // jar, and returns the count of "incompatible parameter types in lambda expression" javac errors.
-// killOff toggles JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF around the decompile so the caller can compare
+// killOff toggles legacy optionaround the decompile so the caller can compare
 // fix-ON vs fix-OFF on identical inputs.
-func classLambdaParamAudit(t *testing.T, jarPath string, entries []string, killOff bool) (errors, explicitUnusedParams int) {
+func classLambdaParamAudit(t *testing.T, jarPath string, entries []string) (errors, explicitUnusedParams int) {
 	t.Helper()
-	prev, had := os.LookupEnv("JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF")
-	if killOff {
-		os.Setenv("JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF", "1")
-	} else {
-		os.Unsetenv("JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF")
-	}
-	defer func() {
-		if had {
-			os.Setenv("JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF", prev)
-		} else {
-			os.Unsetenv("JDEC_LAMBDA_IMPLICIT_UNUSED_PARAM_OFF")
-		}
-	}()
 
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
@@ -85,14 +72,9 @@ func TestLambdaImplicitUnusedParamIsLoadBearing(t *testing.T) {
 	}
 	entries := []string{"com/alibaba/fastjson2/reader/ObjectReaderCreatorASM.class"}
 
-	onErrors, onExplicit := classLambdaParamAudit(t, jarPath, entries, false)  // fix ON
-	offErrors, offExplicit := classLambdaParamAudit(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("ObjectReaderCreatorASM explicit unused lambda params: ON=%d OFF=%d; javac diagnostics: ON=%d OFF=%d",
-		onExplicit, offExplicit, onErrors, offErrors)
+	onErrors, onExplicit := classLambdaParamAudit(t, jarPath, entries)
+	t.Logf("ObjectReaderCreatorASM explicit unused lambda params=%d; javac diagnostics=%d", onExplicit, onErrors)
 	if onErrors != 0 {
-		t.Fatalf("fix ON must compile without incompatible lambda parameter errors; got %d", onErrors)
-	}
-	if onExplicit >= offExplicit {
-		t.Fatalf("kill-switch did not restore explicit unused lambda parameter types: ON=%d OFF=%d (OFF must be greater)", onExplicit, offExplicit)
+		t.Fatalf("must compile without incompatible lambda parameter errors; got %d", onErrors)
 	}
 }

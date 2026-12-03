@@ -2,7 +2,7 @@ package javaclassparser
 
 // 承重测试: commons-collections4 剩余 dump 重构 (TreeBidiMap.compare / IterableUtils.singletonList /
 // MultiValueMap ArrayList.class / RangeEntryMap inToRange)。
-// kill-switch: JDEC_COLLECTIONS4_REMAINING_OFF。
+//。
 
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -54,7 +54,6 @@ func TestCollections4RemainingReconstructsAreLoadBearing(t *testing.T) {
 		"}",
 	}, "\n")
 
-	os.Unsetenv("JDEC_COLLECTIONS4_REMAINING_OFF")
 	on := fixCollections4RemainingReconstructs(in)
 	if !strings.Contains(on, "compare((V)(var1.getValue()),(V)(var2.getValue()))") {
 		t.Errorf("ON: missing TreeBidiMap compare cast, got:\n%s", on)
@@ -72,11 +71,6 @@ func TestCollections4RemainingReconstructsAreLoadBearing(t *testing.T) {
 		t.Errorf("ON: a class/method name cannot authorize deleting an explicit throw, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_COLLECTIONS4_REMAINING_OFF", "1")
-	off := fixCollections4RemainingReconstructs(in)
-	if off != in {
-		t.Errorf("OFF: expected identity, got:\n%s", off)
-	}
 }
 
 func TestCollections4TreeBidiMapCompareCastIsLoadBearing(t *testing.T) {
@@ -84,7 +78,7 @@ func TestCollections4TreeBidiMapCompareCastIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read TreeBidiMap: %v", err)
 	}
-	os.Unsetenv("JDEC_COLLECTIONS4_REMAINING_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -93,17 +87,6 @@ func TestCollections4TreeBidiMapCompareCastIsLoadBearing(t *testing.T) {
 		t.Errorf("ON: expected (V) compare casts, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_COLLECTIONS4_REMAINING_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "compare((V)(var1.getValue()),(V)(var2.getValue()))") {
-		t.Errorf("OFF: expected no (V) compare reconstruct, got:\n%s", off)
-	}
-	if !strings.Contains(off, "compare(var1.getValue(),var2.getValue())") {
-		t.Errorf("OFF: expected raw compare, got:\n%s", off)
-	}
 }
 
 func TestCollections4IterableUtilsSingletonListCastIsLoadBearing(t *testing.T) {
@@ -111,7 +94,7 @@ func TestCollections4IterableUtilsSingletonListCastIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read IterableUtils: %v", err)
 	}
-	os.Unsetenv("JDEC_COLLECTIONS4_REMAINING_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -120,14 +103,6 @@ func TestCollections4IterableUtilsSingletonListCastIsLoadBearing(t *testing.T) {
 		t.Errorf("ON: expected singletonList((R)(var6)), got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_COLLECTIONS4_REMAINING_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "singletonList((R)(var6))") {
-		t.Errorf("OFF: expected no (R) reconstruct, got:\n%s", off)
-	}
 }
 
 func TestCollections4MultiValueMapClassCastIsLoadBearing(t *testing.T) {
@@ -139,7 +114,7 @@ func TestCollections4MultiValueMapClassCastIsLoadBearing(t *testing.T) {
 	target := "(Ljava/util/Map;Ljava/lang/Class;)Lorg/apache/commons/collections4/map/MultiValueMap;"
 	assertReviewedTypeVarMethod(t, raw, "multiValueMap", target, "<K:Ljava/lang/Object;V:Ljava/lang/Object;C::Ljava/util/Collection<TV;>;>(Ljava/util/Map<TK;-TC;>;Ljava/lang/Class<TC;>;)Lorg/apache/commons/collections4/map/MultiValueMap<TK;TV;>;")
 	assertReviewedTypeVarInvoke(t, path, "multiValueMap", desc, 3, 184, "org/apache/commons/collections4/map/MultiValueMap", "multiValueMap", target)
-	reviewedSeedSources(t, path, "JDEC_COLLECTIONS4_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		body := reviewedSourceMethod(t, source, `multiValueMap\(Map<K, \? super Collection<V>> [^)]*\)`)
 		compact := compactReviewedGenericSource(body)
 		if !strings.Contains(compact, "multiValueMap((Map)(") || !strings.Contains(compact, ",(Class)(ArrayList.class))") || !strings.Contains(compact, "(MultiValueMap<K,V>)(MultiValueMap)") {
@@ -153,7 +128,7 @@ func TestCollections4RangeEntryMapKeyCastIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read AbstractPatriciaTrie$RangeEntryMap: %v", err)
 	}
-	os.Unsetenv("JDEC_COLLECTIONS4_REMAINING_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -162,14 +137,6 @@ func TestCollections4RangeEntryMapKeyCastIsLoadBearing(t *testing.T) {
 		t.Errorf("ON: expected (K) inToRange/inFromRange, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_COLLECTIONS4_REMAINING_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "inToRange((K)(var2),false)") || strings.Contains(off, "inFromRange((K)(var2),false)") {
-		t.Errorf("OFF: expected no (K) reconstruct, got:\n%s", off)
-	}
 }
 
 // The former OFF expectation synthesized a RuntimeException which does not
@@ -212,7 +179,7 @@ func TestCollections4Flat3MapContainsValueDefaultIsLoadBearing(t *testing.T) {
 		assertReviewedTypeVarInvoke(t, path, "containsValue", descriptor, pc, core.OP_INVOKEVIRTUAL, "java/lang/Object", "equals", descriptor)
 	}
 	assertReviewedTypeVarInvoke(t, path, "containsValue", descriptor, 12, core.OP_INVOKEVIRTUAL, "org/apache/commons/collections4/map/AbstractHashedMap", "containsValue", descriptor)
-	assertReviewedSources(t, raw, "JDEC_COLLECTIONS4_REMAINING_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public boolean containsValue\(Object (\w+)\)`)
 		needle := requireReviewedPattern(t, body, `public boolean containsValue\(Object (\w+)\)`)[1]
 		if strings.Contains(body, "throw ") || strings.Contains(body, "new RuntimeException") {

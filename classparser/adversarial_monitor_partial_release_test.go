@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialMonitorPartialExitSkipsHeldContinuation(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class MonitorPartialExit {
  public static void event(Object lock,StringBuilder trace,int e,int value,int fail,RuntimeException marker){trace.append(e).append(':').append(value).append(':').append(Thread.holdsLock(lock)).append(';');if((fail&(1<<e))!=0)throw marker;}

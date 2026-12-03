@@ -3,7 +3,7 @@ package javaclassparser
 // 承重测试: Transformer<? super E, ? extends E>.transform(x) 的接收者需 raw
 // `((Transformer)(recv))` 造型, 否则 javac 把 ? super E 捕获为 CAP#1 拒 Object 实参。
 // 镜像 commons-collections4 TransformedCollection.transformedCollection。
-// kill-switch: JDEC_WILDCARD_CONSUMER_RECV_OFF。
+//。
 
 import (
 	"os"
@@ -37,7 +37,6 @@ func TestTransformerWildcardReceiverRawCastIsLoadBearing(t *testing.T) {
 		}
 	}
 
-	os.Unsetenv("JDEC_WILDCARD_CONSUMER_RECV_OFF")
 	on, err := DecompileWithResolver(seed, resolver)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -46,12 +45,4 @@ func TestTransformerWildcardReceiverRawCastIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected raw `((Transformer)(recv)).transform`, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_WILDCARD_CONSUMER_RECV_OFF", "1")
-	off, err := DecompileWithResolver(seed, resolver)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "((Transformer)") {
-		t.Errorf("fix OFF: expected no raw Transformer receiver cast, got:\n%s", off)
-	}
 }

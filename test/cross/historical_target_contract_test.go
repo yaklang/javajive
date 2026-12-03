@@ -57,7 +57,7 @@ class ApiDriver {public static void main(String[]args)throws Exception{javax.net
 			run := func(path string) {
 				t.Helper()
 				out, err := exec.Command(lookJava(t), "-Xverify:all", "-cp", path, "ApiDriver").CombinedOutput()
-				if err != nil || string(out) != "3:sdk:constructor:identity:wide\n" {
+				if err != nil || strings.ReplaceAll(string(out), "\r\n", "\n") != "3:sdk:constructor:identity:wide\n" {
 					t.Fatal("original/rebuilt algorithm and reflection oracle", err, string(out))
 				}
 			}

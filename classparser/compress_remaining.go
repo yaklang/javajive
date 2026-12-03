@@ -1,16 +1,13 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixCompressRemainingReconstructs repairs leftover commons-compress tree sites.
-// Kill-switch: JDEC_COMPRESS_REMAINING_OFF=1.
+//=1.
 func fixCompressRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_COMPRESS_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// DumpArchiveInputStream: raw PriorityQueue makes comparator args Object.
 	body = strings.Replace(body,
 		"private final Queue<DumpArchiveEntry> queue = new PriorityQueue(10,(l0, l1) -> {",

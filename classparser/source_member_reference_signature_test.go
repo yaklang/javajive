@@ -12,7 +12,6 @@ import (
 )
 
 func TestAdversarialMemberReferenceSignatureCompletionHasNarrowAuthority(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	original, raw, artifact := constructorSuffixFamilyRoundTrip(t, memberReferenceSignatureFixture, "none", []string{"SuffixOwner", "SuffixOwner$Node"}, "18:owner:binding:identity:null\n")
 	base, owner := artifact.source.jar.sourceConstructorLowering, "SuffixOwner"
 	origin, known := base.referenceActive[owner]

@@ -1,6 +1,6 @@
 package javaclassparser
 
-// 承重测试: protobuf-java 剩余 dump 重构. kill-switch: JDEC_PROTOBUF_REMAINING_OFF.
+// 承重测试: protobuf-java 剩余 dump 重构..
 
 import (
 	"os"
@@ -67,7 +67,6 @@ func TestProtobufRemainingReconstructsAreLoadBearing(t *testing.T) {
 		"}",
 	}, "\n")
 
-	os.Unsetenv("JDEC_PROTOBUF_REMAINING_OFF")
 	on := fixProtobufRemainingReconstructs(in)
 	checks := []string{
 		"Internal$ProtobufList var6 = var4;",
@@ -90,11 +89,6 @@ func TestProtobufRemainingReconstructsAreLoadBearing(t *testing.T) {
 		}
 	}
 
-	t.Setenv("JDEC_PROTOBUF_REMAINING_OFF", "1")
-	off := fixProtobufRemainingReconstructs(in)
-	if off != in {
-		t.Errorf("OFF: expected identity, got:\n%s", off)
-	}
 }
 
 func TestProtobufLazyStringArrayListThisIsLoadBearing(t *testing.T) {
@@ -102,8 +96,7 @@ func TestProtobufLazyStringArrayListThisIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read seed: %v", err)
 	}
-	os.Unsetenv("JDEC_PROTOBUF_REMAINING_OFF")
-	os.Unsetenv("JDEC_THIS_CTOR_OVERLOAD_CAST_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -115,17 +108,6 @@ func TestProtobufLazyStringArrayListThisIsLoadBearing(t *testing.T) {
 		t.Errorf("ON: expected descriptor-pinned constructor invocation, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_THIS_CTOR_OVERLOAD_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "this((ArrayList<Object>)(new ArrayList((Collection)(var1))))") {
-		t.Errorf("OFF: did not expect descriptor-pinned this() overload, got:\n%s", off)
-	}
-	if strings.Contains(off, "return new LazyStringArrayList((ArrayList<Object>)(var2));") {
-		t.Errorf("OFF: did not expect descriptor-pinned constructor invocation, got:\n%s", off)
-	}
 }
 
 func TestImmediateZeroArgCheckcastInvokeRoundTrip(t *testing.T) {
@@ -162,7 +144,6 @@ public final class ImmediateCheckcast {
 		t.Fatal(err)
 	}
 
-	os.Unsetenv("JDEC_CHECKCAST_IMMEDIATE_INVOKE_OFF")
 	on, err := Decompile(classBytes)
 	if err != nil {
 		t.Fatalf("decompile enabled: %v", err)
@@ -199,14 +180,6 @@ public final class ImmediateCheckcast {
 		}
 	}
 
-	t.Setenv("JDEC_CHECKCAST_IMMEDIATE_INVOKE_OFF", "1")
-	off, err := Decompile(classBytes)
-	if err != nil {
-		t.Fatalf("decompile disabled: %v", err)
-	}
-	if off == on {
-		t.Fatal("kill switch did not disable immediate checkcast inlining")
-	}
 }
 
 func TestNonConditionalForkDiamondRoundTrip(t *testing.T) {

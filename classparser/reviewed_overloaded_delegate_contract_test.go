@@ -25,8 +25,7 @@ func assertReviewedAssertjObjectDelegation(t *testing.T, class string, pc uint16
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", setting)
+	{
 		fs, err := NewJarFSFromLocal(filepath.Join(home, ".m2/repository", jar))
 		if err != nil {
 			t.Fatal(err)
@@ -48,7 +47,6 @@ func TestAdversarialOverloadedTypedDelegateRoundTrip(t *testing.T) {
 	// Both original call sites select the Object descriptor, despite a String
 	// overload in the consumer. Observe dispatch, return identity and parsing
 	// errors rather than asking a text workaround to change the whole class.
-	t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", "1")
 	roundTripGenericFlow(t, "OverloadedDelegateReview", `import java.math.*;import java.time.*;
 class ReviewedDelegateBase<S> {String trace="";Object actual;S isEqualTo(Object value){trace+="O";actual=value;return (S)this;}}
 public class OverloadedDelegateReview extends ReviewedDelegateBase<OverloadedDelegateReview> {

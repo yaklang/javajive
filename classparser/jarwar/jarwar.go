@@ -14,7 +14,6 @@ import (
 	"github.com/yaklang/javajive/classparser"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/internal/filesys"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/log"
 	"github.com/yaklang/javajive/internal/utils"
 )
@@ -132,31 +131,13 @@ func (j *JarWar) DumpToLocalFileSystem(dir string) error {
 	if workers < 1 {
 		workers = 1
 	}
-	snap, bound := jdecenv.Current()
-	liveEnv := bound && snap == nil
-	if !bound {
-		snap = jdecenv.CaptureProcess()
-	}
-	if !liveEnv && j.fs != nil {
-		prevSnap := j.fs.EnvSnapshot()
-		j.fs.SetEnvSnapshot(snap)
-		defer j.fs.SetEnvSnapshot(prevSnap)
-	}
-	runWithEnv := func(fn func() error) error {
-		if liveEnv {
-			return jdecenv.RunLive(fn)
-		}
-		return jdecenv.Run(snap, fn)
-	}
 	if len(tasks) <= 1 || workers == 1 {
-		return runWithEnv(func() error {
-			for _, task := range tasks {
-				if err := j.executeDumpTask(dir, task); err != nil {
-					return fmt.Errorf("archive file system dump failed: %w", err)
-				}
+		for _, task := range tasks {
+			if err := j.executeDumpTask(dir, task); err != nil {
+				return fmt.Errorf("archive file system dump failed: %w", err)
 			}
-			return nil
-		})
+		}
+		return nil
 	}
 	if workers > len(tasks) {
 		workers = len(tasks)
@@ -171,26 +152,24 @@ func (j *JarWar) DumpToLocalFileSystem(dir string) error {
 	for w := 0; w < workers; w++ {
 		go func() {
 			defer wg.Done()
-			_ = runWithEnv(func() error {
-				for {
-					if failed.Load() {
-						return nil
-					}
-					idx := int(nextIdx.Add(1) - 1)
-					if idx >= len(tasks) {
-						return nil
-					}
-					if err := j.executeDumpTask(dir, tasks[idx]); err != nil {
-						errMu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						errMu.Unlock()
-						failed.Store(true)
-						return nil
-					}
+			for {
+				if failed.Load() {
+					return
 				}
-			})
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(tasks) {
+					return
+				}
+				if err := j.executeDumpTask(dir, tasks[idx]); err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					errMu.Unlock()
+					failed.Store(true)
+					return
+				}
+			}
 		}()
 	}
 	wg.Wait()

@@ -11,7 +11,7 @@ func TestObjectInputStreamAnonCtorThrowsIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read seed: %v", err)
 	}
-	os.Unsetenv("JDEC_SUPER_CTOR_THROWS_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("ON: %v", err)
@@ -19,14 +19,7 @@ func TestObjectInputStreamAnonCtorThrowsIsLoadBearing(t *testing.T) {
 	if !strings.Contains(on, "throws IOException") {
 		t.Errorf("ON expected throws IOException, got:\n%s", on)
 	}
-	t.Setenv("JDEC_SUPER_CTOR_THROWS_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
-	if strings.Contains(off, "throws IOException") {
-		t.Errorf("OFF expected no throws, got:\n%s", off)
-	}
+
 }
 
 func TestMaxCoreAnonymousSuiteCtorThrowsIsLoadBearing(t *testing.T) {
@@ -49,7 +42,6 @@ func TestMaxCoreAnonymousSuiteCtorThrowsIsLoadBearing(t *testing.T) {
 		}
 	}
 
-	os.Unsetenv("JDEC_SUPER_CTOR_THROWS_OFF")
 	on, err := DecompileWithResolver(seed, resolver)
 	if err != nil {
 		t.Fatalf("ON: %v", err)
@@ -58,15 +50,4 @@ func TestMaxCoreAnonymousSuiteCtorThrowsIsLoadBearing(t *testing.T) {
 		t.Errorf("ON expected throws InitializationError, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_SUPER_CTOR_THROWS_OFF", "1")
-	off, err := DecompileWithResolver(seed, resolver)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
-	if strings.Contains(off, "throws InitializationError") {
-		t.Errorf("OFF expected no throws, got:\n%s", off)
-	}
-	if on == off {
-		t.Fatal("ON/OFF identical")
-	}
 }

@@ -9,7 +9,6 @@ import (
 )
 
 func TestAdversarialSyntheticFlagsRequirePublishedLambdaBijection(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	original, fresh, artifact := constructorSuffixFamilyRoundTrip(t, lambdaSyntheticCompositionFixture, "source,lines,vars", []string{"SyntheticLambdaOwner", "SyntheticLambdaOwner$Reader"}, "24:lambda:ordinary-synthetic:binding:overflow\n")
 	active := artifact.source.jar.sourceLambdaMetadata.plan("SyntheticLambdaOwner")
 	if active == nil || len(active.methods) < 2 {

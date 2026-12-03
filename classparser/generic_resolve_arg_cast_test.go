@@ -6,7 +6,7 @@ package javaclassparser
 //   (ii) 非恒等映射: `Sub<X,Y> implements Pair<Y,X>` 换序, first(A)->Y;
 //   (iii) 深链: 方法声明在祖接口 (DeepThisSeed implements GenB<K> extends GenA<K>), grab(K) 在 GenA。
 // 三者都被旧路径漏掉 (JDK 表只认 JDK; 同类 this 路径要求方法在本类; 恒等一层只认直接超类型恒等映射),
-// 故必须用 DecompileWithResolver 喂全部 sibling 字节走跨类解析。kill-switch JDEC_GENERIC_RESOLVE_OFF
+// 故必须用 DecompileWithResolver 喂全部 sibling 字节走跨类解析。
 // 置位后造型消失, 证明承重于该解析器 (而非其它 pass)。
 
 import (
@@ -73,7 +73,7 @@ func TestGenericResolveArgCastIsLoadBearing(t *testing.T) {
 
 			// Fix ON (default): the cross-class resolver recovers the callee's generic parameter type and
 			// re-emits the erased cast on the Object argument.
-			os.Unsetenv("JDEC_GENERIC_RESOLVE_OFF")
+
 			on, err := DecompileWithResolver(implBytes, resolver)
 			if err != nil {
 				t.Fatalf("[%s] decompile (fix ON) failed: %v", s.name, err)
@@ -84,14 +84,7 @@ func TestGenericResolveArgCastIsLoadBearing(t *testing.T) {
 
 			// Fix OFF: disabling the unified resolver drops the cast, proving the resolver (not some other
 			// pass) is what re-synthesizes it.
-			t.Setenv("JDEC_GENERIC_RESOLVE_OFF", "1")
-			off, err := DecompileWithResolver(implBytes, resolver)
-			if err != nil {
-				t.Fatalf("[%s] decompile (fix OFF) failed: %v", s.name, err)
-			}
-			if s.castRe.MatchString(off) {
-				t.Errorf("[%s] fix OFF: expected cast %q to disappear (kill-switch not load-bearing), got:\n%s", s.name, s.castRe, off)
-			}
+
 		})
 	}
 }

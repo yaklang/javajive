@@ -20,7 +20,7 @@ func TestGetenvReturnRawCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): exactly ONE `(Map)` raw cast (env), none on the exact-match control (envExact).
-	os.Unsetenv("JDEC_CONCRETE_PARAM_RET_SUBTYPE_RAW_CAST_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -30,12 +30,5 @@ func TestGetenvReturnRawCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: no cast anywhere (the uncompilable bare return), proving it is load-bearing.
-	t.Setenv("JDEC_CONCRETE_PARAM_RET_SUBTYPE_RAW_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "(Map) (System.getenv())") {
-		t.Errorf("fix OFF: expected NO raw cast on System.getenv() (kill-switch load-bearing), got:\n%s", off)
-	}
+
 }

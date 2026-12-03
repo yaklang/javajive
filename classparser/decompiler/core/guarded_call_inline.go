@@ -17,9 +17,6 @@ func (d *Decompiler) InlineGuardedCallTemps(root *[]statements.Statement) int {
 	if d == nil || root == nil {
 		return 0
 	}
-	if d.Env != nil && d.Env("JDEC_GUARDED_CALL_INLINE_OFF") != "" {
-		return 0
-	}
 	changed := 0
 	var rewriteList func(*[]statements.Statement)
 	rewriteList = func(list *[]statements.Statement) {

@@ -14,7 +14,7 @@ package javaclassparser
 // 实现要点: 当用量子集 ⊆ 最近泛型外层类的形参集时, enclosingFormalTypeParamsForArity 用 foldSiblingResolver
 // 取该外层类的**完整有序**形参, 整体回填到扁平内部类声明, 使声明/引用元数与顺序一致。
 // 关键: 该治本依赖跨类 resolver (取外层类形参), 故必须用 DecompileWithResolver, 单类 Decompile 不触发。
-// kill-switch JDEC_INNER_ENCLOSING_ARITY_OFF 置位后回退到用量子集 (空 / 部分) 声明, 证明承重。
+// 置位后回退到用量子集 (空 / 部分) 声明, 证明承重。
 
 import (
 	"os"
@@ -58,7 +58,7 @@ func TestInnerEnclosingArityIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): both flattened inner classes adopt the full ordered enclosing set `<K, V>`,
 	// matching the `EnclosingAritySeed$Inner<K, V>` / `$KeyView<K, V>` reference sites.
-	os.Unsetenv("JDEC_INNER_ENCLOSING_ARITY_OFF")
+
 	onInner, err := DecompileWithResolver(innerBytes, resolver)
 	if err != nil {
 		t.Fatalf("decompile Inner (fix ON) failed: %v", err)
@@ -77,25 +77,5 @@ func TestInnerEnclosingArityIsLoadBearing(t *testing.T) {
 	// Fix OFF (kill-switch): the reconciliation is disabled, so the declarations fall back to the
 	// usage-based subset (empty -> bare; {K} -> `<K>`), proving the enclosing-class walk re-synthesizes
 	// the full arity.
-	t.Setenv("JDEC_INNER_ENCLOSING_ARITY_OFF", "1")
-	offInner, err := DecompileWithResolver(innerBytes, resolver)
-	if err != nil {
-		t.Fatalf("decompile Inner (fix OFF) failed: %v", err)
-	}
-	if innerEmptyFullRe.MatchString(offInner) {
-		t.Errorf("fix OFF (empty-usage): expected `<K, V>` to disappear (kill-switch not load-bearing), got:\n%s", offInner)
-	}
-	if !innerEmptyBareRe.MatchString(offInner) {
-		t.Errorf("fix OFF (empty-usage): expected bare `class EnclosingAritySeed$Inner` fallback, got:\n%s", offInner)
-	}
-	offKeyView, err := DecompileWithResolver(keyViewBytes, resolver)
-	if err != nil {
-		t.Fatalf("decompile KeyView (fix OFF) failed: %v", err)
-	}
-	if innerPartialFullRe.MatchString(offKeyView) {
-		t.Errorf("fix OFF (partial-usage): expected `<K, V>` to disappear (kill-switch not load-bearing), got:\n%s", offKeyView)
-	}
-	if !innerPartialSubRe.MatchString(offKeyView) {
-		t.Errorf("fix OFF (partial-usage): expected `<K>` subset fallback, got:\n%s", offKeyView)
-	}
+
 }

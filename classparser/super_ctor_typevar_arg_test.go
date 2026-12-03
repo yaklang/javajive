@@ -3,7 +3,7 @@ package javaclassparser
 // The original superclass Signature maps N to the flattened subclass's N.
 // Its constructor descriptor takes Object, so a source N view must preserve
 // the same unchecked argument identity. Declaration-based binding supersedes
-// JDEC_SUPER_CTOR_TYPEVAR_ARG_OFF; both settings must preserve the original tuple.
+// legacy option; both settings must preserve the original tuple.
 
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -37,7 +37,7 @@ func TestSuperCtorTypeVarArgCastIsLoadBearing(t *testing.T) {
 
 	base, _ := resolver("SuperCtorTypeVarBaseSeed")
 	assertReviewedTypeVarMethod(t, base, "<init>", "(Ljava/lang/String;Ljava/lang/Object;)V", "(Ljava/lang/String;TN;)V")
-	t.Setenv("JDEC_SUPER_CTOR_TYPEVAR_ARG_OFF", "")
+
 	on, err := DecompileWithResolver(sub, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -46,12 +46,4 @@ func TestSuperCtorTypeVarArgCastIsLoadBearing(t *testing.T) {
 		t.Errorf("expected the original super-constructor N argument view, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_SUPER_CTOR_TYPEVAR_ARG_OFF", "1")
-	off, err := DecompileWithResolver(sub, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if off != on {
-		t.Fatal("retired constructor spelling gate must not change proven superclass argument binding")
-	}
 }

@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 func TestAdversarialLambdaRegistrationDepthMatchesOriginalSourceRequestBoundary(t *testing.T) {
@@ -47,17 +45,17 @@ class DepthBoundaryDriver {public static void main(String[]args){DepthBoundaryPr
 			d := NewClassObjectDumper(object)
 			// This checks the source-request depth bound itself, with no work
 			// budget. The public path retains its independent graph/work caps.
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8}
 			var rebuiltSource string
 			var methods []*dumpedMethods
-			err = jdecenv.Run(map[string]string{}, func() error {
+			err = func() error {
 				var err error
 				rebuiltSource, err = d.DumpClass()
 				if err == nil {
 					methods, err = d.DumpMethods()
 				}
 				return err
-			})
+			}()
 			if depth > methodSourceLambdaDepthLimit {
 				if err == nil && !strings.Contains(rebuiltSource, DecompileStubMarker) {
 					t.Fatal("source request exceeded its fixed depth boundary")

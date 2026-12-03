@@ -26,7 +26,7 @@ func TestImplicitLangNameNeedsOriginalSamePackageDeclarationIdentity(t *testing.
 			if pkg == "" {
 				wanted = "String"
 			}
-			d := &ClassObjectDumper{obj: obj, PackageName: pkg, options: DecompileOptions{EnvSnapshot: map[string]string{}}, FuncCtx: &class_context.ClassContext{}}
+			d := &ClassObjectDumper{obj: obj, PackageName: pkg, options: DecompileOptions{}, FuncCtx: &class_context.ClassContext{}}
 			d.FuncCtx.InvocationMetadata = func(name string) (callbinding.Class, bool) {
 				if name != wanted {
 					return callbinding.Class{}, false

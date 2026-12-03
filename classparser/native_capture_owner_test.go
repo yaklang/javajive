@@ -210,13 +210,11 @@ func TestNativeAnonymousCaptureRoundTrip(t *testing.T) {
 					if err := os.WriteFile(jar, buffer.Bytes(), 0600); err != nil {
 						t.Fatal(err)
 					}
-					for _, mode := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, mode := range []string{"normal"} {
 						t.Run(mode, func(t *testing.T) {
 							if mode == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
 							}
 							if mode == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
 							}
 							z, err := NewJarFSFromLocalWithResolver(jar, func(name string) ([]byte, bool) { raw, known := files[name]; return raw, known })
 							if err != nil {

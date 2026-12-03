@@ -18,11 +18,11 @@ import (
 
 // Manual data generation, not a CI download/install step. The input describes
 // the same archive hashes already pinned by jdk_metadata_catalog.json. For
-// example: JDEC_CONSTRUCTOR_CATALOG_INPUT=/absolute/input.json go test
+// example: JAVAJIVE_CONSTRUCTOR_CATALOG_INPUT=/absolute/input.json go test
 // ./classparser -run '^TestGenerateJDKConstructorCodeArchive$'. Runtime replays
 // the receiver proof against these original bytes; this is not a silence flag.
 func TestGenerateJDKConstructorCodeArchive(t *testing.T) {
-	path := os.Getenv("JDEC_CONSTRUCTOR_CATALOG_INPUT")
+	path := os.Getenv("JAVAJIVE_CONSTRUCTOR_CATALOG_INPUT")
 	if path == "" {
 		t.Skip("explicit original archive generation input required")
 	}

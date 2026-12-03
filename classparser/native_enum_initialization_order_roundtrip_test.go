@@ -58,14 +58,8 @@ func TestNativeEnumRefusesChangedOriginalConstantInitializationOrder(t *testing.
 			if got := t04RunJava(t, java, original, "OrderDriver"); got != "order:effects:ordinal:values\n" {
 				t.Fatalf("original oracle %q", got)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					z := nativeArchive(t, files)
 					defer z.Close()
 					raw, err := z.ReadFile("OrderChoice.class")

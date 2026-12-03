@@ -16,7 +16,7 @@ func rewriteJavaCode(source string, rewrite func(string) string) string {
 // Legacy diagnostic comments remain signals at source-only boundaries, while
 // identical text in Java literals is data. Code rewrites still shield comments.
 func rewriteJavaSourceSegments(source string, rewrite func(string) string, protectComments bool) string {
-	prefix := "__JDEC_PROTECTED_"
+	prefix := "__JAVAJIVE_PROTECTED_"
 	for strings.Contains(source, prefix) {
 		prefix = "_" + prefix
 	}

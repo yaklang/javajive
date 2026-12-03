@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialRoundedGuardRetainsUnassignedBypass(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 class RoundedOutcome{static int created;final long value,selected;final boolean exact;final int route;RoundedOutcome(long n,boolean e,int r){created++;selected=n;exact=e;route=r;value=r==0||r==4?n:n^(e?4919L:31L)^r;}}
 public class DecimalChoice {

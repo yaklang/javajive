@@ -9,8 +9,7 @@ package javaclassparser
 func (c *ClassObjectDumper) standaloneAnonymousSource() (string, bool, error) {
 	if c == nil || c.obj == nil || c.foldSiblingResolver == nil || c.nativeMemberLookup != nil ||
 		c.nativeMemberRoot != nil || c.nativeAnonymousRoot != nil || c.nativeAnonymousForest != nil ||
-		c.nativeMemberCurrent != nil || c.nativeMethodLocalCurrent != nil || c.isGenuineEnum() ||
-		c.getenv("JDEC_NATIVE_ANONYMOUS_OFF") != "" {
+		c.nativeMemberCurrent != nil || c.nativeMethodLocalCurrent != nil || c.isGenuineEnum() {
 		return "", false, nil
 	}
 	candidate := false

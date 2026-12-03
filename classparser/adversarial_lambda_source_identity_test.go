@@ -90,7 +90,7 @@ func TestAdversarialNativeLambdaParameterIdentityUsesFinalSourceOrder(t *testing
 							for _, mode := range []DecompileMode{Precision, Compatibility} {
 								t.Run(string(mode), func(t *testing.T) {
 									before := bytes.Clone(input)
-									result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) {
+									result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) {
 										if name == owner {
 											return bytes.Clone(input), true
 										}
@@ -227,7 +227,7 @@ class FactoryBlocksDriver {
 					for _, mode := range []DecompileMode{Precision, Compatibility} {
 						t.Run(string(mode), func(t *testing.T) {
 							before := bytes.Clone(input)
-							result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) {
+							result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) {
 								if name == owner {
 									return bytes.Clone(input), true
 								}

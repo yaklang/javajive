@@ -17,7 +17,7 @@ package cross
 // for unary operator '++'" (本方法 4 行)。治本 (reachingBoolFieldSlotSplit): 该 store 的值前向流入
 // boolean 字段 (putfield/putstatic Z) 且与 current int 槽不同 web 时, 把 0/1 转成 boolean, 让
 // AssignVarGuarded 新铸一个 boolean 变量, 把 boolean 标志区间从 int 计数器区间拆开。
-// JDEC_BOOL_FIELD_SLOT_SPLIT_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import "testing"
 
@@ -31,7 +31,6 @@ func TestBoolFieldSlotSplitIsLoadBearing(t *testing.T) {
 	if jarPath == "" {
 		t.Skip("fastjson2 jar not found under ~/.m2; skipping")
 	}
-	const sw = "JDEC_BOOL_FIELD_SLOT_SPLIT_OFF"
 	const entry = "com/alibaba/fastjson2/JSONPathTypedMultiIndexes.class"
 	const fileSubstr = "JSONPathTypedMultiIndexes.java"
 	substrs := []string{
@@ -41,23 +40,10 @@ func TestBoolFieldSlotSplitIsLoadBearing(t *testing.T) {
 	}
 	entries := []string{entry}
 
-	on := classConvErrCount(t, sw, jarPath, entries, fileSubstr, substrs, false) // fix ON
-	off := classConvErrCount(t, sw, jarPath, entries, fileSubstr, substrs, true) // fix OFF (kill-switch)
-	t.Logf("JSONPathTypedMultiIndexes int/boolean slot errors: ON=%d OFF=%d", on, off)
-
+	on := classConvErrCount(t, "", jarPath, entries, fileSubstr, substrs, false) // fix ON
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear all int/boolean slot errors: ON=%d (want 0)", on)
 	}

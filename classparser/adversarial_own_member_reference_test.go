@@ -47,7 +47,6 @@ func TestAdversarialOwnMemberReferenceRetainsBothBinderDeclarations(t *testing.T
 				source = strings.NewReplacer("SuffixOwner", name, "Cell", member).Replace(source)
 			}
 			t.Run(name+"/"+debug, func(t *testing.T) {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 				constructorSuffixFamilyRoundTrip(t, source, debug, []string{name, name + "$" + member}, "30:own:member:owner:binding:overflow\n")
 			})
 		}
@@ -65,7 +64,6 @@ func TestAdversarialOwnMemberReferenceRetainsCompilerBoundaryContracts(t *testin
 		{"native-output", 8, 8, NativeJavac8},
 	} {
 		t.Run(compiler.name, func(t *testing.T) {
-			t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			constructorSuffixFamilyAtTargetWithCompilerRoundTrip(t, ownMemberReferenceFixture, "none", []string{"SuffixOwner", "SuffixOwner$Cell"}, "30:own:member:owner:binding:overflow\n", compiler.original, compiler.target, compiler.profile)
 		})
 	}
@@ -83,7 +81,6 @@ func TestAdversarialOwnMemberReferenceConstructorRetainsPhysicalOuterPort(t *tes
   SuffixOwner<Integer>.Cell<String> output=`, 1)
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		t.Run(debug, func(t *testing.T) {
-			t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			constructorSuffixFamilyRoundTrip(t, source, debug, []string{"SuffixOwner", "SuffixOwner$Cell", "SuffixOwner$Envelope"}, "30:own:member:owner:binding:overflow\n")
 		})
 	}

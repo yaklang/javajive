@@ -256,7 +256,7 @@ func lexicalOrderTestPackets(t *testing.T, files map[string][]byte) (*ClassObjec
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := archive.prepareNativeMemberFamilyUnpublished(object, map[string]string{})
+	prepared := archive.prepareNativeMemberFamilyUnpublished(object)
 	if prepared == nil {
 		t.Fatal("original private member family preparation")
 	}

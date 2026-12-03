@@ -50,16 +50,4 @@ func TestSelectedConsumerFormalIgnoresUnrelatedProducerCapture(t *testing.T) {
 			}
 		})
 	}
-	t.Run("disabled lower bound recovery", func(t *testing.T) {
-		disabled := *ctx
-		disabled.Env = func(key string) string {
-			if key == "JDEC_GENERIC_SUPERWILDCARD_OFF" {
-				return "1"
-			}
-			return ""
-		}
-		if got := ResolveInstantiatedParamType(&disabled, provider, "example.Mapping", []JavaType{lower, upper}, "apply", desc, 1, 0); got != nil {
-			t.Fatal("lower bound recovery ignored the policy switch")
-		}
-	})
 }

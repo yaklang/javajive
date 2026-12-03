@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
@@ -9,11 +8,9 @@ import (
 // static field initializer that references class$X. javac rejects the
 // use-before-declare as "illegal forward reference" (xstream
 // CustomObjectInputStream.DATA_HOLDER_KEY). Kill-switch:
-// JDEC_CLASSDOLLAR_FORWARD_OFF=1.
+// legacy option.
 func fixClassDollarForwardRef(body string) string {
-	if jdecenv.Get("JDEC_CLASSDOLLAR_FORWARD_OFF") == "1" {
-		return body
-	}
+
 	from := 0
 	for {
 		rel := strings.Index(body[from:], "static Class class$")

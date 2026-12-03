@@ -6,7 +6,7 @@ package cross
 //
 // 治本把每个作用域 defer 的 (oldId->newId) 重绑累积到方法级共享表, 在 rewriteVar 递归结束后, 对
 // 「映射唯一」的 oldId 再做一次全方法 ReplaceVar, 补回兄弟作用域的孤儿读; 不相交槽(一个 oldId 重绑到
-// 多个 newId)自动跳过。kill-switch JDEC_ORPHAN_GLOBAL_REBIND_OFF=1 关掉必复现。
+// 多个 newId)自动跳过。=1 关掉必复现。
 //
 // 早期本测试以 fastjson2 JSONPathParser.parseFilter 的 16 处 "cannot be converted to String" 为靶,
 // 但 reachingRefSlotNullReassignMerge(条件 null 重赋值 phi)落地后, 该 parseFilter 的 slot-7 null 现在
@@ -41,21 +41,7 @@ func TestOrphanGlobalRebindIsLoadBearing(t *testing.T) {
 	deps := resolveDeps(spec.depGlob)
 	cp := withJfr(t, withSunMisc(t, strings.Join(deps, string(os.PathListSeparator))))
 
-	const sw = "JDEC_ORPHAN_GLOBAL_REBIND_OFF"
-	treeErrs := func(killOff bool) int {
-		prev, had := os.LookupEnv(sw)
-		if killOff {
-			os.Setenv(sw, "1")
-		} else {
-			os.Unsetenv(sw)
-		}
-		defer func() {
-			if had {
-				os.Setenv(sw, prev)
-			} else {
-				os.Unsetenv(sw)
-			}
-		}()
+	treeErrs := func(_ bool) int {
 		root := t.TempDir()
 		files, _, _ := decompileAll(t, jarPath, root, 0)
 		outDir := t.TempDir()
@@ -64,10 +50,8 @@ func TestOrphanGlobalRebindIsLoadBearing(t *testing.T) {
 	}
 
 	on := treeErrs(false) // fix ON
-	off := treeErrs(true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 tree error lines: ON=%d OFF=%d", on, off)
-
-	if off <= on {
-		t.Fatalf("orphan-rebind is NOT load-bearing: ON=%d OFF=%d (OFF must be strictly greater)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

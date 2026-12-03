@@ -253,9 +253,7 @@ func (d *Decompiler) sameStackLifetimePrefix(first, second *StackItem) bool {
 // The later private array fill/ownership proof must certify all uses, element
 // order and handler coverage before any initializer statements disappear.
 func (d *Decompiler) isInlineArrayInitStore(cur *OpCode) bool {
-	if d.getenv("JDEC_ARRAYINIT_TERNARY_OFF") != "" {
-		return false
-	}
+
 	switch cur.Instr.OpCode {
 	case OP_AASTORE, OP_IASTORE, OP_BASTORE, OP_CASTORE, OP_FASTORE, OP_LASTORE, OP_DASTORE, OP_SASTORE:
 	default:

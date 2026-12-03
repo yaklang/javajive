@@ -8,7 +8,7 @@ import (
 // declaration's formals came from. Dependencies and natively nested units
 // retain lexical owners and must never take this positional projection.
 func (c *ClassObjectDumper) buildSiblingSourceClassFormals() func(string) ([]string, bool) {
-	if c.foldSiblingResolver == nil || c.getenv("JDEC_INNER_TYPEVAR_OFF") != "" || c.getenv("JDEC_INNER_ENCLOSING_ARITY_OFF") != "" {
+	if c.foldSiblingResolver == nil {
 		return nil
 	}
 	type entry struct {
@@ -81,7 +81,7 @@ func (c *ClassObjectDumper) buildSiblingSourceClassFormals() func(string) ([]str
 				// The flat header adopts the nearest full ordered set only when every
 				// class/field/parameter free reference belongs to it. The original scope
 				// check also covers method returns, own method formals and static cuts.
-				free := flattenedFreeTypeVariables(obj, sig, c.getenv("JDEC_INNER_METHODPARAM_TYPEVAR_INJECT_OFF") == "")
+				free := flattenedFreeTypeVariables(obj, sig, true)
 				if !typeNamesSubset(free, nearest) || !nativeMemberTypeScope(obj, inherited, c.Work) {
 					return nil, false
 				}

@@ -10,7 +10,7 @@ package cross
 // (尾部 `return false/true`, javac 编成 `iconst_0/1; ireturn`) 在 resetReturnValueTypeSafe 里就拿
 // 到了 lambda 的 void 返回类型, int->boolean 重定型不触发, 于是渲染成 `return 1;`/`return 0;` 而非
 // `return true;`/`return false;`, javac 报 "int cannot be converted to boolean"。治本: 在递归
-// lambda dump 前后保存/还原外围方法的 per-method 上下文。JDEC_LAMBDA_CTX_RESTORE_OFF=1 关掉还原必复现。
+// lambda dump 前后保存/还原外围方法的 per-method 上下文。legacy option 关掉还原必复现。
 
 import (
 	"os"
@@ -24,25 +24,10 @@ import (
 
 // classLambdaCtxIntBoolErrors decompiles the named class entries from jarPath, recompiles them
 // against the jar, and returns the count of "int cannot be converted to boolean" javac errors.
-// killOff toggles JDEC_LAMBDA_CTX_RESTORE_OFF around the decompile so the caller can compare
+// killOff toggles legacy optionaround the decompile so the caller can compare
 // fix-ON vs fix-OFF.
-func classLambdaCtxIntBoolErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+func classLambdaCtxIntBoolErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_LAMBDA_CTX_RESTORE_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -85,13 +70,8 @@ func TestLambdaCtxRestoreIsLoadBearing(t *testing.T) {
 	entries := []string{"com/alibaba/fastjson2/util/BeanUtils.class"}
 
 	on := classLambdaCtxIntBoolErrors(t, jarPath, entries, false) // fix ON
-	off := classLambdaCtxIntBoolErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("BeanUtils int->boolean errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

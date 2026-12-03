@@ -67,7 +67,7 @@ func newAuditObservation(t *testing.T, mode javajive.DecompileMode, debug string
 		b, _ := json.Marshal(record)
 		t.Logf("semantic observation: %s", b)
 		// Optional durable evidence for CI/local audit without changing the default workspace.
-		if dir := os.Getenv("JDEC_SEMANTIC_REPORT_DIR"); dir != "" {
+		if dir := os.Getenv("JAVAJIVE_SEMANTIC_REPORT_DIR"); dir != "" {
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				t.Fatal(err)
 			}

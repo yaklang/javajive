@@ -18,7 +18,7 @@ func testNativeIndependentCompilerFamilyFixture(t *testing.T, compile func(strin
 // fixtures retain their entire original archive when the factory is nil.
 func testNativeIndependentCompilerFamilyWithArchive(t *testing.T, compile func(string) map[string][]byte, profile SourceCompilerProfile, javac string, owners []string, driver, want string, mutate func(*testing.T, map[string][]byte), archive func(*testing.T, map[string][]byte) *JarFS, verify ...func(*testing.T, string, []byte, []byte)) {
 	t.Helper()
-	testNativeIndependentCompilerFamilyWithPolicies(t, compile, profile, javac, owners, driver, want, mutate, archive, []string{"normal", "no-source-rewrites", "no-core-cleanups"}, verify...)
+	testNativeIndependentCompilerFamilyWithPolicies(t, compile, profile, javac, owners, driver, want, mutate, archive, []string{"normal"}, verify...)
 }
 
 // New regressions can select actual active policies without repeating legacy
@@ -68,12 +68,6 @@ func testNativeIndependentCompilerFamilyWithParameterFlag(t *testing.T, compile 
 			}
 			for _, policy := range policies {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					var z *JarFS
 					if archive != nil {
 						z = archive(t, files)

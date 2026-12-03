@@ -11,7 +11,6 @@ import (
 )
 
 func TestAdversarialNamedMemberRowsRequireReciprocalReturnedDeclarations(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	original, raw, artifact := constructorSuffixFamilyRoundTrip(t, projectedOverrideSignatureFixture, "none", []string{"SuffixOwner", "SuffixOwner$Pair", "SuffixOwner$Task", "SuffixOwner$Sub"}, "12:projected:override:identity:binding\n")
 	base := artifact.source.jar.sourceConstructorLowering
 	for _, variant := range []string{"control", "idempotent", "opaque attribute", "unreturned owner", "pending owner", "stale owner", "unreturned child", "pending child", "wrong outer", "wrong name", "wrong flags", "anonymous replacement", "duplicate row", "original conflict", "fresh version", "fresh class identity", "budget", "canceled"} {

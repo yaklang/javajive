@@ -11,7 +11,7 @@ import (
 
 func TestAdversarialAnonymousConstructorSignatureRequiresExactCaptureProof(t *testing.T) {
 	source := strings.ReplaceAll(strings.ReplaceAll(anonymousCapturedConstructorFixture, "PHYSICAL", "2"), "GENERIC", "0")
-	t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
+
 	old, fresh, artifact := constructorSuffixFamilyWithOriginalCompilerRoundTrip(t, source, "none", []string{"SuffixOwner$1"}, "15:anonymous:constructor:physical:declared\n", 8, 8, ModernJavac, ModernJavac)
 	authority := artifact.source.jar.sourceConstructorLowering
 	origin, exists := authority.bindingActive["SuffixOwner$1"]

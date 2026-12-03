@@ -10,7 +10,7 @@ package cross
 //     使用, 声明却在 else 臂里, 条件求值发生在外层作用域, 编不过。
 //
 // 因两个 id 共享槽派生的 varN 名、javac 按名字解析局部变量, 治本是把「已存在的同名声明」扩到能词法覆盖所有
-// 该名字出现处的最低公共祖先块 (含 if/loop 条件这种 head 引用)。kill-switch JDEC_COVER_UNDECLARED_OFF=1
+// 该名字出现处的最低公共祖先块 (含 if/loop 条件这种 head 引用)。=1
 // 关闭旧名字安全网后，基于变量身份的声明恢复仍须避免这些缺失声明。
 
 import (
@@ -25,25 +25,10 @@ import (
 
 // classUndeclaredVarErrors decompiles the named class entries from jarPath, recompiles them against
 // the jar, and returns the count of "cannot find symbol: variable varN" javac errors (the undeclared
-// generated-local residual). killOff toggles JDEC_COVER_UNDECLARED_OFF around the decompile so the
+// generated-local residual). killOff toggles legacy optionaround the decompile so the
 // caller can compare fix-ON vs fix-OFF.
-func classUndeclaredVarErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+func classUndeclaredVarErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_COVER_UNDECLARED_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -96,13 +81,8 @@ func TestCoverUndeclaredLocalCompilationPreserved(t *testing.T) {
 	}
 
 	on := classUndeclaredVarErrors(t, jarPath, entries, false) // fix ON
-	off := classUndeclaredVarErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("undeclared variable varN errors: ON=%d OFF=%d", on, off)
-
+	t.Logf("errors: %d", on)
 	// Identity-based declarations now cover these locals without the name-based fallback.
-	if off != 0 {
-		t.Errorf("core declarations regressed without legacy name coverage: %d errors", off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear all undeclared-local errors: ON=%d (want 0)", on)
 	}

@@ -18,7 +18,7 @@ import (
 // private stack DAG, then remove only the scaffolding owned by its value tree.
 // The general named-array folding and ordinary motion rules stay conservative.
 func (d *Decompiler) inlinePrivateDelegationBranchArray(origins map[int]*OpCode) bool {
-	if d == nil || d.RootNode == nil || d.FunctionContext == nil || d.FunctionContext.FunctionName != "<init>" || d.getenv("JDEC_CTOR_ARRAY_ARG_INLINE_OFF") != "" {
+	if d == nil || d.RootNode == nil || d.FunctionContext == nil || d.FunctionContext.FunctionName != "<init>" {
 		return false
 	}
 	nodes, reachable, known := d.privateDelegationArraySourceGraph()

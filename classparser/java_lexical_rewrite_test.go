@@ -15,7 +15,7 @@ func TestJavaCodeRewriteLiteralBoundaries(t *testing.T) {
 		"// Integer::intValue this.getMatchers()\r\n",
 		"/* Integer::intValue\nthis.getMatchers() */",
 		`'\''`,
-		`"__JDEC_PROTECTED_0__ Integer::intValue"`,
+		`"__JAVAJIVE_PROTECTED_0__ Integer::intValue"`,
 	}
 	for _, data := range cases {
 		t.Run(data, func(t *testing.T) {
@@ -52,7 +52,7 @@ func TestMockitoPackageGateUsesCode(t *testing.T) {
 // independent oracle for the marker-restoration rewrite. It must not be used by
 // production code.
 func legacyRewriteJavaSourceSegments(source string, rewrite func(string) string, protectComments bool) string {
-	prefix := "__JDEC_PROTECTED_"
+	prefix := "__JAVAJIVE_PROTECTED_"
 	for strings.Contains(source, prefix) {
 		prefix = "_" + prefix
 	}
@@ -152,7 +152,7 @@ func TestRewriteJavaSourceSegmentsMatchesLegacy(t *testing.T) {
 	char c = '3'; String b = """
 	text block
 	"""; Object d = Integer::intValue; }`,
-		`class X { String s = "__JDEC_PROTECTED_0__"; }`,
+		`class X { String s = "__JAVAJIVE_PROTECTED_0__"; }`,
 		`class X { String a = "x"; String b = "y"; }`,
 		`class X { char a = '\''; char b = '\\'; }`,
 		`class X { /* a */ String s = "a\"b"; }`,
@@ -176,12 +176,12 @@ func TestRewriteJavaSourceSegmentsMatchesLegacy(t *testing.T) {
 			}
 			return string(b)
 		},
-		"inject-unknown": func(s string) string { return s + `"__JDEC_PROTECTED_999__"` },
+		"inject-unknown": func(s string) string { return s + `"__JAVAJIVE_PROTECTED_999__"` },
 		"rename-prefix": func(s string) string {
-			return strings.ReplaceAll(s, "__JDEC_PROTECTED_", "__JDEC_PROTECTED_X")
+			return strings.ReplaceAll(s, "__JAVAJIVE_PROTECTED_", "__JAVAJIVE_PROTECTED_X")
 		},
 		"rewrap-first": func(s string) string {
-			const prefix = "__JDEC_PROTECTED_"
+			const prefix = "__JAVAJIVE_PROTECTED_"
 			at := strings.Index(s, prefix)
 			if at < 0 {
 				return s
@@ -228,7 +228,7 @@ func legacyRestoreProtectedSpans(result, prefix string, spans []protectedSpan) (
 }
 
 func TestRestoreProtectedSpansMatchesSequentialReplace(t *testing.T) {
-	const prefix = "__JDEC_PROTECTED_"
+	const prefix = "__JAVAJIVE_PROTECTED_"
 	spans := []protectedSpan{
 		{marker: `"` + prefix + `0__"`, text: `"alpha"`, inner: 1},
 		{marker: "//" + prefix + `1__`, text: "// note", inner: 2},
@@ -259,7 +259,7 @@ func TestRestoreProtectedSpansMatchesSequentialReplace(t *testing.T) {
 }
 
 func TestRestoreProtectedSpansRandomized(t *testing.T) {
-	const prefix = "__JDEC_PROTECTED_"
+	const prefix = "__JAVAJIVE_PROTECTED_"
 	rng := rand.New(rand.NewSource(42))
 	for trial := 0; trial < 1000; trial++ {
 		n := 1 + rng.Intn(5)

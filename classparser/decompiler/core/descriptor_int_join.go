@@ -15,7 +15,7 @@ import (
 // Only original typed producers and integer literals supply domain evidence;
 // mutable local types, names and inferred expression types do not.
 func (d *Decompiler) unifyDescriptorIntJoins() {
-	if d == nil || d.getenv("JDEC_LIVEINTERVAL_OFF") != "" || len(d.evaluationSnapshots) != 0 || len(d.opCodes) > 8192 {
+	if d == nil || len(d.evaluationSnapshots) != 0 || len(d.opCodes) > 8192 {
 		return
 	}
 	// Handler joins need the frozen exceptional graph: a throwing

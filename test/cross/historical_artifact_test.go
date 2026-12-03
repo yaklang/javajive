@@ -119,7 +119,8 @@ func testHistoricalArtifactMetadataRoundTrip(t *testing.T) {
 	}
 	driverHash := sha256.Sum256(readClass(t, driverDir, "AuditArtifactDriver.class"))
 	run := func(target string) ([]byte, error) {
-		return exec.Command(lookJava(t), "-Xverify:all", "-cp", driverDir+string(os.PathListSeparator)+target, "AuditArtifactDriver").CombinedOutput()
+		out, err := exec.Command(lookJava(t), "-Xverify:all", "-cp", driverDir+string(os.PathListSeparator)+target, "AuditArtifactDriver").CombinedOutput()
+		return []byte(strings.ReplaceAll(string(out), "\r\n", "\n")), err
 	}
 	const expected = "25:artifact:parameters:overflow\n"
 	if log, err := run(jar); err != nil || string(log) != expected {

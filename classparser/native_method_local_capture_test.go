@@ -40,7 +40,7 @@ func TestNativeMethodLocalCaptureCannotDisappearFromEmittedSource(t *testing.T) 
 			if e != nil {
 				t.Fatal(e)
 			}
-			prepared := z.prepareNativeMemberFamily(root, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(root)
 			if prepared == nil {
 				t.Fatal("original physical constructor remains independently valid")
 			}

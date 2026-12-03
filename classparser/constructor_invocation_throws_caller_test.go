@@ -145,7 +145,7 @@ class FormalThrowDriver {
 	}
 	resolve := func(n string) ([]byte, bool) { raw, ok := files[n+".class"]; return bytes.Clone(raw), ok }
 	before := bytes.Clone(files["FormalThrowCaller.class"])
-	result, err := DecompileWithOptions(bytes.Clone(before), DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: resolve, EnvSnapshot: map[string]string{}})
+	result, err := DecompileWithOptions(bytes.Clone(before), DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: resolve})
 	if err != nil || !strings.Contains(result.Source, DecompileStubMarker) {
 		t.Fatalf("formal source declaration must remain unsupported: %v\n%s", err, result.Source)
 	}
@@ -153,7 +153,7 @@ class FormalThrowDriver {
 		t.Fatal("original Signature/Exceptions/flags mutated")
 	}
 	uncheckedOriginal := bytes.Clone(files["FormalUncheckedCaller.class"])
-	unchecked, err := DecompileWithOptions(bytes.Clone(uncheckedOriginal), DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: resolve, EnvSnapshot: map[string]string{}})
+	unchecked, err := DecompileWithOptions(bytes.Clone(uncheckedOriginal), DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: resolve})
 	if err != nil || strings.Contains(unchecked.Source, DecompileStubMarker) {
 		t.Fatalf("unchecked inference may retain original throws X: %v\n%s", err, unchecked.Source)
 	}
@@ -199,16 +199,16 @@ class OpaqueThrowDriver {public static void main(String[]args)throws Exception{i
 		t.Fatal("independent opaque original JVM", got)
 	}
 	resolve := func(n string) ([]byte, bool) { raw, ok := files[n+".class"]; return bytes.Clone(raw), ok }
-	result, err := DecompileWithOptions(bytes.Clone(files["OpaqueThrowChild.class"]), DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: resolve, EnvSnapshot: map[string]string{}})
+	result, err := DecompileWithOptions(bytes.Clone(files["OpaqueThrowChild.class"]), DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: resolve})
 	if err != nil || !strings.Contains(result.Source, DecompileStubMarker) {
 		t.Fatalf("opaque/poly producer needs its own source inference proof: %v\n%s", err, result.Source)
 	}
 }
 
 func TestAdversarialConstructorInvocationGenericThrowsHeaderViewOwnsTypedProjection(t *testing.T) {
-	for _, mode := range []string{"ordinary", "missing scope", "standalone", "suppressed standalone", "throws recovery off"} {
+	for _, mode := range []string{"ordinary", "missing scope", "standalone", "suppressed standalone"} {
 		t.Run(mode, func(t *testing.T) {
-			d := &ClassObjectDumper{FuncCtx: &class_context.ClassContext{TypeParams: []string{"X"}}, options: DecompileOptions{EnvSnapshot: map[string]string{}}}
+			d := &ClassObjectDumper{FuncCtx: &class_context.ClassContext{TypeParams: []string{"X"}}, options: DecompileOptions{}}
 			want := true
 			switch mode {
 			case "missing scope":
@@ -220,9 +220,6 @@ func TestAdversarialConstructorInvocationGenericThrowsHeaderViewOwnsTypedProject
 			case "suppressed standalone":
 				d.FuncCtx.StandaloneEraseTypeVars = map[string]string{"X": "java.lang.Exception"}
 				d.FuncCtx.SuppressStandaloneErase = true
-			case "throws recovery off":
-				d.options.EnvSnapshot["JDEC_THROWS_SIG_RECOVERY_OFF"] = "1"
-				want = false
 			}
 			if got := d.constructorThrowsHeaderView("<X:Ljava/lang/Exception;>()V^TX;"); got != want {
 				t.Fatalf("actual typed header decision %v want%v", got, want)

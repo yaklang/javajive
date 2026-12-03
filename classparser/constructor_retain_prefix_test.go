@@ -366,8 +366,6 @@ func TestRetainedConstructorThisAliasAndRemainingFieldStores(t *testing.T) {
 			t.Fatalf("expected Precision mode to reject unproved IsThisAlias prefix:\n%s", strictRes.Source)
 		}
 
-		t.Setenv("JDEC_THIS_ALIAS_SUPER_OFF", "")
-		t.Setenv("JDEC_CTOR_RETAIN_PREFIX_OFF", "")
 		res, err := DecompileWithOptions(raw, DecompileOptions{
 			Mode:                 Compatibility,
 			RetainUnprovedSource: true,
@@ -382,17 +380,6 @@ func TestRetainedConstructorThisAliasAndRemainingFieldStores(t *testing.T) {
 			t.Fatalf("expected dead this-alias copy dropped:\n%s", res.Source)
 		}
 
-		t.Setenv("JDEC_THIS_ALIAS_SUPER_OFF", "1")
-		offRes, err := DecompileWithOptions(raw, DecompileOptions{
-			Mode:                 Compatibility,
-			RetainUnprovedSource: true,
-		})
-		if err != nil {
-			t.Fatalf("kill-switch DecompileWithOptions failed: %v", err)
-		}
-		if strings.Contains(offRes.Source, "this(var1,") {
-			t.Fatalf("JDEC_THIS_ALIAS_SUPER_OFF=1 did not disable IsThisAlias this(...) delegation:\n%s", offRes.Source)
-		}
 	})
 
 	t.Run("this_alias_super_with_pre_super_barrier_and_field_capture", func(t *testing.T) {
@@ -426,8 +413,7 @@ func TestRetainedConstructorThisAliasAndRemainingFieldStores(t *testing.T) {
 			Emit(classfilebuilder.RETURN)
 
 		raw := mustBuildClass(t, c)
-		t.Setenv("JDEC_THIS_ALIAS_SUPER_OFF", "")
-		t.Setenv("JDEC_CTOR_RETAIN_PREFIX_OFF", "")
+
 		res, err := DecompileWithOptions(raw, DecompileOptions{
 			Mode:                 Compatibility,
 			RetainUnprovedSource: true,
@@ -452,17 +438,6 @@ func TestRetainedConstructorThisAliasAndRemainingFieldStores(t *testing.T) {
 			t.Fatalf("expected Precision mode to reject escaping pre-super field store + alias:\n%s", strictRes.Source)
 		}
 
-		t.Setenv("JDEC_THIS_ALIAS_SUPER_OFF", "1")
-		offRes, err := DecompileWithOptions(raw, DecompileOptions{
-			Mode:                 Compatibility,
-			RetainUnprovedSource: true,
-		})
-		if err != nil {
-			t.Fatalf("kill-switch DecompileWithOptions failed: %v", err)
-		}
-		if !strings.Contains(offRes.Source, "= this;") {
-			t.Fatalf("JDEC_THIS_ALIAS_SUPER_OFF=1 did not disable IsThisAlias alias folding/boundary recognition:\n%s", offRes.Source)
-		}
 	})
 
 	t.Run("canCommitWithRemainingThisFieldStores_fail_closed", func(t *testing.T) {

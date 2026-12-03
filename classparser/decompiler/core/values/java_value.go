@@ -3,7 +3,7 @@ package values
 import (
 	"fmt"
 	"github.com/yaklang/javajive/internal/javaliteral"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -64,7 +64,7 @@ type JavaRef struct {
 	// disjoint-live variables that merely reuse the JVM slot (try-with-resources synthetic
 	// `Throwable primaryExc = null` reused as a later `Map.Entry e` loop variable). Once committed,
 	// a further incompatible store is a genuine slot reuse and must mint a fresh variable. See
-	// AssignVarGuarded; kill-switch JDEC_NO_NULL_ADOPT_ONCE.
+	// AssignVarGuarded;.
 	nullTypeAdopted bool
 }
 
@@ -237,6 +237,10 @@ type JavaArray struct {
 // ReplaceVar implements JavaValue.
 func (j *JavaArray) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableId) {
 	j.Length.ReplaceVar(oldId, newId)
+}
+
+func (j *JavaArray) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
+	replaceVarChild(j.Length, oldId, newId, visits)
 }
 
 func (j *JavaArray) Type() types.JavaType {
@@ -503,6 +507,10 @@ func (j *RefMember) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableId)
 	j.Object.ReplaceVar(oldId, newId)
 }
 
+func (j *RefMember) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
+	replaceVarChild(j.Object, oldId, newId, visits)
+}
+
 func (j *RefMember) Type() types.JavaType {
 	return j.JavaType
 }
@@ -542,6 +550,11 @@ func (j *JavaArrayMember) ReplaceVar(oldId *utils.VariableId, newId *utils.Varia
 	j.Index.ReplaceVar(oldId, newId)
 }
 
+func (j *JavaArrayMember) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
+	replaceVarChild(j.Object, oldId, newId, visits)
+	replaceVarChild(j.Index, oldId, newId, visits)
+}
+
 func (j *JavaArrayMember) Type() types.JavaType {
 	ot := j.Object.Type()
 	if ot == nil || !ot.IsArray() {
@@ -579,13 +592,13 @@ func (j *JavaArrayMember) String(funcCtx *class_context.ClassContext) string {
 	// (int[] vs int → "bad type in conditional expression"). Real hit:
 	// spring TypeMappedAnnotation.getValue
 	// `(distance != 0 ? resolvedMirrors : resolvedRootMirrors)[index]`.
-	// Kill-switch: JDEC_TERNARY_ARRAY_INDEX_PARENS_OFF.
-	if funcCtx.Getenv("JDEC_TERNARY_ARRAY_INDEX_PARENS_OFF") == "" {
-		switch UnpackSoltValue(j.Object).(type) {
-		case *TernaryExpression, *JavaExpression:
-			return fmt.Sprintf("(%s)[%v]", obj, j.Index.String(funcCtx))
-		}
+	//.
+
+	switch UnpackSoltValue(j.Object).(type) {
+	case *TernaryExpression, *JavaExpression:
+		return fmt.Sprintf("(%s)[%v]", obj, j.Index.String(funcCtx))
 	}
+
 	return fmt.Sprintf("%s[%v]", obj, j.Index.String(funcCtx))
 }
 
@@ -665,13 +678,13 @@ func (j *RefMember) String(funcCtx *class_context.ClassContext) string {
 	// so `(cond) ? (a) : (b).field` parses as `(cond) ? (a) : ((b).field)` (Range vs Cut →
 	// Object, then Range.create cannot be applied). FunctionCallExpression already wraps
 	// TernaryExpression receivers; field access did not. Real hit: guava Range.gap/span.
-	// Kill-switch: JDEC_TERNARY_FIELD_RECV_PARENS_OFF.
-	if funcCtx.Getenv("JDEC_TERNARY_FIELD_RECV_PARENS_OFF") == "" {
-		switch UnpackSoltValue(j.Object).(type) {
-		case *TernaryExpression, *JavaExpression:
-			return fmt.Sprintf("(%s).%s", obj, class_context.SafeIdentifier(j.Member))
-		}
+	//.
+
+	switch UnpackSoltValue(j.Object).(type) {
+	case *TernaryExpression, *JavaExpression:
+		return fmt.Sprintf("(%s).%s", obj, class_context.SafeIdentifier(j.Member))
 	}
+
 	return fmt.Sprintf("%s.%s", obj, class_context.SafeIdentifier(j.Member))
 }
 
@@ -707,25 +720,20 @@ type TernaryExpression struct {
 
 // ReplaceVar implements JavaValue.
 func (j *TernaryExpression) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableId) {
-	if j == nil || j.replacing {
+	visits := 0
+	j.replaceVarBudget(oldId, newId, &visits)
+}
+
+func (j *TernaryExpression) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
+	if j == nil || j.replacing || *visits >= maxReplaceVisits {
 		return
 	}
-	proceed, root := beginReplaceWalk()
-	if !proceed {
-		return
-	}
-	defer endReplaceWalk(root)
+	*visits++
 	j.replacing = true
 	defer func() { j.replacing = false }()
-	if j.Condition != nil {
-		j.Condition.ReplaceVar(oldId, newId)
-	}
-	if j.TrueValue != nil {
-		j.TrueValue.ReplaceVar(oldId, newId)
-	}
-	if j.FalseValue != nil {
-		j.FalseValue.ReplaceVar(oldId, newId)
-	}
+	replaceVarChild(j.Condition, oldId, newId, visits)
+	replaceVarChild(j.TrueValue, oldId, newId, visits)
+	replaceVarChild(j.FalseValue, oldId, newId, visits)
 }
 
 func (j *TernaryExpression) Type() (typ types.JavaType) {
@@ -772,17 +780,17 @@ func (j *TernaryExpression) Type() (typ types.JavaType) {
 // arm is a java.lang.Class INSTANCE. Without this, `cond ? Object.class : classField` merges (Object,
 // Class) -> Object, so the capturing local is declared `Object` and a later `var.getModifiers()` fails
 // to recompile ("cannot find symbol"; spring-core cglib Enhancer.generateClass). Mirrors
-// core.slotDeclType (same kill-switch JDEC_NO_CLASSLIT_SLOT_TYPE) so the direct-store and ternary-arm
+// core.slotDeclType (same so the direct-store and ternary-arm
 // paths agree.
 func TernaryArmRValueType(v JavaValue) types.JavaType {
 	if v == nil {
 		return nil
 	}
-	if jdecenv.Get("JDEC_NO_CLASSLIT_SLOT_TYPE") == "" {
-		if _, ok := UnpackSoltValue(v).(*JavaClassValue); ok {
-			return types.NewJavaClass("java.lang.Class")
-		}
+
+	if _, ok := UnpackSoltValue(v).(*JavaClassValue); ok {
+		return types.NewJavaClass("java.lang.Class")
 	}
+
 	return v.Type()
 }
 
@@ -1042,6 +1050,12 @@ func (s *SlotValue) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableId)
 		return
 	}
 	s.val.ReplaceVar(oldId, newId)
+}
+
+func (s *SlotValue) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
+	if s != nil {
+		replaceVarChild(s.val, oldId, newId, visits)
+	}
 }
 
 func (s *SlotValue) Type() types.JavaType {

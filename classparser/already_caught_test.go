@@ -14,7 +14,7 @@ func TestAlreadyCaughtDuplicateCatchRewritesMulticatch(t *testing.T) {
 		"}catch(NoSuchMethodException var1){\n\tthrow new RuntimeException(var1);\n" +
 		"}catch(SecurityException var1){\n\tthrow new RuntimeException(var1);\n" +
 		"}\n"
-	os.Unsetenv("JDEC_ALREADY_CAUGHT_OFF")
+
 	on := fixAlreadyCaughtDuplicateCatch(in)
 	if strings.Count(on, "catch(NoSuchMethodException") != 0 {
 		t.Errorf("ON expected dedicated NSME catch dropped, got:\n%s", on)
@@ -25,10 +25,7 @@ func TestAlreadyCaughtDuplicateCatchRewritesMulticatch(t *testing.T) {
 	if !strings.Contains(on, "catch(SecurityException") {
 		t.Errorf("ON must keep SecurityException catch, got:\n%s", on)
 	}
-	t.Setenv("JDEC_ALREADY_CAUGHT_OFF", "1")
-	if fixAlreadyCaughtDuplicateCatch(in) != in {
-		t.Errorf("OFF expected identity")
-	}
+
 }
 
 func TestFactoryHolderAlreadyCaughtIsLoadBearing(t *testing.T) {
@@ -38,5 +35,5 @@ func TestFactoryHolderAlreadyCaughtIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertReviewedHandlerMultiplicity(t, raw, "JDEC_ALREADY_CAUGHT_OFF")
+	assertReviewedHandlerMultiplicity(t, raw)
 }

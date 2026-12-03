@@ -123,34 +123,6 @@ func TestAllocationInitBindingSingleAndMultiBranch(t *testing.T) {
 		}
 	})
 
-	t.Run("kill_switch", func(t *testing.T) {
-		t.Setenv("JDEC_ALLOC_INIT_BIND_OFF", "1")
-		newOp := op(OP_NEW, 1)
-		rootStore := op(OP_ASTORE_1, 2)
-		aload := op(OP_ALOAD_1, 3)
-		initOp := op(OP_INVOKESPECIAL, 4)
-		initOp.Data = []byte{0, 1}
-		newOp.Target, rootStore.Source = []*OpCode{rootStore}, []*OpCode{newOp}
-		rootStore.Target, aload.Source = []*OpCode{aload}, []*OpCode{rootStore}
-		aload.Target, initOp.Source = []*OpCode{initOp}, []*OpCode{aload}
-
-		ne := values.NewNewExpression(types.NewJavaClass("pkg.Box"))
-		rootStore.stackConsumed = []values.JavaValue{ne}
-		loaded := values.NewSlotValue(nil, types.NewJavaClass("pkg.Box"))
-		aload.stackProduced = []values.JavaValue{loaded}
-		initOp.stackConsumed = []values.JavaValue{loaded}
-
-		d := &Decompiler{
-			opCodes: []*OpCode{newOp, rootStore, aload, initOp},
-			constantPoolGetter: func(int) values.JavaValue {
-				return buildInitMemberCP("pkg/Box", "<init>", "()V")
-			},
-			stackValueProducers: map[values.JavaValue]*OpCode{loaded: aload},
-		}
-		if plan := d.planConstructorAllocations(nil); plan != nil {
-			t.Fatal("expected nil plan when JDEC_ALLOC_INIT_BIND_OFF=1")
-		}
-	})
 }
 
 func TestConstructorAllocationNegativeFailClosed(t *testing.T) {
@@ -276,11 +248,8 @@ func TestConstructorThisAliasDelegationRendering(t *testing.T) {
 	intType := types.NewJavaPrimer(types.JavaInteger)
 	voidType := types.NewJavaPrimer(types.JavaVoid)
 
-	for _, scenario := range []string{"this_alias_renders_this_call", "non_alias_falls_back_to_ref_name", "kill_switch_disables_this_alias"} {
+	for _, scenario := range []string{"this_alias_renders_this_call", "non_alias_falls_back_to_ref_name"} {
 		t.Run(scenario, func(t *testing.T) {
-			if scenario == "kill_switch_disables_this_alias" {
-				t.Setenv("JDEC_THIS_ALIAS_SUPER_OFF", "1")
-			}
 			recv := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("pkg.Box"))
 			recv.Id.SetName("var6")
 			recv.IsThisAlias = scenario != "non_alias_falls_back_to_ref_name"

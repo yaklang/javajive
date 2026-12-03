@@ -41,7 +41,7 @@ func (c *ClassObjectDumper) lambdaOriginalNestUsesClosed(method *MemberInfo, wor
 }
 
 func (c *ClassObjectDumper) allowRetainedSerializableLambda(work *workbudget.Budget) bool {
-	if c == nil || !c.options.RetainUnprovedSource || c.getenv("JDEC_RETAIN_SERIALIZABLE_LAMBDA_OFF") != "" {
+	if c == nil || !c.options.RetainUnprovedSource {
 		return false
 	}
 	if work != nil && work.Err() != nil {

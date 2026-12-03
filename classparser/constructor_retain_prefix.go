@@ -1353,7 +1353,7 @@ func (c *ClassObjectDumper) foldRetainedConstructorPrefix(p *constructorSourceBo
 			}
 			// Dead `this`-alias receiver local (`T alias = this;`) used solely as the
 			// constructor delegation receiver (`this(...)`/`super(...)` renders without it).
-			if c.getenv("JDEC_THIS_ALIAS_SUPER_OFF") == "" && lhs.IsThisAlias && !postIDs[lhs.Id] && useCount[lhs.Id] == 0 {
+			if lhs.IsThisAlias && !postIDs[lhs.Id] && useCount[lhs.Id] == 0 {
 				if rhsRef, isRef := values.UnpackSoltValue(subRHS).(*values.JavaRef); isRef && rhsRef != nil && (rhsRef.IsThis || rhsRef.IsThisAlias) {
 					tailIDs := map[*coreutils.VariableId]bool{}
 					collectStmtVars(p.prefix[idx+1:], c.FuncCtx, tailIDs, nil, nil, nil, 0)

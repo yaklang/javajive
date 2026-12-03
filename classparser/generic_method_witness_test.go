@@ -7,7 +7,7 @@ package javaclassparser
 // `connectionsOf(var0, var3)` 中 var0 是 `Graph<N>`(见证)、var3 是从 raw `nodes().iterator()` 读出的
 // Object → `Object cannot be converted to N`。既有 `sameClassMethodParamType`(只认类作用域型变、跳过
 // static)与 `resolvedParamType`(只认实例接收者)都不覆盖此「方法作用域 + 见证反推」情形。治法
-// (kill-switch JDEC_GENERIC_METHOD_WITNESS_OFF): 取同类泛型方法签名, 若形参 i 是方法作用域裸型变, 在其余
+//: 取同类泛型方法签名, 若形参 i 是方法作用域裸型变, 在其余
 // 形参里找 `SomeClass<...N...>` 见证, 用见证实参对应位的具体型实参绑定 N(要求绑定结果为当前作用域内可写
 // 型变 IsTypeParam), 复用既有造型链路补 `(N)`。种子: `sink(List<N>, N)` + `sink(list, (N) o)`(编译擦除)。
 // ON=`sink(var0,(N)(var1))` / OFF=裸 `sink(var0,var1)`。
@@ -26,7 +26,7 @@ func TestGenericMethodWitnessArgCastIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the method-scope type variable N is inferred from the witness `List<N>` argument
 	// and the erased `(N)` cast on the Object argument is re-emitted.
-	os.Unsetenv("JDEC_GENERIC_METHOD_WITNESS_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -37,12 +37,5 @@ func TestGenericMethodWitnessArgCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the bare `sink(var0,var1)` returns -- the exact "Object cannot be converted
 	// to N" recompile blocker the fix removes -- proving it is load-bearing.
-	t.Setenv("JDEC_GENERIC_METHOD_WITNESS_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "sink(var0,(N)(var1))") {
-		t.Errorf("fix OFF: expected the `(N)` cast to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

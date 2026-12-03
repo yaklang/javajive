@@ -46,7 +46,7 @@ func TestAdversarialVarargsReferencesPreserveBehaviorThroughBothPublicModes(t *t
 							for _, mode := range []DecompileMode{Precision, Compatibility} {
 								t.Run(string(mode), func(t *testing.T) {
 									input := bytes.Clone(files["NullableReferenceOwner.class"])
-									result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }})
+									result, err := DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }})
 									if err != nil || result.Status != "complete" || strings.Contains(result.Source, DecompileStubMarker) || !bytes.Equal(input, files["NullableReferenceOwner.class"]) {
 										t.Fatalf("public mode status=%s error=%v diagnostics=%+v\n%s", result.Status, err, result.Diagnostics, result.Source)
 									}

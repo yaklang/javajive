@@ -10,7 +10,7 @@ import (
 
 func TestNativeEnumStandaloneProjectionRequiresOriginalClosedProtocol(t *testing.T) {
 	files := nativeCompileClasses(t, `enum ProjectionMode{A,B} class ProjectionRoot{static int run(ProjectionMode mode){switch(mode){case A:return 19;default:return 7;}}}`)
-	for _, variant := range []string{"original", "no resolver", "no helper", "no enum", "ordinary helper", "mutable table", "ordinary table field", "disabled", "archive lookup", "budget", "canceled"} {
+	for _, variant := range []string{"original", "no resolver", "no helper", "no enum", "ordinary helper", "mutable table", "ordinary table field", "archive lookup", "budget", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
 			root, err := Parse(files["ProjectionRoot.class"])
 			if err != nil {
@@ -21,7 +21,7 @@ func TestNativeEnumStandaloneProjectionRequiresOriginalClosedProtocol(t *testing
 				resolverFiles[name] = raw
 			}
 			d := NewClassObjectDumper(root)
-			d.options = DecompileOptions{Mode: Precision, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+			d.options = DecompileOptions{Mode: Precision, TargetSourceVersion: 8}
 			d.foldSiblingResolver = func(name string) ([]byte, bool) { raw, ok := resolverFiles[name+".class"]; return raw, ok }
 			switch variant {
 			case "no resolver":
@@ -45,8 +45,6 @@ func TestNativeEnumStandaloneProjectionRequiresOriginalClosedProtocol(t *testing
 					helper.Fields[0].AccessFlags &^= 0x1000
 				}
 				resolverFiles["ProjectionRoot$1.class"] = helper.Bytes()
-			case "disabled":
-				d.options.EnvSnapshot["JDEC_NO_ENUM_SWITCH_FOLD"] = "1"
 			case "archive lookup":
 				d.nativeMemberLookup = func(string) *nativeMemberClass { t.Fatal("standalone must not invoke archive lookup"); return nil }
 			case "budget":

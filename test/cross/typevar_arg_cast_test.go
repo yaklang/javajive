@@ -23,7 +23,7 @@ import "testing"
 // call whose arguments came from a raw `Iterator.next()` (so they are Object). Resolving compare's
 // formals to the receiver's type arg T lets the arg-cast logic re-emit `compare((T)a, (T)b)`; without
 // the Comparator entry in the JDK generic-param table javac rejects `Object cannot be converted to T`.
-// The umbrella kill-switch JDEC_GENERIC_PARAM_INFER_OFF disables the resolver; removing only the
+// The umbrella disables the resolver; removing only the
 // Comparator.compare case likewise makes ON nonzero (the resolver no longer maps compare -> T).
 func TestComparatorCompareTypeVarCastIsLoadBearing(t *testing.T) {
 	lookJavac(t)
@@ -31,20 +31,11 @@ func TestComparatorCompareTypeVarCastIsLoadBearing(t *testing.T) {
 	if jarPath == "" {
 		t.Skip("guava jar not found under ~/.m2; skipping")
 	}
-	const sw = "JDEC_GENERIC_PARAM_INFER_OFF"
 	entries := []string{"com/google/common/collect/Comparators.class"}
 	substrs := []string{"Object cannot be converted to T"}
 
-	on := classConvErrCount(t, sw, jarPath, entries, "", substrs, false) // resolver ON
-	off := classConvErrCount(t, sw, jarPath, entries, "", substrs, true) // resolver OFF (kill-switch)
-	t.Logf("Comparators compare typevar errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	on := classConvErrCount(t, "", jarPath, entries, "", substrs, false) // resolver ON
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all compare typevar errors: ON=%d (want 0)", on)
 	}
@@ -62,23 +53,14 @@ func TestTypeVarArrayArgCastIsLoadBearing(t *testing.T) {
 	if jarPath == "" {
 		t.Skip("fastjson2 jar not found under ~/.m2; skipping")
 	}
-	const sw = "JDEC_TYPEVAR_ARRAY_ARG_CAST_OFF"
 	entries := []string{
 		"com/alibaba/fastjson2/support/csv/CSVReaderUTF8.class",
 		"com/alibaba/fastjson2/support/csv/CSVReaderUTF16.class",
 	}
 	substrs := []string{"Object[] cannot be converted to T"}
 
-	on := classConvErrCount(t, sw, jarPath, entries, "", substrs, false) // fix ON
-	off := classConvErrCount(t, sw, jarPath, entries, "", substrs, true) // fix OFF (kill-switch)
-	t.Logf("CSVReader accept(Object[]) typevar errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	on := classConvErrCount(t, "", jarPath, entries, "", substrs, false) // fix ON
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all accept(Object[]) typevar errors: ON=%d (want 0)", on)
 	}
@@ -96,7 +78,6 @@ func TestTypeVarArrayElementStoreCastIsLoadBearing(t *testing.T) {
 	if jarPath == "" {
 		t.Skip("guava jar not found under ~/.m2; skipping")
 	}
-	const sw = "JDEC_TYPEVAR_ARRAY_ELEM_STORE_CAST_OFF"
 	entries := []string{
 		"com/google/common/collect/TopKSelector.class",
 		"com/google/common/collect/HashBiMap.class",
@@ -111,16 +92,8 @@ func TestTypeVarArrayElementStoreCastIsLoadBearing(t *testing.T) {
 		"Object cannot be converted to E",
 	}
 
-	on := classConvErrCount(t, sw, jarPath, entries, "", substrs, false) // fix ON
-	off := classConvErrCount(t, sw, jarPath, entries, "", substrs, true) // fix OFF (kill-switch)
-	t.Logf("type-var-array element-store errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	on := classConvErrCount(t, "", jarPath, entries, "", substrs, false) // fix ON
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear all element-store typevar errors: ON=%d (want 0)", on)
 	}

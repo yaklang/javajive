@@ -75,61 +75,58 @@ func TestReviewedLogbackPrivateNestBridges(t *testing.T) {
 			if !found {
 				t.Fatal("original exact descriptor missing")
 			}
-			for _, setting := range []string{"", "1"} {
-				dumper := NewClassObjectDumper(owner)
-				dumper.foldSiblingResolver = resolve
-				dumper.FuncCtx = nil
-				objects := map[string]*ClassObject{test.owner: owner}
-				load := func(n string) (*ClassObject, bool) {
-					if o, ok := objects[n]; ok {
-						return o, true
-					}
-					b, ok := resolve(n)
-					if !ok {
-						return nil, false
-					}
-					o, e := Parse(b)
-					if e != nil {
-						t.Fatal(e)
-					}
-					objects[n] = o
+			dumper := NewClassObjectDumper(owner)
+			dumper.foldSiblingResolver = resolve
+			dumper.FuncCtx = nil
+			objects := map[string]*ClassObject{test.owner: owner}
+			load := func(n string) (*ClassObject, bool) {
+				if o, ok := objects[n]; ok {
 					return o, true
 				}
-				plan, e := dumper.buildPrivateNestPlan(owner, load)
+				b, ok := resolve(n)
+				if !ok {
+					return nil, false
+				}
+				o, e := Parse(b)
 				if e != nil {
 					t.Fatal(e)
 				}
-				key := privateNestTarget{test.name, test.desc}
-				if plan == nil || plan.bridges[key] == "" {
-					t.Fatal("original reciprocal nest invocation did not prove bridge")
+				objects[n] = o
+				return o, true
+			}
+			plan, e := dumper.buildPrivateNestPlan(owner, load)
+			if e != nil {
+				t.Fatal(e)
+			}
+			key := privateNestTarget{test.name, test.desc}
+			if plan == nil || plan.bridges[key] == "" {
+				t.Fatal("original reciprocal nest invocation did not prove bridge")
+			}
+			bridge := plan.bridges[key]
+			sites := 0
+			for s := range plan.sites {
+				if s.caller == test.caller && s.target == key {
+					sites++
 				}
-				bridge := plan.bridges[key]
-				sites := 0
-				for s := range plan.sites {
-					if s.caller == test.caller && s.target == key {
-						sites++
-					}
+			}
+			if sites == 0 {
+				t.Fatal("missing exact caller owner/name/desc/kind/PC")
+			}
+			for _, n := range []string{test.owner, test.caller} {
+				bytes, _ := resolve(n)
+				result, e := DecompileWithOptions(bytes, DecompileOptions{Mode: Precision, Resolve: resolve})
+				if e != nil {
+					t.Fatal(e)
 				}
-				if sites == 0 {
-					t.Fatal("missing exact caller owner/name/desc/kind/PC")
+				if len(result.StubMethods) > 0 {
+					t.Fatalf("source stub: %v", result.StubMethods)
 				}
-				env := map[string]string{"JDEC_NEST_PRIVATE_PACKAGE_OFF": setting}
-				for _, n := range []string{test.owner, test.caller} {
-					bytes, _ := resolve(n)
-					result, e := DecompileWithOptions(bytes, DecompileOptions{Mode: Precision, Resolve: resolve, EnvSnapshot: env})
-					if e != nil {
-						t.Fatal(e)
-					}
-					if len(result.StubMethods) > 0 {
-						t.Fatalf("source stub: %v", result.StubMethods)
-					}
-					if !strings.Contains(result.Source, bridge+"(") {
-						t.Fatalf("%s=%q: proven bridge missing from %s\n%s", "JDEC_NEST_PRIVATE_PACKAGE_OFF", setting, n, result.Source)
-					}
-					if n == test.owner {
-						if !strings.Contains(result.Source, "private ") || !strings.Contains(result.Source, ")."+test.name+"(") {
-							t.Fatalf("original private invocation not retained by bridge: %s", result.Source)
-						}
+				if !strings.Contains(result.Source, bridge+"(") {
+					t.Fatalf("proven bridge missing from %s\n%s", n, result.Source)
+				}
+				if n == test.owner {
+					if !strings.Contains(result.Source, "private ") || !strings.Contains(result.Source, ")."+test.name+"(") {
+						t.Fatalf("original private invocation not retained by bridge: %s", result.Source)
 					}
 				}
 			}

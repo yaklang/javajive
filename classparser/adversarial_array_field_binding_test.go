@@ -108,7 +108,7 @@ class ArrayFieldDriver{
 }
 
 func TestAdversarialArrayFieldSourceWordsCannotChangeArgumentViews(t *testing.T) {
-	t.Setenv("JDEC_ASSERTJ_REMAINING_OFF", "")
+
 	for _, op := range arrayFieldViewOperations() {
 		call := "this.arrays." + op.name + "((AssertionInfo)(this.info),((Object[])(this.actual))," + op.arguments + ")"
 		for _, source := range []string{"class C{String marker=\"assertj\";int read(" + op.parameters + "){return " + call + ";}}", "class C{String data=" + strconv.Quote("assertj "+call) + ";}"} {

@@ -12,14 +12,14 @@ func TestNativeJointProtectedTypeAccessRequiresEveryOriginalLexicalPeer(t *testi
 		t.Run(scenario, func(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
-			snap := snapshotJDECEnv()
+
 			peers := map[string]*nativeMemberPrepared{}
 			for _, owner := range []string{"access/base/ScopeBase", "access/use/ScopeDerived"} {
 				o, e := Parse(append([]byte(nil), files[owner+".class"]...))
 				if e != nil {
 					t.Fatal(e)
 				}
-				p := z.prepareNativeMemberFamilyUnpublished(o, snap)
+				p := z.prepareNativeMemberFamilyUnpublished(o)
 				if p == nil {
 					t.Fatal("original unpublished plan absent")
 				}
@@ -106,7 +106,7 @@ func TestNativeJointProtectedTypeAccessRequiresEveryOriginalLexicalPeer(t *testi
 				work = workbudget.New(ctx, workbudget.Limits{})
 			}
 			if scenario == "original" {
-				if z.prepareNativeMemberFamily(peers["access/base/ScopeBase"].root, snap) != nil {
+				if z.prepareNativeMemberFamily(peers["access/base/ScopeBase"].root) != nil {
 					t.Fatal("strict standalone prepare accepted uncommitted foreign lexical access")
 				}
 				if z.finishNativeMemberFamily(peers["access/base/ScopeBase"], z.nativeMemberLookup, false, peers) != nil {

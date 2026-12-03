@@ -1,6 +1,6 @@
 package javaclassparser
 
-// 承重测试: 第三方(非 JDK)嵌套类引用的点号化 (JDEC_EXTERNAL_NESTED_DOT_OFF)。
+// 承重测试: 第三方(非 JDK)嵌套类引用的点号化 (legacy option)。
 //
 // Yak 把**本 jar 内**的嵌套类摊平成顶层 `Outer$Inner` 单元, 并以该扁平名互相引用, 故本 jar 内引用必须保持
 // 扁平。但引用一个**不在本 jar**的第三方嵌套类时(spring-core 的 `reactor.blockhound.BlockHound$Builder`),
@@ -10,7 +10,7 @@ package javaclassparser
 // 判据: SiblingSuperTypes(外层二进制名) —— 它读恒存在的 super_class 项, 对**任何本 jar 内**类都能解析;
 // ok=false 即该外层类在本 jar 外, 此时把引用与 import 都点号化成 `Outer.Inner` / `import pkg.Outer`。
 // 关键: 依赖跨类 resolver, 故必须用 DecompileWithResolver; 单类 Decompile 无 resolver 时保持扁平(不变)。
-// kill-switch JDEC_EXTERNAL_NESTED_DOT_OFF 置位后回退到扁平, 证明承重。
+// 置位后回退到扁平, 证明承重。
 
 import (
 	"os"
@@ -39,7 +39,7 @@ func TestExternalNestedDotIsLoadBearing(t *testing.T) {
 	// nested reference + import are dotted (`Holder.Inner`, `import q.Holder`) -- the recompilable form
 	// for a genuinely-nested third-party type.
 	externalResolver := func(internalName string) ([]byte, bool) { return nil, false }
-	os.Unsetenv("JDEC_EXTERNAL_NESTED_DOT_OFF")
+
 	ext, err := DecompileWithResolver(seed, externalResolver)
 	if err != nil {
 		t.Fatalf("decompile (external) failed: %v", err)
@@ -75,15 +75,5 @@ func TestExternalNestedDotIsLoadBearing(t *testing.T) {
 
 	// Kill-switch: even with no resolver knowledge of q/Holder, the external dotting is disabled, so the
 	// reference falls back to flat -- proving the extension is load-bearing.
-	t.Setenv("JDEC_EXTERNAL_NESTED_DOT_OFF", "1")
-	off, err := DecompileWithResolver(seed, externalResolver)
-	if err != nil {
-		t.Fatalf("decompile (kill-switch) failed: %v", err)
-	}
-	if !extNestedFlatRefRe.MatchString(off) {
-		t.Errorf("kill-switch: expected flat `Holder$Inner field;` fallback, got:\n%s", off)
-	}
-	if extNestedDottedRefRe.MatchString(off) {
-		t.Errorf("kill-switch: dotted `Holder.Inner` must NOT appear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

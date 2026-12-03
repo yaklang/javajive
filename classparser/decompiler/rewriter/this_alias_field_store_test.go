@@ -137,16 +137,4 @@ func TestRewriteThisAliasFieldStoresInConstructor(t *testing.T) {
 		}
 	})
 
-	t.Run("kill_switch_disables_rewrite", func(t *testing.T) {
-		t.Setenv("JDEC_THIS_ALIAS_FIELD_STORE_OFF", "1")
-		thisRef := newCtorTestRef("this", selfTyp, true)
-		var4 := newCtorTestRef("var4", selfTyp, false)
-		d := statements.NewAssignStatement(var4, thisRef, true)
-		s := statements.NewAssignStatement(values.NewRefMember(var4, "x", intTyp), values.NewJavaLiteral(7, intTyp), false)
-		sts := []statements.Statement{d, s}
-		RewriteThisAliasFieldStores(&sts, ctx)
-		if got := s.String(ctx); got != "var4.x = 7" {
-			t.Fatalf("kill-switch did not preserve original store: %q", got)
-		}
-	})
 }

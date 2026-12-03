@@ -90,14 +90,7 @@ func TestAdversarialEnumFoldKeepsArtifactNamespaceAndMappingEffects(t *testing.T
 					}
 					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups", "original-integer-dispatch"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							if policy == "original-integer-dispatch" {
-								t.Setenv("JDEC_NO_ENUM_SWITCH_FOLD", "1")
 							}
 							z := nativeArchive(t, files)
 							defer z.Close()

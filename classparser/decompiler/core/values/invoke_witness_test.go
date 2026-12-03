@@ -181,31 +181,6 @@ func TestInvokeWitnessCloneKeepsIdentity(t *testing.T) {
 	}
 }
 
-func TestInvokeWitnessEnvSnapshotFlag(t *testing.T) {
-	ft, err := types.ParseMethodDescriptor("(Ljava/lang/Object;)Ljava/lang/String;")
-	if err != nil {
-		t.Fatal(err)
-	}
-	member := &JavaClassMember{Name: "java.lang.String", Member: "valueOf", Description: "(Ljava/lang/Object;)Ljava/lang/String;", JavaType: ft}
-	call := NewFunctionCallExpression(NewJavaClassValue(types.NewJavaClass("java.lang.String")), member, ft.FunctionType())
-	call.IsStatic = true
-	call.Kind = InvokeStatic
-	call.Arguments = []JavaValue{NewJavaLiteral("null", types.NewJavaClass("java.lang.Object"))}
-	off := &class_context.ClassContext{Env: func(string) string { return "1" }}
-	got := call.String(off)
-	if !strings.Contains(got, "valueOf(null)") && strings.Contains(got, "(Object)") {
-		// flag on: Object cast must not be required
-	}
-	if strings.Contains(got, "(Object)") {
-		t.Fatalf("EnvSnapshot JDEC_NULL_ARG_CAST_OFF=1 still cast: %q", got)
-	}
-	on := &class_context.ClassContext{Env: func(string) string { return "" }}
-	got2 := call.String(on)
-	if !strings.Contains(got2, "(Object)") {
-		t.Fatalf("empty snapshot should still cast: %q", got2)
-	}
-}
-
 func TestInvokeWitnessDoesNotRawCastGenericOrLambda(t *testing.T) {
 	listFT, err := types.ParseMethodDescriptor("(Ljava/util/List;Ljava/util/Comparator;)V")
 	if err != nil {
@@ -640,10 +615,7 @@ func TestJarGenericFunctionalFormalRecoversRawBridge(t *testing.T) {
 	if got := call.renderArgAt(1, ctx); !strings.Contains(got, "(BiFunction)") {
 		t.Fatalf("jar-internal parameterized formal must restore the erased functional bridge: %q", got)
 	}
-	t.Setenv("JDEC_FUNCTIONAL_ERASURE_RESOLVE_OFF", "1")
-	if got := call.renderArgAt(1, ctx); strings.Contains(got, "(BiFunction)") {
-		t.Fatalf("kill switch must remove only the hierarchy-resolved bridge: %q", got)
-	}
+
 }
 
 func TestFunctionalTargetParamUsesExactSameClassOverload(t *testing.T) {
@@ -681,10 +653,6 @@ func TestFunctionalTargetParamUsesExactSameClassOverload(t *testing.T) {
 		t.Fatalf("exact overloaded target = %v", target)
 	}
 
-	t.Setenv("JDEC_POLY_CALL_TARGET_OFF", "1")
-	if got := call.FunctionalTargetParamType(1, ctx); got != nil {
-		t.Fatalf("kill switch must retain descriptor erasure, got %s", got.String(ctx))
-	}
 }
 
 func TestFunctionalTargetParamRejectsCalleeMethodVariables(t *testing.T) {

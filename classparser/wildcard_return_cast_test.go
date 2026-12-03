@@ -7,7 +7,7 @@ package javaclassparser
 // unchecked `(R<T>)` 造型 (gson JsonAdapterAnnotationTypeAdapterFactory.create -> getTypeAdapter)。
 // 实现要点: typeVarReturnCast 对 `this.` 同类实例调用, 用 funcCtx.MethodSignature 复原被调方法的
 // 真实泛型返回; 若其为**同擦除的通配符参数化** (`R<?>`), 补 `(R<T>)` 造型。
-// kill-switch JDEC_WILDCARD_RET_CAST_OFF 置位后回退到裸 `return this.helper();`, 证明承重。
+// 置位后回退到裸 `return this.helper();`, 证明承重。
 
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -34,7 +34,6 @@ func TestWildcardReturnCastIsLoadBearing(t *testing.T) {
 	assertReviewedTypeVarMethod(t, data, "create", "(I)Ljava/util/List;", "<T:Ljava/lang/Object;>(I)Ljava/util/List<TT;>;")
 	assertReviewedTypeVarInvoke(t, "testdata/regression/WildcardRetSeed.class", "create", "(I)Ljava/util/List;", 7, core.OP_INVOKEVIRTUAL, "WildcardRetSeed", "helper", "()Ljava/util/List;")
 
-	t.Setenv("JDEC_WILDCARD_RET_CAST_OFF", "")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -45,15 +44,5 @@ func TestWildcardReturnCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the cast disappears and create() falls back to the bare sibling return,
 	// proving this fix (not some unrelated pass) re-synthesizes the cast.
-	t.Setenv("JDEC_WILDCARD_RET_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if wildcardRetCastRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the recovered cast to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
-	if !wildcardRetBareRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the bare `return this.helper();` fallback, got:\n%s", off)
-	}
+
 }

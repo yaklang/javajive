@@ -30,7 +30,7 @@ func TestNativeIndependentSourceAccessDoesNotClaimConstructorClients(t *testing.
 	if cert == nil {
 		t.Fatal("original static boundary")
 	}
-	p := z.prepareNativeMemberFamilyFromRoot(obj, nil, cert)
+	p := z.prepareNativeMemberFamilyFromRoot(obj, cert)
 	if p == nil {
 		t.Fatal("original family admission")
 	}

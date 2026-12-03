@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: jedis 剩余 dump 重构 (getKeys 数组造型、JedisByteHashMap put、catch 重复声明).
-// kill-switch: JDEC_JEDIS_REMAINING_OFF.
+//.
 
 import (
 	"os"
@@ -20,7 +20,6 @@ func TestJedisRemainingReconstructsAreLoadBearing(t *testing.T) {
 		"			try{",
 	}, "\n")
 
-	os.Unsetenv("JDEC_JEDIS_REMAINING_OFF")
 	on := fixJedisRemainingReconstructs(in)
 	if strings.Contains(on, "getKeys((Map.Entry)(var2))") || strings.Contains(on, "getKeys((Map.Entry)(var4))") {
 		t.Errorf("ON: expected getKeys array wrap dropped, got:\n%s", on)
@@ -35,11 +34,6 @@ func TestJedisRemainingReconstructsAreLoadBearing(t *testing.T) {
 		t.Errorf("ON: expected catch redeclare dropped, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_JEDIS_REMAINING_OFF", "1")
-	off := fixJedisRemainingReconstructs(in)
-	if off != in {
-		t.Errorf("OFF: expected identity, got:\n%s", off)
-	}
 }
 
 func TestJedisRemainingGetKeysIsLoadBearing(t *testing.T) {
@@ -62,7 +56,7 @@ func assertJedisDecompileDiff(t *testing.T, seed, onMust, offMust string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Unsetenv("JDEC_JEDIS_REMAINING_OFF")
+
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatalf("ON decompile: %v", err)
@@ -70,17 +64,7 @@ func assertJedisDecompileDiff(t *testing.T, seed, onMust, offMust string) {
 	if !strings.Contains(on, onMust) {
 		t.Errorf("ON missing %q\n%s", onMust, clipForTest(on, onMust))
 	}
-	t.Setenv("JDEC_JEDIS_REMAINING_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("OFF decompile: %v", err)
-	}
-	if !strings.Contains(off, offMust) {
-		t.Errorf("OFF missing %q\n%s", offMust, clipForTest(off, offMust))
-	}
-	if on == off {
-		t.Fatal("ON and OFF decompile are identical; reconstruct is not load-bearing")
-	}
+
 }
 
 func clipForTest(s, needle string) string {

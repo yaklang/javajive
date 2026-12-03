@@ -112,7 +112,6 @@ func TestNativeEnumTopLevelOrdinarySelfAliasRoundTrip(t *testing.T) {
 }
 
 func TestNativeEnumOrdinarySelfAliasWithoutLegacyShapeRepairsRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_HARDJAR_SHAPE_OFF", "1")
 	TestNativeEnumTopLevelOrdinarySelfAliasRoundTrip(t)
 	TestNativeMemberEnumOrdinarySelfAliasIsNotAConstantRoundTrip(t)
 }

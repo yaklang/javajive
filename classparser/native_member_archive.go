@@ -1,11 +1,9 @@
 package javaclassparser
 
 import (
-	"encoding/json"
 	"fmt"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/mutf8"
 	"github.com/yaklang/javajive/internal/workbudget"
 	"strings"
@@ -319,27 +317,17 @@ func (z *JarFS) nativeMemberEntry(obj *ClassObject) *nativeMemberCacheEntry {
 	if !known {
 		return nil
 	}
-	snap, bound := jdecenv.Current()
-	if !bound || snap == nil {
-		snap = snapshotJDECEnv()
-	}
-	snap = jdecPolicyMap(snap)
-	if snap["JDEC_NATIVE_MEMBER_OFF"] != "" {
-		return nil
-	}
-	policy, _ := json.Marshal(snap)
-	key := owner + "\x00" + string(policy)
-	entry := z.nativeMemberPolicyEntry(key)
+	entry := z.nativeMemberPolicyEntry(owner)
 	if entry == nil {
 		return nil
 	}
 	entry.once.Do(func() {
-		prepared := z.admitNativeMemberLocal(entry, obj, owner, snap)
+		prepared := z.admitNativeMemberLocal(entry, obj, owner)
 		if !entry.planKnown {
 			return
 		}
 		if prepared == nil {
-			prepared = z.nativeMemberLocalPlan(obj, owner, snap)
+			prepared = z.nativeMemberLocalPlan(obj, owner)
 		}
 		result := z.finishNativeMemberFamily(prepared, z.nativeMemberLookup, false)
 		if result == nil {
@@ -416,13 +404,13 @@ func (z *JarFS) nativeMemberPolicyEntry(key string) *nativeMemberCacheEntry {
 // declaration layout. Record an actual original local-plan refusal separately,
 // with resource failures remaining unproved. The same once synchronizes this
 // fact across ordinary reads, transactions and declaration-only queries.
-func (z *JarFS) admitNativeMemberLocal(entry *nativeMemberCacheEntry, obj *ClassObject, owner string, snap map[string]string) *nativeMemberPrepared {
+func (z *JarFS) admitNativeMemberLocal(entry *nativeMemberCacheEntry, obj *ClassObject, owner string) *nativeMemberPrepared {
 	if z == nil || entry == nil {
 		return nil
 	}
 	var plan *nativeMemberPrepared
 	entry.planOnce.Do(func() {
-		plan = z.nativeMemberLocalPlan(obj, owner, snap)
+		plan = z.nativeMemberLocalPlan(obj, owner)
 		entry.planKnown = plan != nil
 		work := z.nativeMemberReader(obj).Work
 		entry.originalPlanRefusal = plan == nil && (work == nil || work.Check() == nil)
@@ -430,7 +418,7 @@ func (z *JarFS) admitNativeMemberLocal(entry *nativeMemberCacheEntry, obj *Class
 	return plan
 }
 
-func (z *JarFS) nativeMemberLocalPlan(obj *ClassObject, owner string, snap map[string]string) *nativeMemberPrepared {
+func (z *JarFS) nativeMemberLocalPlan(obj *ClassObject, owner string) *nativeMemberPrepared {
 	root := obj
 	if root == nil || root.GetClassName() != owner {
 		raw, known := z.enumSiblingResolver()(owner)
@@ -443,7 +431,7 @@ func (z *JarFS) nativeMemberLocalPlan(obj *ClassObject, owner string, snap map[s
 			return nil
 		}
 	}
-	return z.prepareNativeMemberFamilyUnpublished(root, snap)
+	return z.prepareNativeMemberFamilyUnpublished(root)
 }
 
 // Every body emitted in the joint source unit contributes binding dependencies,

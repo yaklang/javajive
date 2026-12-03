@@ -10,27 +10,23 @@ import (
 )
 
 func TestLutherFieldTLocalIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/LutherFieldStepInterpolator.class", "JDEC_MATH3_REMAINING_OFF",
-		"T var9 = ((T)(((T)(((T)(var1.getZero())).add(21D))).sqrt()))",
-		"RealFieldElement var9 = ((RealFieldElement)(((RealFieldElement)(((RealFieldElement)(var1.getZero())).add(21D))).sqrt()))")
+	assertKillSwitchDecompile(t, "testdata/regression/LutherFieldStepInterpolator.class",
+		"T var9 = ((T)(((T)(((T)(var1.getZero())).add(21D))).sqrt()))")
 }
 
 func TestNewtonRaphsonDropsUnivariateFunctionCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/NewtonRaphsonSolver.class", "JDEC_MATH3_REMAINING_OFF",
-		"super.solve(var1,var2,",
-		"super.solve(var1,(UnivariateFunction)(var2),")
+	assertKillSwitchDecompile(t, "testdata/regression/NewtonRaphsonSolver.class",
+		"super.solve(var1,var2,")
 }
 
 func TestPolynomialFitterDropsParametricCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/PolynomialFitter.class", "JDEC_MATH3_REMAINING_OFF",
-		"this.fit(var1,new PolynomialFunction$Parametric(),var2)",
-		"this.fit(var1,(ParametricUnivariateFunction)(new PolynomialFunction$Parametric()),var2)")
+	assertKillSwitchDecompile(t, "testdata/regression/PolynomialFitter.class",
+		"this.fit(var1,new PolynomialFunction$Parametric(),var2)")
 }
 
 func TestSummaryStatisticsMeanDropsFirstMomentCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/SummaryStatistics.class", "JDEC_MATH3_REMAINING_OFF",
-		"new Mean(this.secondMoment)",
-		"new Mean((FirstMoment)(this.secondMoment))")
+	assertKillSwitchDecompile(t, "testdata/regression/SummaryStatistics.class",
+		"new Mean(this.secondMoment)")
 }
 
 func TestCholeskyBoolCounterIsLoadBearing(t *testing.T) {
@@ -38,7 +34,7 @@ func TestCholeskyBoolCounterIsLoadBearing(t *testing.T) {
 	// Original slot 8 indexes a permutation and is incremented; its later reuse
 	// must not turn that computational integer into a boolean source local.
 	assertReviewedOpcode(t, code, 53, core.OP_IINC, 8, 1)
-	assertReviewedSources(t, raw, "JDEC_MATH3_REMAINING_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public RectangularCholeskyDecomposition\(RealMatrix \w+, double \w+\)`)
 		store := requireReviewedPattern(t, body, `(\w+)\[(\w+)\]\s*=\s*(\w+)\s*;`)
 		if store[2] != store[3] {
@@ -50,9 +46,8 @@ func TestCholeskyBoolCounterIsLoadBearing(t *testing.T) {
 }
 
 func TestSparseGradientPutDoubleCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/SparseGradient.class", "JDEC_MATH3_REMAINING_OFF",
-		"var2.derivatives.put(Integer.valueOf(var5),(Double)(var4.getValue()))",
-		"var2.derivatives.put(Integer.valueOf(var5),var4.getValue())")
+	assertKillSwitchDecompile(t, "testdata/regression/SparseGradient.class",
+		"var2.derivatives.put(Integer.valueOf(var5),(Double)(var4.getValue()))")
 }
 
 func TestEulerSizedFieldArrayCastIsLoadBearing(t *testing.T) {
@@ -66,50 +61,38 @@ func TestEulerSizedFieldArrayCastIsLoadBearing(t *testing.T) {
 	for _, pc := range []uint16{29, 56, 82, 109} {
 		assertReviewedOpcode(t, code, pc, core.OP_AASTORE)
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_MATH3_REMAINING_OFF", setting)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := reviewedSourceMethod(t, source, `protected FieldODEStateAndDerivative<T> computeInterpolatedStateAndDerivatives\(`)
+	pattern := `T\[\]\s+(\w+)\s*=\s*\(T\[\]\)\s*\(new RealFieldElement(\[\]\{[^;]+\}|\[1\])\)\s*;`
+	arrays := regexp.MustCompile(pattern).FindAllStringSubmatch(body, -1)
+	if len(arrays) != 4 {
+		t.Fatalf("expected four typed initialized one-element arrays:\n%s", body)
+	}
+	for i, array := range arrays {
+		if array[2] == "[1]" {
+			requireReviewedPattern(t, body, regexp.QuoteMeta(array[1])+`\[0\]\s*=`)
 		}
-		body := reviewedSourceMethod(t, source, `protected FieldODEStateAndDerivative<T> computeInterpolatedStateAndDerivatives\(`)
-		pattern := `T\[\]\s+(\w+)\s*=\s*\(T\[\]\)\s*\(new RealFieldElement(\[\]\{[^;]+\}|\[1\])\)\s*;`
-		arrays := regexp.MustCompile(pattern).FindAllStringSubmatch(body, -1)
-		if setting != "" && len(arrays) == 0 {
-			// This old compatibility switch still disables the generic array
-			// view. Keep its original raw allocation witness; do not claim
-			// that the disabled compatibility recovery type-checks as T[].
-			arrays = regexp.MustCompile(`RealFieldElement\[\]\s+(\w+)\s*=\s*new RealFieldElement(\[\]\{[^;]+\}|\[1\])\s*;`).FindAllStringSubmatch(body, -1)
-		}
-		if len(arrays) != 4 {
-			t.Fatalf("expected four typed initialized one-element arrays:\n%s", body)
-		}
-		for i, array := range arrays {
-			if array[2] == "[1]" {
-				requireReviewedPattern(t, body, regexp.QuoteMeta(array[1])+`\[0\]\s*=`)
-			}
-			call := []string{"previousStateLinearCombination", "derivativeLinearCombination", "currentStateLinearCombination", "derivativeLinearCombination"}[i]
-			requireReviewedPattern(t, body, regexp.QuoteMeta(call)+`\(`+regexp.QuoteMeta(array[1])+`\)`)
-		}
+		call := []string{"previousStateLinearCombination", "derivativeLinearCombination", "currentStateLinearCombination", "derivativeLinearCombination"}[i]
+		requireReviewedPattern(t, body, regexp.QuoteMeta(call)+`\(`+regexp.QuoteMeta(array[1])+`\)`)
 	}
 }
 
 func TestArrayFieldVectorTypedCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/ArrayFieldVector.class", "JDEC_MATH3_REMAINING_OFF",
-		"(ArrayFieldVector<T>)(var1)",
-		"(ArrayFieldVector)(var1)")
+	assertKillSwitchDecompile(t, "testdata/regression/ArrayFieldVector.class",
+		"(ArrayFieldVector<T>)(var1)")
 }
 
 func TestOpenIntToFieldHashMapAccessTIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/OpenIntToFieldHashMap.class", "JDEC_MATH3_REMAINING_OFF",
-		"(T)(((T)(var1.getZero())))",
-		"(T)(((FieldElement)(var1.getZero())))")
+	assertKillSwitchDecompile(t, "testdata/regression/OpenIntToFieldHashMap.class",
+		"(T)(((T)(var1.getZero())))")
 }
 
 func TestNetworkPutLongKeyIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/Network.class", "JDEC_MATH3_REMAINING_OFF",
-		"(Long)(var3.getKey())",
-		"var3.getKey()")
+	assertKillSwitchDecompile(t, "testdata/regression/Network.class",
+		"(Long)(var3.getKey())")
 }
 
 func TestAdversarialPoissonBoolAsDoubleIsLoadBearing(t *testing.T) {
@@ -117,7 +100,6 @@ func TestAdversarialPoissonBoolAsDoubleIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JDEC_MATH3_REMAINING_OFF", "1")
 	source, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -143,18 +125,12 @@ func TestAdversarialMathInitializationAndDecisionsNeedNoNamedRepair(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("JDEC_MATH3_REMAINING_OFF", "")
 			with, err := Decompile(raw)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("JDEC_MATH3_REMAINING_OFF", "1")
-			without, err := Decompile(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if with != without || strings.Contains(with, DecompileStubMarker) {
-				t.Fatalf("original-evidence recovery still needs a named repair:\n%s\n%s", with, without)
+			if strings.Contains(with, DecompileStubMarker) {
+				t.Fatalf("original-evidence recovery emitted stub:\n%s", with)
 			}
 		})
 	}

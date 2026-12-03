@@ -16,7 +16,7 @@ import (
 // standalone class fixture cannot supply. Read the locked original family;
 // compare the fixture itself byte for byte before using any declarations.
 // These historical classes are parsed, never executed.
-func reviewedOriginalFamilySources(t *testing.T, raw []byte, jarRelative, flag string, check func(string)) {
+func reviewedOriginalFamilySources(t *testing.T, raw []byte, jarRelative string, check func(string)) {
 	t.Helper()
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -69,12 +69,9 @@ func reviewedOriginalFamilySources(t *testing.T, raw []byte, jarRelative, flag s
 	if !ok || !bytes.Equal(original, raw) {
 		t.Fatal("native fixture differs from the locked original JAR")
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv(flag, setting)
-		source, err := DecompileWithResolver(raw, resolver)
-		if err != nil {
-			t.Fatal(err)
-		}
-		check(source)
+	source, err := DecompileWithResolver(raw, resolver)
+	if err != nil {
+		t.Fatal(err)
 	}
+	check(source)
 }

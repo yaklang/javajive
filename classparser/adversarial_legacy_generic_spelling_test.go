@@ -14,7 +14,7 @@ import (
 // one makes the Object instantiation illegal; the other inserts a failing cast.
 func TestAdversarialLegacyGenericSpellingCannotInventBoundsOrCasts(t *testing.T) {
 	javac, java := t04Tools(t)
-	t.Setenv("JDEC_PROTOBUF_REMAINING_OFF", "")
+
 	const fixture = `class Value {}
 class SmallSortedMap<K,V> {}
 final class SmallSortedMap$1<FieldDescriptorType> extends SmallSortedMap<FieldDescriptorType, Object> {}

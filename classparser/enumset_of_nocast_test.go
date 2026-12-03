@@ -19,7 +19,7 @@ func TestEnumSetOfNoCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): no `(Enum)` upcast on the EnumSet.of argument.
-	os.Unsetenv("JDEC_ENUMSET_OF_NOCAST_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -29,12 +29,5 @@ func TestEnumSetOfNoCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the `(Enum)` upcast reappears (the uncompilable raw invocation), proving it load-bearing.
-	t.Setenv("JDEC_ENUMSET_OF_NOCAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "EnumSet.of((Enum)(var1[0])") {
-		t.Errorf("fix OFF: expected the legacy `(Enum)` upcast (kill-switch load-bearing), got:\n%s", off)
-	}
+
 }

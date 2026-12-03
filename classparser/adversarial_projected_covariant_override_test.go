@@ -34,8 +34,7 @@ func TestAdversarialProjectedCovariantOverrideKeepsParentProtocol(t *testing.T) 
 		}
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			t.Run(label+"/"+debug, func(t *testing.T) {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
-				t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
+
 				constructorSuffixFamilyRoundTrip(t, source, debug, []string{"SuffixOwner", "SuffixOwner$Pair", "SuffixOwner$Task", "SuffixOwner" + suffix}, "12:covariant:virtual:binding\n")
 			})
 		}

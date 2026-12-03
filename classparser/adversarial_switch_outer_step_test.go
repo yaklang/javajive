@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialSwitchKeepsValueJoinBeforeOuterStep(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class NestedSelector {
  public static int cursor,visits,commits,groups,score;public static int[]data;

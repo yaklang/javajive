@@ -127,11 +127,7 @@ func TestNativeAnonymousCacheKeepsArchiveEntryAndPolicyIdentity(t *testing.T) {
 			if err != nil || !strings.Contains(string(raw), "original anonymous body owned by") {
 				t.Fatalf("normal ownership: %v\n%s", err, raw)
 			}
-			t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
-			raw, err = z.ReadFile("NativeArchiveOwner$1.class")
-			if err != nil || strings.Contains(string(raw), "original anonymous body owned by") {
-				t.Fatalf("policy cache leak: %v\n%s", err, raw)
-			}
+
 		})
 	}
 }

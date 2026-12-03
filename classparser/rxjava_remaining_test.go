@@ -3,78 +3,77 @@ package javaclassparser
 import "testing"
 
 func TestArray2FuncCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/Functions$Array2Func.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/Functions$Array2Func.class",
 		"this.f.apply((T1)(var1[0]),(T2)(var1[1]))",
-		"this.f.apply(var1[0],var1[1])")
+	)
 }
 
 func TestFlowableMapOnNextUCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/FlowableMap$MapSubscriber.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/FlowableMap$MapSubscriber.class",
 		"this.downstream.onNext((U)(var2))",
-		"this.downstream.onNext(var2)")
+	)
 }
 
 func TestOpenHashSetKeysLocalTArrayIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/OpenHashSet.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/OpenHashSet.class",
 		"T[] var2 = this.keys",
-		"Object[] var2 = this.keys")
+	)
 }
 
 func TestSwitchMapCancelledRawSentinelIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/FlowableSwitchMap$SwitchMapSubscriber.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/FlowableSwitchMap$SwitchMapSubscriber.class",
 		"SwitchMapInnerSubscriber CANCELLED",
-		"SwitchMapInnerSubscriber<Object, Object> CANCELLED")
+	)
 }
 
 func TestRxThreadFactoryThreadLubIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/RxThreadFactory.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/RxThreadFactory.class",
 		"Thread var3 = (this.nonBlocking)",
-		"RxThreadFactory$RxCustomThread var3 = (this.nonBlocking)")
+	)
 }
 
 func TestToListSingleCallableCastIsLoadBearing(t *testing.T) {
 	// This test owns the legacy RxJava source rewrite; the typed constructor
 	// binding pass has its own end-to-end test and kill switch.
-	t.Setenv("JDEC_THIS_CTOR_OVERLOAD_CAST_OFF", "1")
-	assertKillSwitchDecompile(t, "testdata/regression/FlowableToListSingle.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/FlowableToListSingle.class",
 		"this(var1,(Callable)(ArrayListSupplier.asCallable()))",
-		"this(var1,ArrayListSupplier.asCallable())")
+	)
 }
 
 func TestNotificationLiteAcceptTCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/NotificationLite.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/NotificationLite.class",
 		"var1.onNext((T)(var0))",
-		"var1.onNext(var0)")
+	)
 }
 
 func TestMapConditionalTryOnNextUCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/FlowableMap$MapConditionalSubscriber.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/FlowableMap$MapConditionalSubscriber.class",
 		"this.downstream.tryOnNext((U)(var2))",
-		"this.downstream.tryOnNext(var2)")
+	)
 }
 
 func TestDematerializeGetValueRCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/FlowableDematerialize$DematerializeSubscriber.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/FlowableDematerialize$DematerializeSubscriber.class",
 		"this.downstream.onNext((R)(var2.getValue()))",
-		"this.downstream.onNext(var2.getValue())")
+	)
 }
 
 func TestScalarXMapZHelperApplyTCastIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/ScalarXMapZHelper.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/ScalarXMapZHelper.class",
 		"var1.apply((T)(var5))",
-		"var1.apply(var5)")
+	)
 }
 
 func TestParallelDispatcherDropsUnreachableClearIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/ParallelFromPublisher$ParallelDispatcher.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/ParallelFromPublisher$ParallelDispatcher.class",
 		"} while (true);\n\t}",
-		"} while (true);\n\t\tvar2.clear();\n\t}")
+	)
 }
 
 func TestBehaviorProcessorDefaultCtorThisIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/BehaviorProcessor.class", "JDEC_RXJAVA_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/BehaviorProcessor.class",
 		"BehaviorProcessor(T var1) {\n\t\tthis();\n\t\tthis.value.lazySet",
-		"BehaviorProcessor(T var1) {\n\t\tthis.value.lazySet")
+	)
 }
 
 func TestRxRecoveryPreservesDisjointQueueAndCounterIdentities(t *testing.T) {

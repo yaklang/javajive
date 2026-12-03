@@ -9,7 +9,6 @@ import (
 // Original JVM byte loads sign-extend; masks, joins, cursor effects and wide
 // post-loop values are checked independently of the reconstructed source.
 func TestAdversarialByteWideReuseKeepsSelectedWord(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `public class PacketCursor{
  public byte[] bytes;public int offset,observed,steps;public char current;
  public PacketCursor(byte[] value){bytes=value;}

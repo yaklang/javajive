@@ -43,9 +43,7 @@ func (f *FunctionCallExpression) functionalFormalForErasure(i int, ctx *class_co
 		}
 		return nil
 	}
-	if ctx.Getenv("JDEC_FUNCTIONAL_ERASURE_RESOLVE_OFF") != "" {
-		return nil
-	}
+
 	params, _, _ := f.genericMethodSignature(ctx)
 	if i >= len(params) {
 		return nil

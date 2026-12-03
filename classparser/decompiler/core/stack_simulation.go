@@ -1,7 +1,6 @@
 package core
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -125,16 +124,16 @@ func (s *StackSimulationImpl) NewVar(val values.JavaValue) *values.JavaRef {
 // a java.lang.Class instance, so the capturing local must be declared `Class`, not `Foo`. Declaring
 // it `Foo` made later reads (`c.getName()`, `c.isPrimitive()`) fail to recompile with
 // "cannot find symbol". Inline (single-use) class literals are unaffected because they fold back to
-// `Foo.class.getName()` and never reach a declaration. Kill-switch: JDEC_NO_CLASSLIT_SLOT_TYPE=1.
+// `Foo.class.getName()` and never reach a declaration.=1.
 func slotDeclType(val values.JavaValue) types.JavaType {
 	if val == nil {
 		return nil
 	}
-	if jdecenv.Get("JDEC_NO_CLASSLIT_SLOT_TYPE") == "" {
-		if _, ok := values.UnpackSoltValue(val).(*values.JavaClassValue); ok {
-			return types.NewJavaClass("java.lang.Class")
-		}
+
+	if _, ok := values.UnpackSoltValue(val).(*values.JavaClassValue); ok {
+		return types.NewJavaClass("java.lang.Class")
 	}
+
 	return val.Type()
 }
 
@@ -164,15 +163,15 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 		// (or Method) store must reuse that ref: Executable vs Constructor<?> still disagree as
 		// strings, so the raw-generic / equal-type gates above miss. Tight FQN gate: current is
 		// Executable and val is Method or Constructor. Kill-switch:
-		// JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF=1.
-		if jdecenv.Get("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF") == "" {
-			if types.ReflectExecKind(ref.Type()) == "Executable" {
-				switch types.ReflectExecKind(typ) {
-				case "Method", "Constructor":
-					return ref, false
-				}
+		// legacy option.
+
+		if types.ReflectExecKind(ref.Type()) == "Executable" {
+			switch types.ReflectExecKind(typ) {
+			case "Method", "Constructor":
+				return ref, false
 			}
 		}
+
 		// Same erased class, differing ONLY in parameterized-vs-raw (e.g. a loop induction local
 		// declared `Node<K,V>` reassigned from a RAW field read `node.parent` whose static type is the
 		// erased field type `Node`). The string compare above sees `Node<K,V>` != `Node` and would mint
@@ -184,15 +183,15 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 		// the PARAMETERIZED type as the declaration (adopt it if the slot currently holds the raw side).
 		// Strictly gated to "exactly one side raw, identical erasure": two genuinely different
 		// parameterizations (`List<String>` vs `List<Integer>`) are BOTH parameterized, fail this gate,
-		// and still split. Kill-switch: JDEC_RAW_GENERIC_SLOT_MERGE_OFF=1.
-		if jdecenv.Get("JDEC_RAW_GENERIC_SLOT_MERGE_OFF") == "" {
-			if refParam, valParam, erasedEqual := classifyRawGenericPair(ref.Type(), typ, ctx); erasedEqual && refParam != valParam {
-				if !refParam && valParam {
-					ref.ResetVarType(typ)
-				}
-				return ref, false
+		// and still split.=1.
+
+		if refParam, valParam, erasedEqual := classifyRawGenericPair(ref.Type(), typ, ctx); erasedEqual && refParam != valParam {
+			if !refParam && valParam {
+				ref.ResetVarType(typ)
 			}
+			return ref, false
 		}
+
 		// The slot already holds a variable of a different type. If that variable was only
 		// null-initialized (an Object-typed `x = null` with no committed concrete type), reuse
 		// it and adopt the new concrete reference type instead of splitting the slot into a
@@ -214,14 +213,14 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 		// mistyped the declaration to `Map.Entry var = null`, so `var = <throwable>` and
 		// `var.addSuppressed(..)` failed to recompile (commons-codec DaitchMokotoffSoundex.<clinit>).
 		// Once committed, the incompatible store is a genuine slot reuse and falls through to minting a
-		// fresh, block-scoped variable. Kill-switch: JDEC_NO_NULL_ADOPT_ONCE=1.
+		// fresh, block-scoped variable.=1.
 		if ref.IsNullInitialized() && !blockNullAdopt &&
-			(jdecenv.Get("JDEC_NO_NULL_ADOPT_ONCE") != "" || !ref.NullTypeAdopted()) {
+			!ref.NullTypeAdopted() {
 			if _, isPrim := typ.RawType().(*types.JavaPrimer); !isPrim {
 				ref.ResetVarType(typ)
-				if jdecenv.Get("JDEC_NO_NULL_ADOPT_ONCE") == "" {
-					ref.MarkNullTypeAdopted()
-				}
+
+				ref.MarkNullTypeAdopted()
+
 				return ref, false
 			}
 		}
@@ -236,9 +235,8 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 		// var11_2 might not have been initialized"). A subtype store is provably the same variable (it is
 		// assignable to T and, here, wraps the slot's own value), so reuse the ref keeping its broader
 		// declared type T. Restricted to a strict JDK/known subtype relation (CommonSuperType(T, val) ==
-		// T), so an unrelated-type reuse still splits. Kill-switch: JDEC_NULL_ADOPTED_SUBTYPE_REASSIGN_OFF=1.
-		if ref.IsNullInitialized() && ref.NullTypeAdopted() && !blockNullAdopt &&
-			jdecenv.Get("JDEC_NULL_ADOPTED_SUBTYPE_REASSIGN_OFF") == "" {
+		// T), so an unrelated-type reuse still splits.=1.
+		if ref.IsNullInitialized() && ref.NullTypeAdopted() && !blockNullAdopt {
 			if _, isPrim := typ.RawType().(*types.JavaPrimer); !isPrim {
 				if ct := ref.Type(); ct != nil {
 					cx := &class_context.ClassContext{}
@@ -257,8 +255,8 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 		// the slot referenced an out-of-scope name ("cannot find symbol", guava Ascii.truncate). Keep
 		// the parameter as one variable (its broader declared type still accepts the subtype). Limit
 		// to proven assignment-compatible references: optimized bytecode also reuses dead
-		// parameter slots for unrelated reference types (e.g. Gradle wrapper captures). Kill-switch: JDEC_PARAM_REASSIGN_SPLIT=1.
-		if ref.IsParam && !ref.IsThis && jdecenv.Get("JDEC_PARAM_REASSIGN_SPLIT") == "" {
+		// parameter slots for unrelated reference types (e.g. Gradle wrapper captures).=1.
+		if ref.IsParam && !ref.IsThis {
 			if (values.IsNullLiteral(values.UnpackSoltValue(val)) && parameterAcceptsReference(types.NewJavaClass("java.lang.Object"), ref.Type(), funcCtx)) || parameterAcceptsReference(ref.Type(), typ, funcCtx) {
 				return ref, false
 			}
@@ -276,8 +274,8 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 		// narrowing at byte/short/char-typed use sites is reintroduced by the call/return cast logic.
 		// Same-slot int-category locals never have overlapping live ranges (the verifier would force
 		// distinct slots), so merging is always safe to compile. Kill-switch:
-		// JDEC_INTCAT_REASSIGN_SPLIT=1.
-		if isIntCategoryNumeric(ref.Type()) && isIntCategoryNumeric(typ) && jdecenv.Get("JDEC_INTCAT_REASSIGN_SPLIT") == "" {
+		// legacy option.
+		if isIntCategoryNumeric(ref.Type()) && isIntCategoryNumeric(typ) {
 			if p, okp := ref.Type().RawType().(*types.JavaPrimer); okp && p.Name != types.JavaInteger {
 				ref.ResetVarType(types.NewJavaPrimer(types.JavaInteger))
 			}

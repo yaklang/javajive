@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: 合成 access-bridge 构造器 `C(C$N marker)` 的空体补回 `this()` 委派
-// (emitBridgeThisCall, kill-switch JDEC_SYN_BRIDGE_THIS_OFF)。
+// (emitBridgeThisCall,。
 //
 // 镜像 guava AbstractFuture$UnsafeAtomicHelper / $SynchronizedHelper /
 // AggregateFutureState$SynchronizedAtomicHelper: javac 为「跨 nest 访问私有无参构造器」合成
@@ -19,7 +19,7 @@ func TestSynBridgeThisIsLoadBearing(t *testing.T) {
 	path := "testdata/regression/SynBridgeSeed$Sub.class"
 	assertReviewedTypeVarInvoke(t, path, "<init>", "(LSynBridgeSeed$1;)V", 1, 183, "SynBridgeSeed$Sub", "<init>", "()V")
 	assertReviewedTypeVarInvoke(t, path, "<init>", "()V", 2, 183, "SynBridgeSeed$Base", "<init>", "(LSynBridgeSeed$1;)V")
-	reviewedSeedSources(t, path, "JDEC_SYN_BRIDGE_THIS_OFF", true, func(source string) {
+	reviewedSeedSources(t, path, true, func(source string) {
 		requireReviewedPattern(t, source, `SynBridgeSeed\$Sub\(SynBridgeSeed\$1\s+\w+\)\s*\{\s*this\(\);\s*\}`)
 		requireReviewedPattern(t, source, `SynBridgeSeed\$Sub\(\)\s*\{\s*super\(\(SynBridgeSeed\$1\)\(null\)\);\s*\}`)
 	})

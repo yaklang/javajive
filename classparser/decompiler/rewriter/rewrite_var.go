@@ -2,7 +2,7 @@ package rewriter
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"maps"
 	"regexp"
 	"sort"
@@ -30,19 +30,21 @@ func RewriteVar(sts *[]statements.Statement, startVarId int, params []*values.Ja
 		methodName = ctx.FunctionName
 	}
 	hoistStackMergePhiDeclarations(sts, ctx)
-	scope := NewScope(startVarId, sts)
+	var traceFn func(className, methodName, format string, args ...any)
+	if ctx != nil {
+		traceFn = ctx.TraceRewriteVar
+	}
+	scope := NewScope(startVarId, sts, traceFn)
 	for _, v := range params {
 		scope.assignedMap[v.VarUid] = v.Id
-		core.TraceRewriteVar(className, methodName, "param uid=%s id=%s", v.VarUid, v.Id.String())
+		scope.trace(className, methodName, "param uid=%s id=%s", v.VarUid, v.Id.String())
 	}
 	rewriteVar(scope, className, methodName)
 	// Replay unambiguous cross-scope rebindings over the WHOLE method to rescue same-VarUid READS that
 	// live in a sibling scope of their minting store (see Scope.allReplace). Runs before the
 	// declaration-placement passes so they see the unified ids and place the single declaration to
-	// dominate the rescued reads too. Kill-switch: JDEC_ORPHAN_GLOBAL_REBIND_OFF=1.
-	if jdecenv.Get("JDEC_ORPHAN_GLOBAL_REBIND_OFF") != "1" {
-		replayUnambiguousRebindings(sts, scope.allReplace, className, methodName)
-	}
+	// dominate the rescued reads too.
+	replayUnambiguousRebindings(sts, scope.allReplace, className, methodName, scope.traceFn)
 	var checkUndefinedVar func(scope *Scope, parentAssigned map[*utils.VariableId]struct{})
 	undefined := make(map[values.JavaValue]int)
 	varAssignMap := map[*utils.VariableId][]*statements.AssignStatement{}
@@ -163,7 +165,7 @@ func RewriteVar(sts *[]statements.Statement, startVarId int, params []*values.Ja
 	// sees the final IsFirst/IsDeclare flags and any bare declarations the if/switch hoisters already
 	// inserted (which it treats as authoritative and never duplicates).
 	//
-	// Phase 1 (live-interval declaration placement): when JDEC_LIVEINTERVAL_OFF is unset the candidate
+	// Phase 1 (live-interval declaration placement): when legacy optionis unset the candidate
 	// set widens from the minted-merged ids (`scope.reused`) to EVERY generated local, so a disjoint
 	// slot-reuse split whose declaration was minted inside a nested block - and so is invisible to the
 	// reused-only path - is also hoisted to the block dominating all its uses (the dominant fastjson2
@@ -172,8 +174,8 @@ func RewriteVar(sts *[]statements.Statement, startVarId int, params []*values.Ja
 	// use, so correctly-scoped locals are untouched. Setting the switch restores the reused-only pass
 	// (byte-for-byte baseline).
 	restoreSingleDefinitionArrayDeclarations(sts, params)
-	liveIntervalAll := jdecenv.Get("JDEC_LIVEINTERVAL_OFF") == ""
-	placeCrossScopeDeclarations(sts, scope.reused, liveIntervalAll)
+
+	placeCrossScopeDeclarations(sts, scope.reused, true)
 	// switchHoistDeclarations (keyed by VarUid) and placeCrossScopeDeclarations (keyed by
 	// *VariableId) can independently emit a bare `T x;` for the SAME logical local when both
 	// hoisters fire on it (nested switches whose shared slot is also read after the switch). Both
@@ -184,26 +186,24 @@ func RewriteVar(sts *[]statements.Statement, startVarId int, params []*values.Ja
 	dropDuplicateDeclarations(sts)
 	// Complete lexical coverage by exact declaration identity. A generated
 	// spelling is provisional and never proves two JVM live ranges equivalent.
-	if jdecenv.Get("JDEC_COVER_UNDECLARED_OFF") != "1" {
-		coverUndeclaredGeneratedLocals(sts)
-		dropDuplicateDeclarations(sts)
-	}
+
+	coverUndeclaredGeneratedLocals(sts)
+	dropDuplicateDeclarations(sts)
+
 	declareUncoveredMultiDefGeneratedLocals(sts)
 	// Narrow a generated local declared `Object varN = null` to the single concrete reference type
 	// that ALL of its non-null reassignments store, when varN is used only as a receiver or
 	// assignment target. The slot renamer can fuse a null-initialized Object slot with a
 	// concrete-typed slot under one varN spelling and keep the Object declaration, so a later
 	// `varN.method(...)` fails ("cannot find symbol: method ..., location: variable varN of type
-	// Object"). See narrowNullInitObjectDecl. Kill-switch: JDEC_NULLINIT_NARROW_OFF=1.
-	if jdecenv.Get("JDEC_NULLINIT_NARROW_OFF") != "1" {
-		narrowNullInitObjectDecl(sts)
-	}
-	if jdecenv.Get("JDEC_WIDEN_CONCRETE_TO_OBJECT_OFF") != "1" {
-		widenConcreteDeclToObject(sts, ctx)
-	}
-	if jdecenv.Get("JDEC_NULLONLY_RECONCILE_OFF") != "1" {
-		reconcileNullOnlyConcreteLocals(sts, ctx)
-	}
+	// Object"). See narrowNullInitObjectDecl.=1.
+
+	narrowNullInitObjectDecl(sts)
+
+	widenConcreteDeclToObject(sts, ctx)
+
+	reconcileNullOnlyConcreteLocals(sts, ctx)
+
 	// Irreducible-dispatch locals that placeCrossScopeDeclarations widened to
 	// the do-body are bare `T varN;` declarations. javac rejects a read in a
 	// sibling switch case as possibly uninitialized even though the JVM
@@ -349,9 +349,9 @@ func collectEmbeddedDeclInfos(sts []statements.Statement, byID map[*utils.Variab
 //
 // A bare declaration at method top is legal Java and semantically inert (the embedded assignment still
 // assigns before any read on every reaching path, so definite-assignment holds). Kill-switch:
-// JDEC_EMBED_ASSIGN_DECL_OFF=1.
+// legacy option.
 func SynthesizeUndeclaredEmbeddedAssignDecls(sts *[]statements.Statement, targets []*values.JavaRef) {
-	if sts == nil || len(targets) == 0 || jdecenv.Get("JDEC_EMBED_ASSIGN_DECL_OFF") == "1" {
+	if sts == nil || len(targets) == 0 {
 		return
 	}
 	declaredID := map[*utils.VariableId]struct{}{}
@@ -417,9 +417,9 @@ func SynthesizeUndeclaredEmbeddedAssignDecls(sts *[]statements.Statement, target
 // assignable to every prior Object-context use, so no use site regresses). Strictly gated: exactly
 // one copy def + all-Object declaration + array source -> a genuinely multi-type Object slot (2+
 // defs), a non-array copy, or an already-typed local is left untouched. Kill-switch:
-// JDEC_COPY_ARRAY_DECL_TYPE_OFF=1.
+// legacy option.
 func PropagateCopyArrayDeclType(sts *[]statements.Statement) {
-	if sts == nil || jdecenv.Get("JDEC_COPY_ARRAY_DECL_TYPE_OFF") == "1" {
+	if sts == nil {
 		return
 	}
 	// Per unified variable id: every left-hand JavaRef (declarations + stores) and its value-defining
@@ -524,11 +524,16 @@ type Scope struct {
 	// `incompatible types: ... cannot be converted to String`). Replaying only the oldIds that map to a
 	// UNIQUE newId leaves genuine disjoint-slot splits (one oldId rebound to MANY newIds across
 	// branches) untouched, and is a no-op for oldIds already fully rebound in-scope. Shared method-wide
-	// like minted/reused. Kill-switch: JDEC_ORPHAN_GLOBAL_REBIND_OFF=1.
+	// like minted/reused.=1.
 	allReplace map[*utils.VariableId][]*utils.VariableId
+	traceFn    func(className, methodName, format string, args ...any)
 }
 
-func NewScope(startId int, sts *[]statements.Statement) *Scope {
+func NewScope(startId int, sts *[]statements.Statement, traceFn ...func(className, methodName, format string, args ...any)) *Scope {
+	var fn func(className, methodName, format string, args ...any)
+	if len(traceFn) > 0 {
+		fn = traceFn[0]
+	}
 	return &Scope{
 		nowId:          startId,
 		sts:            sts,
@@ -537,8 +542,16 @@ func NewScope(startId int, sts *[]statements.Statement) *Scope {
 		minted:         map[*utils.VariableId]int{},
 		reused:         map[*utils.VariableId]struct{}{},
 		allReplace:     map[*utils.VariableId][]*utils.VariableId{},
+		traceFn:        fn,
 	}
 }
+
+func (s *Scope) trace(className, methodName, format string, args ...any) {
+	if s != nil && s.traceFn != nil {
+		s.traceFn(className, methodName, format, args...)
+	}
+}
+
 func (s *Scope) NextId() int {
 	s.nowId++
 	return s.nowId
@@ -553,7 +566,7 @@ func (s *Scope) NextId() int {
 // ref object rebound per branch); replaying it would collapse the split, so it is skipped. For oldIds
 // already fully rebound in-scope the replay matches nothing and is a no-op, so correctly-scoped output
 // is byte-for-byte unchanged.
-func replayUnambiguousRebindings(sts *[]statements.Statement, allReplace map[*utils.VariableId][]*utils.VariableId, className, methodName string) {
+func replayUnambiguousRebindings(sts *[]statements.Statement, allReplace map[*utils.VariableId][]*utils.VariableId, className, methodName string, traceFn func(className, methodName, format string, args ...any)) {
 	if sts == nil || len(allReplace) == 0 {
 		return
 	}
@@ -570,20 +583,20 @@ func replayUnambiguousRebindings(sts *[]statements.Statement, allReplace map[*ut
 			}
 		}
 		if !unique {
-			if jdecenv.Get("JDEC_ORPHAN_REBIND_NAMEEQ_OFF") == "" {
-				newName := newId.String()
-				nameEq := newId != nil
-				for _, t := range targets[1:] {
-					if t == nil || t.String() != newName {
-						nameEq = false
-						break
-					}
+			newName := newId.String()
+			nameEq := newId != nil
+			for _, t := range targets[1:] {
+				if t == nil || t.String() != newName {
+					nameEq = false
+					break
 				}
-				if nameEq && newId != oldId {
-					for _, st := range *sts {
-						st.ReplaceVar(oldId, newId)
-					}
-					core.TraceRewriteVar(className, methodName, "orphan-rebind replay (name-equivalent) old=%s new=%s", oldId.String(), newId.String())
+			}
+			if nameEq && newId != oldId {
+				for _, st := range *sts {
+					st.ReplaceVar(oldId, newId)
+				}
+				if traceFn != nil {
+					traceFn(className, methodName, "orphan-rebind replay (name-equivalent) old=%s new=%s", oldId.String(), newId.String())
 				}
 			}
 			continue
@@ -594,7 +607,9 @@ func replayUnambiguousRebindings(sts *[]statements.Statement, allReplace map[*ut
 		for _, st := range *sts {
 			st.ReplaceVar(oldId, newId)
 		}
-		core.TraceRewriteVar(className, methodName, "orphan-rebind replay old=%s new=%s", oldId.String(), newId.String())
+		if traceFn != nil {
+			traceFn(className, methodName, "orphan-rebind replay old=%s new=%s", oldId.String(), newId.String())
+		}
 	}
 }
 func (s *Scope) SubScope(sts *[]statements.Statement) *Scope {
@@ -609,6 +624,7 @@ func (s *Scope) SubScope(sts *[]statements.Statement) *Scope {
 		minted:         s.minted,
 		reused:         s.reused,
 		allReplace:     s.allReplace,
+		traceFn:        s.traceFn,
 	}
 	s.varMap = append(s.varMap, newScope)
 	return newScope
@@ -872,7 +888,7 @@ func rewriteVar(scope *Scope, className, methodName string) int {
 					scope.reused[v.Id] = struct{}{}
 					scope.varMap = append(scope.varMap, statement)
 					scope.nowId++
-					core.TraceRewriteVar(className, methodName, "reuse-minted depth=%d mintDepth=%d uid=%s id=%s", scope.deep, mintDepth, v.VarUid, v.Id.String())
+					scope.trace(className, methodName, "reuse-minted depth=%d mintDepth=%d uid=%s id=%s", scope.deep, mintDepth, v.VarUid, v.Id.String())
 				} else {
 					oldId := v.Id
 					newId := utils.NewRootVariableId()
@@ -888,7 +904,7 @@ func rewriteVar(scope *Scope, className, methodName string) int {
 					scope.nowId++
 					scope.assignedMap[v.VarUid] = newId
 					scope.minted[newId] = scope.deep
-					core.TraceRewriteVar(className, methodName, "bind depth=%d uid=%s old=%s new=%s type=%s",
+					scope.trace(className, methodName, "bind depth=%d uid=%s old=%s new=%s type=%s",
 						scope.deep, v.VarUid, oldId.String(), newId.String(), v.Type().String(&class_context.ClassContext{}))
 				}
 			}
@@ -897,63 +913,42 @@ func rewriteVar(scope *Scope, className, methodName string) int {
 				id, _ := scope.assignedMap[ref.VarUid]
 				ref.Id = id
 				scope.varMap = append(scope.varMap, statement)
-				core.TraceRewriteVar(className, methodName, "reuse depth=%d uid=%s id=%s", scope.deep, ref.VarUid, id.String())
+				scope.trace(className, methodName, "reuse depth=%d uid=%s id=%s", scope.deep, ref.VarUid, id.String())
 			}
 		case *statements.IfStatement:
-			if jdecenv.Get("JDEC_IFELSE_PREBIND_OFF") == "" {
-				prebindEscapingIfElseSlots(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
-			}
-			if jdecenv.Get("JDEC_IFELSE_PARALLEL_PREBIND_OFF") == "" {
-				prebindParallelTypedIfElseDefs(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
-			}
+			prebindEscapingIfElseSlots(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
+			prebindParallelTypedIfElseDefs(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
 			subScope := scope.SubScope(&statement.IfBody)
-			core.TraceRewriteVar(className, methodName, "enter if depth=%d body=%d", subScope.deep, len(statement.IfBody))
+			subScope.trace(className, methodName, "enter if depth=%d body=%d", subScope.deep, len(statement.IfBody))
 			rewriteVar(subScope, className, methodName)
 			subScope = scope.SubScope(&statement.ElseBody)
-			core.TraceRewriteVar(className, methodName, "enter else depth=%d body=%d", subScope.deep, len(statement.ElseBody))
+			subScope.trace(className, methodName, "enter else depth=%d body=%d", subScope.deep, len(statement.ElseBody))
 			rewriteVar(subScope, className, methodName)
 		case *statements.ForStatement:
 			subScope := scope.SubScope(&statement.SubStatements)
-			core.TraceRewriteVar(className, methodName, "enter for depth=%d body=%d", subScope.deep, len(statement.SubStatements))
+			subScope.trace(className, methodName, "enter for depth=%d body=%d", subScope.deep, len(statement.SubStatements))
 			rewriteVar(subScope, className, methodName)
 		case *statements.WhileStatement:
 			subScope := scope.SubScope(&statement.Body)
-			core.TraceRewriteVar(className, methodName, "enter while depth=%d body=%d", subScope.deep, len(statement.Body))
+			subScope.trace(className, methodName, "enter while depth=%d body=%d", subScope.deep, len(statement.Body))
 			rewriteVar(subScope, className, methodName)
 		case *statements.DoWhileStatement:
-			if jdecenv.Get("JDEC_DOWHILE_PREBIND_OFF") == "" {
-				prebindEscapingDoWhileSlots(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
-			}
+			prebindEscapingDoWhileSlots(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
 			subScope := scope.SubScope(&statement.Body)
-			core.TraceRewriteVar(className, methodName, "enter do-while depth=%d body=%d", subScope.deep, len(statement.Body))
+			subScope.trace(className, methodName, "enter do-while depth=%d body=%d", subScope.deep, len(statement.Body))
 			rewriteVar(subScope, className, methodName)
 		case *statements.SwitchStatement:
-			if jdecenv.Get("JDEC_SWITCH_PREBIND_OFF") == "" {
-				prebindEscapingSwitchSlots(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
-			}
+			prebindEscapingSwitchSlots(scope, statement, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName)
 			subScope := scope.SubScope(nil)
 			for _, c := range statement.Cases {
 				subScope.sts = &c.Body
-				core.TraceRewriteVar(className, methodName, "enter switch-case depth=%d body=%d", subScope.deep, len(c.Body))
+				subScope.trace(className, methodName, "enter switch-case depth=%d body=%d", subScope.deep, len(c.Body))
 				rewriteVar(subScope, className, methodName)
 			}
 		case *statements.TryCatchStatement:
-			// Bug: a local assigned in BOTH the try arm and a catch arm (and read after the try) was
-			// re-minted INDEPENDENTLY by each arm. rewriteVar descends into the try and each catch as
-			// disjoint sub-scopes; the try arm's deferred ReplaceVar(old->new) rewrites only the try
-			// list, never the catch list, so the catch arm still carries the slot's original id and
-			// mints a SECOND fresh id, while the post-try read keeps the original id entirely. The three
-			// then disagree (`int var1 = ...` in try, `int var1_1 = -1` in catch, `return var2` after),
-			// which javac rejects ("cannot find symbol"). The if/else lowering has the same structure
-			// but happens to survive because the minted name equals the original name; try/catch breaks
-			// that coincidence because the catch exception parameter consumes the intervening name slot.
-			// Pre-bind any slot assigned in two or more arms to its existing id BEFORE descending, so
-			// every arm reuses that id (hasNamed path) instead of re-minting, and the post-try read -
-			// which already carries that same id - stays consistent. Marking the id `reused` lets the
-			// existing cross-scope declaration placement hoist the single `T x;` to the enclosing block.
 			prebindSharedTryCatchSlots(scope, statement, className, methodName)
 			subScope := scope.SubScope(&statement.TryBody)
-			core.TraceRewriteVar(className, methodName, "enter try depth=%d body=%d", subScope.deep, len(statement.TryBody))
+			subScope.trace(className, methodName, "enter try depth=%d body=%d", subScope.deep, len(statement.TryBody))
 			rewriteVar(subScope, className, methodName)
 			for i := range statement.CatchBodies {
 				subScope = scope.SubScope(&statement.CatchBodies[i])
@@ -961,19 +956,17 @@ func rewriteVar(scope *Scope, className, methodName string) int {
 					if ex := statement.Exception[i]; ex != nil && ex.Id != nil {
 						subScope.assignedMap[ex.VarUid] = ex.Id
 						subScope.entryDefinition = ex.Id
-						core.TraceRewriteVar(className, methodName, "catch entry depth=%d uid=%s id=%s", subScope.deep, ex.VarUid, ex.Id.String())
+						subScope.trace(className, methodName, "catch entry depth=%d uid=%s id=%s", subScope.deep, ex.VarUid, ex.Id.String())
 					}
 				}
-				core.TraceRewriteVar(className, methodName, "enter catch depth=%d body=%d", subScope.deep, len(statement.CatchBodies[i]))
+				subScope.trace(className, methodName, "enter catch depth=%d body=%d", subScope.deep, len(statement.CatchBodies[i]))
 				rewriteVar(subScope, className, methodName)
 			}
 		case *statements.SynchronizedStatement:
-			if jdecenv.Get("JDEC_SYNC_REWRITE_OFF") != "1" {
-				prebindEscapingBlockSlots(scope, statement.Body, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName, "synchronized")
-				subScope := scope.SubScope(&statement.Body)
-				core.TraceRewriteVar(className, methodName, "enter synchronized depth=%d body=%d", subScope.deep, len(statement.Body))
-				rewriteVar(subScope, className, methodName)
-			}
+			prebindEscapingBlockSlots(scope, statement.Body, stsSnapshot[stmtIdx+1:], idReplaceMap, className, methodName, "synchronized")
+			subScope := scope.SubScope(&statement.Body)
+			subScope.trace(className, methodName, "enter synchronized depth=%d body=%d", subScope.deep, len(statement.Body))
+			rewriteVar(subScope, className, methodName)
 		}
 	}
 	return scope.nowId
@@ -1069,7 +1062,7 @@ func prebindSharedTryCatchSlots(scope *Scope, statement *statements.TryCatchStat
 		}
 		scope.assignedMap[uid] = id
 		scope.reused[id] = struct{}{}
-		core.TraceRewriteVar(className, methodName, "prebind try/catch shared slot uid=%s id=%s arms=%d", uid, id.String(), cnt)
+		scope.trace(className, methodName, "prebind try/catch shared slot uid=%s id=%s arms=%d", uid, id.String(), cnt)
 	}
 }
 
@@ -1088,7 +1081,7 @@ func prebindSharedTryCatchSlots(scope *Scope, statement *statements.TryCatchStat
 // ahead of the if. Strictly gated: both arms must assign the slot with the SAME rendered type, and the
 // slot must actually be read after the if (probed by VariableId identity, not rendered name) - so
 // genuinely independent per-arm slot reuses are left exactly as the baseline produced them.
-// Kill-switch: JDEC_IFELSE_PREBIND_OFF=1.
+//=1.
 func prebindEscapingIfElseSlots(scope *Scope, ifst *statements.IfStatement, afterSts []statements.Statement, idReplaceMap map[*utils.VariableId]*utils.VariableId, className, methodName string) {
 	if ifst == nil || len(afterSts) == 0 || len(ifst.IfBody) == 0 || len(ifst.ElseBody) == 0 {
 		return
@@ -1181,19 +1174,17 @@ func prebindEscapingIfElseSlots(scope *Scope, ifst *statements.IfStatement, afte
 		// insertion's never-on-this-path id -> "variable var7_1 might not have been initialized"). Skip
 		// instead: the ordinary AssignStatement reuse-minted path already reuses this id, marks it
 		// reused, and hoists its single declaration to the common ancestor (identical to the output
-		// with this whole pass disabled). Kill-switch: JDEC_IFELSE_PREBIND_MINTED_REUSE_OFF=1.
-		if jdecenv.Get("JDEC_IFELSE_PREBIND_MINTED_REUSE_OFF") == "" {
-			_, ifMinted := scope.minted[origId]
-			_, elseMinted := scope.minted[elseRef.Id]
-			if ifMinted || elseMinted {
-				core.TraceRewriteVar(className, methodName, "prebind if/else skip already-minted uid=%s id=%s", uid, origId.String())
-				continue
-			}
+		// with this whole pass disabled).=1.
+		_, ifMinted := scope.minted[origId]
+		_, elseMinted := scope.minted[elseRef.Id]
+		if ifMinted || elseMinted {
+			scope.trace(className, methodName, "prebind if/else skip already-minted uid=%s id=%s", uid, origId.String())
+			continue
 		}
 		// Must actually be read after the if (escapes the branches). Probe by IDENTITY: temporarily
 		// rename origId to a sentinel and render afterSts; only a genuine reference to this id renders
 		// the sentinel, so an unrelated later local sharing the same varN is excluded.
-		const probe = "__jdec_ifelse_prebind_probe__"
+		const probe = "__javajive_ifelse_prebind_probe__"
 		saved := origId.Name
 		origId.SetName(probe)
 		escapes := statementsReferenceName(afterSts, probe)
@@ -1210,7 +1201,7 @@ func prebindEscapingIfElseSlots(scope *Scope, ifst *statements.IfStatement, afte
 		if elseRef.Id != nil && elseRef.Id != origId {
 			idReplaceMap[elseRef.Id] = newId
 		}
-		core.TraceRewriteVar(className, methodName, "prebind if/else escaping slot uid=%s old=%s new=%s", uid, origId.String(), newId.String())
+		scope.trace(className, methodName, "prebind if/else escaping slot uid=%s old=%s new=%s", uid, origId.String(), newId.String())
 	}
 }
 
@@ -1239,7 +1230,7 @@ func prebindEscapingIfElseSlots(scope *Scope, ifst *statements.IfStatement, afte
 // On a match both arm defs are bound to one freshly-minted parent-scope id (mirroring
 // prebindEscapingIfElseSlots) and recorded `reused`, so placeCrossScopeDeclarations lifts the single
 // `T x;` ahead of the if and the post-if reads converge on it. Kill-switch:
-// JDEC_IFELSE_PARALLEL_PREBIND_OFF=1.
+// legacy option.
 //
 // KNOWN GAP (see CODEC_TODO Bug AL "if/else parallel-phi orphan read"): when the post-if read binds to
 // a THIRD id (neither arm def's, an unconstructed phi result - fastjson2 FieldWriterListFunc.writeValue
@@ -1285,7 +1276,7 @@ func prebindParallelTypedIfElseDefs(scope *Scope, ifst *statements.IfStatement, 
 		return
 	}
 	escapesAfter := func(ref *values.JavaRef) bool {
-		const probe = "__jdec_parallel_prebind_probe__"
+		const probe = "__javajive_parallel_prebind_probe__"
 		saved := ref.Id.Name
 		ref.Id.SetName(probe)
 		hit := statementsReferenceName(afterSts, probe)
@@ -1330,7 +1321,7 @@ func prebindParallelTypedIfElseDefs(scope *Scope, ifst *statements.IfStatement, 
 		scope.reused[newId] = struct{}{}
 		idReplaceMap[winner.Id] = newId
 		idReplaceMap[loser.Id] = newId
-		core.TraceRewriteVar(className, methodName, "prebind parallel if/else typed def type=%s winner=%s/%s loser=%s/%s new=%s",
+		scope.trace(className, methodName, "prebind parallel if/else typed def type=%s winner=%s/%s loser=%s/%s new=%s",
 			t, winner.VarUid, winner.Id.String(), loser.VarUid, loser.Id.String(), newId.String())
 	}
 }
@@ -1359,7 +1350,7 @@ func prebindParallelTypedIfElseDefs(scope *Scope, ifst *statements.IfStatement, 
 // actually be referenced after the switch (probed by id identity via a sentinel rename, so an
 // unrelated later local sharing the rendered varN is excluded); and a slot already bound by the
 // enclosing scope before the switch (an ordinary local merely reassigned in the cases) is skipped.
-// Widening a declaration's scope is always valid Java. Kill-switch: JDEC_SWITCH_PREBIND_OFF=1.
+// Widening a declaration's scope is always valid Java.=1.
 func prebindEscapingSwitchSlots(scope *Scope, sw *statements.SwitchStatement, afterSts []statements.Statement, idReplaceMap map[*utils.VariableId]*utils.VariableId, className, methodName string) {
 	if sw == nil || len(afterSts) == 0 || len(sw.Cases) == 0 {
 		return
@@ -1433,7 +1424,7 @@ func prebindEscapingSwitchSlots(scope *Scope, sw *statements.SwitchStatement, af
 		// Must actually be referenced after the switch (escapes the cases). Probe by IDENTITY via a
 		// sentinel rename + the normal text render: only a reference that carries origId renders the
 		// sentinel, so an unrelated later local sharing the same varN is excluded.
-		const probe = "__jdec_switch_prebind_probe__"
+		const probe = "__javajive_switch_prebind_probe__"
 		saved := origId.Name
 		origId.SetName(probe)
 		escapes := statementsReferenceName(afterSts, probe)
@@ -1447,7 +1438,7 @@ func prebindEscapingSwitchSlots(scope *Scope, sw *statements.SwitchStatement, af
 		scope.assignedMap[uid] = newId
 		scope.reused[newId] = struct{}{}
 		idReplaceMap[origId] = newId
-		core.TraceRewriteVar(className, methodName, "prebind switch escaping slot uid=%s old=%s new=%s", uid, origId.String(), newId.String())
+		scope.trace(className, methodName, "prebind switch escaping slot uid=%s old=%s new=%s", uid, origId.String(), newId.String())
 	}
 }
 
@@ -1546,7 +1537,7 @@ func prebindEscapingBlockSlots(scope *Scope, body []statements.Statement, afterS
 			}
 		}
 		if minted {
-			core.TraceRewriteVar(className, methodName, "prebind %s skip already-minted uid=%s id=%s", kind, uid, first.Id.String())
+			scope.trace(className, methodName, "prebind %s skip already-minted uid=%s id=%s", kind, uid, first.Id.String())
 			continue
 		}
 		baseType := first.Type().String(&class_context.ClassContext{})
@@ -1563,7 +1554,7 @@ func prebindEscapingBlockSlots(scope *Scope, body []statements.Statement, afterS
 			seenIds[r.Id] = true
 			origIds = append(origIds, r.Id)
 		}
-		const probe = "__jdec_block_prebind_probe__"
+		const probe = "__javajive_block_prebind_probe__"
 		escapes := false
 		for _, origId := range origIds {
 			saved := origId.Name
@@ -1587,7 +1578,7 @@ func prebindEscapingBlockSlots(scope *Scope, body []statements.Statement, afterS
 		for _, origId := range origIds {
 			idReplaceMap[origId] = newId
 		}
-		core.TraceRewriteVar(className, methodName, "prebind %s escaping slot uid=%s old=%s new=%s", kind, uid, first.Id.String(), newId.String())
+		scope.trace(className, methodName, "prebind %s escaping slot uid=%s old=%s new=%s", kind, uid, first.Id.String(), newId.String())
 	}
 }
 
@@ -1612,16 +1603,15 @@ func hoistSwitchDeclarations(sts *[]statements.Statement) {
 		case *statements.IfStatement:
 			hoistSwitchDeclarations(&s.IfBody)
 			hoistSwitchDeclarations(&s.ElseBody)
-			if jdecenv.Get("JDEC_IF_HOIST_OFF") == "" {
-				for _, decl := range ifHoistDeclarations(s, list[i+1:]) {
-					out = append(out, decl)
-				}
+
+			for _, decl := range ifHoistDeclarations(s, list[i+1:]) {
+				out = append(out, decl)
 			}
-			if jdecenv.Get("JDEC_PARALLEL_ARM_HOIST_OFF") == "" {
-				for _, decl := range parallelArmDeclHoist(s, list[:i], list[i+1:]) {
-					out = append(out, decl)
-				}
+
+			for _, decl := range parallelArmDeclHoist(s, list[:i], list[i+1:]) {
+				out = append(out, decl)
 			}
+
 		case *statements.ForStatement:
 			hoistSwitchDeclarations(&s.SubStatements)
 		case *statements.WhileStatement:
@@ -1780,11 +1770,9 @@ func switchHoistDeclarations(sw *statements.SwitchStatement, afterSts []statemen
 // and a single bare declaration is inserted before the synchronized statement. Unlike the if/switch
 // hoisters this needs no >=2-assignment guard - a synchronized body is a single linear scope, so even
 // one declaration read afterwards must be hoisted. Widening scope is always valid Java. Kill-switch:
-// JDEC_SYNC_HOIST_OFF=1.
+// legacy option.
 func syncHoistDeclarations(sync *statements.SynchronizedStatement, afterSts []statements.Statement) []statements.Statement {
-	if jdecenv.Get("JDEC_SYNC_HOIST_OFF") != "" {
-		return nil
-	}
+
 	declaredInside := map[string]bool{}
 	assignsByUid := map[string][]*statements.AssignStatement{}
 	refByUid := map[string]values.JavaValue{}
@@ -2089,23 +2077,8 @@ func ifHoistDeclarations(ifst *statements.IfStatement, afterSts []statements.Sta
 		}
 		targetRef := refByUid[uid]
 		name := targetRef.String(&class_context.ClassContext{})
-		if jdecenv.Get("JDEC_IF_HOIST_IDENTITY_OFF") == "1" {
-			for _, as := range assignsByUid[uid] {
-				ref, ok := core.UnpackSoltValue(as.LeftValue).(*values.JavaRef)
-				if !ok || ref == nil || ref.Id == nil {
-					continue
-				}
-				candidateName := ref.String(&class_context.ClassContext{})
-				if candidateName != "" && statementsReadName(afterSts, candidateName) {
-					targetRef = as.LeftValue
-					name = candidateName
-					break
-				}
-			}
-			if name == "" || !statementsReadName(afterSts, name) {
-				continue
-			}
-		} else {
+
+		{
 			matchedRef, ok := findAssignReadAfterByIdentity(afterSts, assignsByUid[uid])
 			if !ok {
 				continue
@@ -2161,7 +2134,7 @@ func ifHoistDeclarations(ifst *statements.IfStatement, afterSts []statements.Sta
 //
 // beforeSts/afterSts are the sibling statements of the if in its block; a name already declared at
 // this block's top level (before or after by re-declaration) is left alone to avoid a duplicate
-// declaration. Kill-switch: JDEC_PARALLEL_ARM_HOIST_OFF.
+// declaration..
 func parallelArmDeclHoist(ifst *statements.IfStatement, beforeSts, afterSts []statements.Statement) []statements.Statement {
 	if ifst == nil || len(ifst.IfBody) == 0 || len(ifst.ElseBody) == 0 || len(afterSts) == 0 {
 		return nil
@@ -2335,7 +2308,7 @@ func assignRendersAsPlain(as *statements.AssignStatement) (ok bool) {
 // different variable sharing the same depth/scope-derived name is correctly excluded. This is the
 // precise signal switchHoistDeclarations needs - "is THIS variable read after the switch" - free of
 // the name-collision false positives/negatives that statementsReadName suffers. Kill-switch:
-// JDEC_SWITCH_HOIST_IDENTITY_OFF=1 falls back to the legacy name-based test.
+// legacy option falls back to the legacy name-based test.
 func unifyHoistedAssignTargets(assigns []*statements.AssignStatement, targetID *utils.VariableId) []*utils.VariableId {
 	var oldIds []*utils.VariableId
 	seen := map[*utils.VariableId]bool{}
@@ -2371,7 +2344,7 @@ func findAssignReadAfterByIdentity(afterSts []statements.Statement, assigns []*s
 	if len(afterSts) == 0 || len(assigns) == 0 {
 		return nil, false
 	}
-	const probe = "__jdec_hoist_probe__"
+	const probe = "__javajive_hoist_probe__"
 	seen := map[*utils.VariableId]bool{}
 	for _, as := range assigns {
 		ref, ok := core.UnpackSoltValue(as.LeftValue).(*values.JavaRef)
@@ -2392,16 +2365,7 @@ func findAssignReadAfterByIdentity(afterSts []statements.Statement, assigns []*s
 }
 
 func assignsReadAfterByIdentity(afterSts []statements.Statement, assigns []*statements.AssignStatement) bool {
-	if jdecenv.Get("JDEC_SWITCH_HOIST_IDENTITY_OFF") == "1" {
-		for _, as := range assigns {
-			if ref, ok := core.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok && ref != nil && ref.Id != nil {
-				if statementsReadName(afterSts, ref.String(&class_context.ClassContext{})) {
-					return true
-				}
-			}
-		}
-		return false
-	}
+
 	_, hit := findAssignReadAfterByIdentity(afterSts, assigns)
 	return hit
 }
@@ -2438,7 +2402,7 @@ func statementReadTextMatches(st statements.Statement, name string) (res bool) {
 			res = true
 		}
 	}()
-	return utils2.WordMatches(st.String(&class_context.ClassContext{Env: jdecenv.Lookup()}), name)
+	return utils2.WordMatches(st.String(&class_context.ClassContext{}), name)
 }
 
 // statementsReferenceName reports whether any of the statements textually reference the variable
@@ -2469,7 +2433,7 @@ func statementTextMatches(st statements.Statement, name string) (res bool) {
 			res = true
 		}
 	}()
-	return utils2.WordMatches(st.String(&class_context.ClassContext{Env: jdecenv.Lookup()}), name)
+	return utils2.WordMatches(st.String(&class_context.ClassContext{}), name)
 }
 
 // generatedLocalNameRe matches a decompiler-generated local name (var0, var1, var2_1, ...). Only
@@ -2517,7 +2481,7 @@ func safeRenderStatement(st statements.Statement) (text string, ok bool) {
 			ok = false
 		}
 	}()
-	return st.String(&class_context.ClassContext{Env: jdecenv.Lookup()}), true
+	return st.String(&class_context.ClassContext{}), true
 }
 
 // isWordByteASCII reports whether b is an ASCII word char ([0-9A-Za-z_]) -- exactly the class Go's
@@ -2647,7 +2611,7 @@ func varUidLess(a, b string) bool {
 
 // collectGeneratedLocalDeclIDs gathers the declaration refs of generated locals in `list`. With
 // all==false it is restricted to ids the minted path merged across scopes (`reused`), the historical
-// behaviour. With all==true (Phase 1 live-interval placement, kill-switch JDEC_LIVEINTERVAL_OFF) it
+// behaviour. With all==true (Phase 1 live-interval placement, it
 // considers EVERY generated local, so a disjoint slot-reuse split whose declaration was minted inside
 // a nested block (and is therefore NOT in `reused`) is also a placement candidate. Widening is safe
 // because placeCrossScopeDeclarations only relocates a candidate whose current declaration fails to
@@ -2875,7 +2839,7 @@ func placeCrossScopeDeclarations(block *[]statements.Statement, reused map[*util
 				// Only leave it alone when that top-level declaration actually dominates every use;
 				// a later disjoint live-range re-declaration does not, and the earlier sibling use
 				// would otherwise stay out of scope. Kill-switch restores the existence-only skip.
-				if jdecenv.Get("JDEC_NO_CROSS_SCOPE_DOMINATE") != "" || topLevelDeclDominatesAllUses(list, id) {
+				if topLevelDeclDominatesAllUses(list, id) {
 					continue
 				}
 			}
@@ -2916,7 +2880,7 @@ func placeCrossScopeDeclarations(block *[]statements.Statement, reused map[*util
 			// branch-local ByteBuffer and a later Path). Name-based sibling
 			// counts are only candidates, not a proof that this identity
 			// escapes its declaration. Check before moving either definition.
-			if jdecenv.Get("JDEC_NO_CROSS_SCOPE_DOMINATE") == "" && topLevelDeclDominatesAllUses(list, id) {
+			if topLevelDeclDominatesAllUses(list, id) {
 				continue
 			}
 			relocateDeclarations(block, id)
@@ -3015,7 +2979,7 @@ func nameUsedOnlyAsReceiverOrLHS(text, name string) bool {
 // SINGLE non-Object reference type, so a genuinely multi-typed or Object-typed slot is left untouched. A
 // method-top bare `S varN;` is definite-assignment-safe because the JVM verifier already guarantees a
 // store dominates every read (the same invariant placeCrossScopeDeclarations relies on). Kill-switch:
-// JDEC_NULLINIT_NARROW_OFF=1.
+// legacy option.
 func narrowNullInitObjectDecl(sts *[]statements.Statement) {
 	if sts == nil || len(*sts) == 0 {
 		return
@@ -3137,7 +3101,7 @@ func narrowNullInitObjectDecl(sts *[]statements.Statement) {
 
 // widenConcreteDeclToObject collects reaching stores by declaration identity,
 // as does narrowNullInitObjectDecl. A provisional spelling never joins stores. Kill-switch:
-// JDEC_WIDEN_CONCRETE_TO_OBJECT_OFF=1.
+// legacy option.
 func widenConcreteDeclToObject(sts *[]statements.Statement, traceCtx ...*class_context.ClassContext) {
 	if sts == nil || len(*sts) == 0 {
 		return

@@ -134,7 +134,7 @@ func TestAdversarialOrdinaryConstructorThrowsOriginalBinaryCaller(t *testing.T) 
 							for _, mode := range []DecompileMode{Precision, Compatibility} {
 								t.Run(string(mode), func(t *testing.T) {
 									result, err := DecompileWithOptions(bytes.Clone(files[owner+".class"]), DecompileOptions{
-										Mode: mode, TargetSourceVersion: 8, SourceCompiler: profile, EnvSnapshot: map[string]string{},
+										Mode: mode, TargetSourceVersion: 8, SourceCompiler: profile,
 										Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known },
 									})
 									if err != nil || result.Status != "complete" || strings.Contains(result.Source, DecompileStubMarker) {

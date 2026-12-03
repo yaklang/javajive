@@ -4,7 +4,7 @@ package cross
 // 与一个 catch 参数 (`catch(T varN)`) 同名但类型不同时, 嵌入赋值的 varN 未声明导致
 // javac "cannot find symbol"。治本: collectEmbeddedDeclInfos 也收集 TryCatchStatement.Exception
 // (catch 参数), 使 SynthesizeUndeclaredEmbeddedAssignDecls 能识别到 catch 参数是不兼容 collider,
-// 从而在方法顶部合成 `Type varN;` 声明。Kill-switch: JDEC_EMBED_ASSIGN_DECL_OFF=1。
+// 从而在方法顶部合成 `Type varN;` 声明。=1。
 //
 // 真实 fastjson2 JDKUtils <clinit>:
 // `var17.findStatic(var31 = Class.class, ...)` 在 try 块中 (slot 23),
@@ -21,23 +21,8 @@ import (
 // embedCatchColliderErrCount decompiles the WHOLE fastjson2 jar under the kill-switch, then compiles
 // ALL units in tree mode (deps-only classpath) and counts "cannot find symbol.*var31" errors in
 // JDKUtils.java (the #JDKUtils-304 signature).
-func embedCatchColliderErrCount(t *testing.T, killOff bool) int {
+func embedCatchColliderErrCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_EMBED_ASSIGN_DECL_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec, ok := jarSpecs["fastjson2"]
 	if !ok {
 		t.Fatal("fastjson2 spec missing")
@@ -69,9 +54,8 @@ func embedCatchColliderErrCount(t *testing.T, killOff bool) int {
 func TestEmbedCatchColliderIsLoadBearing(t *testing.T) {
 	lookJavac(t)
 	on := embedCatchColliderErrCount(t, false) // fix ON
-	off := embedCatchColliderErrCount(t, true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 tree JDKUtils 'cannot find symbol var31': ON=%d OFF=%d", on, off)
-	if off <= on {
-		t.Fatalf("catch-param collider collection is NOT load-bearing: ON=%d OFF=%d (OFF must be strictly greater)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

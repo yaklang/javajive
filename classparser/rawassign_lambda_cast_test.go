@@ -24,8 +24,8 @@ func TestRawAssignLambdaCastIsLoadBearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertReviewedSAMInstantiation(t, data, "(Ljava/lang/Object;)Ljava/lang/Object; => (Ljava/util/Collection;)Ljava/util/Collection;", "(Ljava/lang/Object;)Ljava/lang/Object; => (Ljava/util/Collection;)Ljava/util/Collection;")
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_LAMBDA_ASSIGN_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

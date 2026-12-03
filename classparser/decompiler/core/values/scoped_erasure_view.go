@@ -12,7 +12,7 @@ import (
 // narrower payload check. Method declarations shadow class declarations, and
 // unresolved bounds fail closed; dependent bounds require complete declarations.
 func ScopedErasureView(ctx *class_context.ClassContext, target types.JavaType, value JavaValue) bool {
-	if ctx == nil || target == nil || value == nil || value.Type() == nil || ctx.Getenv("JDEC_SCOPED_ERASURE_VIEW_OFF") != "" {
+	if ctx == nil || target == nil || value == nil || value.Type() == nil {
 		return false
 	}
 	base := target

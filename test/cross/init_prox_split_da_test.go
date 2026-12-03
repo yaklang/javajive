@@ -7,7 +7,7 @@ package cross
 // 真实 fastjson2 JSON.copyTo: slot 16 跨分支 String(DateUtils.format)/Object(var15/copy),
 // 反编译器拆成 var16(String)+var17(Object dead-store), else 分支未赋值 var16 → javac 拒。
 // 治本: `String var16;` → `String var16 = null;`。
-// Kill-switch: JDEC_INIT_PROX_SPLIT_OFF=1。
+//=1。
 
 import (
 	"os"
@@ -17,23 +17,8 @@ import (
 
 // initProxSplitDAErrCount decompiles the WHOLE fastjson2 jar under the kill-switch, then tree-compiles
 // and counts "might not have been initialized" errors for JSON.java's var16 (the #JSON-4367 signature).
-func initProxSplitDAErrCount(t *testing.T, killOff bool) int {
+func initProxSplitDAErrCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_INIT_PROX_SPLIT_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec, ok := jarSpecs["fastjson2"]
 	if !ok {
 		t.Fatal("fastjson2 spec missing")
@@ -64,14 +49,8 @@ func initProxSplitDAErrCount(t *testing.T, killOff bool) int {
 func TestInitProxSplitDAIsLoadBearing(t *testing.T) {
 	lookJavac(t)
 	on := initProxSplitDAErrCount(t, false) // fix ON
-	off := initProxSplitDAErrCount(t, true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 tree JSON.java 'var16 might not have been initialized': ON=%d OFF=%d", on, off)
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no definite-assignment errors")
-		return
-	}
-
-	if off <= on {
-		t.Fatalf("initProximateSplitSlotDecl is NOT load-bearing: ON=%d OFF=%d (OFF must be strictly greater)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

@@ -30,9 +30,8 @@ func TestTypeVarArrayReassignCastIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 56, core.OP_AASTORE)
 
 	var on string
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_TYPEVAR_ARRAY_REASSIGN_OFF", setting)
-		t.Setenv("JDEC_TYPEVAR_ARRAY_ELEM_STORE_CAST_OFF", "")
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)
@@ -61,9 +60,8 @@ func TestTypeVarLocalArrayElemStoreCastIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 56, core.OP_AASTORE)
 
 	var on string
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_TYPEVAR_ARRAY_ELEM_STORE_CAST_OFF", setting)
-		t.Setenv("JDEC_TYPEVAR_ARRAY_REASSIGN_OFF", "")
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

@@ -7,7 +7,7 @@ import (
 )
 
 // TestBoolIntTernaryCmpCollapseIsLoadBearing pins the boolean-vs-int-ternary comparison collapse
-// (JDEC_BOOL_INT_TERNARY_CMP_OFF). javac materializes a boolean sub-expression that feeds an int
+// (legacy option). javac materializes a boolean sub-expression that feeds an int
 // comparison as `cond ? 1 : 0`; a boolean local/param compared against it decompiles to
 // `(boolVar) != ((cond) ? (1) : (0))`, which javac rejects with "incomparable types: boolean and int".
 // The `? 1 : 0` ternary is exactly the int encoding of the boolean `cond`, so the comparison collapses
@@ -20,7 +20,6 @@ func TestBoolIntTernaryCmpCollapseIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_BOOL_INT_TERNARY_CMP_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -35,12 +34,4 @@ func TestBoolIntTernaryCmpCollapseIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: broken int-ternary comparison still present:\n%s", on)
 	}
 
-	t.Setenv("JDEC_BOOL_INT_TERNARY_CMP_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "(var5) != (((var1) == (185)) ? (1) : (0))") {
-		t.Errorf("fix OFF: expected the broken int-ternary comparison to reappear (kill-switch not load-bearing), got:\n%s", off)
-	}
 }

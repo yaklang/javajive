@@ -146,14 +146,8 @@ func TestAdversarialLambdaInterfaceHandleRoundTrip(t *testing.T) {
 					if oracle != "25:interface:handles:identity\n" {
 						t.Fatal("original JVM", oracle)
 					}
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							target, _ := strconv.Atoi(release)
 							result, err := DecompileWithOptions(files[owner+".class"], DecompileOptions{Mode: Precision, TargetSourceVersion: target})
 							if err != nil || strings.Contains(result.Source, "unsupported bootstrap") || strings.Contains(result.Source, DecompileStubMarker) {

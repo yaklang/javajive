@@ -2,7 +2,6 @@ package javaclassparser
 
 import (
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
 
 	"github.com/samber/lo"
 	"github.com/yaklang/javajive/classparser/decompiler"
@@ -263,24 +262,20 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 		// method's per-method identity and restore it after the re-entrant dump so the enclosing
 		// parse resumes with its own context. (TypeParams is also restored by DumpMethod's own
 		// defer; we save/restore it defensively in case that path is skipped.)
-		// Kill-switch JDEC_LAMBDA_CTX_RESTORE_OFF=1 disables the restore to reproduce the defect.
-		restore := jdecenv.Get("JDEC_LAMBDA_CTX_RESTORE_OFF") != "1"
 		savedFunctionName := dumper.FuncCtx.FunctionName
 		savedFunctionType := dumper.FuncCtx.FunctionType
 		savedIsStatic := dumper.FuncCtx.IsStatic
 		savedTypeParams := dumper.FuncCtx.TypeParams
 		savedMethodType := dumper.MethodType
 		savedCurrentMethod := dumper.CurrentMethod
-		if restore {
-			defer func() {
-				dumper.FuncCtx.FunctionName = savedFunctionName
-				dumper.FuncCtx.FunctionType = savedFunctionType
-				dumper.FuncCtx.IsStatic = savedIsStatic
-				dumper.FuncCtx.TypeParams = savedTypeParams
-				dumper.MethodType = savedMethodType
-				dumper.CurrentMethod = savedCurrentMethod
-			}()
-		}
+		defer func() {
+			dumper.FuncCtx.FunctionName = savedFunctionName
+			dumper.FuncCtx.FunctionType = savedFunctionType
+			dumper.FuncCtx.IsStatic = savedIsStatic
+			dumper.FuncCtx.TypeParams = savedTypeParams
+			dumper.MethodType = savedMethodType
+			dumper.CurrentMethod = savedCurrentMethod
+		}()
 		previousCaptured := dumper.nativeLambdaBodyCapturedValues
 		dumper.nativeLambdaBodyCapturedValues = captured
 		defer func() { dumper.nativeLambdaBodyCapturedValues = previousCaptured }()
@@ -335,7 +330,7 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 			// A metadata-bound nested capture needs the same structured writer
 			// observations even when its final compiler metadata is restored
 			// by an explicit artifact. A plain packet loses the parent ports.
-			if (dumper.options.SourceCompiler == NativeJavac8 || dumper.artifactLambdaMetadataAllowed()) && dumper.lambdaCaptureCompositionRequired(dumped) {
+			if (dumper.options.SourceCompiler == NativeJavac8 || dumper.artifactLambdaMetadataAllowed() || dumper.retainLambdaParameterMetadataAllowed(dumped.member.AccessFlags)) && dumper.lambdaCaptureCompositionRequired(dumped) {
 				source.RecordRenderedWithCaptures = func(observation core.LambdaSourceRender) {
 					if !dumper.selectLambdaWriterReceipt(dumped, receipt) {
 						return
@@ -425,8 +420,14 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 	if dumper.obj != nil {
 		parser.ClassMajor = dumper.obj.MajorVersion
 	}
+	if dumper.FuncCtx != nil {
+		traceCfg := dumper.options.Trace
+		dumper.FuncCtx.TraceRewriteVar = func(className, methodName, format string, args ...any) {
+			core.TraceRewriteVar(traceCfg, className, methodName, format, args...)
+		}
+	}
 	parser.Work = dumper.Work
-	parser.Env = dumper.getenv
+	parser.Trace = dumper.options.Trace
 	parser.CodeLimits = core.CodeLimits{Present: true, MaxLocals: int(codeAttr.MaxLocals), MaxStack: int(codeAttr.MaxStack), DirectSuperClass: dumper.obj.GetSupperClassName()}
 	parser.EnableShadowIR = dumper.options.EnableShadowIR
 	st, err := decompiler.ParseBytesCode(parser)

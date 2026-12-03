@@ -36,7 +36,6 @@ class SuffixDriver {public static void main(String[]args)throws Exception{
 `
 
 func TestAdversarialForwardingConstructorsKeepDeclaredGenericPortsAcrossWidening(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, operand := range []struct{ label, expression, prefix, canFail string }{
 		{"field", "SuffixMaker.INSTANCE", `""`, "false"},
 		{"factory", "SuffixOps.make()", `"F"`, "true"},

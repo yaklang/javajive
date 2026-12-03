@@ -255,14 +255,8 @@ func TestAdversarialMethodParameterNamesEnclosingLambdaNamespace(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(debug, func(t *testing.T) {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							methodParameterNameRoundTrip(t, fixture, debug)
 						})
 					}
@@ -277,14 +271,8 @@ func TestAdversarialMethodParameterNamesPre52MetadataKept(t *testing.T) {
 		t.Run(fmt.Sprint(major), func(t *testing.T) {
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(debug, func(t *testing.T) {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							methodParameterNameRoundTrip(t, methodParameterNameCase{
 								name: "pre52 original names and flags", declaration: `class NamedOwner{static int read(final int originalNamed){return originalNamed;}}`,
 								check:          `if(NamedOwner.read(7)!=7||NamedOwner.class.getDeclaredMethod("read",int.class).getParameters()[0].getModifiers()!=16)throw new AssertionError("older-format original entry metadata");`,

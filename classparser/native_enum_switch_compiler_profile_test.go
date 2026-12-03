@@ -95,7 +95,7 @@ func TestNativeEnumSwitchOwnUnitRequiresMatchingCompilerProfile(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					prepared := z.prepareNativeMemberFamily(root, snapshotJDECEnv())
+					prepared := z.prepareNativeMemberFamily(root)
 					if (prepared != nil) != (profile == NativeJavac8) {
 						t.Fatalf("original table regeneration: prepared=%v profile=%s", prepared != nil, profile)
 					}

@@ -11,20 +11,17 @@ import (
 func TestOrig14BloomFilterBoolOrSnippet(t *testing.T) {
 	in := "\tboolean put() {\n" +
 		"\t\tint var2 = 0;\n\t\tvar2 = (var2) | (var1.flag());\n\t\treturn var2;\n\t}\n"
-	os.Unsetenv("JDEC_ORIG14_REMAINING_OFF")
+
 	on := fixOrig14RemainderReconstructs(in)
 	if !strings.Contains(on, "boolean var2 = false;") {
 		t.Fatalf("ON expected boolean var2 (renamed local), got:\n%s", on)
 	}
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "1")
-	if fixOrig14RemainderReconstructs(in) != in {
-		t.Fatal("OFF expected identity")
-	}
+
 }
 
 func TestOrig14FieldWriterBareIfSnippet(t *testing.T) {
 	in := "\tvoid writeValue() {\n\t\tint var3 = 0;\n\t\tif (var3){\n\t\t\tvar1.writeComma();\n"
-	os.Unsetenv("JDEC_ORIG14_REMAINING_OFF")
+
 	on := fixOrig14RemainderReconstructs(in)
 	if !strings.Contains(on, "if ((var3) != (0)){") {
 		t.Fatalf("ON expected int bare-if on renamed local, got:\n%s", on)
@@ -54,7 +51,7 @@ func TestGuavaBloomFilterPutIsLoadBearing(t *testing.T) {
 			return nil, false
 		}
 	}
-	os.Unsetenv("JDEC_ORIG14_REMAINING_OFF")
+
 	on, err := DecompileWithResolver(outer, resolve)
 	if err != nil {
 		t.Fatalf("ON: %v", err)
@@ -62,17 +59,7 @@ func TestGuavaBloomFilterPutIsLoadBearing(t *testing.T) {
 	if !strings.Contains(on, "boolean var9 = false;") {
 		t.Fatalf("ON missing boolean var9:\n%s", clipForTest(on, "var9"))
 	}
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "1")
-	off, err := DecompileWithResolver(outer, resolve)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
-	if !strings.Contains(off, "int var9 = 0;") {
-		t.Fatalf("OFF missing int var9:\n%s", clipForTest(off, "var9"))
-	}
-	if on == off {
-		t.Fatal("ON and OFF decompile are identical")
-	}
+
 }
 
 func TestSpringReflectUtilsNSMEIsLoadBearing(t *testing.T) {
@@ -93,9 +80,9 @@ func TestSpringReflectUtilsNSMEIsLoadBearing(t *testing.T) {
 }
 
 func TestOkhttpCloseResourceNonPrivateIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/ResponseBody.class", "JDEC_CLOSE_RESOURCE_THROWS_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/ResponseBody.class",
 		"$closeResource(Throwable var0, AutoCloseable var1) throws java.io.IOException",
-		"$closeResource(Throwable var0, AutoCloseable var1) {")
+	)
 }
 
 func TestJacksonRecordAccessorNSMEIsLoadBearing(t *testing.T) {
@@ -105,7 +92,7 @@ func TestJacksonRecordAccessorNSMEIsLoadBearing(t *testing.T) {
 	}
 	// Preserve the original broad Exception handlers, including the initialization
 	// failure channel. A guessed CNFE/NSME union excludes other reflective errors.
-	assertOriginalCatchContract(t, raw, "JDEC_JACKSON_REMAINING_OFF")
+	assertOriginalCatchContract(t, raw)
 }
 
 func TestLog4jCompositeMergeStrategyNSMEIsLoadBearing(t *testing.T) {
@@ -115,13 +102,13 @@ func TestLog4jCompositeMergeStrategyNSMEIsLoadBearing(t *testing.T) {
 	}
 	// This fixture wraps only CNFE. NSME propagates as declared by make(); widening
 	// its handler would incorrectly wrap a missing constructor.
-	assertOriginalCatchContract(t, raw, "JDEC_ORIG14_REMAINING_OFF")
+	assertOriginalCatchContract(t, raw)
 }
 
 func TestNettyWildcardAddressHolderIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/PcapWriteHandler$WildcardAddressHolder.class", "JDEC_NETTY_REMAINING_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/PcapWriteHandler$WildcardAddressHolder.class",
 		"try{\n\t\t\twildcard4 = InetAddress.getByAddress(new byte[4]);",
-		"static final InetAddress wildcard4 = InetAddress.getByAddress(new byte[4]);")
+	)
 }
 
 func TestJSONReaderUTF16BoolExprNeIsLoadBearing(t *testing.T) {
@@ -157,7 +144,7 @@ func TestJSONReaderUTF16BoolExprNeIsLoadBearing(t *testing.T) {
 	// The original char comparisons produce a canonical word; the consumer is
 	// IFEQ, not a boolean-return narrowing. Independent six-mode word/effect
 	// oracles above cover both representations without this historical JVM.
-	assertReviewedSources(t, raw, "JDEC_BOOL_EXPR_CMP_ZERO_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public final void skipValue\(`)
 		_, end, ok := reviewedCanonicalPredicateIf(body, "this.ch==45||this.ch==43", true)
 		if !ok {
@@ -170,7 +157,7 @@ func TestJSONReaderUTF16BoolExprNeIsLoadBearing(t *testing.T) {
 }
 
 func TestOrig14KeepsWrapperExceptionAlternatives(t *testing.T) {
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "")
+
 	in := "try{\nClass[] params=new Class[1];\nparams[0]=String.class;\nthis.getMethod(owner,\"read\",params,false).invoke(value,new Object[0]);\n}catch(IllegalAccessException var7){\nthrow new RuntimeException(var7);\n}"
 	if got := fixOrig14RemainderReconstructs(in); got != in {
 		t.Fatalf("invented checked exception: %s", got)

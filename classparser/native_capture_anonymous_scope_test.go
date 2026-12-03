@@ -19,7 +19,7 @@ func TestNativeCapturedAnonymousLexicalContextRequiresPhysicalBindings(t *testin
 			z := nativeArchive(t, files)
 			defer z.Close()
 			owner, _ := Parse(files["ProjectionOwner.class"])
-			prepared := z.prepareNativeMemberFamily(owner, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(owner)
 			if prepared == nil || prepared.family == nil || prepared.family.anonymous == nil {
 				t.Fatal("original lexical family")
 			}
@@ -163,7 +163,7 @@ func TestNativeCapturedAnonymousLexicalMethodShadowRetainsOriginalBound(t *testi
 			z := nativeArchive(t, files)
 			defer z.Close()
 			owner, _ := Parse(files["ProjectionOwner.class"])
-			prepared := z.prepareNativeMemberFamily(owner, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(owner)
 			if prepared == nil || prepared.family == nil || prepared.family.anonymous == nil {
 				t.Fatal("original lexical method family")
 			}
@@ -193,7 +193,7 @@ func TestNativeCapturedAnonymousOuterBoundKeepsItsDeclarationEnvironment(t *test
 	z := nativeArchive(t, files)
 	defer z.Close()
 	owner, _ := Parse(files["ProjectionOwner.class"])
-	prepared := z.prepareNativeMemberFamily(owner, snapshotJDECEnv())
+	prepared := z.prepareNativeMemberFamily(owner)
 	if prepared == nil || prepared.family == nil || prepared.family.anonymous == nil {
 		t.Fatal("original dependent lexical family")
 	}

@@ -5,7 +5,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // declareUncoveredMultiDefGeneratedLocals recovers missing declarations for
@@ -16,12 +15,11 @@ import (
 //
 // Unlike restoreExplicitLocalDeclarations, this runs only at the end of
 // RewriteVar and never changes coverUndeclaredGeneratedLocals's direct contract.
-// Kill-switch: JDEC_MULTIDEF_LOCAL_DECL_OFF=1.
 func declareUncoveredMultiDefGeneratedLocals(sts *[]statements.Statement) {
-	if sts == nil || len(*sts) == 0 || jdecenv.Get("JDEC_MULTIDEF_LOCAL_DECL_OFF") == "1" {
+	if sts == nil || len(*sts) == 0 {
 		return
 	}
-	syncOff := jdecenv.Get("JDEC_SYNC_REWRITE_OFF") == "1"
+
 	declared := map[*utils.VariableId]bool{}
 	defs := map[*utils.VariableId][]*statements.AssignStatement{}
 	var order []*utils.VariableId
@@ -55,7 +53,7 @@ func declareUncoveredMultiDefGeneratedLocals(sts *[]statements.Statement) {
 			case *statements.ForStatement:
 				visit([]statements.Statement{s.InitVar, s.EndExp})
 			}
-			for _, child := range visibleChildStatementLists(st, syncOff) {
+			for _, child := range childStatementLists(st) {
 				visit(*child)
 			}
 		}
@@ -104,31 +102,22 @@ func declareUncoveredMultiDefGeneratedLocals(sts *[]statements.Statement) {
 			}
 			stores[0].IsFirst = false
 		}
-		if insertDefaultDeclAtLCA(sts, id, ref0, syncOff) {
+		if insertDefaultDeclAtLCA(sts, id, ref0) {
 			declared[id] = true
 		}
 	}
 }
 
-func visibleChildStatementLists(st statements.Statement, syncOff bool) []*[]statements.Statement {
-	if syncOff {
-		if _, ok := st.(*statements.SynchronizedStatement); ok {
-			return nil
-		}
-	}
-	return childStatementLists(st)
-}
-
-func stmtContainsIdentity(st statements.Statement, id *utils.VariableId, syncOff bool) bool {
+func stmtContainsIdentity(st statements.Statement, id *utils.VariableId) bool {
 	if st == nil || id == nil {
 		return false
 	}
 	if statementHeadReferencesIdentity(st, id) {
 		return true
 	}
-	for _, cl := range visibleChildStatementLists(st, syncOff) {
+	for _, cl := range childStatementLists(st) {
 		for _, child := range *cl {
-			if stmtContainsIdentity(child, id, syncOff) {
+			if stmtContainsIdentity(child, id) {
 				return true
 			}
 		}
@@ -136,16 +125,16 @@ func stmtContainsIdentity(st statements.Statement, id *utils.VariableId, syncOff
 	return false
 }
 
-func blockContainsIdentity(list []statements.Statement, id *utils.VariableId, syncOff bool) bool {
+func blockContainsIdentity(list []statements.Statement, id *utils.VariableId) bool {
 	for _, st := range list {
-		if stmtContainsIdentity(st, id, syncOff) {
+		if stmtContainsIdentity(st, id) {
 			return true
 		}
 	}
 	return false
 }
 
-func insertDefaultDeclAtLCA(block *[]statements.Statement, id *utils.VariableId, sample *values.JavaRef, syncOff bool) bool {
+func insertDefaultDeclAtLCA(block *[]statements.Statement, id *utils.VariableId, sample *values.JavaRef) bool {
 	if block == nil || len(*block) == 0 || id == nil || sample == nil || sample.Type() == nil {
 		return false
 	}
@@ -153,7 +142,7 @@ func insertDefaultDeclAtLCA(block *[]statements.Statement, id *utils.VariableId,
 	firstIdx := -1
 	refCount := 0
 	for i, st := range list {
-		if stmtContainsIdentity(st, id, syncOff) {
+		if stmtContainsIdentity(st, id) {
 			if firstIdx < 0 {
 				firstIdx = i
 			}
@@ -166,14 +155,14 @@ func insertDefaultDeclAtLCA(block *[]statements.Statement, id *utils.VariableId,
 	if refCount == 1 && !statementHeadReferencesIdentity(list[firstIdx], id) {
 		var matchedChild *[]statements.Statement
 		childHits := 0
-		for _, cl := range visibleChildStatementLists(list[firstIdx], syncOff) {
-			if blockContainsIdentity(*cl, id, syncOff) {
+		for _, cl := range childStatementLists(list[firstIdx]) {
+			if blockContainsIdentity(*cl, id) {
 				matchedChild = cl
 				childHits++
 			}
 		}
 		if childHits == 1 && matchedChild != nil {
-			if insertDefaultDeclAtLCA(matchedChild, id, sample, syncOff) {
+			if insertDefaultDeclAtLCA(matchedChild, id, sample) {
 				return true
 			}
 		}

@@ -15,7 +15,7 @@ func TestNestPrivateFieldDemotedOnEnclosingClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Unsetenv("JDEC_NEST_PRIVATE_PACKAGE_OFF")
+
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatalf("ON: %v", err)
@@ -29,17 +29,7 @@ func TestNestPrivateFieldDemotedOnEnclosingClass(t *testing.T) {
 	if !strings.Contains(on, "private void addClient") {
 		t.Errorf("ON: private instance dispatch target was widened:\n%s", on)
 	}
-	t.Setenv("JDEC_NEST_PRIVATE_PACKAGE_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
-	if !strings.Contains(off, "private int bag") {
-		t.Errorf("OFF: expected private field kept:\n%s", off)
-	}
-	if !strings.Contains(off, "private void addClient") {
-		t.Errorf("OFF: private instance dispatch target was widened:\n%s", off)
-	}
+
 }
 
 func TestNestPrivateInnerSeesDemotedMembers(t *testing.T) {
@@ -47,7 +37,7 @@ func TestNestPrivateInnerSeesDemotedMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	os.Unsetenv("JDEC_NEST_PRIVATE_PACKAGE_OFF")
+
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatalf("ON: %v", err)
@@ -55,13 +45,7 @@ func TestNestPrivateInnerSeesDemotedMembers(t *testing.T) {
 	if !strings.Contains(on, "this.this$0.bag") && !strings.Contains(on, ".bag") {
 		t.Errorf("ON: inner does not read bag:\n%s", on)
 	}
-	t.Setenv("JDEC_NEST_PRIVATE_PACKAGE_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
-	if on == off {
-		// Inner dump itself may be identical; the load-bearing change is on the outer.
-		t.Log("inner dump identical ON/OFF (expected; demote is on the enclosing class)")
-	}
+
+	// Inner dump itself may be identical; the load-bearing change is on the outer.
+
 }

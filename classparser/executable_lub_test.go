@@ -9,7 +9,7 @@ import (
 // TestExecutableArmMergeIsLoadBearing pins reachingRefSlotExecutableArmMerge. A Method-returning
 // helper types the slot; a later Constructor<?> store into the same slot is rejected as
 // "Constructor<CAP#1> cannot be converted to Method" unless the shared ref is widened to
-// Executable. Kill-switch: JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF. Real hit: spring-core
+// Executable.. Real hit: spring-core
 // ObjectToObjectConverter.getValidatedExecutable.
 func TestExecutableArmMergeIsLoadBearing(t *testing.T) {
 	data, err := os.ReadFile("testdata/regression/ExecutableLubSeed.class")
@@ -17,7 +17,6 @@ func TestExecutableArmMergeIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -29,14 +28,6 @@ func TestExecutableArmMergeIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: Method local must not receive the Constructor store, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !executableSlotThenConstructorStore(off) {
-		t.Errorf("retired rule: expected the core Executable join, got:\n%s", off)
-	}
 }
 
 // TestExecutableArmMergeSpringObjectToObjectConverter drives the real spring-core class.
@@ -46,7 +37,6 @@ func TestExecutableArmMergeSpringObjectToObjectConverter(t *testing.T) {
 		t.Fatalf("read spring class: %v", err)
 	}
 
-	os.Unsetenv("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -58,14 +48,6 @@ func TestExecutableArmMergeSpringObjectToObjectConverter(t *testing.T) {
 		t.Errorf("fix ON: expected an Executable local in getValidatedExecutable, got:\n%s", snippetValidatedExecutable(on))
 	}
 
-	t.Setenv("JDEC_REF_SLOT_EXECUTABLE_ARM_MERGE_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !executableSlotThenConstructorStore(off) {
-		t.Errorf("retired rule: expected the core Executable join, got:\n%s", snippetValidatedExecutable(off))
-	}
 }
 
 func methodSlotThenConstructorStore(src string) bool {

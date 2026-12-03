@@ -115,8 +115,7 @@ func TestAdversarialAnonymousScopeRequiresExactEnclosingDeclaration(t *testing.T
 }
 
 func TestAdversarialAnonymousScopeCompletionPreservesFreshCode(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
-	t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
+
 	old, fresh, artifact := constructorSuffixFamilyRoundTrip(t, anonymousOverrideSignatureFixture(), "none", []string{"SuffixOwner$1", "SuffixOwner", "SuffixOwner$Pair", "SuffixOwner$Task"}, "12:projected:override:identity:binding\n")
 	base := artifact.source.jar.sourceConstructorLowering
 	for _, variant := range []string{"control", "opaque metadata", "pending", "stale original", "wrong bound", "wrong enclosing", "duplicate enclosing", "changed constructor", "wrong class", "wrong target", "budget", "canceled"} {
@@ -235,8 +234,7 @@ func TestAdversarialAnonymousScopeCompletionPreservesFreshCode(t *testing.T) {
 }
 
 func TestAdversarialAnonymousCapturedScopeRejectsChangedPortEdges(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
-	t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
+
 	old, fresh, artifact := constructorSuffixFamilyRoundTrip(t, anonymousCapturedOverrideFixture(), "none", []string{"SuffixOwner$1", "SuffixOwner", "SuffixOwner$Pair", "SuffixOwner$Task"}, "12:projected:override:identity:binding\n")
 	input, err := artifact.FinishClass("SuffixOwner$1.class", fresh)
 	if err != nil {

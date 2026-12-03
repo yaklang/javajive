@@ -448,6 +448,9 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 			if needsDelegateSourceThrows {
 				concrete, sourceKnown := c.constructorDelegationSourceThrows(method, declared)
 				if !sourceKnown {
+					if c.options.RetainUnprovedSource && c.options.Mode != Precision {
+						continue
+					}
 					return false, fmt.Errorf("constructor delegation requires original source throws metadata")
 				}
 				invocationAllowed = concrete
@@ -487,6 +490,9 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 					retainedPrefixOrder := c.options.RetainUnprovedSource && sourcePlan != nil && int(op.CurrentOffset) < delegatePC &&
 						(sourcePlan.omitExplicitSuper || sourcePlan.emitPrefixAfterSuper || sourcePlan.carrier != "")
 					if !retainedPrefixOrder && (delegatePC < 0 || int(op.CurrentOffset) <= delegatePC) {
+						if c.options.RetainUnprovedSource && c.options.Mode != Precision && delegatePC >= 0 && int(op.CurrentOffset) == delegatePC {
+							continue
+						}
 						// Java requires this/super (including its argument effects)
 						// before any try. A body bridge cannot cover that prefix.
 						return false, fmt.Errorf("checked constructor delegation requires original declared throws")

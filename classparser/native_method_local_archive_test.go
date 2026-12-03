@@ -36,7 +36,7 @@ func TestNativeMethodLocalSourceRefusesUnprovedCapturesAndTypeUses(t *testing.T)
 					if e != nil {
 						t.Fatal(e)
 					}
-					prepared := z.prepareNativeMemberFamily(root, snapshotJDECEnv())
+					prepared := z.prepareNativeMemberFamily(root)
 					if (prepared != nil) != (variant == "original") {
 						t.Fatalf("joint source declaration admitted=%v", prepared != nil)
 					}

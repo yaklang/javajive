@@ -70,14 +70,8 @@ func TestAdversarialSourceTargetKeepsOriginalBridgeMarkerRoundTrip(t *testing.T)
 					t.Fatal(want)
 				}
 				for _, release := range []int{8, 11} {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(strconv.Itoa(release)+"/"+policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							archivePath := filepath.Join(t.TempDir(), "original.jar")
 							if e := os.WriteFile(archivePath, t23Zip(t, files), 0600); e != nil {
 								t.Fatal(e)

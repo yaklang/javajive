@@ -25,6 +25,12 @@ func (a *ArrayLengthExpression) ReplaceVar(old, new *utils.VariableId) {
 	}
 }
 
+func (a *ArrayLengthExpression) replaceVarBudget(old, new *utils.VariableId, visits *int) {
+	if a != nil {
+		replaceVarChild(a.Array, old, new, visits)
+	}
+}
+
 func (a *ArrayLengthExpression) String(ctx *class_context.ClassContext) string {
 	if a == nil || isNilJavaValue(a.Array) {
 		return ""

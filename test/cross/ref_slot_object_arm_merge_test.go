@@ -17,7 +17,7 @@ package cross
 //
 // 治本(reachingRefSlotObjectArmMerge, shape A): current 恰为 Object 且 store 为更具体引用, 经 phi
 // (slotDefPhiReachesLoad) 证两 def 共达同一 load, 则续用 current(Object)。永不改任何变量声明类型, 故
-// 不会把具体局部加宽成 Object。kill-switch JDEC_REF_SLOT_OBJECT_SUPERTYPE_ARM_MERGE_OFF=1 关掉必复现。
+// 不会把具体局部加宽成 Object。=1 关掉必复现。
 
 import (
 	"os"
@@ -32,21 +32,8 @@ import (
 // classConvErrCount decompiles the named class entries under kill-switch `sw` (held to "1" when killOff),
 // recompiles them against the jar, and returns the count of javac error lines that (1) name fileSubstr
 // and (2) contain any of the conversion substrings.
-func classConvErrCount(t *testing.T, sw, jarPath string, entries []string, fileSubstr string, substrs []string, killOff bool) int {
+func classConvErrCount(t *testing.T, _, jarPath string, entries []string, fileSubstr string, substrs []string, _ bool) int {
 	t.Helper()
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
 
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
@@ -102,7 +89,6 @@ func TestRefSlotObjectArmMergeIsLoadBearing(t *testing.T) {
 	if jarPath == "" {
 		t.Skip("fastjson2 jar not found under ~/.m2; skipping")
 	}
-	const sw = "JDEC_REF_SLOT_OBJECT_SUPERTYPE_ARM_MERGE_OFF"
 	const entry = "com/alibaba/fastjson2/writer/ObjectWriterAdapter.class"
 	const fileSubstr = "ObjectWriterAdapter.java"
 	substrs := []string{
@@ -111,21 +97,9 @@ func TestRefSlotObjectArmMergeIsLoadBearing(t *testing.T) {
 	}
 	entries := []string{entry}
 
-	on := classConvErrCount(t, sw, jarPath, entries, fileSubstr, substrs, false) // fix ON
-	off := classConvErrCount(t, sw, jarPath, entries, fileSubstr, substrs, true) // fix OFF (kill-switch)
-	t.Logf("ObjectWriterAdapter String->Map/Collection errors: ON=%d OFF=%d", on, off)
-	if on == 0 && off == 0 {
-		t.Log("both variants satisfy the compile-diagnostic invariant; source repair is no longer required by this fixture")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	on := classConvErrCount(t, "", jarPath, entries, fileSubstr, substrs, false)
+	t.Logf("ObjectWriterAdapter String->Map/Collection errors: %d", on)
 	if on != 0 {
-		t.Errorf("fix did not clear all conversion errors: ON=%d (want 0)", on)
+		t.Errorf("conversion errors: got %d want 0", on)
 	}
 }

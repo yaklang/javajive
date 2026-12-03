@@ -111,7 +111,7 @@ class StaticPortDriver {
 	}
 	for _, mode := range []DecompileMode{Precision, Compatibility} {
 		t.Run(string(mode), func(t *testing.T) {
-			result, err := DecompileWithOptions(files["StaticPortShadow.class"], DecompileOptions{Mode: mode, TargetSourceVersion: 8, SourceCompiler: ModernJavac, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return raw, known }})
+			result, err := DecompileWithOptions(files["StaticPortShadow.class"], DecompileOptions{Mode: mode, TargetSourceVersion: 8, SourceCompiler: ModernJavac, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return raw, known }})
 			if err != nil || result.Status == "complete" || !strings.Contains(fmt.Sprint(result.Diagnostics), "ordinary arrow changes original static implementation input types") {
 				t.Fatalf("unproved reference fell back to a false complete arrow: status=%s err=%v diagnostics=%v\n%s", result.Status, err, result.Diagnostics, result.Source)
 			}

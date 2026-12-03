@@ -68,16 +68,13 @@ func reviewedSourceMethod(t *testing.T, source, declarationPattern string) strin
 	return source[start[0] : start[0]+end+3]
 }
 
-func assertReviewedSources(t *testing.T, raw []byte, flag string, check func(string)) {
+func assertReviewedSources(t *testing.T, raw []byte, check func(string)) {
 	t.Helper()
-	for _, setting := range []string{"", "1"} {
-		t.Setenv(flag, setting)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatalf("%s=%q: %v", flag, setting, err)
-		}
-		check(source)
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatalf("decompile: %v", err)
 	}
+	check(source)
 }
 
 func requireReviewedPattern(t *testing.T, body, pattern string) []string {
@@ -89,7 +86,7 @@ func requireReviewedPattern(t *testing.T, body, pattern string) []string {
 	return match
 }
 
-func assertReviewedThrowableResource(t *testing.T, path, flag, declaration string, firstThrow, lastThrow uint16) {
+func assertReviewedThrowableResource(t *testing.T, path, declaration string, firstThrow, lastThrow uint16) {
 	t.Helper()
 	raw, code, object := reviewedFixtureMethod(t, path, "toString", "")
 	assertReviewedOpcode(t, code, firstThrow, core.OP_ATHROW)
@@ -107,7 +104,7 @@ func assertReviewedThrowableResource(t *testing.T, path, flag, declaration strin
 			}
 		}
 	}
-	assertReviewedSources(t, raw, flag, func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, declaration)
 		if strings.Contains(body, "new RuntimeException(") {
 			t.Fatalf("original ATHROW identity became a newly allocated wrapper:\n%s", body)

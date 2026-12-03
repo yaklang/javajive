@@ -107,14 +107,6 @@ func TestRewriteVarSynchronizedSiblingLoopsAndEscapingLocal(t *testing.T) {
 			readRef.Id.String(), syncStmt.String(ctx))
 	}
 
-	// Verify JDEC_SYNC_REWRITE_OFF=1 restores legacy behavior (does not rewrite loop2 inside synchronized).
-	t.Setenv("JDEC_SYNC_REWRITE_OFF", "1")
-	rootOff, syncOff, lockOff, condOff := buildSyncAST()
-	RewriteVar(&rootOff, 1, []*values.JavaRef{lockOff, condOff}, ctx)
-	loop2Off := syncOff.Body[len(syncOff.Body)-1].(*statements.WhileStatement)
-	loop2IfOff := loop2Off.Body[0].(*statements.IfStatement)
-	readOff := loop2IfOff.IfBody[len(loop2IfOff.IfBody)-1].(*statements.AssignStatement).JavaValue.(*values.JavaRef)
-	if topLevelDeclDominatesAllUses(loop2IfOff.IfBody, readOff.Id) {
-		t.Fatalf("JDEC_SYNC_REWRITE_OFF=1 should preserve un-rewritten synchronized block")
-	}
+	// Verify legacy option restores legacy behavior (does not rewrite loop2 inside synchronized).
+
 }

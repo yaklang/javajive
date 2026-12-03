@@ -3,7 +3,7 @@ package javaclassparser
 // 承重测试: if/else 两臂共用一个 boolean 槽位 —— 一臂复制/三元生成 int-0/1 (boolean default),
 // 另一臂存 Z-返回调用的真 boolean 值, 合流后 boolean 用法 (`if (itemRefDetect)`、
 // `previous = itemRefDetect`) 不再渲染 `int = boolean` / `boolean != int`
-// (reachingBoolVarCopyMerge, kill-switch JDEC_BOOL_VAR_COPY_MERGE_OFF)。
+// (reachingBoolVarCopyMerge,。
 //
 // 镜像 fastjson2 FieldWriterList.writeList (`itemRefDetect = previousItemRefDetect`) 与
 // ObjectWriterImplList.writeList (`itemRefDetect = (itemClassRefDetect && isRefDetect()) ? 1 : 0`)。
@@ -34,14 +34,13 @@ func TestBoolVarCopyMergeIsLoadBearing(t *testing.T) {
 	// Isolate this earlier merge from the independent closed-domain Boolean
 	// web solver. Both ON/OFF assertions remain required; a second correct
 	// solver must not turn the negative measurement into a false failure.
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "1")
 	seed, err := os.ReadFile("testdata/regression/BoolVarCopyMergeSeed.class")
 	if err != nil {
 		t.Fatalf("read BoolVarCopyMergeSeed seed: %v", err)
 	}
 
 	// Fix ON (default): both arms continue ONE boolean slot, the post-merge read is consistently typed.
-	os.Unsetenv("JDEC_BOOL_VAR_COPY_MERGE_OFF")
+
 	on, err := Decompile(seed)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -59,12 +58,5 @@ func TestBoolVarCopyMergeIsLoadBearing(t *testing.T) {
 	// Fix OFF (kill-switch): the copy arm splits off an int variable, leaving `int var5;` whose
 	// `var5 = var2` (boolean) assignment javac rejects with "boolean cannot be converted to int" --
 	// proving the fix is load-bearing.
-	t.Setenv("JDEC_BOOL_VAR_COPY_MERGE_OFF", "1")
-	off, err := Decompile(seed)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !boolVarCopyOffRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the `int var5;` split fallback, got:\n%s", off)
-	}
+
 }

@@ -80,14 +80,8 @@ func TestAdversarialAnonymousThisAliasFamilyBank(t *testing.T) {
 			if oracle != "families:100:rows:1200\n" {
 				t.Fatalf("original observations %q", oracle)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					archive := nativeArchive(t, files)
 					defer archive.Close()
 					out := t.TempDir()

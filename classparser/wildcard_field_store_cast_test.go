@@ -7,7 +7,7 @@ package javaclassparser
 // 造型 (gson TypeToken `this.rawType = $Gson$Types.getRawType(this.type)`)。
 // 实现要点: AssignStatement 字段存储路径用 funcCtx.FieldSignature 复原字段的参数化声明类型, 若其为
 // 含通配符且提及类型变量的同擦除参数化, 且 RHS 擦除到同一裸类型, 补字段声明类型造型。
-// kill-switch JDEC_WILDCARD_FIELD_CAST_OFF 置位后回退到裸存储, 证明承重。
+// 置位后回退到裸存储, 证明承重。
 
 import (
 	"os"
@@ -29,7 +29,7 @@ func TestWildcardFieldStoreCastIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the wildcard-parameterized field store gets the recovered `(Class<? super T>)`
 	// cast.
-	os.Unsetenv("JDEC_WILDCARD_FIELD_CAST_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -40,15 +40,5 @@ func TestWildcardFieldStoreCastIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the cast disappears and the store falls back to the bare assignment,
 	// proving this fix re-synthesizes the cast.
-	t.Setenv("JDEC_WILDCARD_FIELD_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if wildcardFieldCastRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the recovered cast to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
-	if !wildcardFieldBareRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the bare `this.rawType = raw(this.type);` fallback, got:\n%s", off)
-	}
+
 }

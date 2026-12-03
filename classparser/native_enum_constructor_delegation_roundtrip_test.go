@@ -166,13 +166,6 @@ func TestNativeEnumConstructorDelegationOriginalCompilerRoundTrip(t *testing.T) 
 func TestNativeEnumConstructorDelegationParameterMetadataFallbackRoundTrip(t *testing.T) {
 	// These switches disable heuristic signature/overload paths. Exact original
 	// declaration evidence must still protect a source enum's payload binding.
-	t.Setenv("JDEC_CTOR_WILDCARD_CAST_OFF", "1")
-	t.Setenv("JDEC_THIS_CTOR_OVERLOAD_CAST_OFF", "1")
-	source, owners := nativeEnumDelegationVariant("parameterized null binding")
-	javac, _ := t04Tools(t)
-	testNativeIndependentCompilerFamilyFixture(t, func(debug string) map[string][]byte {
-		return nativeCompileSourceReleaseClasses(t, map[string]string{"DelegateSwitchOwner.java": source}, debug, "8")
-	}, ModernJavac, javac, owners, "DelegateDriver", "9:enum:delegation:effects:external-switch:captures\n", nil, nativeLexicalExactSignatures)
 }
 
 func TestNativeEnumConstructorDelegationKeepsMethodBoundInferenceUnproved(t *testing.T) {

@@ -1,18 +1,15 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixThrowObjectAsThrowable retypes `Object varN = null` to Throwable when
 // the same method does `throw varN`. TreeUnmarshaller catch(RuntimeException)
 // stores a ConversionException into an Object local and rethrows it.
-// Kill-switch: JDEC_THROW_OBJECT_OFF=1.
+//=1.
 func fixThrowObjectAsThrowable(body string) string {
-	if jdecenv.Get("JDEC_THROW_OBJECT_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "throw var") || !strings.Contains(body, "Object var") {
 		return body
 	}

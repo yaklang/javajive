@@ -1,10 +1,8 @@
 package javaclassparser
 
 import (
-	"encoding/json"
 	"strings"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -25,7 +23,7 @@ func (z *JarFS) terminalFlatStaticDeclaration(prepared *nativeMemberPrepared, ot
 }
 
 func (z *JarFS) nativeMemberFlatStaticDeclaration(prepared *nativeMemberPrepared, other *ClassObject, terminalOnly bool, peers ...map[string]*nativeMemberPrepared) string {
-	if z == nil || prepared == nil || prepared.reader == nil || prepared.root == nil || prepared.family == nil || prepared.family.failed || prepared.snapshot == nil || prepared.snapshot["JDEC_NATIVE_MEMBER_OFF"] != "" || other == nil {
+	if z == nil || prepared == nil || prepared.reader == nil || prepared.root == nil || prepared.family == nil || prepared.family.failed || other == nil {
 		return ""
 	}
 	d := prepared.reader
@@ -77,25 +75,17 @@ func (z *JarFS) nativeMemberFlatStaticDeclaration(prepared *nativeMemberPrepared
 		return ""
 	}
 	var entry *nativeMemberCacheEntry
-	jdecenv.Run(prepared.snapshot, func() error {
-		if terminalOnly {
-			policy, err := json.Marshal(prepared.snapshot)
-			if err != nil {
-				return nil
-			}
-			candidate := z.nativeMemberPolicyEntry(owner + "\x00" + string(policy))
-			if candidate == nil {
-				return nil
-			}
-			z.admitNativeMemberLocal(candidate, outer, owner, prepared.snapshot)
+	if terminalOnly {
+		candidate := z.nativeMemberPolicyEntry(owner)
+		if candidate != nil {
+			z.admitNativeMemberLocal(candidate, outer, owner)
 			if !candidate.planKnown && candidate.originalPlanRefusal {
 				entry = candidate
 			}
-		} else {
-			entry = z.nativeMemberEntry(outer)
 		}
-		return nil
-	})
+	} else {
+		entry = z.nativeMemberEntry(outer)
+	}
 	// A local-plan refusal is terminal. A completed ordinary finish refusal
 	// can also commit a flat layout when its cached dependency graph is acyclic.
 	// Missing entries and potentially recoverable transactions remain unproved.
@@ -110,17 +100,13 @@ func (z *JarFS) nativeMemberFlatStaticDeclaration(prepared *nativeMemberPrepared
 		// A completed ordinary finish is terminal when the original graph is
 		// acyclic, or its exact source component has also completed unsuccessfully.
 		// An active/unattempted SCC still owns a possible lexical source layout.
-		var cyclic, known bool
-		jdecenv.Run(prepared.snapshot, func() error {
-			_, cyclic, known = z.nativeMemberDependencyAdmission(owner, d.Work, prepared.snapshot)
-			return nil
-		})
+		_, cyclic, known := z.nativeMemberDependencyAdmission(owner, d.Work)
 		if !known {
 			return ""
 		}
 		if cyclic {
 			z.nativeMembersMu.Lock()
-			refused := nativeMemberCompletedComponentRefusal(entry, owner, prepared.snapshot, d.Work)
+			refused := nativeMemberCompletedComponentRefusal(entry, owner, d.Work)
 			z.nativeMembersMu.Unlock()
 			if !refused {
 				return ""
@@ -140,7 +126,7 @@ func (z *JarFS) nativeMemberFlatStaticDeclaration(prepared *nativeMemberPrepared
 	}
 	if pinFinishedRefusal {
 		z.nativeMembersMu.Lock()
-		if entry.transaction != nil && !nativeMemberCompletedComponentRefusal(entry, owner, prepared.snapshot, d.Work) {
+		if entry.transaction != nil && !nativeMemberCompletedComponentRefusal(entry, owner, d.Work) {
 			z.nativeMembersMu.Unlock()
 			return ""
 		}
@@ -154,12 +140,12 @@ func (z *JarFS) nativeMemberFlatStaticDeclaration(prepared *nativeMemberPrepared
 // make a top-level owner's failed finish terminal. A provisional, successful,
 // partial, foreign-policy or different-component transaction grants no name.
 // No source/private ownership is borrowed from this completed failure.
-func nativeMemberCompletedComponentRefusal(entry *nativeMemberCacheEntry, owner string, snapshot map[string]string, work *workbudget.Budget) bool {
-	if entry == nil || !entry.dependenciesKnown || !entry.dependenciesCyclic || snapshot == nil || !nativeProofWork(work, 1) {
+func nativeMemberCompletedComponentRefusal(entry *nativeMemberCacheEntry, owner string, work *workbudget.Budget) bool {
+	if entry == nil || !entry.dependenciesKnown || !entry.dependenciesCyclic || !nativeProofWork(work, 1) {
 		return false
 	}
 	tx := entry.transaction
-	if tx == nil || tx.snapshot == nil || tx.independent || !tx.completed || tx.entries != nil || len(tx.owners) == 0 || len(tx.owners) > nativeMemberDependencyComponentLimit || len(tx.owners) != len(entry.dependencyParticipants) || len(tx.snapshot) != len(snapshot) {
+	if tx == nil || tx.independent || !tx.completed || tx.entries != nil || len(tx.owners) == 0 || len(tx.owners) > nativeMemberDependencyComponentLimit || len(tx.owners) != len(entry.dependencyParticipants) {
 		return false
 	}
 	found := false
@@ -168,14 +154,6 @@ func nativeMemberCompletedComponentRefusal(entry *nativeMemberCacheEntry, owner 
 			return false
 		}
 		found = found || name == owner
-	}
-	for name, value := range snapshot {
-		if !nativeProofWork(work, int64(len(name)+len(value))+1) {
-			return false
-		}
-		if original, present := tx.snapshot[name]; !present || original != value {
-			return false
-		}
 	}
 	return found
 }

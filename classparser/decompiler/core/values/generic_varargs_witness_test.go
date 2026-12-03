@@ -9,7 +9,7 @@ import (
 )
 
 func TestGenericArraySpreadRequiresExactVarargsDeclaration(t *testing.T) {
-	for _, scenario := range []string{"varargs", "narrower declaration", "poly element", "null element", "array element", "known lexical bound", "narrower elements", "narrower allocation", "missing lexical bound", "dynamic call", "ordinary array", "same arity wrong flags", "arity only signature", "wrong descriptor signature", "wrong static kind", "bridge", "missing owner", "incomplete members", "missing parent", "inherited", "different arity overload", "competing overload", "switch off", "nil context"} {
+	for _, scenario := range []string{"varargs", "narrower declaration", "poly element", "null element", "array element", "known lexical bound", "narrower elements", "narrower allocation", "missing lexical bound", "dynamic call", "ordinary array", "same arity wrong flags", "arity only signature", "wrong descriptor signature", "wrong static kind", "bridge", "missing owner", "incomplete members", "missing parent", "inherited", "different arity overload", "competing overload", "nil context"} {
 		t.Run(scenario, func(t *testing.T) {
 			const owner = "example/Owner"
 			const desc = "([Ljava/lang/Object;)Ljava/lang/Object;"
@@ -75,13 +75,6 @@ func TestGenericArraySpreadRequiresExactVarargsDeclaration(t *testing.T) {
 				cls.Methods = append(cls.Methods, callbinding.Method{Name: "pick", Desc: "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", Static: true})
 			case "competing overload":
 				cls.Methods = append(cls.Methods, callbinding.Method{Name: "pick", Desc: "(Ljava/lang/Object;)Ljava/lang/Object;", Static: true})
-			case "switch off":
-				ctx.Env = func(k string) string {
-					if k == "JDEC_VARARGS_SPREAD_OFF" {
-						return "1"
-					}
-					return ""
-				}
 			case "nil context":
 				ctx = nil
 			}

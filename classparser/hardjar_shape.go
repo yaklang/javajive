@@ -1,17 +1,16 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"regexp"
 	"strings"
 )
 
 // Shape reconstructs for typical-hard jar remainder (lucene / bytebuddy /
 // mockito / spring-beans). Key on Java syntax, not a dumped ident / tab run /
-// class-name unique. Kill-switch: JDEC_HARDJAR_SHAPE_OFF=1.
+// class-name unique.=1.
 
 func hardjarShapeOff() bool {
-	return jdecenv.Get("JDEC_HARDJAR_SHAPE_OFF") == "1"
+	return false
 }
 
 func fixHardjarShapes(body string) string {

@@ -13,11 +13,11 @@ func TestNativeDependencyAdmissionWarmCacheStillChecksCurrentResources(t *testin
 		t.Run(variant, func(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
-			snap := snapshotJDECEnv()
+
 			if variant == "shared metadata capacity" {
 				z.sourceOwnership.dependencyBytes = (16 << 20) - 1
 			}
-			participants, cyclic, known := z.nativeMemberDependencyAdmission("CycleScopeA", nil, snap)
+			participants, cyclic, known := z.nativeMemberDependencyAdmission("CycleScopeA", nil)
 			if variant == "shared metadata capacity" {
 				if known || cyclic || len(participants) != 0 {
 					t.Fatal("unbounded shared metadata retained")
@@ -42,7 +42,7 @@ func TestNativeDependencyAdmissionWarmCacheStillChecksCurrentResources(t *testin
 					t.Fatal("fixture allowance")
 				}
 			}
-			_, _, known = z.nativeMemberDependencyAdmission("CycleScopeA", work, snap)
+			_, _, known = z.nativeMemberDependencyAdmission("CycleScopeA", work)
 			if known != (variant == "original") {
 				t.Fatalf("warm cache resource admission=%v", known)
 			}

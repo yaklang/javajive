@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialGuardedFallbackWithIndependentProtection(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class GuardedFallback {
  public static void event(StringBuilder trace,int event,int fail,RuntimeException marker){trace.append(event).append(';');if(event==fail)throw marker;}

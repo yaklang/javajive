@@ -8,10 +8,9 @@ import (
 )
 
 func TestAdversarialFlatCompletedComponentRequiresOriginalCompleteRefusal(t *testing.T) {
-	for _, variant := range []string{"original", "nil entry", "unknown graph", "acyclic graph", "nil policy", "missing transaction", "nil retained policy", "independent protocol", "unfinished", "successful", "partial", "empty nonnil result", "empty owners", "oversize owners", "missing owner", "different component", "different order", "truncated component", "foreign policy size", "foreign policy value", "scan limit", "canceled"} {
+	for _, variant := range []string{"original", "nil entry", "unknown graph", "acyclic graph", "missing transaction", "independent protocol", "unfinished", "successful", "partial", "empty nonnil result", "empty owners", "oversize owners", "missing owner", "different component", "different order", "truncated component", "scan limit", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
-			snapshot := map[string]string{"source-policy": "original"}
-			tx := &nativeMemberTransaction{completed: true, owners: []string{"A", "B"}, snapshot: map[string]string{"source-policy": "original"}}
+			tx := &nativeMemberTransaction{completed: true, owners: []string{"A", "B"}}
 			entry := &nativeMemberCacheEntry{transaction: tx, dependenciesKnown: true, dependenciesCyclic: true, dependencyParticipants: []string{"A", "B"}}
 			owner := "A"
 			var work *workbudget.Budget
@@ -22,12 +21,8 @@ func TestAdversarialFlatCompletedComponentRequiresOriginalCompleteRefusal(t *tes
 				entry.dependenciesKnown = false
 			case "acyclic graph":
 				entry.dependenciesCyclic = false
-			case "nil policy":
-				snapshot = nil
 			case "missing transaction":
 				entry.transaction = nil
-			case "nil retained policy":
-				tx.snapshot = nil
 			case "independent protocol":
 				tx.independent = true
 			case "unfinished":
@@ -52,10 +47,6 @@ func TestAdversarialFlatCompletedComponentRequiresOriginalCompleteRefusal(t *tes
 				tx.owners[0], tx.owners[1] = tx.owners[1], tx.owners[0]
 			case "truncated component":
 				entry.dependencyParticipants = entry.dependencyParticipants[:1]
-			case "foreign policy size":
-				tx.snapshot["extra"] = "changed"
-			case "foreign policy value":
-				tx.snapshot["source-policy"] = "changed"
 			case "scan limit":
 				work = workbudget.New(nil, workbudget.Limits{MaxGraphScans: 1})
 			case "canceled":
@@ -63,7 +54,7 @@ func TestAdversarialFlatCompletedComponentRequiresOriginalCompleteRefusal(t *tes
 				cancel()
 				work = workbudget.New(ctx, workbudget.Limits{})
 			}
-			if got := nativeMemberCompletedComponentRefusal(entry, owner, snapshot, work); got != (variant == "original") {
+			if got := nativeMemberCompletedComponentRefusal(entry, owner, work); got != (variant == "original") {
 				t.Fatalf("completed original component refusal=%v", got)
 			}
 			if entry != nil && entry.flatSourceCommitted {

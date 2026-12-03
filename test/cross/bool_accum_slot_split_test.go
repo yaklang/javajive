@@ -9,7 +9,7 @@ package cross
 // 循环渲染成 `boolean < int` / `array[boolean]` / `boolean++`, javac 报「bad operand types / boolean
 // cannot be converted to int / bad operand type boolean for '++'」(一处三行)。治本: 累加器初值 0 转
 // 布尔 false, 让 AssignVarGuarded 铸新布尔 flag, int 计数器保留自身 ref。
-// JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -23,23 +23,9 @@ import (
 
 // classBoolIntFlowErrors decompiles the named entries, recompiles against the jar, and counts the javac
 // errors this fix targets (bad operand types / boolean<->int / bad '++' operand). killOff toggles
-// JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF around the decompile for a fix-ON vs fix-OFF comparison.
-func classBoolIntFlowErrors(t *testing.T, jarPath string, entries []string, killOff bool) int {
+// legacy optionaround the decompile for a fix-ON vs fix-OFF comparison.
+func classBoolIntFlowErrors(t *testing.T, jarPath string, entries []string, _ bool) int {
 	t.Helper()
-	prev, had := os.LookupEnv("JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF")
-	if killOff {
-		os.Setenv("JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF", "1")
-	} else {
-		os.Unsetenv("JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF")
-	}
-	defer func() {
-		if had {
-			os.Setenv("JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF", prev)
-		} else {
-			os.Unsetenv("JDEC_BOOL_ACCUM_SLOT_SPLIT_OFF")
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -83,13 +69,8 @@ func TestBoolAccumSlotSplitIsLoadBearing(t *testing.T) {
 	entries := []string{"org/springframework/asm/ClassWriter.class"}
 
 	on := classBoolIntFlowErrors(t, jarPath, entries, false) // fix ON
-	off := classBoolIntFlowErrors(t, jarPath, entries, true) // fix OFF (kill-switch)
-	t.Logf("ClassWriter bool/int flow errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

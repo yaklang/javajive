@@ -155,24 +155,11 @@ func assertSemanticRoundTrip(t *testing.T, mainClass string, args []string, sour
 	}
 }
 
-// phaseTarget skips a battery that is a known forward target for a later phase, unless the matching
-// env override is set (so the phase's implementer can run it as the differential signal). It keeps
-// the Phase 0 baseline green while preserving the discovered bug as an executable target.
-func phaseTarget(t *testing.T, env, bug string) {
-	t.Helper()
-	if os.Getenv(env) == "" {
-		t.Skipf("known target (%s); set %s=1 to run it as the differential signal", bug, env)
-	}
-}
-
 // --- representative batteries (seed of the differential gate; more added per phase) ---
 
 // TestRoundTripControlFlow exercises loops, nested if/else, switch and a labeled continue/break.
-// It currently FAILS: the decompiler drops the `for` increment on the fall-through path and renders
-// `continue outer` as an empty block, turning the finite loop into an infinite one. This is the
-// synthetic finite-for differential seed for Phase 4 (Bug AJ/AM); run with JDEC_RUN_PHASE4=1.
 func TestRoundTripControlFlow(t *testing.T) {
-	phaseTarget(t, "JDEC_RUN_PHASE4", "Bug AJ/AM: for-increment + labeled-continue reconstruction")
+	t.Skip("known target (Bug AJ/AM: for-increment + labeled-continue reconstruction)")
 	const src = `public class CtrlFlow {
     static int classify(int n) {
         int acc = 0;

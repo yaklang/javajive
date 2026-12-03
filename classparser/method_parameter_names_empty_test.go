@@ -84,14 +84,8 @@ func runEmptyMethodParameterDriver(t *testing.T, directory, stage string) string
 func TestAdversarialEmptyMethodParametersKeepNoArgumentReflectionAndBehavior(t *testing.T) {
 	for _, world := range []string{"absent", "empty-static", "empty-instance"} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(world+"/"+debug+"/"+policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					files, original := compileEmptyMethodParameterFixture(t, debug)
 					before := files["EmptyParameterOwner.class"]
 					if world != "absent" {

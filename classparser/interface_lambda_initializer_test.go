@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -31,18 +30,18 @@ func TestAdversarialInterfaceInitializerLambdaRequiresOriginalCompletedFieldEmis
 					}
 					d := NewClassObjectDumper(object)
 					resolve := func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }
-					d.options = DecompileOptions{Mode: Precision, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: resolve}
+					d.options = DecompileOptions{Mode: Precision, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: resolve}
 					d.foldSiblingResolver = resolve
 					var source string
 					var methods []*dumpedMethods
-					err = jdecenv.Run(map[string]string{}, func() error {
+					err = func() error {
 						var e error
 						source, e = d.DumpClass()
 						if e == nil {
 							methods, e = d.DumpMethods()
 						}
 						return e
-					})
+					}()
 					p := d.interfaceLambdaInitializer
 					if err != nil || p == nil || len(p.fields) != 2 || !d.native8LambdaSourceIdentitiesClosed(source, nil, methods) {
 						t.Fatalf("original field/factory packet: %v", err)
@@ -52,7 +51,7 @@ func TestAdversarialInterfaceInitializerLambdaRequiresOriginalCompletedFieldEmis
 					switch variant {
 					case "cached repeat":
 						var repeated string
-						err = jdecenv.Run(map[string]string{}, func() error { var e error; repeated, e = d.DumpClass(); return e })
+						err = func() error { var e error; repeated, e = d.DumpClass(); return e }()
 						if err != nil || repeated != source {
 							t.Fatalf("idempotent source cache changed its original field packets: %v", err)
 						}

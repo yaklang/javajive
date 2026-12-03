@@ -44,7 +44,6 @@ func TestNativeAnonymousMethodFormalShadowIndependentCaptureRoundTrip(t *testing
 }
 
 func TestNativeAnonymousMethodFormalShadowOptionalHintDisabledRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_TYPEVAR_BOUND_RECV_OFF", "1")
 	testNativePrivateSetterFixture(t, nativeAnonymousMethodFormalShadow, "FormalShadowOwner", "FormalShadowDriver", "formal:class:method:identity:cast\n")
 }
 

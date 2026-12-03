@@ -3,7 +3,7 @@ package core
 import (
 	"encoding/binary"
 	"fmt"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"reflect"
 	"strings"
 
@@ -388,11 +388,9 @@ func GetRealValue(value values.JavaValue) values.JavaValue {
 // discarded value that is side-effect-free (and therefore also a non-statement) is dropped. Anything
 // that could carry a side effect (method calls, object creation, folded self-ops, or a field read
 // whose receiver is itself side-effecting like `foo().f`) is kept so the side effect is preserved.
-// Kill-switch: JDEC_POP_ELIDE_OFF=1 restores the legacy unconditional emission.
+//=1 restores the legacy unconditional emission.
 func keepDiscardedStackValue(v values.JavaValue) bool {
-	if jdecenv.Get("JDEC_POP_ELIDE_OFF") != "" {
-		return true
-	}
+
 	return !isSideEffectFreeDiscard(v)
 }
 

@@ -3,7 +3,6 @@ package javaclassparser
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +24,7 @@ func TestNativeFlatStaticDeclarationConcurrentViewsOwnNoForeignSource(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := archive.prepareNativeMemberFamilyFromRoot(root, snapshotJDECEnv(), nil)
+	prepared := archive.prepareNativeMemberFamilyFromRoot(root, nil)
 	if prepared == nil {
 		t.Fatal("original consumer plan")
 	}
@@ -58,7 +57,7 @@ func TestNativeFlatStaticDeclarationConcurrentViewsOwnNoForeignSource(t *testing
 
 func TestNativeFlatStaticDeclarationRequiresTerminalOriginalNamespace(t *testing.T) {
 	files := compileFlatStaticDeclarationSources(t, flatStaticDeclarationSources("enum"), "none", "11")
-	for _, variant := range []string{"original", "nil declaration", "nil plan", "missing family", "failed family", "missing reader", "missing snapshot", "same owner", "nonstatic", "private", "protected", "nonpublic physical class", "duplicate self", "wrong simple name", "missing original", "wrong resolved identity", "missing outer", "unreciprocated outer", "unpublished peer", "disabled source policy", "ambient policy differs", "lookup capacity", "budget", "memory", "canceled"} {
+	for _, variant := range []string{"original", "nil declaration", "nil plan", "missing family", "failed family", "missing reader", "same owner", "nonstatic", "private", "protected", "nonpublic physical class", "duplicate self", "wrong simple name", "missing original", "wrong resolved identity", "missing outer", "unreciprocated outer", "unpublished peer", "lookup capacity", "budget", "memory", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
 			archive := nativeArchive(t, files)
 			defer archive.Close()
@@ -68,7 +67,7 @@ func TestNativeFlatStaticDeclarationRequiresTerminalOriginalNamespace(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared := archive.prepareNativeMemberFamilyFromRoot(root, snapshotJDECEnv(), nil)
+			prepared := archive.prepareNativeMemberFamilyFromRoot(root, nil)
 			if prepared == nil {
 				t.Fatal("independent original consumer plan")
 			}
@@ -104,8 +103,6 @@ func TestNativeFlatStaticDeclarationRequiresTerminalOriginalNamespace(t *testing
 				prepared.family.failed = true
 			case "missing reader":
 				prepared.reader = nil
-			case "missing snapshot":
-				prepared.snapshot = nil
 			case "same owner":
 				member, err = Parse(files["q/Consumer$Member.class"])
 				if err != nil {
@@ -181,10 +178,6 @@ func TestNativeFlatStaticDeclarationRequiresTerminalOriginalNamespace(t *testing
 				}
 			case "unpublished peer":
 				peers = []map[string]*nativeMemberPrepared{{"p/ForeignOwner": {}}}
-			case "disabled source policy":
-				prepared.snapshot = map[string]string{"JDEC_NATIVE_MEMBER_OFF": "1"}
-			case "ambient policy differs":
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			case "lookup capacity":
 				archive.nativeMembersCache = map[string]*nativeMemberCacheEntry{}
 				for i := 0; i < 512; i++ {
@@ -201,7 +194,7 @@ func TestNativeFlatStaticDeclarationRequiresTerminalOriginalNamespace(t *testing
 			}
 			got := archive.completedFlatStaticDeclaration(prepared, member, peers...)
 			want := ""
-			if variant == "original" || variant == "ambient policy differs" {
+			if variant == "original" {
 				want = "p.ForeignOwner$Choice"
 			}
 			if got != want {
@@ -221,7 +214,7 @@ func TestNativeFlatStaticDeclarationDoesNotTreatCompletedPlanAsFlatEvidence(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := archive.prepareNativeMemberFamilyFromRoot(root, snapshotJDECEnv(), nil)
+	prepared := archive.prepareNativeMemberFamilyFromRoot(root, nil)
 	if prepared == nil {
 		t.Fatal("original consumer plan")
 	}
@@ -256,7 +249,7 @@ func TestNativeFlatStaticDeclarationRetainsPhysicalPackageAccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared := archive.prepareNativeMemberFamilyFromRoot(root, snapshotJDECEnv(), nil)
+			prepared := archive.prepareNativeMemberFamilyFromRoot(root, nil)
 			if prepared == nil {
 				t.Fatal("original referencing family")
 			}
@@ -310,7 +303,7 @@ func TestNativeFlatStaticDeclarationRejectsContradictoryOriginalKind(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := archive.prepareNativeMemberFamilyFromRoot(root, snapshotJDECEnv(), nil)
+	prepared := archive.prepareNativeMemberFamilyFromRoot(root, nil)
 	if prepared == nil {
 		t.Fatal("original consumer plan")
 	}
@@ -396,14 +389,8 @@ func nativeTerminalFlatCycleRoundTrip(t *testing.T, prefix string, native8 bool)
 			if got := t04RunJava(t, java, original, driver); got != want {
 				t.Fatal("original", got)
 			}
-			for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+			for _, policy := range []string{"normal"} {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					for _, order := range []string{"forward", "reverse", "failed transaction first"} {
 						t.Run(order, func(t *testing.T) {
 							z := nativeTerminalFlatCycleArchive(t, files, native8)
@@ -487,7 +474,7 @@ func TestNativeAccessorAncestorFlagsNeedOnlyActualSymbolDependencies(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := z.prepareNativeMemberFamilyUnpublished(root, snapshotJDECEnv())
+	prepared := z.prepareNativeMemberFamilyUnpublished(root)
 	if prepared == nil || len(prepared.family.getters) == 0 {
 		t.Fatal("original private getter plan")
 	}
@@ -503,12 +490,12 @@ func TestNativeAccessorAncestorFlagsNeedOnlyActualSymbolDependencies(t *testing.
 	if !known || len(components["FlagViewRoot"]) != 2 {
 		t.Fatal("real original type component", components["FlagViewRoot"], known)
 	}
-	participants, cyclic, known := z.nativeMemberDependencyAdmission("FlagViewRoot", prepared.reader.Work, prepared.snapshot)
+	participants, cyclic, known := z.nativeMemberDependencyAdmission("FlagViewRoot", prepared.reader.Work)
 	if !known || cyclic || len(participants) != 1 || participants[0] != "FlagViewRoot" {
 		t.Fatal("terminal type name still blocked source completion", participants, cyclic, known)
 	}
 	outer, err := Parse(files["OtherFlagScope.class"])
-	if err != nil || z.prepareNativeMemberFamilyUnpublished(outer, prepared.snapshot) != nil {
+	if err != nil || z.prepareNativeMemberFamilyUnpublished(outer) != nil {
 		t.Fatal("foreign local plan must be terminally refused", err)
 	}
 	resolve := prepared.reader.nativeAnnotationDeclarationResolver()
@@ -524,7 +511,7 @@ func TestNativeAccessorAncestorFlagsNeedOnlyActualSymbolDependencies(t *testing.
 }
 
 func TestNativeTerminalFlatDeclarationRequiresNegativeAdmissionWithoutSourceReentry(t *testing.T) {
-	for _, variant := range []string{"cold negative", "inside unfinished source completion", "successful local plan", "completed finish refusal", "bare prior refusal", "unpublished peer", "disabled policy", "ambient policy differs", "cache capacity", "budget", "memory", "canceled"} {
+	for _, variant := range []string{"cold negative", "inside unfinished source completion", "successful local plan", "completed finish refusal", "bare prior refusal", "unpublished peer", "cache capacity", "budget", "memory", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
 			source := nativeTerminalFlatDependencyFixture
 			if variant == "successful local plan" {
@@ -540,7 +527,7 @@ func TestNativeTerminalFlatDeclarationRequiresNegativeAdmissionWithoutSourceReen
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared := z.prepareNativeMemberFamilyUnpublished(root, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamilyUnpublished(root)
 			if prepared == nil {
 				t.Fatal("own original plan")
 			}
@@ -548,8 +535,7 @@ func TestNativeTerminalFlatDeclarationRequiresNegativeAdmissionWithoutSourceReen
 			if err != nil {
 				t.Fatal(err)
 			}
-			policy, _ := json.Marshal(prepared.snapshot)
-			entry := z.nativeMemberPolicyEntry("OtherFlagScope\x00" + string(policy))
+			entry := z.nativeMemberPolicyEntry("OtherFlagScope")
 			if entry == nil {
 				t.Fatal("cache entry")
 			}
@@ -561,10 +547,6 @@ func TestNativeTerminalFlatDeclarationRequiresNegativeAdmissionWithoutSourceReen
 				entry.planOnce.Do(func() { entry.planKnown = false })
 			case "unpublished peer":
 				peers = []map[string]*nativeMemberPrepared{{"OtherFlagScope": {}}}
-			case "disabled policy":
-				prepared.snapshot["JDEC_NATIVE_MEMBER_OFF"] = "1"
-			case "ambient policy differs":
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			case "cache capacity":
 				z.nativeMembersCache = map[string]*nativeMemberCacheEntry{}
 				for i := 0; i < 512; i++ {
@@ -587,7 +569,7 @@ func TestNativeTerminalFlatDeclarationRequiresNegativeAdmissionWithoutSourceReen
 				query()
 			}
 			want := ""
-			if variant == "cold negative" || variant == "inside unfinished source completion" || variant == "ambient policy differs" {
+			if variant == "cold negative" || variant == "inside unfinished source completion" {
 				want = "OtherFlagScope$Marker"
 			}
 			if got != want {
@@ -609,7 +591,7 @@ func TestNativeTerminalFlatDeclarationConcurrentColdAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := z.prepareNativeMemberFamilyUnpublished(root, snapshotJDECEnv())
+	p := z.prepareNativeMemberFamilyUnpublished(root)
 	member, err := Parse(files["OtherFlagScope$Marker.class"])
 	if err != nil || p == nil {
 		t.Fatal("original declarations", err)

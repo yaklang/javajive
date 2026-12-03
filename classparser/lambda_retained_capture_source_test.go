@@ -9,7 +9,7 @@ import (
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -26,10 +26,10 @@ func TestNativeRetainedCaptureSourceRequiresActualStoreSnapshotAndCompletedParen
 				t.Fatal(err)
 			}
 			d := NewClassObjectDumper(object)
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8}
 			d.foldSiblingResolver = func(name string) ([]byte, bool) { data, known := files[name+".class"]; return bytes.Clone(data), known }
 			var source string
-			err = jdecenv.Run(map[string]string{}, func() error { source, err = d.DumpClass(); return err })
+			err = func() error { source, err = d.DumpClass(); return err }()
 			if err != nil || strings.Contains(source, DecompileStubMarker) || len(d.lambdaMethodSourceBodies) != 1 {
 				t.Fatal("original completed lifetime source", err, source)
 			}

@@ -12,7 +12,7 @@ import (
 )
 
 func TestConditionalGenericAssignmentRequiresEveryOriginalErasureAndFixedResult(t *testing.T) {
-	for _, scenario := range []string{"proved", "reverse", "nested null", "direct class formal", "inferred formal subtype", "ordinary class named formal", "method formal shadows class", "different formal bound", "unbounded formal", "formal bound chain", "formal array", "missing metadata", "incomplete parents", "foreign identity", "unrelated result", "narrowing", "missing declaration", "missing method", "method formal", "wrong signature erasure", "bridge", "static", "special", "missing origin", "poly input", "wildcard target", "array target", "wrong field descriptor", "missing field signature", "no hidden generic result", "missing arm", "depth", "nodes", "budget", "canceled", "disabled"} {
+	for _, scenario := range []string{"proved", "reverse", "nested null", "direct class formal", "inferred formal subtype", "ordinary class named formal", "method formal shadows class", "different formal bound", "unbounded formal", "formal bound chain", "formal array", "missing metadata", "incomplete parents", "foreign identity", "unrelated result", "narrowing", "missing declaration", "missing method", "method formal", "wrong signature erasure", "bridge", "static", "special", "missing origin", "poly input", "wildcard target", "array target", "wrong field descriptor", "missing field signature", "no hidden generic result", "missing arm", "depth", "nodes", "budget", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
 			desc := "()Lproof/Product;"
 			meta := map[string]callbinding.Class{
@@ -134,13 +134,6 @@ func TestConditionalGenericAssignmentRequiresEveryOriginalErasureAndFixedResult(
 				c, cancel := context.WithCancel(context.Background())
 				cancel()
 				ctx.Work = workbudget.New(c, workbudget.Limits{})
-			case "disabled":
-				ctx.Env = func(k string) string {
-					if k == "JDEC_CONDITIONAL_GENERIC_ASSIGNMENT_OFF" {
-						return "1"
-					}
-					return ""
-				}
 			}
 			before := call.Witness()
 			want := scenario == "proved" || scenario == "reverse" || scenario == "nested null" || scenario == "direct class formal" || scenario == "inferred formal subtype"

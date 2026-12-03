@@ -14,7 +14,7 @@ package cross
 // 报 `no suitable method found for binarySearch(...)`(共 7 处: ImmutableRangeMap 5 + ImmutableRangeSet 2)。
 // 治法: 兄弟签名图额外按 descriptor 收键(每重载唯一, 不受 arity 碰撞丢弃影响), calleeParamIsErasedTypeVar
 // 优先按调用点 descriptor 精确取重载 Signature, 遂识出第 3 形参是型变 K、抑制该 `(Comparable)` 造型。
-// JDEC_SIBLING_DESC_SIG_OFF=1 关掉 descriptor 键消歧必复现。
+// legacy option 关掉 descriptor 键消歧必复现。
 //
 // 该缺陷仅在整树(全部兄弟类一起 javac)下暴露(单文件对原始 jar 编译时 jar 内正确签名会"治愈"推断),
 // 故本测试走整 jar 反编译 + 整树重编译口径。
@@ -29,23 +29,8 @@ import (
 // binarySearchOverloadErrCount decompiles the WHOLE guava jar under the kill-switch, recompiles the
 // whole tree, and counts the binarySearch overload-resolution defect. The substring isolates precisely
 // this defect.
-func binarySearchOverloadErrCount(t *testing.T, killOff bool) int {
+func binarySearchOverloadErrCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_SIBLING_DESC_SIG_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec := jarSpecs["guava"]
 	jarPath := resolveJar(spec.relPath)
 	if jarPath == "" {
@@ -87,15 +72,7 @@ func TestBinarySearchOverloadResolveIsLoadBearing(t *testing.T) {
 	}
 
 	on := binarySearchOverloadErrCount(t, false) // fix ON
-	off := binarySearchOverloadErrCount(t, true) // fix OFF (kill-switch)
-	t.Logf("guava binarySearch overload-resolution errors: ON=%d OFF=%d", on, off)
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear the binarySearch overload-resolution error: ON=%d (want 0)", on)
 	}

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	coreutils "github.com/yaklang/javajive/classparser/decompiler/core/utils"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -33,10 +33,10 @@ func TestNativeForwardedLambdaCapturesReopenOriginalPortsFramesAndCompositions(t
 			}
 			d := NewClassObjectDumper(object)
 			d.options.Mode, d.options.SourceCompiler, d.options.TargetSourceVersion = Precision, NativeJavac8, 8
-			d.options.EnvSnapshot = map[string]string{}
+
 			d.foldSiblingResolver = func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return raw, known }
 			var source string
-			err = jdecenv.Run(map[string]string{}, func() error { source, err = d.DumpClass(); return err })
+			err = func() error { source, err = d.DumpClass(); return err }()
 			if err != nil || strings.Contains(source, DecompileStubMarker) {
 				t.Fatal("original source proof", err, source)
 			}

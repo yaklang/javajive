@@ -117,8 +117,5 @@ func TestCtorDelegationArgumentSpillsRejectUnsafeShapes(t *testing.T) {
 	if javaCodePosition(commented, commentedCall) {
 		t.Fatal("constructor-looking text inside a block comment was treated as Java code")
 	}
-	t.Setenv("JDEC_CTOR_DELEGATION_SPILLS_OFF", "1")
-	if got := fixCtorDelegationArgumentSpills(base); got != base {
-		t.Fatalf("kill switch changed source:\n%s", got)
-	}
+
 }

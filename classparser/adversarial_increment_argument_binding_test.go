@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialPostIncrementArgumentKeepsJoinedLocal(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class OrdinalWriter {
  public int next,stored,lookups,writes;public boolean present;public OrdinalWriter sink;

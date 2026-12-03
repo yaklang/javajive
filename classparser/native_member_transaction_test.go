@@ -134,7 +134,6 @@ func TestNativeSourceTransactionResourceRefusalsDoNotPublish(t *testing.T) {
 			case "shared release source limit":
 				z.sourceOwnership.bytes = (16 << 20) - 1
 			case "native off":
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 			}
 			z.archive = &archiveFSState{ctx: ctx, budget: filesys.WrapWorkBudget(workbudget.New(ctx, limits), filesys.ArchiveLimits{})}
 			memberBytes, sharedBytes := z.nativeMembersBytes, z.sourceOwnership.bytes

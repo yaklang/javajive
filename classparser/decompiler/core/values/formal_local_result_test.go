@@ -13,7 +13,7 @@ import (
 )
 
 func TestSourceFormalLocalResultRequiresExactOriginalSignatureAndCallerErasure(t *testing.T) {
-	for _, scenario := range []string{"original", "renamed callee formal", "shadowed class formal", "same-class cache conflict", "checked operand", "raw witness", "conflicting witnesses", "foreign caller formal", "caller shadow changes erasure", "different result erasure", "wrong signature erasure", "missing signature", "class result formal", "missing origin", "wrong invoke kind", "parameterized consumer", "widened consumer", "array consumer", "narrowed consumer", "nested call", "poly operand", "inline ref", "cast cycle", "type cycle", "type depth", "missing metadata", "foreign metadata", "long signature", "budget", "memory", "canceled", "disabled"} {
+	for _, scenario := range []string{"original", "renamed callee formal", "shadowed class formal", "same-class cache conflict", "checked operand", "raw witness", "conflicting witnesses", "foreign caller formal", "caller shadow changes erasure", "different result erasure", "wrong signature erasure", "missing signature", "class result formal", "missing origin", "wrong invoke kind", "parameterized consumer", "widened consumer", "array consumer", "narrowed consumer", "nested call", "poly operand", "inline ref", "cast cycle", "type cycle", "type depth", "missing metadata", "foreign metadata", "long signature", "budget", "memory", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, ctx, meta, sig := widenedLocalResultFixture()
 			ctx.CurrentMethodSig = "<T:Ljava/lang/Number;>()Ljava/lang/Number;"
@@ -98,13 +98,6 @@ func TestSourceFormalLocalResultRequiresExactOriginalSignatureAndCallerErasure(t
 				c, cancel := context.WithCancel(context.Background())
 				cancel()
 				ctx.Work = workbudget.New(c, workbudget.Limits{})
-			case "disabled":
-				ctx.Env = func(k string) string {
-					if k == "JDEC_SOURCE_FORMAL_LOCAL_RESULT_OFF" {
-						return "1"
-					}
-					return ""
-				}
 			}
 			before := append([]JavaValue(nil), f.Arguments...)
 			witness := f.Witness()

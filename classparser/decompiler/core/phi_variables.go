@@ -6,7 +6,7 @@ import (
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -65,9 +65,9 @@ func (d *Decompiler) unifyReferenceWebs() {
 			stores := groups[web]
 			param := parameters[web]
 			var polyUseTarget types.JavaType
-			if d.getenv("JDEC_GENERIC_USE_CONSTRAINT_OFF") == "" {
-				polyUseTarget = d.polyFunctionalUseTarget(stores, uses)
-			}
+
+			polyUseTarget = d.polyFunctionalUseTarget(stores, uses)
+
 			d.tracef("var-fold", "phi gate web=%d stores=%d poly-use-target=%v", web, len(stores), polyUseTarget != nil)
 			if len(stores) < 2 && param == nil && polyUseTarget == nil {
 				if len(stores) != 1 || len(stores[0].stackConsumed) != 1 {
@@ -283,9 +283,7 @@ func (d *Decompiler) eraseConflictingSharedWebTypes(groups map[int][]*OpCode, or
 // its exact consumer.  Applying the unique same-erasure generic target here
 // restores Java's target typing without inventing information.
 func (d *Decompiler) constrainPolyEvaluationSnapshots(uses map[*values.JavaRef][]types.JavaType) {
-	if d.getenv("JDEC_GENERIC_USE_CONSTRAINT_OFF") != "" {
-		return
-	}
+
 	for _, op := range d.opCodes {
 		for _, snapshot := range d.evaluationSnapshots[op] {
 			if snapshot.Ref == nil {
@@ -413,11 +411,9 @@ func applyPolyFunctionalTarget(value values.JavaValue, target types.JavaType, se
 // lambda so its deferred writer can emit the source-equivalent unchecked cast.
 // Parameterized results use a raw-erasure bridge to avoid an illegal direct
 // cast between invariant instantiations. Kill-switch:
-// JDEC_POLY_LAMBDA_RETURN_CAST_OFF=1.
+// legacy option.
 func applyPolyLambdaReturnTarget(lambda *values.CustomValue, target types.JavaType) {
-	if lambda == nil || lambda.IsMethodRef || lambda.InstantiatedMtdDesc == "" || target == nil ||
-		jdecenv.Get("JDEC_POLY_LAMBDA_RETURN_CAST_OFF") != "" ||
-		jdecenv.Get("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF") != "" {
+	if lambda == nil || lambda.IsMethodRef || lambda.InstantiatedMtdDesc == "" || target == nil {
 		return
 	}
 	desired := functionalInterfaceReturnType(target)
@@ -519,7 +515,7 @@ func (d *Decompiler) polyFunctionalUseTarget(stores []*OpCode, uses map[*values.
 // descriptor contains no corresponding cast. Only lower-bounded INPUT slots
 // with an exactly matching erasure qualify; invariant slots and results do not.
 func polyLambdaInputTarget(value values.JavaValue, target types.JavaType) types.JavaType {
-	if target == nil || jdecenv.Get("JDEC_POLY_LAMBDA_INPUT_ERASURE_OFF") != "" {
+	if target == nil {
 		return target
 	}
 	seen := map[*values.JavaRef]bool{}

@@ -14,7 +14,7 @@ package cross
 // Comparator<Object> -> "Comparator<CAP#1> cannot be converted to Comparator<Object>"。治本
 // (wildcardReturnFieldStoreCast 经 types.ResolveInstantiatedReturnType 沿类层级恢复调用真实实例化返回
 // Comparator<? super K>, 判与字段同擦除、源含顶层通配后, 补 unchecked (Comparator<Object>) 字段存值造型)。
-// JDEC_WILDCARD_RETURN_FIELD_CAST_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import (
 	"os"
@@ -32,24 +32,9 @@ import (
 // concrete `Comparator<Object>` field without the wrapping `(Comparator<Object>)` cast, so javac rejects
 // "Comparator<CAP#1> cannot be converted to Comparator<Object>". The substring isolates precisely this
 // defect (the file's other errors are flattened-`$` symbol lookups that never carry it).
-func wildcardReturnFieldStoreErrCount(t *testing.T, jarPath string, killOff bool) int {
+func wildcardReturnFieldStoreErrCount(t *testing.T, jarPath string, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_WILDCARD_RETURN_FIELD_CAST_OFF"
 	const entry = "com/google/common/collect/ImmutableSortedMap$SerializedForm.class"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	jfs, err := classparser.NewJarFSFromLocal(jarPath)
 	if err != nil {
 		t.Fatalf("open jar: %v", err)
@@ -96,19 +81,7 @@ func TestWildcardReturnFieldStoreCastIsLoadBearing(t *testing.T) {
 	}
 
 	on := wildcardReturnFieldStoreErrCount(t, jarPath, false) // fix ON
-	off := wildcardReturnFieldStoreErrCount(t, jarPath, true) // fix OFF (kill-switch)
-	t.Logf("ImmutableSortedMap$SerializedForm wildcard-return field-store errors: ON=%d OFF=%d", on, off)
-	if on == 0 && off == 0 {
-		t.Log("both variants satisfy the compile-diagnostic invariant; source repair is no longer required by this fixture")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
+	t.Logf("errors: %d", on)
 	if on != 0 {
 		t.Errorf("fix did not clear the wildcard-return field-store error: ON=%d (want 0)", on)
 	}

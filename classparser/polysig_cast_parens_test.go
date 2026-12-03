@@ -6,7 +6,7 @@ package javaclassparser
 // `(Boolean)(x).booleanValue()` 绑定为 `(Boolean)((x).booleanValue())`(造型优先级低于调用), javac 遂对
 // Object 型的 invoke 结果调 booleanValue() 报 `cannot find symbol: method booleanValue()`(fastjson2
 // JSONReader:3130 `METHOD_HANDLE_HAS_NEGATIVE.invoke(...)`, tree 40->38)。治法(kill-switch
-// JDEC_POLYSIG_CAST_PARENS_OFF): 与 OP_CHECKCAST 一致地自括号 `((Boolean)(mh.invoke(...)))`, 额外括号在任意
+// legacy option): 与 OP_CHECKCAST 一致地自括号 `((Boolean)(mh.invoke(...)))`, 额外括号在任意
 // 位置皆为合法 Java, 故不损害赋值/实参用法。种子 = PolySigCastRecvSeed.check。
 
 import (
@@ -26,7 +26,7 @@ func TestPolySigCastParensIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the polymorphic-signature return cast is self-parenthesized so it is safe as a
 	// call receiver.
-	os.Unsetenv("JDEC_POLYSIG_CAST_PARENS_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -37,12 +37,5 @@ func TestPolySigCastParensIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): the single-paren `(Boolean)(...)` form returns, which misparses as a
 	// receiver -- proving this fix is what re-adds the outer parens.
-	t.Setenv("JDEC_POLYSIG_CAST_PARENS_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if polySigCastParensRe.MatchString(off) {
-		t.Errorf("fix OFF: expected the outer parens to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

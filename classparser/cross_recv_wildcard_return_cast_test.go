@@ -25,8 +25,8 @@ func TestCrossRecvWildcardReturnCastIsLoadBearing(t *testing.T) {
 		b, e := os.ReadFile("testdata/regression/" + name + ".class")
 		return b, e == nil
 	}
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_CROSS_RECV_WILDCARD_RET_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := DecompileWithResolver(data, resolver)
 		if err != nil {
 			t.Fatal(err)

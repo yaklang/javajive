@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialCaughtSelectionSkipsUnassignedContinuation(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class CandidatePicker {
  public static int attempted,scored,caught,metadata;

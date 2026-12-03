@@ -53,7 +53,7 @@ func TestAdversarialRecordCanonicalParametersUseComponentHeaderProjection(t *tes
 	}
 	for _, mode := range []DecompileMode{Precision, Compatibility} {
 		t.Run(string(mode), func(t *testing.T) {
-			result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{Mode: mode, TargetSourceVersion: 17, EnvSnapshot: map[string]string{}})
+			result, err := DecompileWithOptions(bytes.Clone(raw), DecompileOptions{Mode: mode, TargetSourceVersion: 17})
 			if err != nil || result.Status != "complete" || strings.Contains(result.Source, DecompileStubMarker) {
 				t.Fatalf("canonical component source: %v status=%s\n%s", err, result.Status, result.Source)
 			}

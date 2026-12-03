@@ -43,7 +43,7 @@ func originalJarClassForReview(t *testing.T, relative, entry string) []byte {
 	return nil
 }
 
-func assertOriginalCatchContract(t *testing.T, raw []byte, switches ...string) {
+func assertOriginalCatchContract(t *testing.T, raw []byte) {
 	t.Helper()
 	object, err := Parse(raw)
 	if err != nil {
@@ -65,23 +65,18 @@ func assertOriginalCatchContract(t *testing.T, raw []byte, switches ...string) {
 		}
 	}
 	catch := regexp.MustCompile(`catch\s*\(\s*([\w.$]+(?:\s*\|\s*[\w.$]+)*)\s+\w+\s*\)`)
-	for _, setting := range []string{"", "1"} {
-		for _, key := range switches {
-			t.Setenv(key, setting)
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, match := range catch.FindAllStringSubmatch(source, -1) {
+		for _, name := range strings.Split(match[1], "|") {
+			name = strings.TrimSpace(name)
+			got[name[strings.LastIndex(name, ".")+1:]] = true
 		}
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := map[string]bool{}
-		for _, match := range catch.FindAllStringSubmatch(source, -1) {
-			for _, name := range strings.Split(match[1], "|") {
-				name = strings.TrimSpace(name)
-				got[name[strings.LastIndex(name, ".")+1:]] = true
-			}
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("switch=%q: emitted catch types %v differ from original %v\n%s", setting, got, want, source)
-		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("emitted catch types %v differ from original %v\n%s", got, want, source)
 	}
 }

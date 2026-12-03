@@ -20,7 +20,7 @@ func TestAdversarialEnumConstructorErasureRequiresForwardingNotMarkerSpelling(t 
  LEFT(1L,-0.0){public long apply(long x){return x+step;}},RIGHT(2L,0.5){public long apply(long x){return x-step;}};
  final long step;final double bias;EnumPort(long step,double bias){this.step=step;this.bias=bias;}public abstract long apply(long x);
 }`, "EnumPort", "source,lines,vars", false)
-	for _, variant := range []string{"original", "opaque marker spelling", "ordinary constructor", "wrong receiver", "wrong argument", "effectful prefix", "missing delegation", "nonprivate target", "duplicate bridge", "different throws", "kill switch", "modern nest version", "budget", "canceled"} {
+	for _, variant := range []string{"original", "opaque marker spelling", "ordinary constructor", "wrong receiver", "wrong argument", "effectful prefix", "missing delegation", "nonprivate target", "duplicate bridge", "different throws", "modern nest version", "budget", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
 			object := mustParseLowering(t, bytes.Clone(files["EnumPort.class"]))
 			var bridge *MemberInfo
@@ -69,8 +69,6 @@ func TestAdversarialEnumConstructorErasureRequiresForwardingNotMarkerSpelling(t 
 				object.Methods = append(object.Methods, bridge)
 			case "different throws":
 				bridge.Attributes = append(bridge.Attributes, &ExceptionsAttribute{ExceptionIndexTable: []uint16{uint16(object.ConstantPoolManager.AddNewClassInfo("java/io/IOException"))}})
-			case "kill switch":
-				t.Setenv("JDEC_NO_ENUM_MARKER_CTOR", "1")
 			case "modern nest version":
 				object.MajorVersion = 55
 			case "budget":

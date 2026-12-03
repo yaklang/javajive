@@ -3,9 +3,6 @@ package javaclassparser
 import "testing"
 
 func TestAdversarialRemainingNumericReadConcatAndInitRoundTrip(t *testing.T) {
-	for _, flag := range []string{"JDEC_ORIG14_REMAINING_OFF", "JDEC_FREEMARKER_REMAINING_OFF", "JDEC_LOGBACK_REMAINING_OFF"} {
-		t.Setenv(flag, "1")
-	}
 	roundTripGenericFlowUnits(t, "RemainingFlowReview", `import java.util.*;import java.io.*;import java.lang.reflect.*;
 class FlowEffects{static String trace="";static final IOException readError=new IOException("original");static final Exception initError=new Exception("original");static boolean failCtor;static <E extends Throwable>void sneaky(Throwable error)throws E{throw (E)error;}static final RuntimeException runtime=new IllegalStateException("original");static Object markup(boolean fail)throws Exception{trace+="M";if(fail)throw initError;return new Object();}}
 class FlowWrap{final Object value;FlowWrap(Object value){FlowEffects.trace+="W";if(FlowEffects.failCtor)FlowEffects.<RuntimeException>sneaky(FlowEffects.initError);this.value=value;}}
@@ -33,7 +30,6 @@ public class RemainingFlowReview{
 // outside that interval. A generic sneaky throw is legal JVM behavior, so its
 // original exception object must not become a new catch wrapper.
 func TestAdversarialUnprotectedClinitConstructorFailureDomainRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_FREEMARKER_REMAINING_OFF", "1")
 	roundTripGenericFlowUnits(t, "ClinitFailureDriver", `class InitDomainSupport{static String trace="";static final Exception failure=new Exception("original");static <E extends Throwable>void sneaky(Throwable error)throws E{throw (E)error;}static Object markup()throws Exception{trace+="M";return new Object();}}
 class InitDomainValue{InitDomainValue(Object value){InitDomainSupport.trace+="C";InitDomainSupport.<RuntimeException>sneaky(InitDomainSupport.failure);}}
 class InitDomainConsumer{static final Object MARK;static final InitDomainValue VALUE;static{try{MARK=InitDomainSupport.markup();}catch(Exception error){throw new IllegalStateException(error);}VALUE=new InitDomainValue(MARK);}}

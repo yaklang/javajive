@@ -43,7 +43,6 @@ func TestAdversarialProtectedBooleanDefinitionsKeepJoinedReturn(t *testing.T) {
 			for _, recovery := range []string{"default", "strict"} {
 				t.Run(compiler.name+"/"+owner+"/"+recovery, func(t *testing.T) {
 					if recovery == "strict" {
-						t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 					}
 					source := strings.ReplaceAll(protectedBooleanJoinFixture, "BooleanOwner", owner)
 					compile := func(debug string) map[string][]byte {
@@ -52,7 +51,7 @@ func TestAdversarialProtectedBooleanDefinitionsKeepJoinedReturn(t *testing.T) {
 						}
 						return nativeCompileDebugClasses(t, source, debug)
 					}
-					testNativeIndependentCompilerFamilyWithPolicies(t, compile, compiler.profile, compiler.javac, []string{owner}, "BooleanDriver", "80:boolean-join:values:effects:failure-identity\n", nil, nil, []string{"normal", "no-source-rewrites", "no-core-cleanups"}, nativeLexicalExactSignatures)
+					testNativeIndependentCompilerFamilyWithPolicies(t, compile, compiler.profile, compiler.javac, []string{owner}, "BooleanDriver", "80:boolean-join:values:effects:failure-identity\n", nil, nil, []string{"normal"}, nativeLexicalExactSignatures)
 				})
 			}
 		}

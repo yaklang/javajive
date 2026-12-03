@@ -39,7 +39,7 @@ func TestAdversarialIndependentSourceTransactionRejectsLatePeerFailure(t *testin
 				t.Run(first, func(t *testing.T) {
 					z := nativeArchive(t, files)
 					defer z.Close()
-					snap := snapshotJDECEnv()
+
 					plans := map[string]*nativeMemberPrepared{}
 					roots := map[string]*ClassObject{}
 					for _, name := range []string{"CyclicA$Capsule", "CyclicB$Capsule"} {
@@ -49,7 +49,7 @@ func TestAdversarialIndependentSourceTransactionRejectsLatePeerFailure(t *testin
 						}
 						roots[name] = root
 						certificate := z.nativeMemberReader(root).originalNativeMemberIndependentRoot()
-						plans[name] = z.prepareNativeMemberFamilyFromRoot(root, snap, certificate)
+						plans[name] = z.prepareNativeMemberFamilyFromRoot(root, certificate)
 						if certificate == nil || plans[name] == nil {
 							t.Fatal("fixture failed before final body rendering", name)
 						}
@@ -72,7 +72,7 @@ func TestAdversarialIndependentSourceTransactionRejectsLatePeerFailure(t *testin
 						t.Fatal("late unsupported peer claimed completion")
 					}
 					names := []string{"CyclicA$Capsule", "CyclicB$Capsule"}
-					if got := z.nativeIndependentTransactionEntry(roots[first], names, snap); got != nil {
+					if got := z.nativeIndependentTransactionEntry(roots[first], names); got != nil {
 						t.Fatal("healthy prefix published after late peer failure")
 					}
 					if z.nativeMembersBytes != 0 || z.sourceOwnership.bytes != 0 {

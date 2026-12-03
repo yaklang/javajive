@@ -15,7 +15,6 @@ func TestAdversarialCheckedLambdaInputPrecedesDeclarationMetadata(t *testing.T) 
 		for _, profile := range []SourceCompilerProfile{NativeJavac8, ModernJavac} {
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", owner, profile, debug), func(t *testing.T) {
-					t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 					fixture := strings.ReplaceAll(checkedInputFixture, "InputOwner", owner)
 					fixture = strings.ReplaceAll(fixture, "InputDriver", "SuffixDriver")
 					constructorSuffixFamilyWithOriginalCompilerRoundTrip(t, fixture, debug, []string{owner, owner + "$Caller"}, "input:cast:null:effect:identity:physical-ABI\n", 8, 8, ModernJavac, profile)

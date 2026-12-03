@@ -4,7 +4,7 @@ package javaclassparser
 // ListLike 继承 MapLike<K,V>, MapLike 声明 Map<K,Collection<V>> asMap()。故 asMap() 真实泛型返回是
 // Map<K,Collection<V>>, 与声明返回同 raw 擦除(Map)但实参不同(不变型): 直接造型 inconvertible,
 // 唯 raw 桥接 (Map<K,List<V>>)(Map)value 合法。字节码里 checkcast 到 Map 均 no-op 被丢弃, 反编译得裸
-// return。治法(JDEC_PARAM_RETURN_RAW_BRIDGE_OFF): 经接收者层级 SiblingClassSig 恢复 asMap 的真实实例化
+// return。治法(legacy option): 经接收者层级 SiblingClassSig 恢复 asMap 的真实实例化
 // 泛型返回, 判定同擦除异参后重新发出桥接造型。镜像 guava Multimaps.asMap(ListMultimap)。
 // 需 MapLike/ListLike 兄弟单元由 resolver 提供(单类反编译无 SiblingClassSig, 治本不触发)。
 
@@ -30,7 +30,6 @@ func TestParameterizedReturnRawBridgeIsLoadBearing(t *testing.T) {
 		return b, true
 	}
 
-	os.Unsetenv("JDEC_PARAM_RETURN_RAW_BRIDGE_OFF")
 	on, err := DecompileWithResolver(seed, resolver)
 	if err != nil {
 		t.Fatalf("decompile (bridge ON) failed: %v", err)
@@ -44,13 +43,5 @@ func TestParameterizedReturnRawBridgeIsLoadBearing(t *testing.T) {
 	// bridge off the receiver's asMap() reads as RAW Map and a concrete-arg return target
 	// (Map<K,List<V>>) matches the general helper. Disable BOTH so the OFF branch proves no bridge path
 	// remains (a bare `return var0.asMap()`), keeping this a true load-bearing assertion.
-	t.Setenv("JDEC_PARAM_RETURN_RAW_BRIDGE_OFF", "1")
-	t.Setenv("JDEC_ERASED_GENERIC_CHAIN_RET_BRIDGE_OFF", "1")
-	off, err := DecompileWithResolver(seed, resolver)
-	if err != nil {
-		t.Fatalf("decompile (bridge OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "(Map) (var0.asMap())") {
-		t.Errorf("bridge OFF: expected the raw bridge to disappear (kill-switch not load-bearing), got:\n%s", off)
-	}
+
 }

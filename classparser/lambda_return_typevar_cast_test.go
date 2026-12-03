@@ -1,6 +1,6 @@
 package javaclassparser
 
-// 承重测试: lambda 体返回类型变量造型 (kill-switch JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF)。
+// 承重测试: lambda 体返回类型变量造型。
 //
 // 一个泛型方法返回 `Supplier<T>` / `Function<T,R>` 等, 其 lambda 体经 raw 接收者(或 Object 返回
 // 的方法)取到一个擦除成 Object 的值; 字节码里 lambda 的实现方法是擦除的 `Object m(...)`, 故
@@ -26,7 +26,7 @@ func TestLambdaReturnTypevarCastIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): the Supplier/Function lambda bodies carry the unchecked `(T)`/`(R)` cast on the
 	// erased-Object return expression, matching the source.
-	os.Unsetenv("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -41,15 +41,5 @@ func TestLambdaReturnTypevarCastIsLoadBearing(t *testing.T) {
 	// Fix OFF: the bare (uncastable) Object-returning lambda body reappears, proving the cast is
 	// load-bearing -- javac would reject it as "bad return type in lambda expression: Object cannot be
 	// converted to T".
-	t.Setenv("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "return (T) (") {
-		t.Errorf("fix OFF: expected NO `(T)` return cast, got:\n%s", off)
-	}
-	if strings.Contains(off, "return (R) (") {
-		t.Errorf("fix OFF: expected NO `(R)` return cast, got:\n%s", off)
-	}
+
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -33,7 +33,7 @@ func t19LambdaAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 		if serializable && d != nil && d.SerializableLambdaSource != nil {
 			serializedSource, qualified = d.SerializableLambdaSource(req)
 		}
-		retainedSerializable := serializable && !qualified && d != nil && d.RetainUnprovedSource && d.FunctionContext != nil && d.FunctionContext.Getenv("JDEC_RETAIN_SERIALIZABLE_LAMBDA_OFF") == ""
+		retainedSerializable := serializable && !qualified && d != nil && d.RetainUnprovedSource && d.FunctionContext != nil
 		res, handled := inspectAltMetafactoryFlagsWithSerializableSource(req, resultType, qualified || retainedSerializable)
 		if handled {
 			return res
@@ -133,7 +133,7 @@ func t19LambdaAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 		d.blockPartialFunctionalTarget = hasMarkers || flags&lambdaFlagSerializable != 0
 	}
 	defer func() { d.blockPartialFunctionalTarget = priorPartialBlock }()
-	if d.getenv("JDEC_METHODREF_INSTANTIATED_TYPE_OFF") == "" && len(static) >= 3 {
+	if len(static) >= 3 {
 		if inferred := inferDeclaredFunctionalType(d.FunctionContext, resultType, req.CallSiteName, t19MethodTypeDesc(static[0]), t19MethodTypeDesc(static[2])); inferred != nil {
 			resultType = inferred
 		}
@@ -315,29 +315,29 @@ func t19InlineLambda(req CallSiteRequest, d *Decompiler, static []values.JavaVal
 	}()
 
 	var lambdaReplace func(oldId *utils.VariableId, newId *utils.VariableId)
-	if d.getenv("JDEC_LAMBDA_CAPTURE_REBIND_OFF") == "" {
-		lambdaReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
-			for _, ca := range captured {
-				if ca != nil {
-					ca.ReplaceVar(oldId, newId)
-				}
+
+	lambdaReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
+		for _, ca := range captured {
+			if ca != nil {
+				ca.ReplaceVar(oldId, newId)
 			}
 		}
 	}
+
 	source, err := dumpLambdaSourceWithReferenceAdapter(d, impl, captured, resultType, static, req.OriginPC)
 	if err != nil {
 		return nil, fmt.Errorf("dump lambda method `%s.%s` error: %w", impl.Name, impl.Member, err)
 	}
 	methodStr := source.Code
 	var retTypevarCast string
-	if d.getenv("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF") == "" {
-		var instantiatedMT values.JavaValue
-		if len(static) >= 3 {
-			instantiatedMT = static[2]
-		}
-		fiRawName := lambdaReturnPositionTypevar(resultType, instantiatedMT)
-		retTypevarCast = resolveLambdaReturnTypevar(d.FunctionContext, fiRawName)
+
+	var instantiatedMT values.JavaValue
+	if len(static) >= 3 {
+		instantiatedMT = static[2]
 	}
+	fiRawName := lambdaReturnPositionTypevar(resultType, instantiatedMT)
+	retTypevarCast = resolveLambdaReturnTypevar(d.FunctionContext, fiRawName)
+
 	typ := resultType
 	var cv *values.CustomValue
 	writeFn := func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
@@ -388,7 +388,7 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 	capturedArgs := append([]values.JavaValue{}, capturedPop...)
 	refType := resultType
 	var declaredTarget types.JavaType
-	if d.getenv("JDEC_METHODREF_INSTANTIATED_TYPE_OFF") == "" && len(static) >= 3 {
+	if len(static) >= 3 {
 		if up := inferDeclaredLambdaTarget(d, resultType, static[0], static[2]); up != nil {
 			if inferLambdaTypeFromInstantiated(resultType, static[2]) == nil {
 				declaredTarget = up
@@ -400,15 +400,15 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 		capturedArgs = methodRefErasedReceiver(d.FunctionContext, impl, static[2], capturedArgs, req.CallSiteDescriptor)
 	}
 	var refReplace func(oldId *utils.VariableId, newId *utils.VariableId)
-	if d.getenv("JDEC_LAMBDA_CAPTURE_REBIND_OFF") == "" {
-		refReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
-			for _, ca := range capturedArgs {
-				if ca != nil {
-					ca.ReplaceVar(oldId, newId)
-				}
+
+	refReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
+		for _, ca := range capturedArgs {
+			if ca != nil {
+				ca.ReplaceVar(oldId, newId)
 			}
 		}
 	}
+
 	kind := impl.RefKind
 	member := impl.Member
 	owner := impl.Name
@@ -438,10 +438,7 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 func t19RenderMethodRef(funcCtx *class_context.ClassContext, kind uint8, owner, member string, captured []values.JavaValue) string {
 	typeName := t19OwnerSource(owner, funcCtx)
 	if member == "<init>" || kind == RefNewInvokeSpecial {
-		if jdecenv.Get("JDEC_CTOR_METHODREF_FIX_OFF") == "" {
-			return typeName + "::new"
-		}
-		return typeName + "::" + class_context.SafeIdentifier("new")
+		return typeName + "::new"
 	}
 	if strings.HasPrefix(owner, "[") && (member == "<init>" || member == "new") {
 		return typeName + "::new"
@@ -464,9 +461,7 @@ func t19WriteMethodRef(funcCtx *class_context.ClassContext, out *workbudget.Writ
 	typeName := t19OwnerSource(owner, funcCtx)
 	if member == "<init>" || kind == RefNewInvokeSpecial {
 		name := "new"
-		if jdecenv.Get("JDEC_CTOR_METHODREF_FIX_OFF") != "" {
-			name = class_context.SafeIdentifier("new")
-		}
+
 		return writeMethodReference(out, typeName, name)
 	}
 	if strings.HasPrefix(owner, "[") && member == "new" {

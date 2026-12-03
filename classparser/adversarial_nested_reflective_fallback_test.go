@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // The outer protected region also owns failures raised by the inner handler.
@@ -61,15 +59,15 @@ func testNestedReflectiveFallback(t *testing.T, fixture string) {
 							input := bytes.Clone(files["ReflectiveFallbackOwner.class"])
 							resolve := func(name string) ([]byte, bool) { raw, found := files[name+".class"]; return bytes.Clone(raw), found }
 							var result DecompileResult
-							err := jdecenv.Run(map[string]string{}, func() error {
+							err := func() error {
 								var e error
 								if mode == "legacy" {
 									result.Source, e = DecompileWithResolver(input, resolve)
 								} else {
-									result, e = DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: resolve})
+									result, e = DecompileWithOptions(input, DecompileOptions{Mode: mode, SourceCompiler: profile, TargetSourceVersion: 8, Resolve: resolve})
 								}
 								return e
-							})
+							}()
 							if err != nil || len(result.StubMethods) != 0 || strings.Contains(result.Source, DecompileStubMarker) || !bytes.Equal(input, files["ReflectiveFallbackOwner.class"]) {
 								t.Fatalf("source mode=%s status=%s err=%v diagnostics=%+v\n%s", mode, result.Status, err, result.Diagnostics, result.Source)
 							}

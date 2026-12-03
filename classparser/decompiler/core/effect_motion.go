@@ -311,7 +311,7 @@ func (d *Decompiler) canInlineCheckcastAtInvocation(value values.JavaValue, sour
 // identity, and an unchanged handler domain. Other or loop-carried stack joins
 // remain materialized.
 func (d *Decompiler) canInlineCheckcastIntoBranchMerge(value values.JavaValue, source, target *Node, origins map[int]*OpCode, foldedRef *values.JavaRef) bool {
-	if d == nil || d.getenv("JDEC_CHECKCAST_STACK_MERGE_OFF") != "" || source == nil || target == nil || foldedRef == nil {
+	if d == nil || source == nil || target == nil || foldedRef == nil {
 		return false
 	}
 	srcAssign, ok := source.Statement.(*statements.AssignStatement)
@@ -1134,7 +1134,7 @@ func (d *Decompiler) canInlineValue(value values.JavaValue, source, target *Node
 	if source == nil || source == target {
 		return false
 	}
-	if d.getenv("JDEC_IMMEDIATE_STORE_FOLD_OFF") == "" && d.canInlineImmediateStore(source, target, origins) {
+	if d.canInlineImmediateStore(source, target, origins) {
 		return true
 	}
 	if d.canInlineCheckcastAtInvocation(value, source, target, origins, foldedRef) {

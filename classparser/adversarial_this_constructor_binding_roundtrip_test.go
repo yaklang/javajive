@@ -3,7 +3,6 @@ package javaclassparser
 import "testing"
 
 func TestAdversarialThisConstructorOverloadBindingRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_THIS_CTOR_OVERLOAD_CAST_OFF", "1")
 	roundTripGenericFlow(t, "ThisConstructorBindingReview", `
 interface CtorLookup<K,V>{}
 class CtorLRU<K,V> implements CtorLookup<K,V>{}

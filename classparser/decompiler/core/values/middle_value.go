@@ -23,6 +23,11 @@ func (j *JavaCompare) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableI
 	j.JavaValue2.ReplaceVar(oldId, newId)
 }
 
+func (j *JavaCompare) replaceVarBudget(oldId *utils.VariableId, newId *utils.VariableId, visits *int) {
+	replaceVarChild(j.JavaValue1, oldId, newId, visits)
+	replaceVarChild(j.JavaValue2, oldId, newId, visits)
+}
+
 func (j *JavaCompare) Type() types.JavaType {
 	if j.comparisonWord {
 		return types.NewJavaPrimer(types.JavaInteger)

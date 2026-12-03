@@ -97,7 +97,7 @@ func testIndependentStandaloneCompletion(t *testing.T, omit bool) {
 				t.Run(label, func(t *testing.T) {
 					z := nativeArchive(t, files)
 					defer z.Close()
-					if _, _, known := z.nativeMemberDependencyAdmission("GenericBoundary$Loaded", nil, snapshotJDECEnv()); omit && known {
+					if _, _, known := z.nativeMemberDependencyAdmission("GenericBoundary$Loaded", nil); omit && known {
 						t.Fatal("fixture did not leave the larger graph unclosed")
 					}
 					if reverse {

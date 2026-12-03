@@ -118,13 +118,11 @@ func TestNativeJarSourceArtifactStorageRetainsAlgorithmsAndMetadata(t *testing.T
 					if err := os.WriteFile(jar, t23Zip(t, original), 0600); err != nil {
 						t.Fatal(err)
 					}
-					for _, mode := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, mode := range []string{"normal"} {
 						t.Run(mode, func(t *testing.T) {
 							if mode == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
 							}
 							if mode == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
 							}
 							artifact, err := NewJarSourceArtifactFromLocal(jar, 8, compiler, nil)
 							if err != nil {

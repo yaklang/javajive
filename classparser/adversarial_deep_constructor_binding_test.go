@@ -38,7 +38,6 @@ class SuffixDriver {public static void main(String[]args)throws Exception {
 `
 
 func TestAdversarialDeepMemberConstructorRetainsDeclaredGenericPayload(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, depth := range []int{1, 2, 3} {
 		for _, delegate := range []bool{false, true} {
 			for _, debug := range []string{"none", "source,lines,vars"} {

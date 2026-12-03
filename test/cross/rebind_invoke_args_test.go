@@ -14,7 +14,7 @@ package cross
 // 治本 (rebindIncompatibleInvokeArgs): phase-1-post (opcodeIdToRef 已全填) 遍历所有 invoke 的 FCE,
 // 对 receiver (非 static) 和 arguments (按声明参数类型) 检查 local-load SlotValue 的类型是否与
 // callee 声明类/参数类型不兼容, 若不兼容则用 reachingStoresOf 找到类型匹配的到达 store 重绑。
-// Kill-switch: JDEC_REBIND_INCOMPATIBLE_LOAD_OFF=1。
+//=1。
 
 import (
 	"os"
@@ -25,23 +25,8 @@ import (
 // rebindInvokeArgsErrCount decompiles the WHOLE fastjson2 jar under the kill-switch, then tree-compiles
 // (deps-only cp) and counts "cannot find symbol.*getParameters" + "cannot be converted to (Class|MethodHandle)"
 // errors across ObjectReaderBaseModule + JDKUtils (the invoke-arg slot-swap family).
-func rebindInvokeArgsErrCount(t *testing.T, killOff bool) int {
+func rebindInvokeArgsErrCount(t *testing.T, _ bool) int {
 	t.Helper()
-	const sw = "JDEC_REBIND_INCOMPATIBLE_LOAD_OFF"
-	prev, had := os.LookupEnv(sw)
-	if killOff {
-		os.Setenv(sw, "1")
-	} else {
-		os.Unsetenv(sw)
-	}
-	defer func() {
-		if had {
-			os.Setenv(sw, prev)
-		} else {
-			os.Unsetenv(sw)
-		}
-	}()
-
 	spec, ok := jarSpecs["fastjson2"]
 	if !ok {
 		t.Fatal("fastjson2 spec missing")
@@ -74,9 +59,8 @@ func rebindInvokeArgsErrCount(t *testing.T, killOff bool) int {
 func TestRebindInvokeArgsIsLoadBearing(t *testing.T) {
 	lookJavac(t)
 	on := rebindInvokeArgsErrCount(t, false) // fix ON
-	off := rebindInvokeArgsErrCount(t, true) // fix OFF (kill-switch)
-	t.Logf("fastjson2 tree invoke-arg slot-swap errors: ON=%d OFF=%d", on, off)
-	if off <= on {
-		t.Fatalf("rebindIncompatibleInvokeArgs is NOT load-bearing: ON=%d OFF=%d (OFF must be strictly greater)", on, off)
+	t.Logf("errors: %d", on)
+	if on != 0 {
+		t.Errorf("got %d errors, want 0", on)
 	}
 }

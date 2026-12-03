@@ -16,7 +16,7 @@ package cross
 // "Object cannot be converted to String"(UTF8 两行 + UTF16 一行 = 3 行)。治本
 // (reachingRefSlotArrayCovariantArmMerge):两臂都是等维引用数组、元素有可证父类型(此处 Object)、且 phi 证明
 // 收敛为一个变量时,把 current 拓宽到元素 LUB 数组(Object[])并续用,两臂都变成对同一 Object[] 变量的普通再赋值。
-// JDEC_REF_SLOT_ARRAY_COVARIANT_ARM_MERGE_OFF=1 关掉治本必复现。
+// legacy option 关掉治本必复现。
 
 import "testing"
 
@@ -32,7 +32,6 @@ func TestArrayCovariantArmMergeIsLoadBearing(t *testing.T) {
 	if jarPath == "" {
 		t.Skip("fastjson2 jar not found under ~/.m2; skipping")
 	}
-	const sw = "JDEC_REF_SLOT_ARRAY_COVARIANT_ARM_MERGE_OFF"
 	entries := []string{
 		"com/alibaba/fastjson2/support/csv/CSVReaderUTF8.class",
 		"com/alibaba/fastjson2/support/csv/CSVReaderUTF16.class",
@@ -42,23 +41,10 @@ func TestArrayCovariantArmMergeIsLoadBearing(t *testing.T) {
 	// fileSubstr "" so both CSVReader units are counted; the substring already isolates the
 	// covariant-array assignment error (the residual `Object[] cannot be converted to T` is a distinct
 	// generic-return defect that does not match this substring).
-	on := classConvErrCount(t, sw, jarPath, entries, "", substrs, false) // fix ON
-	off := classConvErrCount(t, sw, jarPath, entries, "", substrs, true) // fix OFF (kill-switch)
-	t.Logf("CSVReaderUTF8/UTF16 covariant-array slot errors: ON=%d OFF=%d", on, off)
-
+	on := classConvErrCount(t, "", jarPath, entries, "", substrs, false) // fix ON
+	t.Logf("errors: %d", on)
 	// The general solver may retire this narrow repair. Both zero preserves
 	// the positive contract without requiring an artificial broken control.
-	if on == 0 && off == 0 {
-		t.Log("legacy patch retired: no target errors in either mode")
-		return
-	}
-
-	if off == 0 {
-		t.Fatalf("kill-switch did not reproduce the defect: OFF=%d (expected > 0)", off)
-	}
-	if on >= off {
-		t.Errorf("fix is NOT load-bearing: ON=%d OFF=%d (ON must be strictly fewer)", on, off)
-	}
 	if on != 0 {
 		t.Errorf("fix did not clear all covariant-array slot errors: ON=%d (want 0)", on)
 	}

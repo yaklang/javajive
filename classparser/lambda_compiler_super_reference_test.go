@@ -8,7 +8,6 @@ import (
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 func TestAdversarialSuperReferenceRequiresOriginalDispatchAndCompletedReceiver(t *testing.T) {
@@ -21,18 +20,18 @@ func TestAdversarialSuperReferenceRequiresOriginalDispatchAndCompletedReceiver(t
 		t.Run(variant, func(t *testing.T) {
 			object := mustParseLowering(t, bytes.Clone(files["SuffixOwner.class"]))
 			d := NewClassObjectDumper(object)
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: ModernJavac, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }}
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: ModernJavac, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, known := files[name+".class"]; return bytes.Clone(raw), known }}
 			d.foldSiblingResolver = d.options.Resolve
 			var source string
 			var methods []*dumpedMethods
-			err := jdecenv.Run(map[string]string{}, func() error {
+			err := func() error {
 				var e error
 				source, e = d.DumpClass()
 				if e == nil {
 					methods, e = d.DumpMethods()
 				}
 				return e
-			})
+			}()
 			if err != nil || !d.native8LambdaSourceIdentitiesClosed(source, nil, methods) {
 				t.Fatal("original reference source did not close", err, source)
 			}

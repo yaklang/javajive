@@ -2,7 +2,7 @@ package javaclassparser
 
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
-	"os"
+
 	"regexp"
 	"strings"
 	"testing"
@@ -10,7 +10,7 @@ import (
 
 func TestIdentSelfCastRewritesParenForms(t *testing.T) {
 	in := "throw (var1) var1;\nthrow new Foo((var2)(var2));\nreturn (Throwable) var3;\n"
-	os.Unsetenv("JDEC_IDENT_SELF_CAST_OFF")
+
 	on := fixIdentSelfCast(in)
 	if strings.Contains(on, "(var1) var1") || strings.Contains(on, "(var2)(var2)") {
 		t.Errorf("ON still has self-cast:\n%s", on)
@@ -24,10 +24,7 @@ func TestIdentSelfCastRewritesParenForms(t *testing.T) {
 	if !strings.Contains(on, "(Throwable) var3") {
 		t.Errorf("ON must keep real type cast, got:\n%s", on)
 	}
-	t.Setenv("JDEC_IDENT_SELF_CAST_OFF", "1")
-	if fixIdentSelfCast(in) != in {
-		t.Errorf("OFF expected identity")
-	}
+
 }
 
 func TestCallableStatementSelfCastIsLoadBearing(t *testing.T) {
@@ -40,7 +37,7 @@ func TestCallableStatementSelfCastIsLoadBearing(t *testing.T) {
 		assertReviewedOpcode(t, code, op.pc, op.kind)
 	}
 	reviewedControlInvokes(t, code, object, reviewedViewInvoke{"java/util/concurrent/CountDownLatch", "countDown", "()V", core.OP_INVOKEVIRTUAL}, reviewedViewInvoke{"org/junit/runners/model/Statement", "evaluate", "()V", core.OP_INVOKEVIRTUAL})
-	assertReviewedSources(t, raw, "JDEC_IDENT_SELF_CAST_OFF", func(source string) {
+	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedControlBody(t, source, `public\s+Throwable\s+call\(\)`)
 		first := requireReviewedPattern(t, body, `catch\(Exception\s+(\w+)\)`)[1]
 		second := requireReviewedPattern(t, body, `catch\(Throwable\s+(\w+)\)`)[1]
@@ -71,8 +68,7 @@ func TestCategoryFilterFactorySelfCastIsLoadBearing(t *testing.T) {
 	}
 	reviewedControlInvokes(t, code, object, reviewedViewInvoke{"org/junit/experimental/categories/CategoryFilterFactory", "parseCategories", "(Ljava/lang/String;)Ljava/util/List;", core.OP_INVOKESPECIAL}, reviewedViewInvoke{"org/junit/experimental/categories/CategoryFilterFactory", "createFilter", "(Ljava/util/List;)Lorg/junit/runner/manipulation/Filter;", core.OP_INVOKEVIRTUAL}, reviewedViewInvoke{"org/junit/runner/FilterFactory$FilterNotCreatedException", "<init>", "(Ljava/lang/Exception;)V", core.OP_INVOKESPECIAL})
 	resolve := reviewedCategoryOriginalMetadata(t, raw)
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_IDENT_SELF_CAST_OFF", setting)
+	{
 		for _, mode := range []DecompileMode{Precision, Compatibility, "legacy"} {
 			var source string
 			if mode == "legacy" {

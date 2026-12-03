@@ -12,27 +12,6 @@ func TestInlineJSRAcrossSwitchAndWideBranches(t *testing.T) {
 	}
 }
 
-// JDEC_JSR_WIDE_INLINE_OFF must restore the pre-fix bail for switch and wide
-// targets while leaving the narrow jsr path inlined.
-func TestJSRWideInlineIsLoadBearing(t *testing.T) {
-	fixtures := jsrInlineFixtures()
-	t.Setenv("JDEC_JSR_WIDE_INLINE_OFF", "1")
-	if jsrSurvives(t, fixtures["narrow jsr"]) {
-		t.Fatal("narrow jsr must still inline with the kill-switch set")
-	}
-	for _, name := range []string{InstrInfos[OP_TABLESWITCH].Name, InstrInfos[OP_LOOKUPSWITCH].Name, "jsr_w", "goto_w in subroutine"} {
-		if !jsrSurvives(t, fixtures[name]) {
-			t.Fatalf("%s: kill-switch did not restore the pre-fix bail", name)
-		}
-	}
-	t.Setenv("JDEC_JSR_WIDE_INLINE_OFF", "")
-	for name, code := range fixtures {
-		if jsrSurvives(t, code) {
-			t.Fatalf("%s: switch ON left a subroutine", name)
-		}
-	}
-}
-
 func jsrInlineFixtures() map[string][]byte {
 	fixtures := map[string][]byte{}
 	for _, opcode := range []int{OP_TABLESWITCH, OP_LOOKUPSWITCH} {

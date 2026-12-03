@@ -21,8 +21,8 @@ func TestTypeVarLocalReassignCastIsLoadBearing(t *testing.T) {
 
 	assertReviewedGenericField(t, data, "iTransformers", "[Lorg/apache/commons/collections4/Transformer;", "[Lorg/apache/commons/collections4/Transformer<-TT;+TT;>;")
 	var on string
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_TYPEVAR_LOCAL_REASSIGN_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

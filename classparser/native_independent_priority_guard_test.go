@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -35,25 +34,25 @@ func TestAdversarialIndependentPriorityClosesAllRolesAndNamespacesBeforeSource(t
 			control.Close()
 			z := nativeArchive(t, files)
 			defer z.Close()
-			snap := snapshotJDECEnv()
-			parts, cyclic, known := z.nativeMemberDependencyAdmission(first, nil, snap)
+
+			parts, cyclic, known := z.nativeMemberDependencyAdmission(first, nil)
 			if !known || !cyclic || len(parts) != 2 || parts[0] != first || parts[1] != second {
 				t.Fatal("original ordered component not established", parts, cyclic, known)
 			}
 			if variant != "mixed ordinary role" {
-				policy, _ := json.Marshal(snap)
+
 				prefix := ""
 				if variant != "normal conflict" {
 					prefix = "independent-static\x00"
 				}
-				entry := z.nativeMemberPolicyEntry(prefix + second + "\x00" + string(policy))
+				entry := z.nativeMemberPolicyEntry(prefix + second)
 				if variant == "flat namespace" {
 					entry.flatSourceCommitted = true
 				} else {
 					entry.transaction = &nativeMemberTransaction{}
 				}
 			}
-			if got := z.nativeIndependentTransactionEntry(root, parts, snap); got != nil || z.nativeMembersBytes != 0 || z.sourceOwnership.bytes != 0 || len(z.nativeMemberTransactions) != 0 {
+			if got := z.nativeIndependentTransactionEntry(root, parts); got != nil || z.nativeMembersBytes != 0 || z.sourceOwnership.bytes != 0 || len(z.nativeMemberTransactions) != 0 {
 				t.Fatal("denied component published source during its eligibility query")
 			}
 		})

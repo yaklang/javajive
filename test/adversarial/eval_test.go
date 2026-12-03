@@ -1121,8 +1121,8 @@ func decompileWith(raw []byte, timeout time.Duration) (classparser.DecompileResu
 		result, err = classparser.DecompileWithOptions(raw, classparser.DecompileOptions{
 			Mode:                classparser.Precision,
 			TargetSourceVersion: 8,
-			EnvSnapshot:         map[string]string{},
-			Context:             ctx,
+
+			Context: ctx,
 			Limits: classparser.Limits{
 				MaxInputBytes: 1 << 20, MaxReadBytes: 1 << 20, MaxParseItems: 1_000_000,
 				MaxGraphScans: 1_000_000, MaxGraphEdges: 1_000_000, MaxSetElementWork: 10_000_000,

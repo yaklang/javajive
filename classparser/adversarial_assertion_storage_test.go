@@ -162,7 +162,7 @@ func TestAdversarialAssertionStoragePreservesInheritanceStatusAndABI(t *testing.
 		for _, named := range []bool{false, true} {
 			for _, prefix := range []string{"FieldBinding", "ReboundStorage"} {
 				for _, debug := range []string{"none", "source,lines,vars"} {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						label := compiler.name + "/" + prefix + "/" + debug + "/" + policy
 						if named {
 							label += "/parameters"
@@ -170,12 +170,6 @@ func TestAdversarialAssertionStoragePreservesInheritanceStatusAndABI(t *testing.
 							label += "/unnamed"
 						}
 						t.Run(label, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							fixture := assertionStorageFixture
 							if named {
 								fixture = strings.NewReplacer("fromChild(int n,Object token)", "fromChild(int n,Object $jdec$storage$3)", "FieldBindingEffects.message(token)", "FieldBindingEffects.message($jdec$storage$3)").Replace(fixture)

@@ -18,8 +18,8 @@ func TestCtorRawFIMethodRefCastIsLoadBearing(t *testing.T) {
 	}
 	assertReviewedSAMInstantiation(t, data, "(Ljava/lang/Object;Ljava/lang/Object;)V => (Ljava/lang/Throwable;[Ljava/lang/StackTraceElement;)V")
 	// Bootstrap-derived functional binding supersedes this spelling workaround.
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_CTOR_RAWFI_METHODREF_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

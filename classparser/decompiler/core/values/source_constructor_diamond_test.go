@@ -7,10 +7,10 @@ import (
 )
 
 func TestSourceConstructorDiamondRequiresFunctionalOperandAndOriginalSignature(t *testing.T) {
-	for _, variant := range []string{"lambda", "ordinary", "unknown", "nongeneric", "disabled", "missing call", "nil node", "nil context", "nil type"} {
+	for _, variant := range []string{"lambda", "ordinary", "unknown", "nongeneric", "missing call", "nil node", "nil context", "nil type"} {
 		t.Run(variant, func(t *testing.T) {
 			calls := 0
-			ctx := &class_context.ClassContext{Env: func(string) string { return "" }, SiblingClassSig: func(name string) (string, map[string]string, bool) {
+			ctx := &class_context.ClassContext{SiblingClassSig: func(name string) (string, map[string]string, bool) {
 				calls++
 				if name != "example/Box" {
 					t.Fatalf("foreign class %s", name)
@@ -27,8 +27,6 @@ func TestSourceConstructorDiamondRequiresFunctionalOperandAndOriginalSignature(t
 			switch variant {
 			case "ordinary":
 				node.ConstructorCall.Arguments = []JavaValue{NewJavaLiteral("null", types.NewJavaClass("java.io.Serializable"))}
-			case "disabled":
-				ctx.Env = func(string) string { return "1" }
 			case "missing call":
 				node.ConstructorCall = nil
 			case "nil node":

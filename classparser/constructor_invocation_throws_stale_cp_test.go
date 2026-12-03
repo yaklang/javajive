@@ -51,7 +51,7 @@ class ReviewGenericCastDriver {
 // mutation changes a CHECKCAST class constant; the entire Code byte slice,
 // method Signature, Exceptions, flags and selected constructor are unchanged.
 func TestAdversarialConstructorInvocationGenericThrowsRejectsStaleCheckcastConstant(t *testing.T) {
-	evidence := os.Getenv("JDEC_REVIEW_EVIDENCE")
+	evidence := os.Getenv("JAVAJIVE_REVIEW_EVIDENCE")
 	if evidence == "" {
 		evidence = t.TempDir()
 	}

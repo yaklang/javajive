@@ -9,9 +9,6 @@ import (
 // unrelated API parameter. Nested captures keep their own lexical identities;
 // packed generic varargs retain the original runtime array and allocation.
 func TestAdversarialRemainingSAMScopeAndPackedArrayRoundTrip(t *testing.T) {
-	for _, flag := range []string{"JDEC_HIKARICP_REMAINING_OFF", "JDEC_POOL2_REMAINING_OFF", "JDEC_VISITANNOTATION_CONSUMER_CAST_OFF", "JDEC_LAMBDA_RAW_JDK_RECV_CAST_OFF", "JDEC_VARARGS_SPREAD_OFF"} {
-		t.Setenv(flag, "1")
-	}
 	roundTripGenericFlow(t, "RemainingSAMReview", `import java.util.*;import java.util.function.*;import java.util.stream.*;import java.lang.ref.*;import java.io.*;
 class SamEffects{static String trace="";static final RuntimeException failure=new IllegalArgumentException("original");static boolean touch(String v){trace+="T";if("throw".equals(v))throw failure;return v!=null;}}
 interface SamMetric{}

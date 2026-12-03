@@ -66,14 +66,8 @@ func TestAdversarialAuthoredMethodParameterNamesRoundTrip(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(debug, func(t *testing.T) {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							methodParameterNameRoundTrip(t, fixture, debug)
 						})
 					}
@@ -250,7 +244,7 @@ func methodParameterNamesAllMethodDeclarations(t *testing.T, raw []byte) map[str
 
 func methodParameterNameDirectory(t *testing.T, stage string) string {
 	t.Helper()
-	if evidence := os.Getenv("JDEC_PARAMETER_NAMES_EVIDENCE"); evidence != "" {
+	if evidence := os.Getenv("JAVAJIVE_PARAMETER_NAMES_EVIDENCE"); evidence != "" {
 		path := filepath.Join(evidence, filepath.FromSlash(t.Name()), stage)
 		if err := os.MkdirAll(path, 0700); err != nil {
 			t.Fatal(err)

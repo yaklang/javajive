@@ -34,13 +34,11 @@ func TestNativeReleaseOwnershipRoundTrip(t *testing.T) {
 		}
 	}
 	files["META-INF/MANIFEST.MF"] = []byte("Manifest-Version: 1.0\nMulti-Release: true\n\n")
-	for _, mode := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+	for _, mode := range []string{"normal"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "no-source-rewrites" {
-				t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
 			}
 			if mode == "no-core-cleanups" {
-				t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
 			}
 			z := nativeArchive(t, files)
 			// Read a later namespace first, then the base and earlier namespace. Source

@@ -1,16 +1,13 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixMath3RemainingReconstructs repairs leftover commons-math3 tree sites.
-// Kill-switch: JDEC_MATH3_REMAINING_OFF=1.
+//=1.
 func fixMath3RemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_MATH3_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	if strings.Contains(body, "T extends RealFieldElement") || strings.Contains(body, "T extends FieldElement") {
 		body = retypeMath3FieldT(body)
 		body = strings.ReplaceAll(body, "FieldVector3D var", "FieldVector3D<T> var")

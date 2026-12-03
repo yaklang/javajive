@@ -27,7 +27,7 @@ func (d *Decompiler) inlineDelegatingConstructorArrayTemp(origins map[int]*OpCod
 		return false
 	}
 	if d == nil || d.RootNode == nil || d.FunctionContext == nil ||
-		d.FunctionContext.FunctionName != "<init>" || d.getenv("JDEC_CTOR_ARRAY_ARG_INLINE_OFF") != "" {
+		d.FunctionContext.FunctionName != "<init>" {
 		return false
 	}
 

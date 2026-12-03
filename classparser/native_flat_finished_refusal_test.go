@@ -2,7 +2,7 @@ package javaclassparser
 
 import (
 	"context"
-	"encoding/json"
+
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,8 +40,8 @@ func TestNativeFlatFinishedRefusalCommitsOnlyStableDeclarationLayout(t *testing.
 				}
 				return o
 			}
-			snap := snapshotJDECEnv()
-			prepared := z.prepareNativeMemberFamilyUnpublished(parse("Consumer"), snap)
+
+			prepared := z.prepareNativeMemberFamilyUnpublished(parse("Consumer"))
 			producer := parse("Producer")
 			if prepared == nil {
 				t.Fatal("consumer local plan missing")
@@ -50,7 +50,7 @@ func TestNativeFlatFinishedRefusalCommitsOnlyStableDeclarationLayout(t *testing.
 			if entry == nil || !entry.planKnown || entry.family != nil || entry.source != "" {
 				t.Fatal("fixture must have a completed finish refusal, not a local refusal")
 			}
-			_, cyclic, known := z.nativeMemberDependencyAdmission("Producer", nil, snap)
+			_, cyclic, known := z.nativeMemberDependencyAdmission("Producer", nil)
 			if !known || cyclic {
 				t.Fatal("original scheduling must be closed and acyclic")
 			}
@@ -121,8 +121,8 @@ func TestNativeSourceTransactionCannotEnrollCommittedFlatParticipant(t *testing.
 		t.Run(name, func(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
-			policy, _ := json.Marshal(snapshotJDECEnv())
-			entry := z.nativeMemberPolicyEntry("CycleScopeB\x00" + string(policy))
+
+			entry := z.nativeMemberPolicyEntry("CycleScopeB")
 			z.nativeMembersMu.Lock()
 			entry.flatSourceCommitted = pinned
 			z.nativeMembersMu.Unlock()

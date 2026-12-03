@@ -147,7 +147,7 @@ func TestNativeInheritedDeclarationContextRequiresPreparedOriginalScope(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared := z.prepareNativeMemberFamilyUnpublished(root, nil)
+			prepared := z.prepareNativeMemberFamilyUnpublished(root)
 			if prepared == nil {
 				t.Fatal("valid authored family did not prepare")
 			}

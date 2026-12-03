@@ -15,7 +15,7 @@ import (
 // erasure and require an actual wildcard-to-invariant conflict, then cast the
 // whole result: selection and evaluation order are unchanged.
 func conditionalGenericReturnBridge(ctx *class_context.ClassContext, value values.JavaValue) (string, string) {
-	if ctx == nil || ctx.Getenv("JDEC_CONDITIONAL_GENERIC_RETURN_OFF") != "" {
+	if ctx == nil {
 		return "", ""
 	}
 	ft, ok := ctx.FunctionType.(*types.JavaFuncType)

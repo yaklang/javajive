@@ -92,16 +92,6 @@ func TestAdversarialT4bPhiConvergentAndLiveStore(t *testing.T) {
 	if !strings.Contains(src, "String.valueOf") || !strings.Contains(src, "\"fallback\"") {
 		t.Fatalf("live-across-branch single-use store was dropped:\n%s", src)
 	}
-
-	// Exercise kill switches cleanly without panic or failure.
-	for _, env := range []string{"JDEC_T4B_PHI_MERGE_OFF", "JDEC_T4B_LIVE_STORE_FOLD_OFF"} {
-		t.Run(env, func(t *testing.T) {
-			t.Setenv(env, "1")
-			if out, err := Decompile(raw); err != nil || out == "" {
-				t.Fatalf("Decompile with %s=1 failed: err=%v", env, err)
-			}
-		})
-	}
 }
 
 func TestAdversarialThisAliasSuperCall(t *testing.T) {
@@ -133,14 +123,6 @@ func TestAdversarialThisAliasSuperCall(t *testing.T) {
 		t.Fatalf("emitted infinite self/alias call var2.onCreate instead of super.onCreate:\n%s", src)
 	}
 
-	t.Setenv("JDEC_THIS_ALIAS_SUPER_OFF", "1")
-	offSrc, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("Decompile with JDEC_THIS_ALIAS_SUPER_OFF=1 failed: %v", err)
-	}
-	if strings.Contains(offSrc, "super.onCreate(") {
-		t.Fatalf("JDEC_THIS_ALIAS_SUPER_OFF=1 did not disable super rewrite:\n%s", offSrc)
-	}
 }
 
 func TestAdversarialConstructorIrreducibleDispatch(t *testing.T) {

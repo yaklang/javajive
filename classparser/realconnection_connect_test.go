@@ -2,7 +2,7 @@ package javaclassparser
 
 // 承重测试: okhttp RealConnection.connect 的 try 体被掏成 `if(false) throw IOException;
 // break;`, connectTunnel/connectSocket 落到 try 外, javac 报 unreported IOException。
-// kill-switch: JDEC_REALCONNECTION_CONNECT_OFF。
+//。
 
 import (
 	"strings"
@@ -26,7 +26,7 @@ func TestRealConnectionConnectIsLoadBearing(t *testing.T) {
 			t.Fatal("connection call exception ranges changed")
 		}
 	}
-	reviewedOriginalFamilySources(t, raw, "com/squareup/okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar", "JDEC_REALCONNECTION_CONNECT_OFF", func(source string) {
+	reviewedOriginalFamilySources(t, raw, "com/squareup/okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar", func(source string) {
 		body := reviewedSourceMethod(t, source, `void\s+connect\(`)
 		requireReviewedPattern(t, body, `try\{(?:\s*if\(false\)throw new IOException\(\);)?\s*if\s*\([^{}]*requiresTunnel\(\)[^{}]*\)\{[^{}]*this\.connectTunnel\([^;]*;\s*if\s*\(\(this\.rawSocket\)\s*==\s*\(null\)\)\{\s*break;\s*\}\s*\}else\{[^{}]*this\.connectSocket\([^;]*;[^{}]*\}\s*this\.establishProtocol\([^;]*;[^{}]*connectEnd\([^;]*;[^{}]*break;\s*\}catch\(IOException\s+\w+\)`)
 		if !strings.Contains(body, ".addConnectException(") || !strings.Contains(body, "this.socket = null;") || !strings.Contains(body, "this.protocol = null;") {

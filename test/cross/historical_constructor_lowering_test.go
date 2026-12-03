@@ -51,7 +51,8 @@ class AuditCtorCaller {public static void main(String[]args){int rows=0;for(Obje
 		t.Fatal(err)
 	}
 	run := func(target string) ([]byte, error) {
-		return exec.Command(lookJava(t), "-Xverify:all", "-cp", target, "AuditCtorCaller").CombinedOutput()
+		out, err := exec.Command(lookJava(t), "-Xverify:all", "-cp", target, "AuditCtorCaller").CombinedOutput()
+		return bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n")), err
 	}
 	const want = "16:owned:lowered:packed\n"
 	if out, err := run(originalDir); err != nil || string(out) != want {

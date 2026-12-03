@@ -100,7 +100,7 @@ func testNativePrivateSetterCompiledFixture(t *testing.T, owner, driver, want st
 // checks; this does not globally normalize a compiler or source regression.
 func testNativePrivateSetterCompiledFixtureWithShape(t *testing.T, owner, driver, want string, compile func(*testing.T, string) map[string][]byte, shape func(*testing.T, string, []byte, []byte), verify ...func(*testing.T, string, []byte, []byte)) {
 	t.Helper()
-	testNativePrivateSetterCompiledFixtureWithPolicies(t, owner, driver, want, compile, shape, []string{"normal", "no-source-rewrites", "no-core-cleanups"}, verify...)
+	testNativePrivateSetterCompiledFixtureWithPolicies(t, owner, driver, want, compile, shape, []string{"normal"}, verify...)
 }
 
 func testNativePrivateSetterFixtureDefaultPolicy(t *testing.T, fixture, owner, driver, want string, mutate func(*testing.T, map[string][]byte)) {
@@ -137,12 +137,6 @@ func testNativePrivateSetterCompiledFixtureWithPolicies(t *testing.T, owner, dri
 			}
 			for _, policy := range policies {
 				t.Run(policy, func(t *testing.T) {
-					if policy == "no-source-rewrites" {
-						t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-					}
-					if policy == "no-core-cleanups" {
-						t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-					}
 					z := nativeArchive(t, files)
 					defer z.Close()
 					out := t.TempDir()

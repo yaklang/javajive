@@ -10,7 +10,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	coreutils "github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -97,8 +96,8 @@ func TestAdversarialLocalLambdaFinalNamesRequireCompletedOriginalEmission(t *tes
 				t.Fatal(err)
 			}
 			d := NewClassObjectDumper(object)
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
-			if err = jdecenv.Run(map[string]string{}, func() error { _, err := d.DumpClass(); return err }); err != nil {
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8}
+			if _, err = d.DumpClass(); err != nil {
 				t.Fatal("original completed source", err)
 			}
 			var binding *lambdaParameterBinding

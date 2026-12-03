@@ -95,13 +95,9 @@ public class AllocationDriver {public static void main(String[]args){int rows=0;
 						}
 					}
 					for _, mode := range []DecompileMode{Precision, Compatibility} {
-						for _, policy := range []string{"normal", "no-source-rewrites"} {
+						for _, policy := range []string{"normal"} {
 							t.Run(fmt.Sprint(mode)+"/"+policy, func(t *testing.T) {
-								environment := map[string]string{}
-								if policy == "no-source-rewrites" {
-									environment["JDEC_NO_SOURCE_REWRITES"] = "1"
-								}
-								result, err := DecompileWithOptions(raw, DecompileOptions{Mode: mode, TargetSourceVersion: 8, Resolve: resolve, EnvSnapshot: environment})
+								result, err := DecompileWithOptions(raw, DecompileOptions{Mode: mode, TargetSourceVersion: 8, Resolve: resolve})
 								if err != nil || len(result.StubMethods) != 0 || legacySourceHasFailureMarker(result.Source) {
 									t.Fatal("complete source", err, result.Diagnostics)
 								}

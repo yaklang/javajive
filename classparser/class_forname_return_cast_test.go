@@ -20,8 +20,8 @@ func TestClassForNameReturnCastIsLoadBearing(t *testing.T) {
 	assertReviewedGenericMethod(t, data, "load", "(Ljava/lang/String;)Ljava/lang/Class;", "(Ljava/lang/String;)Ljava/lang/Class<LClassForNameRetSeed$Wrapper<TT;>;>;")
 	// The active switch remains a negative control for return binding.
 	// A same-erasure raw bridge keeps the wildcard producer compilable without a new runtime check.
-	for _, setting := range []string{"", "1"} {
-		t.Setenv("JDEC_CLASS_FORNAME_RET_CAST_OFF", setting)
+	{
+		const setting = ""
 		source, err := Decompile(data)
 		if err != nil {
 			t.Fatal(err)

@@ -118,8 +118,8 @@ func TestNativeWideSourceDependencyGraphAndWarmCacheRespectCurrentResources(t *t
 			}
 			z := nativeArchive(t, input)
 			defer z.Close()
-			snap := snapshotJDECEnv()
-			members, cyclic, known := z.nativeMemberDependencyAdmission("GraphScope0", nil, snap)
+
+			members, cyclic, known := z.nativeMemberDependencyAdmission("GraphScope0", nil)
 			if scenario == "missing owned class" || scenario == "foreign self owner" {
 				if known || len(members) != 0 {
 					t.Fatal("partial original dependency proof")
@@ -143,7 +143,7 @@ func TestNativeWideSourceDependencyGraphAndWarmCacheRespectCurrentResources(t *t
 				cancel()
 				work = workbudget.New(ctx, workbudget.Limits{})
 			}
-			_, _, accepted := z.nativeMemberDependencyAdmission("GraphScope0", work, snap)
+			_, _, accepted := z.nativeMemberDependencyAdmission("GraphScope0", work)
 			if accepted != (scenario == "original") {
 				t.Fatal("cached graph bypassed current work constraints")
 			}

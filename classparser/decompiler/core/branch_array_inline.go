@@ -376,7 +376,7 @@ func (d *Decompiler) branchArrayReferenceOrigin(value values.JavaValue) *values.
 // flatten the branch graph. A delayed transfer leaves the array definition as
 // a second normal successor of a try node; it must never become a catch body.
 func (d *Decompiler) InlinePrivateBranchArrayDefinitions() int {
-	if d == nil || len(d.branchArrayCalls) == 0 || d.getenv("JDEC_BRANCH_ARRAY_INLINE_OFF") != "" {
+	if d == nil || len(d.branchArrayCalls) == 0 {
 		return 0
 	}
 	if d.Work != nil && (d.Work.CheckAlloc(int64(len(d.branchArrayCalls))*64) != nil || d.Work.Charge(workbudget.CounterGraphScans, int64(len(d.branchArrayCalls))) != nil) {
@@ -923,7 +923,7 @@ func branchArrayInertElement(item values.JavaValue) bool {
 // duplicated. The bytecode checks also keep the allocation in its original arm,
 // after all earlier call operands and under the same exception handlers.
 func (d *Decompiler) InlineDroppedBranchArrayCalls(body *[]statements.Statement) int {
-	if d == nil || body == nil || d.getenv("JDEC_BRANCH_ARRAY_INLINE_OFF") != "" {
+	if d == nil || body == nil {
 		return 0
 	}
 	changed := 0

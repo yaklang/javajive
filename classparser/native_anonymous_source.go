@@ -661,7 +661,7 @@ func (c *ClassObjectDumper) planNativeAnonymousGroup(members *nativeMemberFamily
 }
 
 func (c *ClassObjectDumper) planNativeAnonymousOwnedGroup(members *nativeMemberFamily, forest *nativeAnonymousForest, root *nativeAnonymousIndependentRoot) *nativeAnonymousFamily {
-	if c.foldSiblingResolver == nil || c.getenv("JDEC_NATIVE_ANONYMOUS_OFF") != "" || !nativeSourceBinaryName(c.obj.GetClassName()) {
+	if c.foldSiblingResolver == nil || !nativeSourceBinaryName(c.obj.GetClassName()) {
 		return nil
 	}
 	enumPrefix, enumKnown := c.nativeAnonymousEnumConstantPrefix(members)

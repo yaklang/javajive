@@ -2,7 +2,7 @@ package javaclassparser
 
 import (
 	"bytes"
-	"encoding/json"
+
 	"os"
 	"strings"
 	"sync"
@@ -47,10 +47,9 @@ func TestAdversarialIndependentSourceTransactionKeepsAtomicSourceAndPrivateScope
 					}
 					z := nativeArchive(t, input)
 					defer z.Close()
-					snap := snapshotJDECEnv()
-					policy, _ := json.Marshal(snap)
+
 					if variant == "flat pinned" {
-						entry := z.nativeMemberPolicyEntry("CyclicB$Capsule\x00" + string(policy))
+						entry := z.nativeMemberPolicyEntry("CyclicB$Capsule")
 						entry.flatSourceCommitted = true
 					}
 					if variant == "source capacity" {
@@ -79,8 +78,8 @@ func TestAdversarialIndependentSourceTransactionKeepsAtomicSourceAndPrivateScope
 							}
 						}
 					}
-					txa := z.nativeMembersCache["independent-static\x00CyclicA$Capsule\x00"+string(policy)]
-					txb := z.nativeMembersCache["independent-static\x00CyclicB$Capsule\x00"+string(policy)]
+					txa := z.nativeMembersCache["independent-static\x00CyclicA$Capsule"]
+					txb := z.nativeMembersCache["independent-static\x00CyclicB$Capsule"]
 					if variant == "original" {
 						if txa == nil || txb == nil || txa.transaction == nil || txa.transaction != txb.transaction || len(txa.transaction.entries) != 2 {
 							t.Fatal("missing common atomic transaction")

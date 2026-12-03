@@ -70,7 +70,7 @@ func genericArrayProofFixture() (*Decompiler, *values.NewExpression, *values.Jav
 }
 
 func TestGenericArrayDeclarationRequiresExactWebAndFormalProof(t *testing.T) {
-	for _, change := range []string{"valid", "missing signature", "other overload", "foreign type variable", "static class variable", "wrong formal erasure", "parameter identity", "mixed formal types", "raw formal", "opaque operand", "cyclic alias", "missing allocation witness", "partial initializer", "empty initializer", "oversized initializer", "wrong component class", "multidimensional", "parameter reassignment", "local reassignment", "shared UID", "stored alias", "escape", "array read", "post-init write", "repeated use", "alternate entry", "handler gap", "bad DUP", "unproven web", "disabled webs", "opcode budget"} {
+	for _, change := range []string{"valid", "missing signature", "other overload", "foreign type variable", "static class variable", "wrong formal erasure", "parameter identity", "mixed formal types", "raw formal", "opaque operand", "cyclic alias", "missing allocation witness", "partial initializer", "empty initializer", "oversized initializer", "wrong component class", "multidimensional", "parameter reassignment", "local reassignment", "shared UID", "stored alias", "escape", "array read", "post-init write", "repeated use", "alternate entry", "handler gap", "bad DUP", "unproven web", "opcode budget"} {
 		t.Run(change, func(t *testing.T) {
 			d, array, local, temp, nodes := genericArrayProofFixture()
 			before := array.Type().Copy()
@@ -152,8 +152,6 @@ func TestGenericArrayDeclarationRequiresExactWebAndFormalProof(t *testing.T) {
 				d.opCodes[1].stackProduced[1] = values.JavaNull
 			case "unproven web":
 				delete(d.cachedSlotWebs.webOf, d.opCodes[5])
-			case "disabled webs":
-				d.Env = func(string) string { return "1" }
 			case "opcode budget":
 				for len(d.opCodes) <= 4096 {
 					d.opCodes = append(d.opCodes, d.opCodes[0])

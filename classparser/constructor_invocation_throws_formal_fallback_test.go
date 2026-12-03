@@ -39,7 +39,7 @@ class ReviewFormalFallbackDriver {
 // concrete Exception to formal X; erased Exceptions, executable Code and flags
 // remain exact. A source-only throws proof must not fall back to raw coverage.
 func TestAdversarialConstructorInvocationGenericThrowsSameErasureFormalCannotFallBack(t *testing.T) {
-	evidence := os.Getenv("JDEC_REVIEW_EVIDENCE")
+	evidence := os.Getenv("JAVAJIVE_REVIEW_EVIDENCE")
 	if evidence == "" {
 		evidence = t.TempDir()
 	}
@@ -156,16 +156,9 @@ func TestAdversarialConstructorInvocationGenericThrowsSameErasureFormalCannotFal
 					t.Fatal("independent javac accepted IOException as arbitrary throws X")
 				}
 				resolve := func(n string) ([]byte, bool) { b, ok := files[n]; return bytes.Clone(b), ok }
-				for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+				for _, policy := range []string{"normal"} {
 					t.Run(policy, func(t *testing.T) {
-						env := map[string]string{}
-						if policy == "no-source-rewrites" {
-							env["JDEC_NO_SOURCE_REWRITES"] = "1"
-						}
-						if policy == "no-core-cleanups" {
-							env["JDEC_NO_CORE_CLEANUPS"] = "1"
-						}
-						result, err := DecompileWithOptions(bytes.Clone(files["ReviewFormalFallbackChild"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: compiler.profile, Resolve: resolve, EnvSnapshot: env})
+						result, err := DecompileWithOptions(bytes.Clone(files["ReviewFormalFallbackChild"]), DecompileOptions{Mode: Precision, TargetSourceVersion: 8, SourceCompiler: compiler.profile, Resolve: resolve})
 						outdir := filepath.Join(dir, policy)
 						os.MkdirAll(outdir, 0700)
 						os.WriteFile(filepath.Join(outdir, "decompiled.java"), []byte(result.Source), 0600)

@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strconv"
 	"strings"
 )
@@ -14,11 +13,9 @@ import (
 // Matching the ident file-wide is A/B-unsafe: `boolean var1` as a parameter
 // in one method would rewrite integer `+ (var1)` in every other method
 // (`int cannot be converted to boolean`).
-// Kill-switch: JDEC_BOOL_ARITH_OPERAND_OFF=1.
+//=1.
 func fixBoolUsedAsArithOperand(body string) string {
-	if jdecenv.Get("JDEC_BOOL_ARITH_OPERAND_OFF") == "1" {
-		return body
-	}
+
 	from := 0
 	for {
 		rel := strings.Index(body[from:], "boolean var")
@@ -119,11 +116,9 @@ func booleanInstanceFields(body string) []string {
 
 // fixBooleanZeroLiteral rewrites JVM 0/1 boolean rendering on declared
 // boolean decompiler locals: `boolean varN = 0`, `varN = 0`, and
-// `(varN) == (0)` / `!= (0)`. Kill-switch: JDEC_BOOL_ZERO_LITERAL_OFF=1.
+// `(varN) == (0)` / `!= (0)`.=1.
 func fixBooleanZeroLiteral(body string) string {
-	if jdecenv.Get("JDEC_BOOL_ZERO_LITERAL_OFF") == "1" {
-		return body
-	}
+
 	// Freemarker Environment reuses boolean slots as int; rewriting
 	// `(varN) == (0)` to false there is A/B-unsafe. Its remaining
 	// reconstruct already handles `boolean varN = 0`.
@@ -169,11 +164,9 @@ func fixBooleanExprCmpZero(body string) string {
 // for integer literals N>=2. boolVsIntOperandCollapse wraps an int compared
 // against a mis-typed boolean local as `(int) != (0)`; when the int is a
 // literal 2..9 that wrap is `intVar == ((2) != (0))` (incomparable). Restore
-// `intVar == (2)`. Kill-switch: JDEC_INT_CMP_BOOL_LIT_OFF=1.
+// `intVar == (2)`.=1.
 func fixIntCmpBoolMaterializedLiteral(body string) string {
-	if jdecenv.Get("JDEC_INT_CMP_BOOL_LIT_OFF") == "1" {
-		return body
-	}
+
 	for n := 2; n <= 9; n++ {
 		s := strconv.Itoa(n)
 		body = strings.ReplaceAll(body, "== (("+s+") != (0))", "== ("+s+")")

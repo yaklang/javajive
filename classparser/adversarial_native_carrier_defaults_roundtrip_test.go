@@ -6,7 +6,6 @@ import "testing"
 // result. A short-circuit OR, copied receiver, lost store or replayed producer
 // changes the independent trace, array state or original exception identity.
 func TestAdversarialBooleanArrayMergeCarrierRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_BOOL_ZERO_LITERAL_OFF", "1")
 	roundTripGenericFlow(t, "BooleanArrayMergeReview", `import java.util.*;
 class MergeDestination {int[] values;}
 class MergeEffects {static String trace;static int fault;static final RuntimeException failure=new IllegalArgumentException("original");}
@@ -22,7 +21,6 @@ public class BooleanArrayMergeReview {
 // and can throw, so the oracle also pins case fallthrough order and once-only
 // evaluation rather than just the final Boolean result.
 func TestAdversarialSiblingSwitchDefaultEqualityIdentityRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_COLLECTIONS4_REMAINING_OFF", "1")
 	roundTripGenericFlow(t, "SwitchDefaultIdentityReview", `class EqualityProbe {static String trace;static int fault;static final RuntimeException failure=new IllegalStateException("original");final int wanted;EqualityProbe(int wanted){this.wanted=wanted;}public boolean equals(Object value){int candidate=((Integer)value).intValue();trace+=candidate;if(candidate==fault)throw failure;return candidate==wanted;}}
 public class SwitchDefaultIdentityReview {
  Object first,second,third;int size;

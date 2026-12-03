@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/internal/jdecenv"
+
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -23,18 +23,18 @@ func TestAdversarialCompilerLocalReferenceRequiresCompletedOriginalBinding(t *te
 		t.Run(variant, func(t *testing.T) {
 			obj := mustParseLowering(t, bytes.Clone(files["LocalReceiverOwner.class"]))
 			d := NewClassObjectDumper(obj)
-			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}, Resolve: func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return bytes.Clone(raw), ok }}
+			d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, Resolve: func(name string) ([]byte, bool) { raw, ok := files[name+".class"]; return bytes.Clone(raw), ok }}
 			d.foldSiblingResolver = d.options.Resolve
 			var source string
 			var methods []*dumpedMethods
-			err := jdecenv.Run(map[string]string{}, func() error {
+			err := func() error {
 				var err error
 				source, err = d.DumpClass()
 				if err == nil {
 					methods, err = d.DumpMethods()
 				}
 				return err
-			})
+			}()
 			if err != nil || !d.native8LambdaSourceIdentitiesClosed(source, nil, methods) {
 				t.Fatal("original local reference did not close", err)
 			}

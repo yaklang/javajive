@@ -2,7 +2,6 @@ package javaclassparser
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"sync"
@@ -19,16 +18,15 @@ func TestNativeDependencyAdmissionReusesCompletedTopLevelComponentDiscovery(t *t
 	files := nativeCompileClasses(t, nativeThreeCyclicDependencyFixture)
 	z := nativeArchive(t, files)
 	defer z.Close()
-	snapshot := snapshotJDECEnv()
 	first := workbudget.New(nil, workbudget.Limits{})
-	participants, cyclic, known := z.nativeMemberDependencyAdmission("StageOne", first, snapshot)
+	participants, cyclic, known := z.nativeMemberDependencyAdmission("StageOne", first)
 	want := []string{"StageOne", "StageThree", "StageTwo"}
 	if !known || !cyclic || !slices.Equal(participants, want) {
 		t.Fatal("original complete three-owner component", participants, cyclic, known)
 	}
 	for _, owner := range []string{"StageTwo", "StageThree"} {
 		current := workbudget.New(nil, workbudget.Limits{MaxGraphScans: 256})
-		got, cycle, closed := z.nativeMemberDependencyAdmission(owner, current, snapshot)
+		got, cycle, closed := z.nativeMemberDependencyAdmission(owner, current)
 		if !closed || !cycle || !slices.Equal(got, want) {
 			t.Fatalf("a proved component was rediscovered for %s: participants=%v cyclic=%v known=%v current_scans=%d first_scans=%d", owner, got, cycle, closed, current.Used(workbudget.CounterGraphScans), first.Used(workbudget.CounterGraphScans))
 		}
@@ -38,35 +36,17 @@ func TestNativeDependencyAdmissionReusesCompletedTopLevelComponentDiscovery(t *t
 	}
 }
 
-func TestNativeDependencyDiscoveryHintKeepsPolicyAndIndependentBoundaries(t *testing.T) {
+func TestNativeDependencyDiscoveryHintKeepsIndependentBoundaries(t *testing.T) {
 	files := nativeCompileClasses(t, nativeThreeCyclicDependencyFixture)
-	t.Run("policy", func(t *testing.T) {
-		z := nativeArchive(t, files)
-		defer z.Close()
-		snapshot := snapshotJDECEnv()
-		if _, _, known := z.nativeMemberDependencyAdmission("StageOne", nil, snapshot); !known {
-			t.Fatal("original whole-owner discovery")
-		}
-		snapshot["JDEC_NO_SOURCE_REWRITES"] = "1"
-		current := workbudget.New(nil, workbudget.Limits{MaxGraphScans: 256})
-		if _, _, known := z.nativeMemberDependencyAdmission("StageTwo", current, snapshot); known {
-			t.Fatal("a different source policy borrowed a completed discovery")
-		}
-	})
 	t.Run("independent static roots", func(t *testing.T) {
 		z := nativeArchive(t, files)
 		defer z.Close()
-		snapshot := snapshotJDECEnv()
-		parts, cyclic, known := z.nativeMemberDependencyAdmission("StageOne$Node", nil, snapshot)
+		parts, cyclic, known := z.nativeMemberDependencyAdmission("StageOne$Node", nil)
 		if !known || !cyclic || len(parts) != 3 {
 			t.Fatal("original independent-boundary component", parts, cyclic, known)
 		}
-		policy, err := json.Marshal(snapshot)
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, owner := range []string{"StageOne", "StageTwo", "StageThree", "StageTwo$Node"} {
-			entry := z.nativeMemberPolicyEntry(owner + "\x00" + string(policy))
+			entry := z.nativeMemberPolicyEntry(owner)
 			if z.nativeMemberDependencyHint(entry) != nil {
 				t.Fatal("independent discovery published a whole-owner fact", owner)
 			}
@@ -79,21 +59,16 @@ func TestNativeDependencyDiscoveryDoesNotAllocateUnusedPeerEntries(t *testing.T)
 	files := nativeCompileClasses(t, fixture)
 	z := nativeArchive(t, files)
 	defer z.Close()
-	snapshot := snapshotJDECEnv()
-	want, cyclic, known := z.nativeMemberDependencyAdmission("CycleScopeA", nil, snapshot)
+	want, cyclic, known := z.nativeMemberDependencyAdmission("CycleScopeA", nil)
 	if !known || !cyclic || len(want) != 2 {
 		t.Fatal("original nonstatic component", want, cyclic, known)
 	}
-	policy, err := json.Marshal(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if z.nativeMembersCache["CycleScopeB\x00"+string(policy)] != nil {
-		t.Fatal("discovery eagerly allocated an unused owner/policy entry")
+	if z.nativeMembersCache["CycleScopeB"] != nil {
+		t.Fatal("discovery eagerly allocated an unused owner entry")
 	}
 	retained := z.sourceOwnership.dependencyBytes
 	current := workbudget.New(nil, workbudget.Limits{MaxGraphScans: 256})
-	got, cycle, closed := z.nativeMemberDependencyAdmission("CycleScopeB", current, snapshot)
+	got, cycle, closed := z.nativeMemberDependencyAdmission("CycleScopeB", current)
 	if !closed || !cycle || !slices.Equal(got, want) {
 		t.Fatal("a later peer did not find the existing complete fact", got, cycle, closed)
 	}
@@ -107,20 +82,15 @@ func TestNativeDependencyDiscoveryHintCannotReplaceOriginalLocalAdmission(t *tes
 	nativeTestForeignSourceProtocolUnproved(t, files, "ResidualRight")
 	z := nativeArchive(t, files)
 	defer z.Close()
-	snapshot := snapshotJDECEnv()
-	parts, cyclic, known := z.nativeMemberDependencyAdmission("ResidualLeft", nil, snapshot)
+	parts, cyclic, known := z.nativeMemberDependencyAdmission("ResidualLeft", nil)
 	if !known || !cyclic || !slices.Contains(parts, "ResidualRight") {
 		t.Fatal("real nonstatic dependency retained", parts, cyclic, known)
 	}
-	policy, err := json.Marshal(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
 	current := workbudget.New(nil, workbudget.Limits{MaxGraphScans: 256})
-	if got, cycle, known := z.nativeMemberDependencyAdmission("ResidualRight", current, snapshot); !known || !cycle || !slices.Equal(got, parts) {
+	if got, cycle, known := z.nativeMemberDependencyAdmission("ResidualRight", current); !known || !cycle || !slices.Equal(got, parts) {
 		t.Fatal("a later peer did not reuse the complete scheduling fact", got, cycle, known)
 	}
-	entry := z.nativeMemberPolicyEntry("ResidualRight\x00" + string(policy))
+	entry := z.nativeMemberPolicyEntry("ResidualRight")
 	root, err := Parse(files["ResidualRight.class"])
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +107,6 @@ func TestNativeDependencyDiscoveryConcurrentFactsStayComplete(t *testing.T) {
 	files := nativeCompileClasses(t, nativeThreeCyclicDependencyFixture)
 	z := nativeArchive(t, files)
 	defer z.Close()
-	snapshot := snapshotJDECEnv()
 	want := []string{"StageOne", "StageThree", "StageTwo"}
 	start := make(chan struct{})
 	var wait sync.WaitGroup
@@ -147,7 +116,7 @@ func TestNativeDependencyDiscoveryConcurrentFactsStayComplete(t *testing.T) {
 		go func(i int) {
 			defer wait.Done()
 			<-start
-			parts, cyclic, known := z.nativeMemberDependencyAdmission(want[i%len(want)], nil, snapshot)
+			parts, cyclic, known := z.nativeMemberDependencyAdmission(want[i%len(want)], nil)
 			results[i] = known && cyclic && slices.Equal(parts, want)
 		}(i)
 	}

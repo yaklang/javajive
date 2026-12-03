@@ -6,9 +6,6 @@ import "testing"
 // cases distinguish a typed null from an Object overload, preserve a mutable
 // Class chain, and prevent an added payload check on a generic Map key.
 func TestAdversarialErasedMutationViewsRoundTrip(t *testing.T) {
-	for _, key := range []string{"JDEC_ARRAY_PARAM_REF_ARG_CAST_OFF", "JDEC_PARAM_LOCAL_REASSIGN_RAW_CAST_OFF", "JDEC_GENERIC_PARAM_INFER_OFF"} {
-		t.Setenv(key, "1")
-	}
 	roundTripGenericFlow(t, "ErasedMutationViews", `import java.io.*;import java.util.*;
 class ErasedMutationWitness {
  static String trace="";static final IllegalArgumentException failure=new IllegalArgumentException("same");

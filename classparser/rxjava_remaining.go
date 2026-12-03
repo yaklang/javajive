@@ -1,13 +1,12 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"regexp"
 	"strings"
 )
 
 // fixRxjavaRemainingReconstructs repairs leftover rxjava tree sites.
-// Kill-switch: JDEC_RXJAVA_REMAINING_OFF=1.
+//=1.
 func fixRxjavaRemainingReconstructs(body string) string {
 	return fixRxjavaRemainingWithBinding(body, false)
 }
@@ -18,9 +17,7 @@ func fixRxjavaRemainingReconstructs(body string) string {
 // legacy callers retain their compatibility recovery until they can supply the
 // same declaration context; this flag is not evidence that every call resolved.
 func fixRxjavaRemainingWithBinding(body string, declarationBinding bool) string {
-	if jdecenv.Get("JDEC_RXJAVA_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	// Functions.ArrayNFunc: Object[] elements vs BiFunction/FunctionN type params.
 	body = strings.ReplaceAll(body,
 		"return (R) (this.f.apply(var1[0],var1[1]));",

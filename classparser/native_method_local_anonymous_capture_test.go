@@ -260,7 +260,7 @@ func TestNativeLocalOwnedAnonymousAllocationRequiresOriginalThis(t *testing.T) {
 			z := nativeArchive(t, files)
 			defer z.Close()
 			root, _ := Parse(files["ChainOwner.class"])
-			prepared := z.prepareNativeMemberFamily(root, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamily(root)
 			emitted := false
 			if prepared != nil {
 				entry := z.finishNativeMemberFamily(prepared, z.nativeMemberLookup, false)

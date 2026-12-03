@@ -6,7 +6,6 @@ import (
 
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 	"github.com/yaklang/javajive/dex2jar/ir"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 type regUseKey struct {
@@ -146,9 +145,7 @@ func (l *methodLowerer) instructionDefWidth(idx int, reg uint16, defs []uint16) 
 // locals while falling back cleanly to assignHomesLegacy when disabled or on
 // pinned/oversized methods.
 func (l *methodLowerer) assignHomes() error {
-	if jdecenv.Get("JDEC_DEX_WEBSPLIT_OFF") == "1" {
-		return l.assignHomesLegacy()
-	}
+
 	if !l.assignWebs() {
 		return l.assignHomesLegacy()
 	}

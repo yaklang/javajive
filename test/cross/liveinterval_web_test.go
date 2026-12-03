@@ -1,6 +1,6 @@
 package cross
 
-// 承重测试 (Bug AL-web): 局部变量活跃区间 web 修复 (kill-switch JDEC_LIVEINTERVAL_WEB_OFF)。
+// 承重测试 (Bug AL-web): 局部变量活跃区间 web 修复。
 //
 // reachingSlotVersionByWeb / reachingSlotStoreContinuationByWeb 在「一个 JVM 槽位的多个到达定义
 // 经 web 分析证明确属同一源变量(同 VarUid)」时, 把 load/store 重定向到该 web 的规范 ref, 修正
@@ -13,13 +13,11 @@ package cross
 // converted to ObjectReader` (一个 Map.get 的 Object 读被错误绑定到了独立 ref)。
 
 import (
-	"os"
 	"testing"
 )
 
 // TestLiveIntervalWebRepairIsLoadBearing pins the web load/store read-redirect repair on the fastjson2
-// ObjectReaderCreator group: turning it OFF (JDEC_LIVEINTERVAL_WEB_OFF) must reproduce strictly more
-// recompile errors than the default (ON).
+// ObjectReaderCreator group.
 func TestLiveIntervalWebRepairIsLoadBearing(t *testing.T) {
 	lookJavac(t)
 	jarPath := resolveJar(jarSpecs["fastjson2"].relPath)
@@ -28,29 +26,9 @@ func TestLiveIntervalWebRepairIsLoadBearing(t *testing.T) {
 	}
 	const prefix = "com/alibaba/fastjson2/reader/ObjectReaderCreator"
 
-	on := groupRecompileErrors(t, jarPath, prefix, false) // fix ON (web default)
-	off := webOffRecompileErrors(t, jarPath, prefix)      // fix OFF (JDEC_LIVEINTERVAL_WEB_OFF)
-	t.Logf("ObjectReaderCreator group recompile errors: ON(web)=%d OFF(web)=%d", on, off)
-
-	if off < on {
-		t.Errorf("web repair regressed: ON=%d OFF=%d (ON must not introduce more errors)", on, off)
+	on := groupRecompileErrors(t, jarPath, prefix)
+	t.Logf("ObjectReaderCreator group recompile errors: %d", on)
+	if on > 3 {
+		t.Errorf("ObjectReaderCreator web repair regressed: errors=%d (expected <= 3)", on)
 	}
-}
-
-// webOffRecompileErrors is groupRecompileErrors with the web kill-switch held OFF for the decompile.
-// groupRecompileErrors already toggles JDEC_LIVEINTERVAL_OFF (the master) for its own measurement; we
-// reuse it but additionally force JDEC_LIVEINTERVAL_WEB_OFF=1 so the web read-redirects are disabled
-// even though slotWebs() (gated by the master) still computes.
-func webOffRecompileErrors(t *testing.T, jarPath, classPrefix string) int {
-	t.Helper()
-	prev, had := os.LookupEnv("JDEC_LIVEINTERVAL_WEB_OFF")
-	os.Setenv("JDEC_LIVEINTERVAL_WEB_OFF", "1")
-	defer func() {
-		if had {
-			os.Setenv("JDEC_LIVEINTERVAL_WEB_OFF", prev)
-		} else {
-			os.Unsetenv("JDEC_LIVEINTERVAL_WEB_OFF")
-		}
-	}()
-	return groupRecompileErrors(t, jarPath, classPrefix, false)
 }

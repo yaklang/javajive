@@ -25,7 +25,6 @@ func FuzzDecompileWithLimitsNeverPanics(f *testing.F) {
 				MaxDiagnostics: 64,
 				MaxRequestWork: 4 << 20,
 			},
-			EnvSnapshot: map[string]string{},
 		}
 		first, firstErr := DecompileWithOptions(data, options)
 		second, secondErr := DecompileWithOptions(data, options)

@@ -174,14 +174,8 @@ if(FlatDispatchEffects.calls!=9)`, 1)
 							owned[name] = data
 						}
 					}
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							jar := filepath.Join(t.TempDir(), "flat-dispatch.jar")
 							if err := os.WriteFile(jar, t23Zip(t, owned), 0600); err != nil {
 								t.Fatal(err)

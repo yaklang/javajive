@@ -1,7 +1,5 @@
 package types
 
-import "github.com/yaklang/javajive/internal/jdecenv"
-
 // crossclass_lub.go adds a CROSS-CLASS (jar-internal) least-upper-bound primitive for declaration
 // widening. The static JDK table in hierarchy.go only knows JDK families; a merge of two jar-internal
 // types that share a jar-internal supertype (e.g. fastjson2 `Any` and `JSONSchema` where
@@ -15,7 +13,7 @@ import "github.com/yaklang/javajive/internal/jdecenv"
 // dumper (ClassContext.SiblingSuperTypes): if one arm is a (transitive) subtype of the other, the LUB
 // is that supertype arm. The common-ancestor case (neither arm a subtype of the other but sharing a
 // jar-internal ancestor) is a documented residual handled elsewhere. Gated upstream by
-// JDEC_TERNARY_DECL_LUB_CROSS_OFF.
+// legacy option.
 
 // SuperTypeProvider returns the DIRECT raw supertype internal names (slash-form) of a jar-internal
 // class: its super_class internal name followed by its direct interface internal names. ok=false for
@@ -108,9 +106,9 @@ func IsReferenceSubtypeBridged(sub, sup string, provider SuperTypeProvider) bool
 // CrossClassDirectLUB returns the supertype arm when one of a,b is a (transitive) subtype of the other
 // via the provider (a<:b -> b, b<:a -> a), else nil. Only the direct-subtype case is handled; the LUB is
 // never java.lang.Object (a widening to Object would defeat any later member access and is left to the
-// caller's fallback). Gated by JDEC_TERNARY_DECL_LUB_CROSS_OFF.
+// caller's fallback). Gated by legacy option.
 func CrossClassDirectLUB(a, b JavaType, provider SuperTypeProvider) JavaType {
-	if jdecenv.Get("JDEC_TERNARY_DECL_LUB_CROSS_OFF") != "" || provider == nil {
+	if provider == nil {
 		return nil
 	}
 	an, aok := classNameOf(a)
@@ -211,11 +209,9 @@ func bridgedAncestorDepths(start string, provider SuperTypeProvider) map[string]
 // types a and b, bridging jar supertypes (provider) into the JDK table so a jar type's JDK ancestry is
 // visible. Ties prefer a concrete class over an interface. Returns java.lang.Object (never nil for two
 // valid reference types) when nothing closer is shared. Callers gate their own behaviour on whether the
-// result is Object. Gated by JDEC_TERNARY_DECL_LUB_CROSS_OFF (shared cross-class kill-switch).
+// result is Object. Gated by legacy option(shared cross-class kill-switch).
 func BridgedCommonSuperType(a, b JavaType, provider SuperTypeProvider) JavaType {
-	if jdecenv.Get("JDEC_TERNARY_DECL_LUB_CROSS_OFF") != "" {
-		return nil
-	}
+
 	if a != nil && b != nil && (a.IsArray() || b.IsArray() || isNullType(a) || isNullType(b)) {
 		got, ok, unknown := joinArrayTypes([]JavaType{a, b}, provider)
 		if unknown {
@@ -304,9 +300,9 @@ func BridgedCommonSuperType(a, b JavaType, provider SuperTypeProvider) JavaType 
 // returns the first ancestor also present in a's supertype closure, excluding java.lang.Object (never a
 // useful widening target). Returns nil when the arms share no jar-internal ancestor, when either is
 // unknown, or when one subtypes the other (that case belongs to CrossClassDirectLUB). Gated by
-// JDEC_TERNARY_DECL_LUB_CROSS_OFF.
+// legacy option.
 func CrossClassCommonSuperType(a, b JavaType, provider SuperTypeProvider) JavaType {
-	if jdecenv.Get("JDEC_TERNARY_DECL_LUB_CROSS_OFF") != "" || provider == nil {
+	if provider == nil {
 		return nil
 	}
 	an, aok := classNameOf(a)

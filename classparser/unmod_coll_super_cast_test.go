@@ -4,7 +4,7 @@ package javaclassparser
 // AbstractCollectionDecorator(Collection<E>) 时需 raw `(Collection)` 造型。
 // javac 把通配符捕获为 CAP#1 ("Collection<CAP#1> cannot be converted to Collection<E>")。
 // 镜像 commons-collections4 UnmodifiableCollection / UnmodifiableMap / KeySetIterator。
-// kill-switch: JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF。
+//。
 
 import (
 	"os"
@@ -32,7 +32,6 @@ func TestUnmodifiableCollectionSuperCastIsLoadBearing(t *testing.T) {
 		}
 	}
 
-	os.Unsetenv("JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF")
 	on, err := DecompileWithResolver(seed, resolver)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -41,12 +40,4 @@ func TestUnmodifiableCollectionSuperCastIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected super((Collection)(var1)), got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_WILDCARD_OBJECT_RAW_BRIDGE_OFF", "1")
-	off, err := DecompileWithResolver(seed, resolver)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if strings.Contains(off, "super((Collection)(var1))") || strings.Contains(off, "super((Collection) (var1))") {
-		t.Errorf("fix OFF: expected bare super(var1), got:\n%s", off)
-	}
 }

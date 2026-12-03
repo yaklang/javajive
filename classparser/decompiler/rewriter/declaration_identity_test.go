@@ -60,7 +60,7 @@ func TestDeclarationDominanceReadsDependenciesWithoutRendering(t *testing.T) {
 func TestDeclarationDominanceDoesNotCountProbeLiterals(t *testing.T) {
 	ref := values.NewJavaRef(utils.NewRootVariableId().Next(), nil, types.NewJavaClass("Payload"))
 	ref.Id.SetName("var7")
-	for _, code := range []string{`"__jdec_dom_probe__"`, `helper("__jdec_dom_probe__")`, `0 /* __jdec_dom_probe__ */`, "0 // __jdec_dom_probe__"} {
+	for _, code := range []string{`"__javajive_dom_probe__"`, `helper("__javajive_dom_probe__")`, `0 /* __javajive_dom_probe__ */`, "0 // __javajive_dom_probe__"} {
 		opaque := values.NewCustomValue(func(*class_context.ClassContext) string { return code }, func() types.JavaType { return types.NewJavaClass("java.lang.Object") })
 		if !topLevelDeclDominatesAllUses([]statements.Statement{statements.NewReturnStatement(opaque)}, ref.Id) {
 			t.Fatalf("literal/comment was mistaken for an identity reference: %s", code)
@@ -75,7 +75,7 @@ func TestDeclarationDominanceKeepsOpaqueIdentityAndRestoresName(t *testing.T) {
 	other.Id.SetName("var7")
 	for _, target := range []*values.JavaRef{ref, other} {
 		opaque := values.NewCustomValue(func(ctx *class_context.ClassContext) string {
-			return `helper("__jdec_dom_probe__", ` + target.String(ctx) + `)`
+			return `helper("__javajive_dom_probe__", ` + target.String(ctx) + `)`
 		}, ref.Type)
 		got := topLevelDeclDominatesAllUses([]statements.Statement{statements.NewReturnStatement(opaque)}, ref.Id)
 		if got != (target != ref) || ref.Id.String() != "var7" || other.Id.String() != "var7" {
@@ -99,17 +99,17 @@ func TestDeclarationDominanceChecksInitializerBeforeBinding(t *testing.T) {
 }
 
 func TestDeclarationDominanceSkipsStringCharacterCommentAndTextBlockTokens(t *testing.T) {
-	const name = "__jdec_dom_probe__"
+	const name = "__javajive_dom_probe__"
 	for _, code := range []string{
-		`"__jdec_dom_probe__"`, `'__jdec_dom_probe__'`, `/* __jdec_dom_probe__ */`, "// __jdec_dom_probe__",
-		"\"\"\"\n__jdec_dom_probe__\n\"\"\"", `"escaped \\"" /* __jdec_dom_probe__ */`,
-		`prefix$__jdec_dom_probe__`, `__jdec_dom_probe__$suffix`, `变量__jdec_dom_probe__`,
+		`"__javajive_dom_probe__"`, `'__javajive_dom_probe__'`, `/* __javajive_dom_probe__ */`, "// __javajive_dom_probe__",
+		"\"\"\"\n__javajive_dom_probe__\n\"\"\"", `"escaped \\"" /* __javajive_dom_probe__ */`,
+		`prefix$__javajive_dom_probe__`, `__javajive_dom_probe__$suffix`, `变量__javajive_dom_probe__`,
 	} {
 		if codeContainsIdentifier(code, name) {
 			t.Fatalf("non-identifier text counted as a variable dependency: %q", code)
 		}
 	}
-	for _, code := range []string{`f(__jdec_dom_probe__)`, "// ignored\n__jdec_dom_probe__", `"ignored" + __jdec_dom_probe__`} {
+	for _, code := range []string{`f(__javajive_dom_probe__)`, "// ignored\n__javajive_dom_probe__", `"ignored" + __javajive_dom_probe__`} {
 		if !codeContainsIdentifier(code, name) {
 			t.Fatalf("actual identifier dependency was skipped: %q", code)
 		}

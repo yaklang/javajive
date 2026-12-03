@@ -26,8 +26,7 @@ func TestAdversarialAnonymousOverrideRetainsLexicalBindings(t *testing.T) {
 	for label, owner := range map[string]string{"original": "SuffixOwner", "renamed": "RenamedAnonymous", "supplementary_unicode": "𐐀Owner"} {
 		for _, debug := range []string{"none", "source,lines,vars"} {
 			t.Run(label+"/"+debug, func(t *testing.T) {
-				t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
-				t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
+
 				constructorSuffixFamilyRoundTrip(t, strings.ReplaceAll(source, "SuffixOwner", owner), debug, []string{owner, owner + "$Pair", owner + "$Task", owner + "$1"}, "12:projected:override:identity:binding\n")
 			})
 		}
@@ -49,8 +48,7 @@ func anonymousCapturedOverrideFixture() string {
 func TestAdversarialAnonymousOverrideCapturedPortsRemainDistinct(t *testing.T) {
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		t.Run(debug, func(t *testing.T) {
-			t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
-			t.Setenv("JDEC_NATIVE_ANONYMOUS_OFF", "1")
+
 			constructorSuffixFamilyRoundTrip(t, anonymousCapturedOverrideFixture(), debug, []string{"SuffixOwner", "SuffixOwner$Pair", "SuffixOwner$Task", "SuffixOwner$1"}, "12:projected:override:identity:binding\n")
 		})
 	}

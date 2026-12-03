@@ -6,56 +6,18 @@ import (
 	"testing"
 )
 
-// assertOrig14Decompile pins a compiled seed on the real Decompile path:
-// ON contains the reconstructed construct, OFF contains the unfixed dump, ON ≠ OFF.
-// Unlike assertKillSwitchDecompile it does not early-return when OFF already has onMust.
-func assertOrig14Decompile(t *testing.T, seed, onMust, offMust string) {
-	t.Helper()
-	raw, err := os.ReadFile(seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Unsetenv("JDEC_ORIG14_REMAINING_OFF")
-	on, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("ON decompile: %v", err)
-	}
-	if !strings.Contains(on, onMust) {
-		t.Fatalf("ON missing %q\n%s", onMust, clipForTest(on, onMust))
-	}
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatalf("OFF decompile: %v", err)
-	}
-	if strings.Contains(off, onMust) {
-		t.Fatalf("OFF already contains reconstructed %q (switch inert)\n%s", onMust, clipForTest(off, onMust))
-	}
-	if !strings.Contains(off, offMust) {
-		t.Fatalf("OFF missing unfixed %q\n%s", offMust, clipForTest(off, offMust))
-	}
-	if on == off {
-		t.Fatal("ON and OFF decompile are identical")
-	}
-}
-
 func TestAdversarialBareIfMissesOldUnique(t *testing.T) {
 	raw, err := os.ReadFile("testdata/regression/BareIfAdv.class")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The bytecode iinc proves this counter is numeric. The core must retain
-	// that proof even when compatibility source recovery is disabled. Names
-	// can change when the two numeric slot ranges stop being split as bool/int.
-	for _, disabled := range []string{"", "1"} {
-		t.Setenv("JDEC_ORIG14_REMAINING_OFF", disabled)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(source, "boolean var3") || !strings.Contains(source, "if ((var3) != (0)){") || !strings.Contains(source, "var3++") {
-			t.Fatalf("counter must stay int with explicit numeric zero test (recovery off=%q):\n%s", disabled, source)
-		}
+	// The bytecode iinc proves this counter is numeric.
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(source, "boolean var3") || !strings.Contains(source, "if ((var3) != (0)){") || !strings.Contains(source, "var3++") {
+		t.Fatalf("counter must stay int with explicit numeric zero test:\n%s", source)
 	}
 }
 
@@ -123,15 +85,12 @@ func TestAdversarialNsmeCatchThisBuild(t *testing.T) {
 	}
 	// The original table catches only CNFE. NSME is declared by make() and
 	// propagates; adding it to this catch changes the exception contract.
-	for _, disabled := range []string{"", "1"} {
-		t.Setenv("JDEC_ORIG14_REMAINING_OFF", disabled)
-		source, err := Decompile(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(source, "catch(ClassNotFoundException") || strings.Contains(source, "ClassNotFoundException | NoSuchMethodException") {
-			t.Fatalf("original catch alternatives changed:\n%s", source)
-		}
+	source, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(source, "catch(ClassNotFoundException") || strings.Contains(source, "ClassNotFoundException | NoSuchMethodException") {
+		t.Fatalf("original catch alternatives changed:\n%s", source)
 	}
 }
 
@@ -161,27 +120,12 @@ func TestAdversarialBoolOrFoldedEnum(t *testing.T) {
 			return nil, false
 		}
 	}
-	os.Unsetenv("JDEC_ORIG14_REMAINING_OFF")
 	on, err := DecompileWithResolver(outer, resolve)
 	if err != nil {
-		t.Fatalf("ON: %v", err)
+		t.Fatalf("decompile: %v", err)
 	}
 	if !strings.Contains(on, "boolean var9 = false;") {
-		t.Fatalf("ON missing boolean OR-accumulator:\n%s", clipForTest(on, "var9"))
-	}
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "1")
-	off, err := DecompileWithResolver(outer, resolve)
-	if err != nil {
-		t.Fatalf("OFF: %v", err)
-	}
-	if strings.Contains(off, "boolean var9 = false;") {
-		t.Fatal("OFF already boolean (switch inert)")
-	}
-	if !strings.Contains(off, "int var9 = 0;") {
-		t.Fatalf("OFF missing int OR-accumulator:\n%s", clipForTest(off, "var9"))
-	}
-	if on == off {
-		t.Fatal("ON and OFF decompile are identical")
+		t.Fatalf("missing boolean OR-accumulator:\n%s", clipForTest(on, "var9"))
 	}
 }
 
@@ -194,7 +138,7 @@ func TestFieldWriterListFuncBareIfIsLoadBearing(t *testing.T) {
 	assertReviewedOpcode(t, code, 155, 21, 6)
 	assertReviewedOpcode(t, code, 157, 153)
 	assertReviewedTypeVarInvoke(t, path, "writeValue", "(Lcom/alibaba/fastjson2/JSONWriter;Ljava/lang/Object;)V", 161, 182, "com/alibaba/fastjson2/JSONWriter", "writeComma", "()V")
-	reviewedSeedSources(t, path, "JDEC_ORIG14_REMAINING_OFF", false, func(source string) {
+	reviewedSeedSources(t, path, false, func(source string) {
 		body := reviewedSourceMethod(t, source, `void\s+writeValue\(`)
 		counter := requireReviewedPattern(t, body, `if\s*\(\((\w+)\)\s*!=\s*\(0\)\)\{\s*\w+\.writeComma\(\);`)[1]
 		requireReviewedPattern(t, body, `int\s+`+counter+`\s*=\s*0;`)
@@ -209,7 +153,6 @@ func TestHttp2StreamTrailingElseEmptySyncIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JDEC_HTTP2_STREAM_SYNC_OFF", "1")
 	src, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +169,6 @@ func TestHttp2StreamTrailingElseEmptySyncIsLoadBearing(t *testing.T) {
 }
 
 func TestAdversarialShapeSnippetsRenameLocals(t *testing.T) {
-	os.Unsetenv("JDEC_ORIG14_REMAINING_OFF")
 	bare := "\tvoid m() {\n\t\tint var12 = 0;\n\t\tif (var12){\n\t\t\treturn;\n\t\t}\n\t}\n"
 	on := fixIntBareIf(bare)
 	if !strings.Contains(on, "if ((var12) != (0)){") {
@@ -299,9 +241,5 @@ func TestAdversarialShapeSnippetsRenameLocals(t *testing.T) {
 	on = fixEmptySyncInTrailingElse(setSess)
 	if !strings.Contains(on, "return false;") || strings.Count(on, "return false;") < 2 {
 		t.Fatalf("boolean setSession else-empty-sync should return false:\n%s", on)
-	}
-	t.Setenv("JDEC_ORIG14_REMAINING_OFF", "1")
-	if fixIntBareIf(bare) != bare || fixBoolOrAccumulator(or) != or || fixMissingNSMECatch(nsme) != nsme {
-		t.Fatal("OFF expected identity")
 	}
 }

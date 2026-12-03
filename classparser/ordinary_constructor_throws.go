@@ -97,7 +97,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeWithOrdinaryConstructors(cod
 }
 
 func (c *ClassObjectDumper) ordinaryConstructorThrowsScope(code *CodeAttribute, body []statements.Statement, method *MemberInfo) *ordinaryConstructorThrowsScope {
-	if c == nil || c.obj == nil || c.FuncCtx == nil || method == nil || code == nil || c.getenv("JDEC_ORDINARY_CTOR_THROWS_OFF") != "" || len(code.Code) > 4096 || !nativeProofWork(c.Work, 1) {
+	if c == nil || c.obj == nil || c.FuncCtx == nil || method == nil || code == nil || len(code.Code) > 4096 || !nativeProofWork(c.Work, 1) {
 		return nil
 	}
 	name, ne := c.obj.getUtf8(method.NameIndex)
@@ -236,9 +236,7 @@ func (r *ordinaryConstructorThrowsReceipt) sourceView(fresh bool) (callbinding.P
 		if c.FuncCtx.SourceMemberCandidate != nil && c.FuncCtx.SourceMemberCandidate(r.owner) {
 			return nil, nil, false
 		}
-		if r.owner == c.obj.GetClassName() && (c.getenv("JDEC_METHOD_TYPEPARAMS_OFF") != "" || c.getenv("JDEC_THROWS_SIG_RECOVERY_OFF") != "") {
-			return nil, nil, false
-		}
+
 		cl, known := c.FuncCtx.InvocationMetadata(r.owner)
 		if !known || len(types.ClassFormalTypeParamNames(cl.Signature)) != 0 {
 			return nil, nil, false
@@ -247,9 +245,7 @@ func (r *ordinaryConstructorThrowsReceipt) sourceView(fresh bool) (callbinding.P
 	}
 	p := c.nativeMemberRoot
 	child := plan.child
-	if c.getenv("JDEC_METHOD_TYPEPARAMS_OFF") != "" || c.getenv("JDEC_THROWS_SIG_RECOVERY_OFF") != "" {
-		return nil, nil, false
-	}
+
 	if p == nil || p.failed || child == nil || child.static || plan.rootObject != nil || plan.allocatedObject() == nil || p.lexicalObjects[r.owner] != child.object || plan.newPC != r.newPC || plan.invokePC != r.initPC || plan.descriptor != r.descriptor || plan.freshEnclosing != nil || plan.enclosingReadPC >= 0 || plan.enclosingParameter != nil || plan.implicitReceiverClass != "" || plan.anonymousMemberEnclosing != nil || plan.methodLocalEnclosing != nil {
 		return nil, nil, false
 	}

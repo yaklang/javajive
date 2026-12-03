@@ -12,8 +12,8 @@ import (
 // leaf declaration. Mutually dependent independent families need one completion
 // transaction. Provisional peers grant spelling/constructor views only; each
 // family's private, capture, accessor and registration proofs remain separate.
-func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participants []string, snap map[string]string) *nativeMemberCacheEntry {
-	if z == nil || root == nil || snap == nil || snap["JDEC_NATIVE_MEMBER_OFF"] != "" || len(participants) < 2 || len(participants) > nativeMemberDependencyComponentLimit {
+func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participants []string) *nativeMemberCacheEntry {
+	if z == nil || root == nil || len(participants) < 2 || len(participants) > nativeMemberDependencyComponentLimit {
 		return nil
 	}
 	names := append([]string(nil), participants...)
@@ -32,7 +32,7 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 	if !nativeProofWork(work, int64(len(names))+1) {
 		return nil
 	}
-	actual, cyclic, known := z.nativeMemberDependencyAdmission(root.GetClassName(), work, snap)
+	actual, cyclic, known := z.nativeMemberDependencyAdmission(root.GetClassName(), work)
 	if !known || !cyclic || len(actual) != len(names) {
 		return nil
 	}
@@ -41,15 +41,11 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 			return nil
 		}
 	}
-	policy, err := json.Marshal(snap)
-	if err != nil {
-		return nil
-	}
-	if work != nil && work.CheckAlloc(nativeMemberDependencyRetainedBytes(names)*8+int64(len(policy))*2+1024) != nil {
+	if work != nil && work.CheckAlloc(nativeMemberDependencyRetainedBytes(names)*8+1024) != nil {
 		return nil
 	}
 	identity, _ := json.Marshal(names)
-	key := "independent-static-scc\x00" + string(identity) + "\x00" + string(policy)
+	key := "independent-static-scc\x00" + string(identity)
 	z.nativeMembersMu.Lock()
 	cached := z.nativeMemberTransactions[key]
 	// Conflicts must be rejected before eligibility can finish an independently
@@ -57,7 +53,7 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 	// cover concurrent namespace commitments while those proofs ran.
 	for _, name := range names {
 		for _, prefix := range []string{"", "independent-static\x00"} {
-			entry := z.nativeMembersCache[prefix+name+"\x00"+string(policy)]
+			entry := z.nativeMembersCache[prefix+name]
 			if entry != nil && (entry.flatSourceCommitted || entry.transaction != nil && entry.transaction != cached) {
 				z.nativeMembersMu.Unlock()
 				return nil
@@ -69,14 +65,14 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 	// those roles before claiming any participant's cache entry; otherwise a
 	// failed independent attempt could block a valid ordinary transaction.
 	// Existing transactions already closed this original eligibility query.
-	if cached == nil && !z.nativeIndependentParticipantsClosed(names, snap, work) {
+	if cached == nil && !z.nativeIndependentParticipantsClosed(names, work) {
 		return nil
 	}
 	z.nativeMembersMu.Lock()
 	transaction := z.nativeMemberTransactions[key]
 	for _, name := range names {
 		for _, prefix := range []string{"", "independent-static\x00"} {
-			entry := z.nativeMembersCache[prefix+name+"\x00"+string(policy)]
+			entry := z.nativeMembersCache[prefix+name]
 			if entry != nil && (entry.flatSourceCommitted || entry.transaction != nil && entry.transaction != transaction) {
 				// A source namespace decision is monotone. Never replace a flat
 				// commitment or steal an entry from another completion protocol.
@@ -89,7 +85,7 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 		missing := 0
 		for _, name := range names {
 			for _, prefix := range []string{"", "independent-static\x00"} {
-				if z.nativeMembersCache[prefix+name+"\x00"+string(policy)] == nil {
+				if z.nativeMembersCache[prefix+name] == nil {
 					missing++
 				}
 			}
@@ -104,15 +100,11 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 		if z.nativeMembersCache == nil {
 			z.nativeMembersCache = map[string]*nativeMemberCacheEntry{}
 		}
-		snapshot := map[string]string{}
-		for name, value := range snap {
-			snapshot[name] = value
-		}
-		transaction = &nativeMemberTransaction{independent: true, owners: names, snapshot: snapshot}
+		transaction = &nativeMemberTransaction{independent: true, owners: names}
 		z.nativeMemberTransactions[key] = transaction
 		for _, name := range names {
 			for _, prefix := range []string{"", "independent-static\x00"} {
-				k := prefix + name + "\x00" + string(policy)
+				k := prefix + name
 				if z.nativeMembersCache[k] == nil {
 					z.nativeMembersCache[k] = &nativeMemberCacheEntry{}
 				}
@@ -124,7 +116,7 @@ func (z *JarFS) nativeIndependentTransactionEntry(root *ClassObject, participant
 	return z.loadNativeMemberTransaction(transaction, root.GetClassName())
 }
 
-func (z *JarFS) nativeIndependentParticipantRolesClosed(names []string, snap map[string]string, work *workbudget.Budget) bool {
+func (z *JarFS) nativeIndependentParticipantRolesClosed(names []string, work *workbudget.Budget) bool {
 	var size int64
 	for _, name := range names {
 		raw, known := z.enumSiblingResolver()(name)
@@ -143,7 +135,6 @@ func (z *JarFS) nativeIndependentParticipantRolesClosed(names []string, snap map
 		}
 		reader = z.nativeMemberReader(object)
 		reader.Work = work
-		reader.options.EnvSnapshot = snap
 		certificate := reader.originalNativeMemberIndependentRoot()
 		if certificate == nil {
 			return false
@@ -152,11 +143,11 @@ func (z *JarFS) nativeIndependentParticipantRolesClosed(names []string, snap map
 	return true
 }
 
-func (z *JarFS) nativeIndependentParticipantsClosed(names []string, snap map[string]string, work *workbudget.Budget) bool {
+func (z *JarFS) nativeIndependentParticipantsClosed(names []string, work *workbudget.Budget) bool {
 	// Complete every original role query before any smaller source publication.
 	// A mixed component must not publish a healthy first participant as a side
 	// effect of rejecting a later ordinary/foreign participant.
-	if !z.nativeIndependentParticipantRolesClosed(names, snap, work) {
+	if !z.nativeIndependentParticipantRolesClosed(names, work) {
 		return false
 	}
 	var size int64
@@ -177,17 +168,12 @@ func (z *JarFS) nativeIndependentParticipantsClosed(names []string, snap map[str
 		}
 		reader = z.nativeMemberReader(object)
 		reader.Work = work
-		reader.options.EnvSnapshot = snap
 		certificate := reader.originalNativeMemberIndependentRoot()
 		if certificate == nil {
 			return false
 		}
-		policy, err := json.Marshal(snap)
-		if err != nil {
-			return false
-		}
-		entry := z.nativeMemberPolicyEntry("independent-static\x00" + name + "\x00" + string(policy))
-		if entry == nil || z.nativeIndependentStandaloneEntry(entry, object, snap, certificate) != nil {
+		entry := z.nativeMemberPolicyEntry("independent-static\x00" + name)
+		if entry == nil || z.nativeIndependentStandaloneEntry(entry, object, certificate) != nil {
 			// Finish/wait for the smaller existing source path before claiming
 			// either role key. Do not steal a completed standalone partition.
 			return false
@@ -196,7 +182,7 @@ func (z *JarFS) nativeIndependentParticipantsClosed(names []string, snap map[str
 	return true
 }
 
-func (z *JarFS) buildNativeIndependentTransaction(participants []string, snap map[string]string) map[string]*nativeMemberCacheEntry {
+func (z *JarFS) buildNativeIndependentTransaction(participants []string) map[string]*nativeMemberCacheEntry {
 	work := z.nativeMemberReader(nil).Work
 	prepared := map[string]*nativeMemberPrepared{}
 	retained := nativeMemberTransactionInputs{}
@@ -222,12 +208,11 @@ func (z *JarFS) buildNativeIndependentTransaction(participants []string, snap ma
 		}
 		reader = z.nativeMemberReader(root)
 		reader.Work = work
-		reader.options.EnvSnapshot = snap
 		certificate := reader.originalNativeMemberIndependentRoot()
 		if certificate == nil {
 			return nil
 		}
-		plan := z.prepareNativeMemberFamilyFromRoot(root, snap, certificate)
+		plan := z.prepareNativeMemberFamilyFromRoot(root, certificate)
 		if plan == nil || plan.family == nil || !certificate.familyClosed(plan.family, work) {
 			return nil
 		}

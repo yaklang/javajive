@@ -31,15 +31,14 @@ func (z *JarFS) nativeMemberDependencyHint(entry *nativeMemberCacheEntry) *nativ
 // for every participant. This is one query of the fixed-capacity metadata
 // cache, not an original graph discovery. Charge that query before inspecting
 // it; adopting a result separately charges its complete participant metadata.
-func (z *JarFS) findNativeMemberDependencyHint(owner, policy string, work *workbudget.Budget) *nativeMemberDependencyFact {
+func (z *JarFS) findNativeMemberDependencyHint(owner string, work *workbudget.Budget) *nativeMemberDependencyFact {
 	z.nativeMembersMu.Lock()
 	defer z.nativeMembersMu.Unlock()
 	if !nativeProofWork(work, 1) {
 		return nil
 	}
 	for key, entry := range z.nativeMembersCache {
-		_, sourcePolicy, bound := strings.Cut(key, "\x00")
-		if !bound || sourcePolicy != policy || entry == nil || entry.dependencyHint == nil {
+		if strings.Contains(key, "\x00") || entry == nil || entry.dependencyHint == nil {
 			continue
 		}
 		fact := entry.dependencyHint
@@ -87,7 +86,7 @@ func nativeMemberAdoptDependencyFact(owner string, entry *nativeMemberCacheEntry
 	return true
 }
 
-func (z *JarFS) hintNativeMemberDependencyComponent(fact *nativeMemberDependencyFact, policy string) {
+func (z *JarFS) hintNativeMemberDependencyComponent(fact *nativeMemberDependencyFact) {
 	// The normal admission path already charged the one immutable participant
 	// slice to the existing shared metadata allowance. Attach only to entries
 	// that already exist: no second cache, eager policy-key storage or larger
@@ -95,12 +94,11 @@ func (z *JarFS) hintNativeMemberDependencyComponent(fact *nativeMemberDependency
 	z.nativeMembersMu.Lock()
 	defer z.nativeMembersMu.Unlock()
 	for key, entry := range z.nativeMembersCache {
-		owner, sourcePolicy, bound := strings.Cut(key, "\x00")
-		if !bound || sourcePolicy != policy || entry == nil || entry.dependencyHint != nil {
+		if strings.Contains(key, "\x00") || entry == nil || entry.dependencyHint != nil {
 			continue
 		}
-		i := sort.SearchStrings(fact.participants, owner)
-		if i < len(fact.participants) && fact.participants[i] == owner {
+		i := sort.SearchStrings(fact.participants, key)
+		if i < len(fact.participants) && fact.participants[i] == key {
 			entry.dependencyHint = fact
 		}
 	}

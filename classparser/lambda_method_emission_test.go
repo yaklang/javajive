@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -42,17 +41,17 @@ func lambdaEmissionTestDumper(t *testing.T, raw []byte) (*ClassObjectDumper, str
 		t.Fatal(err)
 	}
 	d := NewClassObjectDumper(object)
-	d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8, EnvSnapshot: map[string]string{}}
+	d.options = DecompileOptions{Mode: Precision, SourceCompiler: NativeJavac8, TargetSourceVersion: 8}
 	var source string
 	var methods []*dumpedMethods
-	err = jdecenv.Run(map[string]string{}, func() error {
+	err = func() error {
 		var err error
 		source, err = d.DumpClass()
 		if err == nil {
 			methods, err = d.DumpMethods()
 		}
 		return err
-	})
+	}()
 	if err != nil || !d.native8LambdaSourceIdentitiesClosed(source, nil, methods) {
 		t.Fatal("independently compiled factory source did not close", err)
 	}

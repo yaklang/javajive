@@ -16,7 +16,7 @@ import (
 // category needs a finite constant-domain proof excluding boolean values.
 // Entry parameters, incomplete definitions and mixed domains remain excluded.
 func (d *Decompiler) unifyNumericExitWebs() {
-	if d == nil || d.getenv("JDEC_LIVEINTERVAL_OFF") != "" || !d.hasMultipleNumericStores() {
+	if d == nil || !d.hasMultipleNumericStores() {
 		return
 	}
 	webs := d.localUpdateSourceWebs()

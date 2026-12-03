@@ -2,7 +2,7 @@ package javaclassparser
 
 import (
 	"bytes"
-	"encoding/json"
+
 	"fmt"
 	"os"
 	"os/exec"
@@ -102,9 +102,9 @@ func TestNativeAccessorAncestorSourceCycleAndBinaryViews(t *testing.T) {
 							if a == nil || b == nil || a.family == nil || b.family == nil || len(a.family.getters) != 1 || len(b.family.getters) != 1 {
 								t.Fatal("joint native accessor families missing")
 							}
-							snap, _ := json.Marshal(snapshotJDECEnv())
-							ar := z.nativeMemberPolicyEntry("q/" + prefix + "A\x00" + string(snap))
-							br := z.nativeMemberPolicyEntry("q/" + prefix + "Parent\x00" + string(snap))
+
+							ar := z.nativeMemberPolicyEntry("q/" + prefix + "A")
+							br := z.nativeMemberPolicyEntry("q/" + prefix + "Parent")
 							if ar.transaction == nil || ar.transaction != br.transaction || len(ar.transaction.owners) != 2 || z.nativeMembersBytes != int64(len(a.source)+len(b.source)) {
 								t.Fatal("cold readers did not conserve one source transaction")
 							}

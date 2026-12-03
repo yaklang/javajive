@@ -1,18 +1,15 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 // fixZxingRemainingReconstructs repairs leftover zxing-core tree sites.
-// Kill-switch: JDEC_ZXING_REMAINING_OFF=1.
+//=1.
 func fixZxingRemainingReconstructs(body string) string {
-	if jdecenv.Get("JDEC_ZXING_REMAINING_OFF") == "1" {
-		return body
-	}
+
 	if !strings.Contains(body, "com.google.zxing") {
 		return body
 	}

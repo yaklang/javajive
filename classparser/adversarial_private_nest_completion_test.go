@@ -49,7 +49,6 @@ class NestDriver {
 `
 
 func TestAdversarialPrivateNestCompletionRetainsOriginalDeclarationsAndCalls(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	javac, java := t04Tools(t)
 	for _, root := range []string{"NestOwner", "RenamedPrivateOwner", "MutualPrivateOwner", "NativePrivateOwner", "CachedPrivateOwner", "AnonymousNativeOwner", "ΩPrivateOwner"} {
 		for _, release := range []int{11, 17} {
@@ -61,7 +60,7 @@ func TestAdversarialPrivateNestCompletionRetainsOriginalDeclarationsAndCalls(t *
 			for _, debug := range []string{"none", "source,lines,vars"} {
 				t.Run(fmt.Sprintf("%s/java%d/%s", root, release, debug), func(t *testing.T) {
 					if root == "NativePrivateOwner" || root == "CachedPrivateOwner" || root == "AnonymousNativeOwner" {
-						t.Setenv("JDEC_NATIVE_MEMBER_OFF", "")
+
 					}
 					fixture := privateNestCompletionFixture
 					if root == "AnonymousNativeOwner" {
@@ -125,22 +124,6 @@ func TestAdversarialPrivateNestCompletionRetainsOriginalDeclarationsAndCalls(t *
 						t.Fatal(err)
 					}
 					defer a.Close()
-					if root == "CachedPrivateOwner" {
-						object := mustParseLowering(t, owned[root+".class"])
-						cached := a.source.jar.nativeMemberEntry(object)
-						if cached == nil || cached.family == nil {
-							t.Fatal("original native family was not cached")
-						}
-						// A later speculative physical layout may be fully rendered,
-						// but is never returned. It must not replace the proof for
-						// the already cached complete owning compilation unit.
-						reader := a.source.jar.nativeMemberReader(mustParseLowering(t, owned[root+".class"]))
-						reader.options.EnvSnapshot = map[string]string{"JDEC_NATIVE_MEMBER_OFF": "1"}
-						provisional, err := reader.DumpClass()
-						if err != nil || provisional == cached.source {
-							t.Fatal("independent provisional source layout", err)
-						}
-					}
 					external := map[string][]byte{}
 					for n, b := range files {
 						if owned[n] == nil {

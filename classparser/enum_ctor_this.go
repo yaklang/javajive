@@ -8,7 +8,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // Java supplies enum name/ordinal implicitly to a delegated this() constructor.
@@ -117,11 +116,9 @@ func enumThisDelegateSource(statement *statements.ExpressionStatement, synthetic
 // `this(var1,var2, args)` — illegal (this() must be first) and the
 // (Object,Object,…) overload does not exist. The real this() is the
 // payload ctor: `this(args)`.
-// Kill-switch: JDEC_ENUM_CTOR_THIS_FIRST_OFF=1.
+//=1.
 func fixEnumNoArgCtorThisAfterLocals(body string) string {
-	if jdecenv.Get("JDEC_ENUM_CTOR_THIS_FIRST_OFF") == "1" {
-		return body
-	}
+
 	const mid = "{\n\tObject var1 = null;\n\tObject var2 = null;\n\t\tthis(var1,var2,"
 	from := 0
 	for {

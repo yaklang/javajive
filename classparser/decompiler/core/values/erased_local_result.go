@@ -17,7 +17,7 @@ import (
 // No result CHECKCAST, receiver evaluation or original operand check changes.
 func (f *FunctionCallExpression) PlanErasedWidenedLocalResult(ctx *class_context.ClassContext, target types.JavaType) (*FunctionCallExpression, bool) {
 	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil || !f.HasOriginPC ||
-		target == nil || target.IsArray() || ctx.Getenv("JDEC_ERASED_WIDENED_LOCAL_RESULT_OFF") != "" ||
+		target == nil || target.IsArray() ||
 		f.IsStatic && f.Kind != InvokeStatic || !f.IsStatic && f.Kind != InvokeVirtual && f.Kind != InvokeInterface {
 		return nil, false
 	}

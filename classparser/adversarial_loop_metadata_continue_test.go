@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialMetadataBranchKeepsSharedContinue(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `public class RouteReader {
  public int updates,keys,values,commits,score;public static final RuntimeException FAILURE=new RuntimeException("effect");
  public int update(int n,int fail){updates++;if(fail==1)throw FAILURE;return score=n*7+1;}

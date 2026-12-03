@@ -130,7 +130,6 @@ public class SameClassBiFunctionCall<K, V> {
 // shapes appear in Caffeine's same-class helper calls.
 func TestSameClassFunctionAndSupplierErasureRoundTrip(t *testing.T) {
 	rebuild := t17RebuildRunner(t)
-	t.Setenv("JDEC_POLY_CALL_TARGET_OFF", "")
 	const main = "FunctionalErasureVariants"
 	const source = `import java.util.HashMap;
 import java.util.Iterator;
@@ -158,12 +157,8 @@ public class FunctionalErasureVariants<T> {
     System.out.print(cache.result(7));
   }
 }`
-	var killSwitchFixture []byte
 	for _, debug := range []string{"-g", "-g:none"} {
 		want, classBytes := functionalFixture(t, main, source, debug)
-		if debug == "-g" {
-			killSwitchFixture = classBytes
-		}
 		for _, mode := range []DecompileMode{Precision, Compatibility} {
 			result, err := DecompileWithOptions(classBytes, DecompileOptions{Mode: mode, TargetSourceVersion: 8})
 			if err != nil {
@@ -185,17 +180,6 @@ public class FunctionalErasureVariants<T> {
 			}
 		}
 	}
-
-	t.Setenv("JDEC_POLY_CALL_TARGET_OFF", "1")
-	legacy, err := DecompileWithOptions(killSwitchFixture, DecompileOptions{Mode: Precision, TargetSourceVersion: 8})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, erased := range []string{"Function<Object, Object>", "Supplier<Iterator>"} {
-		if !strings.Contains(legacy.Source, erased) {
-			t.Fatalf("call-target kill switch did not restore %q:\n%s", erased, legacy.Source)
-		}
-	}
 }
 
 // JDK receiver signatures also target materialized poly expressions. Map and
@@ -204,7 +188,6 @@ public class FunctionalErasureVariants<T> {
 // library-specific class or source spelling.
 func TestT19JDKConsumerCallTargetsRoundTrip(t *testing.T) {
 	rebuild := t17RebuildRunner(t)
-	t.Setenv("JDEC_POLY_CALL_TARGET_OFF", "")
 	const main = "JdkConsumerTargets"
 	const source = `import java.util.LinkedHashMap;
 import java.util.Map;
@@ -262,7 +245,6 @@ public class JdkConsumerTargets<K, V> {
 // parameterization while preserving the same JVM erasure.
 func TestT19ReturnedFunctionalWebUsesGenericReturnConstraint(t *testing.T) {
 	rebuild := t17RebuildRunner(t)
-	t.Setenv("JDEC_GENERIC_USE_CONSTRAINT_OFF", "")
 	const main = "ReturnedFunctionalWeb"
 	const source = `import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -288,12 +270,8 @@ public class ReturnedFunctionalWeb {
     System.out.print(one.apply("four") + ":" + two.apply("value", 3));
   }
 }`
-	var killSwitchFixture []byte
 	for _, debug := range []string{"-g", "-g:none"} {
 		want, classBytes := functionalFixture(t, main, source, debug)
-		if debug == "-g" {
-			killSwitchFixture = classBytes
-		}
 		for _, mode := range []DecompileMode{Precision, Compatibility} {
 			result, err := DecompileWithOptions(classBytes, DecompileOptions{Mode: mode, TargetSourceVersion: 8})
 			if err != nil {
@@ -304,17 +282,6 @@ public class ReturnedFunctionalWeb {
 			}
 		}
 	}
-
-	t.Setenv("JDEC_GENERIC_USE_CONSTRAINT_OFF", "1")
-	legacy, err := DecompileWithOptions(killSwitchFixture, DecompileOptions{Mode: Precision, TargetSourceVersion: 8})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range []string{"Function<Object, Object>", "BiFunction<Object, Object, Object>"} {
-		if !strings.Contains(legacy.Source, raw) {
-			t.Fatalf("kill switch did not restore erased functional declaration %q:\n%s", raw, legacy.Source)
-		}
-	}
 }
 
 func TestT19LocalCacheReturnedFunctionalWebUsesGenericSignature(t *testing.T) {
@@ -322,8 +289,6 @@ func TestT19LocalCacheReturnedFunctionalWebUsesGenericSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JDEC_GENERIC_USE_CONSTRAINT_OFF", "")
-	t.Setenv("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF", "")
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -338,33 +303,6 @@ func TestT19LocalCacheReturnedFunctionalWebUsesGenericSignature(t *testing.T) {
 	}
 	if got := strings.Count(on, "return (R) ("); got < 2 {
 		t.Fatalf("covariant functional return target did not reach both lambda bodies (got %d casts):\n%s", got, on)
-	}
-
-	// The outer Signature carries `? extends R`, while invokedynamic retains only an
-	// Object-returning SAM descriptor. Disabling the return-target recovery must remove the
-	// load-bearing casts without relying on the former Caffeine-specific source rewrite.
-	t.Setenv("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF", "1")
-	uncast, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(uncast, "return (R) (") {
-		t.Fatalf("lambda return-target kill switch did not remove the recovered casts:\n%s", uncast)
-	}
-
-	t.Setenv("JDEC_LAMBDA_RETURN_TYPEVAR_CAST_OFF", "")
-	t.Setenv("JDEC_GENERIC_USE_CONSTRAINT_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, decl := range []string{
-		"Function<Object, Object> var6 =",
-		"BiFunction<Object, Object, Object> var10 =",
-	} {
-		if !strings.Contains(off, decl) {
-			t.Fatalf("kill switch did not restore Caffeine's erased declaration %q:\n%s", decl, off)
-		}
 	}
 }
 
@@ -434,17 +372,6 @@ public class SiblingFunctionalErasureCall<K, V> {
 			classpath := rebuiltDir + string(os.PathListSeparator) + originalDir
 			if got := t04RunJava(t, java, classpath, main); got != want {
 				t.Fatalf("runtime mismatch %s/%s: got %q want %q", mode, debug, got, want)
-			}
-
-			off, err := DecompileWithOptions(classBytes, DecompileOptions{
-				Mode: mode, TargetSourceVersion: 8, Resolve: resolver,
-				EnvSnapshot: map[string]string{"JDEC_FUNCTIONAL_ERASURE_RESOLVE_OFF": "1"},
-			})
-			if err != nil {
-				t.Fatalf("decompile kill switch %s/%s: %v", mode, debug, err)
-			}
-			if strings.Contains(off.Source, "(BiFunction)(") {
-				t.Fatalf("kill switch retained sibling-signature bridge in %s/%s:\n%s", mode, debug, off.Source)
 			}
 		}
 	}
@@ -572,17 +499,6 @@ public class ChainedSiblingFunctionalErasureCall<K, V> {
 			classpath := rebuiltDir + string(os.PathListSeparator) + originalDir
 			if got := t04RunJava(t, java, classpath, main); got != want {
 				t.Fatalf("runtime mismatch %s/%s: got %q want %q", mode, debug, got, want)
-			}
-
-			off, err := DecompileWithOptions(classBytes, DecompileOptions{
-				Mode: mode, TargetSourceVersion: 8, Resolve: resolver,
-				EnvSnapshot: map[string]string{"JDEC_GENERIC_PARAM_RECV_METHOD_OFF": "1"},
-			})
-			if err != nil {
-				t.Fatalf("decompile kill switch %s/%s: %v", mode, debug, err)
-			}
-			if strings.Contains(off.Source, "(BiFunction)(") {
-				t.Fatalf("kill switch retained chained-receiver bridge in %s/%s:\n%s", mode, debug, off.Source)
 			}
 		}
 	}

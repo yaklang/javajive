@@ -20,7 +20,6 @@ class SuffixDriver { public static void main(String[] args){
 `
 
 func TestAdversarialRecursiveArgumentBindingKeepsOriginalOperandErasure(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		for _, rename := range []bool{false, true} {
 			t.Run(debug+"/"+map[bool]string{false: "original", true: "renamed"}[rename], func(t *testing.T) {
@@ -55,7 +54,6 @@ class SuffixDriver {public static void main(String[]args){SuffixOwner owner=Suff
 `
 
 func TestAdversarialFluentArgumentChainKeepsErasedChecksAndEvaluation(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	for _, debug := range []string{"none", "source,lines,vars"} {
 		for _, rename := range []bool{false, true} {
 			t.Run(debug+"/"+map[bool]string{false: "original", true: "renamed"}[rename], func(t *testing.T) {
@@ -73,7 +71,6 @@ func TestAdversarialFluentArgumentChainKeepsErasedChecksAndEvaluation(t *testing
 // the original bytecode actually performed. The unchanged driver observes
 // which setter effects occurred before each possible failure.
 func TestAdversarialFluentArgumentChainRetainsOriginalNarrowingChecks(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := strings.ReplaceAll(fluentArgumentBoundaryFixture,
 		".key(e.getKey()).value(e.getValue())", ".key((String)(Object)e.getKey()).value((String)(Object)e.getValue())")
 	fixture = strings.ReplaceAll(fixture,
@@ -96,7 +93,6 @@ func TestAdversarialFluentArgumentChainRetainsOriginalNarrowingChecks(t *testing
 }
 
 func TestAdversarialFluentArgumentChainWithCovariantBridge(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	fixture := strings.NewReplacer(
 		"class SuffixBuilder<K,V>{", "interface SuffixFactory{SuffixResult build();} class SuffixBuilder<K,V> implements SuffixFactory{",
 		"SuffixPair<K,V> build(){", "public SuffixPair<K,V> build(){",
@@ -115,7 +111,6 @@ func TestAdversarialFluentArgumentChainWithCovariantBridge(t *testing.T) {
 }
 
 func TestAdversarialFluentArgumentChainFromExternalGenericField(t *testing.T) {
-	t.Setenv("JDEC_NATIVE_MEMBER_OFF", "1")
 	const field = "static final SuffixPair<String,String> defaults=new SuffixPair<String,String>(null,null);"
 	fixture := "class SuffixDefaults{" + field + "}\n" + strings.NewReplacer(
 		field, "",

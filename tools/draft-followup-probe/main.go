@@ -38,7 +38,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	opt := javajive.DecompileOptions{Mode: javajive.DecompileMode(*mode), MaxAnalysisUpdates: 1000000, Context: ctx, EnvSnapshot: map[string]string{}, EnableShadowIR: *shadow}
+	opt := javajive.DecompileOptions{Mode: javajive.DecompileMode(*mode), MaxAnalysisUpdates: 1000000, Context: ctx, EnableShadowIR: *shadow}
 	if *root != "" {
 		r, e := filepath.EvalSymlinks(*root)
 		if e != nil {

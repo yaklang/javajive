@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialPartialDecisionKeepsItsBypassContinuation(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class PartialDecision {
  public static String execute(int[] values,int depth,boolean gate){StringBuilder trace=new StringBuilder();

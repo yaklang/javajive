@@ -3,7 +3,7 @@ package javaclassparser
 // 承重测试: log4j-core 剩余 dump 重构 (EnglishEnums.valueOf Enum 擦除,
 // PrivateConfig filter 过载, LoggerContext putIfAbsent, OutputStream 三元 LUB,
 // MarkerManager 嵌套 import, ClockFactory Supplier,
-// FixedTimeZoneFormat this() 等). kill-switch: JDEC_LOG4J_REMAINING_OFF.
+// FixedTimeZoneFormat this() 等)..
 
 import (
 	"os"
@@ -132,7 +132,6 @@ func TestLog4jRemainingReconstructsAreLoadBearing(t *testing.T) {
 		"}",
 	}, "\n")
 
-	os.Unsetenv("JDEC_LOG4J_REMAINING_OFF")
 	on := fixLog4jRemainingReconstructs(in)
 	checks := []string{
 		"EnglishEnums.valueOf(Filter$Result.class,var0,var1)",
@@ -169,11 +168,6 @@ func TestLog4jRemainingReconstructsAreLoadBearing(t *testing.T) {
 		t.Errorf("ON: duplicate NoSuchMethodException catch should be removed, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LOG4J_REMAINING_OFF", "1")
-	off := fixLog4jRemainingReconstructs(in)
-	if off != in {
-		t.Errorf("OFF: expected identity, got:\n%s", off)
-	}
 }
 
 func TestLog4jEnglishEnumsValueOfIsLoadBearing(t *testing.T) {
@@ -181,7 +175,7 @@ func TestLog4jEnglishEnumsValueOfIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Log4jFilterResult: %v", err)
 	}
-	os.Unsetenv("JDEC_LOG4J_REMAINING_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -193,14 +187,6 @@ func TestLog4jEnglishEnumsValueOfIsLoadBearing(t *testing.T) {
 		t.Errorf("ON: must NOT pass raw (Enum) to EnglishEnums.valueOf, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LOG4J_REMAINING_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if !strings.Contains(off, "valueOf(Filter$Result.class,var0,(Enum)") {
-		t.Errorf("OFF: expected raw (Enum) third arg, got:\n%s", off)
-	}
 }
 
 // The generic annotation constant renderer now owns primitive width and bits.
@@ -213,7 +199,7 @@ func TestLog4jPluginAttributeFloatDefaultIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Log4jPluginAttribute: %v", err)
 	}
-	os.Unsetenv("JDEC_LOG4J_REMAINING_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -222,15 +208,4 @@ func TestLog4jPluginAttributeFloatDefaultIsLoadBearing(t *testing.T) {
 		t.Errorf("ON: expected typed zero float default, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_LOG4J_REMAINING_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if !strings.Contains(off, "float defaultFloat() default 0F;") {
-		t.Errorf("OFF: generic float renderer must retain typed zero default, got:\n%s", off)
-	}
-	if on != off {
-		t.Fatal("retired class-name patch still changes an annotation declaration")
-	}
 }

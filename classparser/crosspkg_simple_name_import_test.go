@@ -120,38 +120,21 @@ func crossPackageSimpleNameClashJar(t *testing.T) (dir, jarPath string) {
 }
 
 // The constant-pool owner index is what lets the dumper import the unnameable
-// owner. Without it the static call cannot be bound and the whole class is
-// refused, so JDEC_CROSSPKG_IMPORT_OWNER_OFF must reproduce that refusal.
+// owner.
 func TestCrossPackageImportOwnerIsLoadBearing(t *testing.T) {
 	_, jarPath := crossPackageSimpleNameClashJar(t)
-	read := func(t *testing.T, off bool) string {
-		t.Helper()
-		if off {
-			t.Setenv("JDEC_CROSSPKG_IMPORT_OWNER_OFF", "1")
-		} else {
-			t.Setenv("JDEC_CROSSPKG_IMPORT_OWNER_OFF", "")
-		}
-		fsys, err := NewJarFSFromLocal(jarPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer fsys.Close()
-		raw, err := fsys.ReadFile("a/dv.class")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
+	fsys, err := NewJarFSFromLocal(jarPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	on := read(t, false)
+	defer fsys.Close()
+	raw, err := fsys.ReadFile("a/dv.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := string(raw)
 	if strings.Contains(on, "decompile dump failed") || !strings.Contains(on, "import cn.mailtech.utils.g;") {
-		t.Fatalf("switch ON lost the single-type import:\n%s", on)
-	}
-	off := read(t, true)
-	if !strings.Contains(off, "decompile dump failed") {
-		t.Fatalf("switch OFF did not restore the refusal:\n%s", off)
-	}
-	if off == on {
-		t.Fatal("kill-switch changed nothing")
+		t.Fatalf("lost the single-type import:\n%s", on)
 	}
 }
 

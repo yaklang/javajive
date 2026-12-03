@@ -27,7 +27,7 @@ class ModernIdentityLevel {
 						t.Fatal(err)
 					}
 					d := NewClassObjectDumper(object)
-					d.options = DecompileOptions{SourceCompiler: ModernJavac, TargetSourceVersion: release, EnvSnapshot: map[string]string{}}
+					d.options = DecompileOptions{SourceCompiler: ModernJavac, TargetSourceVersion: release}
 					source, err := d.DumpClass()
 					if err != nil {
 						t.Fatal("original language-level identity", err)

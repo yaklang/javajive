@@ -30,8 +30,8 @@ func TestThisCtorOverloadCastIsLoadBearing(t *testing.T) {
 	assertReviewedTypeVarInvoke(t, path, "<init>", "("+lru+";"+tail+")V", 6, 183, owner, "<init>", "("+lookup+";"+tail+")V")
 	_, noArg, _ := reviewedFixtureMethod(t, path, "<init>", "()V")
 	assertReviewedOpcode(t, noArg, 2, 192)
-	assertReviewedConstructorDelegations(t, path, "TypeFactory", "JDEC_THIS_CTOR_OVERLOAD_CAST_OFF", 3)
-	reviewedSeedSources(t, path, "JDEC_THIS_CTOR_OVERLOAD_CAST_OFF", false, func(source string) {
+	assertReviewedConstructorDelegations(t, path, "TypeFactory", 3)
+	reviewedSeedSources(t, path, false, func(source string) {
 		compact := compactReviewedGenericSource(source)
 		one := requireReviewedPattern(t, compact, `protectedTypeFactory\(LRUMap<Object,JavaType>(\w+)\)\{this\(\(LookupCache\)\((\w+)\)\);\}`)
 		if one[1] != one[2] {

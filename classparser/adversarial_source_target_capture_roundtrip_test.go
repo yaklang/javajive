@@ -60,14 +60,8 @@ func testSourceTargetReleaseFamilyFixture(t *testing.T, fixture, originalOwner, 
 					t.Fatal(want)
 				}
 				for _, target := range targets {
-					for _, policy := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+					for _, policy := range []string{"normal"} {
 						t.Run(strconv.Itoa(target)+"/"+policy, func(t *testing.T) {
-							if policy == "no-source-rewrites" {
-								t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
-							}
-							if policy == "no-core-cleanups" {
-								t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
-							}
 							archive := filepath.Join(t.TempDir(), "original.jar")
 							if err := os.WriteFile(archive, t23Zip(t, files), 0600); err != nil {
 								t.Fatal(err)

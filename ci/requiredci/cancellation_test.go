@@ -23,7 +23,6 @@ func cancellationOptions(ctx context.Context) classparser.DecompileOptions {
 			MaxDiagnostics: 64,
 			MaxRequestWork: 4 << 20,
 		},
-		EnvSnapshot: map[string]string{},
 	}
 }
 

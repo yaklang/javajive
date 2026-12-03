@@ -1,18 +1,15 @@
 package javaclassparser
 
 import (
-	"github.com/yaklang/javajive/internal/jdecenv"
 	"strings"
 )
 
 // fixIdentSelfCast drops a cast whose type token is the same decompiler local as
 // the operand: `(varN) varN` and `(varN)(varN)`. Those are leaked catch-placeholder
 // casts (the type name was the local, not a class). Real casts use a type name
-// distinct from the value (`(Throwable) var1`). Kill-switch: JDEC_IDENT_SELF_CAST_OFF=1.
+// distinct from the value (`(Throwable) var1`).=1.
 func fixIdentSelfCast(body string) string {
-	if jdecenv.Get("JDEC_IDENT_SELF_CAST_OFF") == "1" {
-		return body
-	}
+
 	from := 0
 	for {
 		rel := strings.Index(body[from:], "(")
@@ -64,11 +61,9 @@ func fixIdentSelfCast(body string) string {
 // The old marker list (public/protected/private/static/int/void/boolean)
 // missed `byte[]` / `String` / `long` methods, so int-instanceof chunks
 // swallowed the next method and retyped a real int local to Object.
-// Kill-switch: JDEC_MEMBER_BOUND_OFF=1 restores the marker list.
+//=1 restores the marker list.
 func nextMemberStart(body string, from int) int {
-	if jdecenv.Get("JDEC_MEMBER_BOUND_OFF") == "1" {
-		return nextMemberStartLegacy(body, from)
-	}
+
 	i := from
 	for {
 		rel := strings.Index(body[i:], "\n\t")

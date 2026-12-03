@@ -132,7 +132,7 @@ func (c *ClassObjectDumper) planConstructorSourceBoundary(code *CodeAttribute, b
 			continue
 		}
 		ref, ok := values.UnpackSoltValue(call.Object).(*values.JavaRef)
-		isThisRecv := ok && ref != nil && (ref.IsThis || (c.getenv("JDEC_THIS_ALIAS_SUPER_OFF") == "" && ref.IsThisAlias))
+		isThisRecv := ok && ref != nil && (ref.IsThis || ref.IsThisAlias)
 		if !isThisRecv {
 			continue
 		}
@@ -176,7 +176,7 @@ func (c *ClassObjectDumper) planConstructorSourceBoundary(code *CodeAttribute, b
 				p.pc = int(op.CurrentOffset)
 			}
 		}
-		if objectInitCount >= 2 && (!c.options.RetainUnprovedSource || c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") != "") {
+		if objectInitCount >= 2 && !c.options.RetainUnprovedSource {
 			return nil, fmt.Errorf("ambiguous implicit constructor initialization")
 		}
 		if p.pc >= 0 {
@@ -192,7 +192,7 @@ func (c *ClassObjectDumper) planConstructorSourceBoundary(code *CodeAttribute, b
 			return p, nil
 		}
 	}
-	if p.pc < 0 && p.delegate == nil && c.options.RetainUnprovedSource && c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") == "" {
+	if p.pc < 0 && p.delegate == nil && c.options.RetainUnprovedSource {
 		if c.planSwitchIfConstructorPackCarrier(p, body, code, method) {
 			return p, nil
 		}
@@ -240,7 +240,7 @@ func (c *ClassObjectDumper) planConstructorSourceBoundary(code *CodeAttribute, b
 							return p, nil
 						}
 					}
-					if c.options.RetainUnprovedSource && c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") == "" {
+					if c.options.RetainUnprovedSource {
 						p.prefix = nil
 						p.delegate = nil
 						p.pc = int(op.CurrentOffset)
@@ -279,7 +279,7 @@ func (c *ClassObjectDumper) planConstructorSourceBoundary(code *CodeAttribute, b
 	if delegateIndex >= 0 && delegateIndex+1 < len(body) {
 		postSuper = body[delegateIndex+1:]
 	}
-	if c.options.RetainUnprovedSource && c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") == "" {
+	if c.options.RetainUnprovedSource {
 		c.foldRetainedConstructorPrefix(p, postSuper)
 		if len(p.prefix) == 0 {
 			if err := c.planConstructorArgumentBridges(p, code, method); err != nil {
@@ -292,7 +292,7 @@ func (c *ClassObjectDumper) planConstructorSourceBoundary(code *CodeAttribute, b
 	if err == nil {
 		return p, nil
 	}
-	if !c.options.RetainUnprovedSource || c.getenv("JDEC_CTOR_RETAIN_PREFIX_OFF") != "" {
+	if !c.options.RetainUnprovedSource {
 		return nil, err
 	}
 	if c.planRetainedConstructorPrefixFallback(p, code, method, postSuper) {

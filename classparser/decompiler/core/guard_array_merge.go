@@ -113,7 +113,7 @@ func (d *Decompiler) guardArrayCall(definition, guard *Node, nodes []*Node, live
 // one allocation followed by the same call, with unchanged operand order,
 // static array view and exception domain.
 func (d *Decompiler) InlineAdjacentLiteralGuardArrays() int {
-	if d == nil || d.getenv("JDEC_GUARD_ARRAY_MERGE_OFF") != "" {
+	if d == nil {
 		return 0
 	}
 	nodes, live := guardGraph(d.RootNode)
@@ -176,7 +176,7 @@ func soleLiveSources(node *Node, live map[*Node]bool, expected ...*Node) bool {
 // behind synthetic varargs-array locals. It does not change unrelated locals
 // or move an allocation across a side-effecting argument evaluation.
 func (d *Decompiler) InlineLiteralArrayGuardChains() int {
-	if d == nil || len(d.ExceptionTable) != 0 || d.getenv("JDEC_GUARD_ARRAY_MERGE_OFF") != "" {
+	if d == nil || len(d.ExceptionTable) != 0 {
 		return 0
 	}
 	nodes, live := guardGraph(d.RootNode)

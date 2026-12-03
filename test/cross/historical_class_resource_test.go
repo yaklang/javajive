@@ -33,7 +33,8 @@ public class ResourceAuditDriver extends ClassLoader {
 `})
 			driverHash := sha256.Sum256(readClass(t, driverDir, "ResourceAuditDriver.class"))
 			run := func(target string) ([]byte, error) {
-				return exec.Command(lookJava(t), "-Xverify:all", "-cp", driverDir+string(os.PathListSeparator)+target, "ResourceAuditDriver", owner, resource).CombinedOutput()
+				out, err := exec.Command(lookJava(t), "-Xverify:all", "-cp", driverDir+string(os.PathListSeparator)+target, "ResourceAuditDriver", owner, resource).CombinedOutput()
+				return bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n")), err
 			}
 			const expected = "25:resource:actual-pipeline\n"
 			if out, err := run(jar); err != nil || string(out) != expected {

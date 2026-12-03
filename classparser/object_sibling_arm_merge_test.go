@@ -2,7 +2,7 @@ package javaclassparser
 
 // 承重测试: 两条互斥分支各自 ALLOCATE 一个引用类型存入同一槽位, 分支合流后被共同读取。窄合并 (跨类 jar 内
 // LUB / JDK 表 LUB) 都无法关联两臂时, 由 reachingRefSlotObjectSiblingArmMerge 用「桥接 LUB」(jar 父链
-// 接入 JDK 表) 统一。kill-switch: JDEC_REF_SLOT_OBJECT_SIBLING_ARM_MERGE_OFF。
+// 接入 JDK 表) 统一。。
 //
 // 覆盖两种形态 (镜像 fastjson2 JSON.parse 与 JSONReaderJSONB.readObject):
 //   pickObject: HashMap(Map) vs ArrayList(List) -> 真正只共享 java.lang.Object, 合并声明应为 `Object`。
@@ -39,7 +39,7 @@ func TestObjectSiblingArmMergeIsLoadBearing(t *testing.T) {
 
 	// Fix ON (default): pickObject widens to the true LUB java.lang.Object; pickMap widens to the bridged
 	// LUB java.util.HashMap (NOT Object, so `map.put` stays valid). One variable per method, no split.
-	os.Unsetenv("JDEC_REF_SLOT_OBJECT_SIBLING_ARM_MERGE_OFF")
+
 	on, err := DecompileWithResolver(outer, resolver)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -56,15 +56,5 @@ func TestObjectSiblingArmMergeIsLoadBearing(t *testing.T) {
 
 	// Fix OFF (kill-switch): both arms split into distinct variables; the post-branch read binds a var
 	// assigned on only one branch -- the definite-assignment blocker this merge removes.
-	t.Setenv("JDEC_REF_SLOT_OBJECT_SIBLING_ARM_MERGE_OFF", "1")
-	off, err := DecompileWithResolver(outer, resolver)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "ObjectSiblingSeed$MyMap var2_1;") {
-		t.Fatal("retired patch split a joined variable")
-	}
-	if !strings.Contains(off, "var2 = new ObjectSiblingSeed$MyMap();") || !strings.Contains(off, "return (HashMap) (var2);") && !strings.Contains(off, "return var2;") {
-		t.Fatalf("joined definition or return lost: %s", off)
-	}
+
 }

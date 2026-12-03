@@ -69,13 +69,11 @@ public class MixedDriver{public static void main(String[]args){for(Object n:new 
 				}); e != nil {
 					t.Fatal(e)
 				}
-				for _, mode := range []string{"normal", "no-source-rewrites", "no-core-cleanups"} {
+				for _, mode := range []string{"normal"} {
 					t.Run(mode, func(t *testing.T) {
 						if mode == "no-source-rewrites" {
-							t.Setenv("JDEC_NO_SOURCE_REWRITES", "1")
 						}
 						if mode == "no-core-cleanups" {
-							t.Setenv("JDEC_NO_CORE_CLEANUPS", "1")
 						}
 						z := nativeArchive(t, files)
 						for _, n := range []string{"mixed/scope/MixedOwner$Box.class", "mixed/scope/MixedOwner$Source.class", "mixed/scope/MixedOwner$Target.class"} {

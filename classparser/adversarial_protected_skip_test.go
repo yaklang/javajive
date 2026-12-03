@@ -6,7 +6,6 @@ import (
 )
 
 func TestAdversarialProtectedSkipBypassesUnassignedCommit(t *testing.T) {
-	t.Setenv("JDEC_INIT_PROX_SPLIT_OFF", "1")
 	const source = `
 public class GuardedCollector {
  public static int reads,converted,committed,caught,failAt,readFailAt,commitFailAt;public static final RuntimeException FAILURE=new RuntimeException("convert");

@@ -4,22 +4,18 @@ import (
 	"context"
 	"errors"
 
-	"github.com/yaklang/javajive/internal/jdecenv"
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
-// Public re-exports. Semantics live in internal/workbudget.
+// Public re-exports. Semantics live in internal/workbudget and decompiler/core.
 type Limits = workbudget.Limits
 type WorkBudget = workbudget.Budget
+type TraceConfig = core.TraceConfig
 
 func copyDecompileOptions(in DecompileOptions) DecompileOptions {
 	out := in
 	out.SourceCompiler = in.SourceCompiler.effective()
-	if out.EnvSnapshot == nil {
-		out.EnvSnapshot = snapshotJDECEnv()
-	} else {
-		out.EnvSnapshot = cloneStringMap(out.EnvSnapshot)
-	}
 	applySecureGraphBounds(&out)
 	return out
 }
@@ -84,7 +80,7 @@ func largeMethodWorkBudget(maxAnalysisUpdates int) *workbudget.Budget {
 	return workbudget.New(nil, opts.Limits)
 }
 
-func wrapResolve(ctx context.Context, budget *workbudget.Budget, snap map[string]string, resolve func(internalName string) ([]byte, bool)) func(internalName string) ([]byte, bool) {
+func wrapResolve(ctx context.Context, budget *workbudget.Budget, resolve func(internalName string) ([]byte, bool)) func(internalName string) ([]byte, bool) {
 	if resolve == nil {
 		return nil
 	}
@@ -100,12 +96,7 @@ func wrapResolve(ctx context.Context, budget *workbudget.Budget, snap map[string
 			default:
 			}
 		}
-		var data []byte
-		var ok bool
-		_ = jdecenv.Run(snap, func() error {
-			data, ok = resolve(internalName)
-			return nil
-		})
+		data, ok := resolve(internalName)
 		if budget != nil {
 			if err := budget.Check(); err != nil {
 				return nil, false

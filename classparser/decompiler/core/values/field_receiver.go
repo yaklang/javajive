@@ -15,7 +15,7 @@ import (
 // declaring class's unbound type-variable names, even if a caller has an
 // unrelated type variable with the same spelling.
 func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value JavaValue) types.JavaType {
-	if ctx == nil || ctx.Getenv("JDEC_GENERIC_FIELD_CHAIN_OFF") != "" {
+	if ctx == nil {
 		return nil
 	}
 	seen := map[*RefMember]bool{}

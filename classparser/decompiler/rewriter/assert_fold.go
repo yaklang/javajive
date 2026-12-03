@@ -1,18 +1,12 @@
 package rewriter
 
 import (
-	"os"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 )
-
-// assertFoldOff reads the ASSERT_FOLD_OFF kill-switch once per process. Mirrors the style of the
-// existing JSR_INLINE_OFF / EnableLegacyMergeReconstruction toggles so the assert-guard fold can
-// be reverted without a code change if it ever mis-folds.
-var assertFoldOff = os.Getenv("ASSERT_FOLD_OFF") != ""
 
 // foldAssertionGuards rewrites the assertion-guard idiom into a syntactically-valid form so it
 // survives post-decompile syntax validation instead of degrading the whole method to a stub.
@@ -43,12 +37,7 @@ var assertFoldOff = os.Getenv("ASSERT_FOLD_OFF") != ""
 // It only acts on the exact corrupted shape, so already-correctly-structured asserts and ordinary
 // code are left byte-for-byte untouched. This is a conservative repair: it never changes semantics
 // (the throw already executed on that path), it just gives the orphaned condition a valid body.
-//
-// kill-switch: ASSERT_FOLD_OFF=1 reverts to the old behavior (let it stub).
 func FoldAssertionGuards(sts []statements.Statement) []statements.Statement {
-	if assertFoldOff {
-		return sts
-	}
 	out := make([]statements.Statement, 0, len(sts))
 	for _, st := range sts {
 		out = append(out, foldAssertionGuardsInStatement(st))

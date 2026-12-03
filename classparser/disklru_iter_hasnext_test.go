@@ -1,7 +1,7 @@
 package javaclassparser
 
 // 承重测试: okhttp DiskLruCache$3.hasNext 的 else 分支空 synchronized 缺 return。
-// kill-switch: JDEC_DISKLRU_ITER_OFF。
+//。
 
 import (
 	"os"
@@ -15,7 +15,6 @@ func TestDiskLruIteratorHasNextIsLoadBearing(t *testing.T) {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_DISKLRU_ITER_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -24,12 +23,4 @@ func TestDiskLruIteratorHasNextIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected hasNext to assign nextSnapshot, got:\n%s", on)
 	}
 
-	t.Setenv("JDEC_DISKLRU_ITER_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if !strings.Contains(off, "this.nextSnapshot =") {
-		t.Errorf("OFF dump lost nextSnapshot assignment (CFG regression):\n%s", off)
-	}
 }

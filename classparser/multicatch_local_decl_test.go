@@ -11,14 +11,13 @@ import (
 // TestMultiCatchLocalDeclIsLoadBearing pins localDeclType collapsing a multi-catch union
 // (`A | B`) when it is hoisted into an ordinary local declaration. That form is legal only
 // inside `catch (A | B e)`; a bare `A | B varN;` is a syntax error. Real hit: jackson
-// FromStringDeserializer.deserialize. Kill-switch: JDEC_MULTICATCH_LOCAL_DECL_OFF.
+// FromStringDeserializer.deserialize..
 func TestMultiCatchLocalDeclIsLoadBearing(t *testing.T) {
 	data, err := os.ReadFile("testdata/regression/FromStringDeserializer.class")
 	if err != nil {
 		t.Fatalf("read seed: %v", err)
 	}
 
-	os.Unsetenv("JDEC_MULTICATCH_LOCAL_DECL_OFF")
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
@@ -31,14 +30,6 @@ func TestMultiCatchLocalDeclIsLoadBearing(t *testing.T) {
 		t.Errorf("fix ON: expected catch union to stay, got:\n%s", snippetUnion(on))
 	}
 
-	t.Setenv("JDEC_MULTICATCH_LOCAL_DECL_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile OFF: %v", err)
-	}
-	if !strings.Contains(off, "IllegalArgumentException | MalformedURLException var") {
-		t.Errorf("fix OFF: expected leaked union local decl, got:\n%s", snippetUnion(off))
-	}
 }
 
 func TestECJMultiCatchLocalIsNotADeclaration(t *testing.T) {
@@ -68,7 +59,7 @@ func TestECJMultiCatchLocalIsNotADeclaration(t *testing.T) {
 	if len(raw) == 0 {
 		t.Fatal("class missing")
 	}
-	t.Setenv("JDEC_MULTICATCH_LOCAL_DECL_OFF", "")
+
 	src, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)

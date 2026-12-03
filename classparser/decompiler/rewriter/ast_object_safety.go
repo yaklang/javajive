@@ -10,7 +10,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 type astSlotKind uint8
@@ -437,9 +436,9 @@ func identityUsesAreObjectSafe(sts []statements.Statement, targetID *utils.Varia
 // is null (`nil` or `null`) and at least one read site expects an incompatible
 // reference or array type (e.g. `Integer var85_1 = null;` passed to
 // `getDeclaredConstructor(Class[])` and `newInstance(Object[])`).
-// Kill-switch: JDEC_NULLONLY_RECONCILE_OFF=1.
+//=1.
 func reconcileNullOnlyConcreteLocals(sts *[]statements.Statement, funcCtx *class_context.ClassContext) {
-	if sts == nil || len(*sts) == 0 || jdecenv.Get("JDEC_NULLONLY_RECONCILE_OFF") == "1" {
+	if sts == nil || len(*sts) == 0 {
 		return
 	}
 	type nullOnlyInfo struct {

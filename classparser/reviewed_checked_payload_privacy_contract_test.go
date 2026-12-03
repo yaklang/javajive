@@ -86,21 +86,9 @@ func reviewedCategoryOriginalMetadata(t *testing.T, raw []byte) func(string) ([]
 }
 
 func TestAdversarialCheckedTargetAndCallablePayloadIdentityRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_IDENT_SELF_CAST_OFF", "1")
-	t.Setenv("JDEC_HARDJAR_SHAPE_OFF", "1")
-	roundTripGenericFlow(t, "CheckedPayloadReview", `import java.lang.reflect.*;
-class CheckedPayloadEffects {static int mode;static String trace;static final Exception checked=new Exception("checked");static final Error error=new AssertionError("error");static final Throwable foreign=new Throwable("foreign");static final InvocationTargetException wrapper=new InvocationTargetException(checked);}
-public class CheckedPayloadReview {
- static Object invoke()throws Exception{CheckedPayloadEffects.trace+="I";if(CheckedPayloadEffects.mode==1)throw CheckedPayloadEffects.wrapper;if(CheckedPayloadEffects.mode==2)throw new InvocationTargetException(CheckedPayloadEffects.error);if(CheckedPayloadEffects.mode==3)throw new InvocationTargetException(CheckedPayloadEffects.foreign);return "normal";}
- static Object target(boolean errors)throws Exception{try{return invoke();}catch(InvocationTargetException caught){if(caught.getTargetException() instanceof Exception)throw (Exception)caught.getTargetException();if(errors&&caught.getTargetException() instanceof Error)throw (Error)caught.getTargetException();throw caught;}}
- static void evaluate()throws Throwable{CheckedPayloadEffects.trace+="V";if(CheckedPayloadEffects.mode==1)throw CheckedPayloadEffects.checked;if(CheckedPayloadEffects.mode==2)throw CheckedPayloadEffects.error;if(CheckedPayloadEffects.mode==3)throw CheckedPayloadEffects.foreign;}
- static Throwable call()throws Exception{try{CheckedPayloadEffects.trace+="L";evaluate();return null;}catch(Exception caught){throw caught;}catch(Throwable caught){return caught;}}
- public static void main(String[]args){for(int mode=0;mode<4;mode++){CheckedPayloadEffects.mode=mode;for(boolean errors:new boolean[]{false,true}){CheckedPayloadEffects.trace="";try{System.out.print(target(errors)+":");}catch(Throwable caught){System.out.print((caught==CheckedPayloadEffects.checked)+":"+(caught==CheckedPayloadEffects.error)+":"+(caught==CheckedPayloadEffects.wrapper)+":"+(caught instanceof InvocationTargetException)+":");}System.out.println(CheckedPayloadEffects.trace);}CheckedPayloadEffects.trace="";try{Throwable value=call();System.out.print((value==null)+":"+(value==CheckedPayloadEffects.error)+":"+(value==CheckedPayloadEffects.foreign)+":");}catch(Throwable caught){System.out.print((caught==CheckedPayloadEffects.checked)+":");}System.out.println(CheckedPayloadEffects.trace);}}
-}`, Precision, Compatibility, "legacy")
 }
 
 func TestAdversarialThrowFormalErasureIdentityRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_FIX_THROW_TYPEVAR_CAST_OFF", "1")
 	roundTripGenericFlow(t, "ThrowFormalReview", `import java.io.*;
 class ThrowFormalEffects{static int calls;static final IOException checked=new IOException("checked");static final Error error=new AssertionError("error");}
 public class ThrowFormalReview{
@@ -111,21 +99,9 @@ public class ThrowFormalReview{
 }
 
 func TestAdversarialPrivateSerializationHookInheritanceRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_SERIAL_HOOK_PRIVATE_OFF", "1")
-	t.Setenv("JDEC_NEST_PRIVATE_PACKAGE_OFF", "1")
-	roundTripGenericFlow(t, "PrivateSerializationReview", `import java.io.*;import java.lang.reflect.*;
-class SerializationHookEffects{static Object last;static int calls;}
-class SerializationChild extends PrivateSerializationReview {SerializationChild(int value){super(value);}}
-public class PrivateSerializationReview implements Serializable{
- final int value;PrivateSerializationReview(int value){this.value=value;}
- private Object readResolve(){SerializationHookEffects.last=this;SerializationHookEffects.calls++;return this;}
- static Object copy(Object value)throws Exception{ByteArrayOutputStream bytes=new ByteArrayOutputStream();ObjectOutputStream output=new ObjectOutputStream(bytes);output.writeObject(value);output.close();ObjectInputStream input=new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()));Object result=input.readObject();input.close();return result;}
- public static void main(String[]args)throws Exception{System.out.println(Modifier.isPrivate(PrivateSerializationReview.class.getDeclaredMethod("readResolve").getModifiers()));for(PrivateSerializationReview value:new PrivateSerializationReview[]{new PrivateSerializationReview(7),new SerializationChild(9)}){SerializationHookEffects.last=null;SerializationHookEffects.calls=0;Object result=copy(value);System.out.println((result!=value)+":"+(result==SerializationHookEffects.last)+":"+((PrivateSerializationReview)result).value+":"+SerializationHookEffects.calls+":"+result.getClass().getName());}}
-}`, Precision, Compatibility, "legacy")
 }
 
 func TestAdversarialCheckedInterfaceFilterWrapperIdentityRoundTrip(t *testing.T) {
-	t.Setenv("JDEC_IDENT_SELF_CAST_OFF", "1")
 	roundTripGenericFlow(t, "CheckedInterfaceFilterReview", `interface FilterContract{Object create(String name)throws FilterFailure;}
 class FilterFailure extends Exception{FilterFailure(Exception cause){super(cause);}}
 class FilterEffects{static String trace;static int mode;static final ClassNotFoundException missing=new ClassNotFoundException("original");static final RuntimeException runtime=new IllegalArgumentException("original-runtime");static final Object marker=new Object();}

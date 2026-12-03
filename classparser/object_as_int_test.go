@@ -8,15 +8,12 @@ import (
 
 func TestIntUsedAsInstanceofRewritesSnippet(t *testing.T) {
 	in := "int var14 = 0;\n\t\tvar14 = var9.templateOrException;\n\t\tif (var14 instanceof Template){\n\t\t}\n"
-	t.Setenv("JDEC_INT_INSTANCEOF_OBJECT_OFF", "")
+
 	on := fixIntUsedAsInstanceof(in)
 	if !strings.Contains(on, "Object var14 = null;") {
 		t.Fatalf("ON expected Object var14, got:\n%s", on)
 	}
-	t.Setenv("JDEC_INT_INSTANCEOF_OBJECT_OFF", "1")
-	if fixIntUsedAsInstanceof(in) != in {
-		t.Fatal("OFF expected identity")
-	}
+
 }
 
 func TestNextMemberStartStopsAtByteArrayMethod(t *testing.T) {
@@ -59,8 +56,7 @@ func TestObjectUsedAsIntDoesNotUndoAcrossByteArrayMethod(t *testing.T) {
 		"\t\tif (var6 instanceof ResourceAlignmentExtraField){\n" +
 		"\t\t}\n" +
 		"\t}\n"
-	os.Unsetenv("JDEC_OBJECT_AS_INT_OFF")
-	os.Unsetenv("JDEC_INT_INSTANCEOF_OBJECT_OFF")
+
 	on := fixIntUsedAsInstanceof(fixObjectUsedAsInt(in))
 	if !strings.Contains(on, "int var6 = 0;") {
 		t.Fatalf("ON expected int var6, got:\n%s", on)
@@ -83,7 +79,7 @@ func TestObjectUsedAsIntRequiresSameEmbeddedComparison(t *testing.T) {
 		"\t\t}\n" +
 		"\t}\n" +
 		"}\n"
-	t.Setenv("JDEC_OBJECT_AS_INT_LOCAL_EVIDENCE_OFF", "")
+
 	if got := fixObjectUsedAsInt(input); got != input {
 		t.Fatalf("unrelated numeric comparison retyped a reference assignment:\n%s", got)
 	}
@@ -111,7 +107,7 @@ func TestBoundedLocalCacheRefreshEmbeddedReferencesStayObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JDEC_OBJECT_AS_INT_LOCAL_EVIDENCE_OFF", "")
+
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -125,20 +121,12 @@ func TestBoundedLocalCacheRefreshEmbeddedReferencesStayObject(t *testing.T) {
 		t.Fatalf("embedded reference assignment was retyped as int:\n%s", clipForTest(on, "refreshIfNeeded"))
 	}
 
-	t.Setenv("JDEC_OBJECT_AS_INT_LOCAL_EVIDENCE_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(off, "int var6 = 0;") || !strings.Contains(off, "int var8 = 0;") {
-		t.Fatalf("kill switch did not reproduce the legacy cross-expression inference:\n%s", clipForTest(off, "refreshIfNeeded"))
-	}
 }
 
 func TestZipArchiveOutputStreamExtraLengthIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/ZipArchiveOutputStream.class", "JDEC_MEMBER_BOUND_OFF",
+	assertKillSwitchDecompile(t, "testdata/regression/ZipArchiveOutputStream.class",
 		"int var6 = 0;",
-		"Object var6 = null;")
+	)
 }
 
 func TestTemplateCacheTemplateOrExceptionStaysObject(t *testing.T) {

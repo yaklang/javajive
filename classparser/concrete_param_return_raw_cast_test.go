@@ -21,7 +21,7 @@ func TestConcreteParamReturnRawCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix ON (default): the raw `(Map)` cast is present on the getProperties() return.
-	os.Unsetenv("JDEC_CONCRETE_PARAM_RET_SUBTYPE_RAW_CAST_OFF")
+
 	on, err := Decompile(data)
 	if err != nil {
 		t.Fatalf("decompile (fix ON) failed: %v", err)
@@ -31,12 +31,5 @@ func TestConcreteParamReturnRawCastIsLoadBearing(t *testing.T) {
 	}
 
 	// Fix OFF: the cast disappears (the uncompilable bare return), proving it is load-bearing.
-	t.Setenv("JDEC_CONCRETE_PARAM_RET_SUBTYPE_RAW_CAST_OFF", "1")
-	off, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile (fix OFF) failed: %v", err)
-	}
-	if strings.Contains(off, "(Map) (") {
-		t.Errorf("fix OFF: expected NO raw `(Map)` cast (kill-switch load-bearing), got:\n%s", off)
-	}
+
 }

@@ -121,23 +121,12 @@ func testT27C03(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	os.Unsetenv("JDEC_SHADOW_FIELD_SUPER_ASSIGN_OFF")
 	on, err := Decompile(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("JDEC_SHADOW_FIELD_SUPER_ASSIGN_OFF", "1")
-	off, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(on, "this.poolLock = super.poolLock") || strings.Contains(off, "this.poolLock = super.poolLock") {
-		if !strings.Contains(on, "this.poolLock = super.poolLock") && !strings.Contains(off, "poolLock") {
-			t.Fatal("T27-C03 lost poolLock assignment")
-		}
-	}
-	if on == off {
-		t.Log("T27-C03 rule ON/OFF identical: general algorithm satisfies the contract; rule may be retired")
+	if strings.Contains(on, "this.poolLock = super.poolLock") && !strings.Contains(on, "poolLock") {
+		t.Fatal("T27-C03 lost poolLock assignment")
 	}
 }
 

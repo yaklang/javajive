@@ -9,18 +9,15 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
-	"github.com/yaklang/javajive/internal/jdecenv"
 )
 
 // RewriteThisAliasFieldStores rewrites field stores through a proved `this`
 // alias local (`varK.field = expr` -> `this.field = expr`) inside constructors
 // so javac definite assignment recognizes blank final field initialization.
 // The alias declaration `Self varK = this;` and non-store uses remain intact.
-// Kill-switch: JDEC_THIS_ALIAS_FIELD_STORE_OFF=1.
+//=1.
 func RewriteThisAliasFieldStores(sts *[]statements.Statement, ctx *class_context.ClassContext) {
-	if jdecenv.Get("JDEC_THIS_ALIAS_FIELD_STORE_OFF") == "1" {
-		return
-	}
+
 	if sts == nil || len(*sts) == 0 || ctx == nil || ctx.FunctionName != "<init>" || ctx.ClassName == "" {
 		return
 	}

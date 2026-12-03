@@ -21,7 +21,7 @@ func TestNativeLambdaRootLocalCaptureRequiresOwnSourceReceipt(t *testing.T) {
 			}
 			z := nativeArchive(t, files)
 			defer z.Close()
-			prepared := z.prepareNativeMemberFamilyUnpublished(root, snapshotJDECEnv())
+			prepared := z.prepareNativeMemberFamilyUnpublished(root)
 			if prepared == nil || prepared.family.rootHandleSource == nil {
 				t.Fatal("original root lambda plan")
 			}
