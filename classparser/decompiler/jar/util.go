@@ -98,7 +98,7 @@ func findDangerousImports(parser *JarParser) (map[string][]string, error) {
 	dangerousPackages := []string{
 		"java.lang.Runtime", "java.lang.ProcessBuilder", "java.io.FileInputStream",
 		"java.lang.reflect", "java.security", "javax.crypto", "sun.misc.Unsafe",
-		"java.sql", "javax.script", "com.sun.jndi", "jdk.jshell", "org.apache.commons.io.FileUtils",
+		"java.sql", "javax.script", "com.sun.jndi", "jdk.jshell",
 		"java.util.concurrent.ThreadPoolExecutor", "java.beans.XMLDecoder",
 	}
 

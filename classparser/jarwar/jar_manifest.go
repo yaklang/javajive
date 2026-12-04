@@ -34,27 +34,27 @@ type JarManifest struct {
 
 /*
 Manifest-Version: 1.0
-Created-By: Maven JAR Plugin 3.3.0
+Created-By: Example Build Tool
 Build-Jdk-Spec: 17
-Specification-Title: Maven Artifact Resolver Transport Wagon
+Specification-Title: Example Module
 Specification-Version: 1.9
-Specification-Vendor: The Apache Software Foundation
-Implementation-Title: Maven Artifact Resolver Transport Wagon
+Specification-Vendor: Example Organization
+Implementation-Title: Example Module
 Implementation-Version: 1.9.16
-Implementation-Vendor: The Apache Software Foundation
-Automatic-Module-Name: org.apache.maven.resolver.transport.wagon
-Bundle-Description: A transport implementation based on Maven Wagon.
-Bundle-DocURL: https://maven.apache.org/resolver/maven-resolver-transport-wagon/
-Bundle-License: "Apache-2.0";link="https://www.apache.org/licenses/LICENSE-2.0.txt"
+Implementation-Vendor: Example Organization
+Automatic-Module-Name: com.example.module
+Bundle-Description: Example module implementation.
+Bundle-DocURL: https://example.com/module/
+Bundle-License: "Example";link="https://example.com/license"
 Bundle-ManifestVersion: 2
-Bundle-Name: Maven Artifact Resolver Transport Wagon
-Bundle-SCM: url="https://github.com/apache/maven-resolver/tree/maven-resolver-1.9.16/maven-resolver-transport-wagon",connection="scm:git:https://gitbox.apache.org/repos/asf/maven-resolver.git/maven-resolver-transport-wagon",developer-connection="scm:git:https://gitbox.apache.org/repos/asf/maven-resolver.git/maven-resolver-transport-wagon",tag="maven-resolver-1.9.16"
-Bundle-SymbolicName: org.apache.maven.resolver.transport.wagon
-Bundle-Vendor: The Apache Software Foundation
+Bundle-Name: Example Module
+Bundle-SCM: url="https://example.com/module/",connection="scm:git:https://example.com/module.git",developer-connection="scm:git:https://example.com/module.git",tag="v1.9.16"
+Bundle-SymbolicName: com.example.module
+Bundle-Vendor: Example Organization
 Bundle-Version: 1.9.16
-Export-Package: org.eclipse.aether.transport.wagon;uses:="javax.inject,org.apache.maven.wagon,org.eclipse.aether,org.eclipse.aether.repository,org.eclipse.aether.spi.connector.transport,org.eclipse.aether.spi.locator,org.eclipse.aether.transfer";version="1.9.16"
-Import-Package: javax.inject,org.apache.maven.wagon,org.apache.maven.wagon.authentication,org.apache.maven.wagon.events,org.apache.maven.wagon.observers,org.apache.maven.wagon.proxy,org.apache.maven.wagon.repository,org.apache.maven.wagon.resource,org.codehaus.plexus,org.codehaus.plexus.classworlds.realm;version="[2.7,3)",org.codehaus.plexus.component.configurator,org.codehaus.plexus.component.configurator.converters.composite,org.codehaus.plexus.component.configurator.converters.lookup,org.codehaus.plexus.component.configurator.expression,org.codehaus.plexus.configuration,org.codehaus.plexus.configuration.xml,org.codehaus.plexus.util.xml,org.eclipse.aether;version="[1.9,2)",org.eclipse.aether.repository;version="[1.9,2)",org.eclipse.aether.spi.connector.transport;version="[1.9,2)",org.eclipse.aether.spi.locator;version="[1.9,2)",org.eclipse.aether.transfer;version="[1.9,2)",org.eclipse.aether.transport.wagon,org.eclipse.aether.util;version="[1.9,2)",org.slf4j;version="[1.7,2)"
-Private-Package: org.eclipse.aether.internal.transport.wagon
+Export-Package: com.example.module.api;uses:="com.example.api";version="1.9.16"
+Import-Package: com.example.api;version="[1.9,2)",com.example.api.spi;version="[1.9,2)"
+Private-Package: com.example.module.internal
 Require-Capability: osgi.ee;filter:="(&(osgi.ee=JavaSE)(version=1.8))"
 */
 func ParseJarManifest(manifestContent string) JarManifest {

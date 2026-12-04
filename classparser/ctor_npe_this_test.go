@@ -80,19 +80,6 @@ func TestEnumClinitIndirectValuesAssignmentRoundTrip(t *testing.T) {
 	})
 }
 
-func TestBareNestedImportsIsLoadBearing(t *testing.T) {
-	in := "package p;\nimport Advice.OnMethodEnter;\nimport net.bytebuddy.asm.Advice;\nclass C {}\n"
-
-	on := fixBareNestedImports(in)
-	if strings.Contains(on, "import Advice.OnMethodEnter") {
-		t.Fatalf("ON still has bare nested import:\n%s", on)
-	}
-	if !strings.Contains(on, "import net.bytebuddy.asm.Advice") {
-		t.Fatalf("ON dropped the packaged import:\n%s", on)
-	}
-
-}
-
 func TestBareNestedImportsJarFSMockito(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

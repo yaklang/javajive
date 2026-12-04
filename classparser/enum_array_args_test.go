@@ -200,50 +200,6 @@ public class ZxingEnumArraySpillMain {
 	}
 }
 
-func TestZxingEnumArraySpillFoldRejectsReorderedOrEffectfulShapes(t *testing.T) {
-	base := `package com.google.zxing;
-enum X {
-	FIRST,
-	SECOND;
-	static {
-		int[] var0 = new int[]{mark(1)};
-		String[] var1 = new String[]{markText(2)};
-		FIRST = new X("FIRST",0,var0,var1);
-		int[] var2 = new int[]{mark(3)};
-		String[] var3 = new String[]{markText(4)};
-		SECOND = new X("SECOND",1,var2,var3);
-		$VALUES = new X[]{FIRST,SECOND};
-	}
-}
-`
-	got := foldEnumStaticNewIntoConstants(base)
-	if !strings.Contains(got, `FIRST(new int[]{mark(1)},new String[]{markText(2)})`) || !strings.Contains(got, `SECOND(new int[]{mark(3)},new String[]{markText(4)})`) {
-		t.Fatalf("safe multi-argument spills were not folded in order:\n%s", got)
-	}
-	if strings.Contains(got, "var0") || strings.Contains(got, "var1") || strings.Contains(got, "var2") || strings.Contains(got, "var3") {
-		t.Fatalf("consumed spill locals remain:\n%s", got)
-	}
-
-	unsafe := map[string]string{
-		"reversed arguments":                    strings.Replace(base, `FIRST = new X("FIRST",0,var0,var1);`, `FIRST = new X("FIRST",0,var1,var0);`, 1),
-		"visible call between spills":           strings.Replace(base, "\t\tString[] var1", "\t\tmark(9);\n\t\tString[] var1", 1),
-		"repeated local":                        strings.Replace(base, `FIRST = new X("FIRST",0,var0,var1);`, `FIRST = new X("FIRST",0,var0,var0);`, 1),
-		"unmapped allocation between constants": strings.Replace(base, "\t\tint[] var2", "\t\tint[] extra = new int[0];\n\t\tint[] var2", 1),
-	}
-	for name, input := range unsafe {
-		t.Run(name, func(t *testing.T) {
-			if output := foldEnumStaticNewIntoConstants(input); output != input {
-				t.Fatalf("unsafe enum initializer was moved:\n%s", output)
-			}
-		})
-	}
-	effectful := strings.Replace(base, `FIRST = new X("FIRST",0,var0,var1);`, `FIRST = new X("FIRST",0,mark(9),var0,var1);`, 1)
-	folded := foldEnumStaticNewIntoConstants(effectful)
-	if !strings.Contains(folded, `FIRST(mark(9),new int[]{mark(1)},new String[]{markText(2)})`) {
-		t.Fatalf("effectful constructor argument order was not preserved around spilled arrays:\n%s", folded)
-	}
-}
-
 func TestEnumClinitArrayTempDoesNotMoveAcrossEffects(t *testing.T) {
 	cases := map[string]string{
 		"intervening side effect": "enum X {\n\tFIRST;\n\tstatic {\n\t\tint[] var0 = new int[]{mark(1)};\n\t\tmark(2);\n\t\tFIRST = new X(\"FIRST\",0,var0);\n\t\t$VALUES = $values();\n\t}\n}\n",

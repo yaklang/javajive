@@ -8,54 +8,6 @@ import (
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 )
 
-func TestWrapFieldInitializerSkipsMethodGetMethodAndChecksCPGuard(t *testing.T) {
-	inMethod := "\tprivate static final java.lang.reflect.Method m = Method.getMethod(\"int foo()\");\n"
-	if got := wrapFieldInitializerReflection(inMethod); got != inMethod {
-		t.Fatalf("Method.getMethod wrongly wrapped:\n%s", got)
-	}
-	inClass := "\tprivate static final java.lang.reflect.Method m = Object.class.getMethod(\"toString\");\n"
-	if got := wrapFieldInitializerReflection(inClass); !strings.Contains(got, "catch(NoSuchMethodException") {
-		t.Fatalf("Class.getMethod should wrap:\n%s", got)
-	}
-
-	plain := classfilebuilder.NewClass("demo/PlainMethodRef", "java/lang/Object", 0x0021)
-	mRef, err := plain.Pool().Methodref("java/lang/Object", "toString", "()Ljava/lang/String;")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain.AddMethod(0x0001, "f", "()Ljava/lang/String;").Code().
-		Load(classfilebuilder.RefLocal, 0).
-		CP(classfilebuilder.INVOKEVIRTUAL, mRef).
-		Emit(classfilebuilder.ARETURN)
-	objPlain, err := Parse(mustBuildClass(t, plain))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dPlain := NewClassObjectDumper(objPlain)
-	if dPlain.hasJavaLangClassReflectionRef() {
-		t.Fatal("class without java/lang/Class reflection call reported true")
-	}
-
-	clsRefBuilder := classfilebuilder.NewClass("demo/ClassGetMethodRef", "java/lang/Object", 0x0021)
-	gmRef, err := clsRefBuilder.Pool().Methodref("java/lang/Class", "getMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;")
-	if err != nil {
-		t.Fatal(err)
-	}
-	clsRefBuilder.AddMethod(0x0001, "g", "(Ljava/lang/Class;)Ljava/lang/Object;").Code().
-		Load(classfilebuilder.RefLocal, 1).
-		Emit(classfilebuilder.ACONST_NULL).
-		Emit(classfilebuilder.ACONST_NULL).
-		CP(classfilebuilder.INVOKEVIRTUAL, gmRef).
-		Emit(classfilebuilder.ARETURN)
-	objRef, err := Parse(mustBuildClass(t, clsRefBuilder))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !NewClassObjectDumper(objRef).hasJavaLangClassReflectionRef() {
-		t.Fatal("class with java/lang/Class.getMethod reported false")
-	}
-}
-
 func TestFlatEnumConstantBodyJava11OptionalMethodParameters(t *testing.T) {
 	parentBuilder := classfilebuilder.NewClass("demo/J11Enum", "java/lang/Enum", 0x4031)
 	enumInit, err := parentBuilder.Pool().Methodref("java/lang/Enum", "<init>", "(Ljava/lang/String;I)V")

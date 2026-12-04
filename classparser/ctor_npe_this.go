@@ -9,10 +9,8 @@ import (
 
 // fixCtorNPECheckBeforeThis drops a requireNonNull idiom that javac emits
 // immediately before `this(` / `super(` (`ident.getClass();` or
-// `Objects.requireNonNull(ident);`). Those statements make `this()` not the
-// first constructor call (illegal before Java 22). Lucene Analyzer$TokenStreamComponents
-// is `var1.getClass(); this(var1::setReader,…)`.
-// =1.
+// `Objects.requireNonNull(ident);`). Removing the prelude lets the delegating
+// call appear first in source.
 func fixCtorNPECheckBeforeThis(body string) string {
 
 	body = stripPreludeBeforeCtorCall(body, "this(")
@@ -2095,19 +2093,4 @@ func enumMatchingDelimiter(source string, start int, open, close byte) int {
 		}
 	}
 	return -1
-}
-
-// fixBareNestedImports drops `import Outer.Inner;` lines whose first segment
-// starts with an uppercase letter. Those are dotted nested types missing their
-// package (`import Advice.OnMethodEnter` instead of `import net.bytebuddy.asm.Advice`).
-// Real packages are lowercase. Mockito MockMethodAdvice$ForEquals.
-// =1.
-var bareNestedImportRe = regexp.MustCompile(`(?m)^import [A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)+;\n`)
-
-func fixBareNestedImports(body string) string {
-
-	if !strings.Contains(body, "import ") {
-		return body
-	}
-	return bareNestedImportRe.ReplaceAllString(body, "")
 }

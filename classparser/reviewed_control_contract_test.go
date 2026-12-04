@@ -145,3 +145,32 @@ public class ReviewedHandlers {
  }
 }`, Precision, Compatibility, "legacy")
 }
+
+// methodBodyRange returns the [startLineIdx, endLineIdx) range of the method/ctor/init-block body
+// containing lineIdx, by scanning backward for an opening line and forward for its closing brace.
+func methodBodyRange(lines []string, lineIdx int) (int, int) {
+	if lineIdx < 0 || lineIdx >= len(lines) {
+		return -1, -1
+	}
+	start := -1
+	for i := lineIdx; i >= 0; i-- {
+		ln := strings.TrimRight(lines[i], "\r")
+		if isMethodOrInitBlockStart(ln) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return -1, -1
+	}
+	depth := 0
+	for i := start; i < len(lines); i++ {
+		ln := strings.TrimRight(lines[i], "\r")
+		var closed bool
+		depth, closed = applyLineBraces(ln, depth)
+		if closed {
+			return start, i + 1
+		}
+	}
+	return start, len(lines)
+}

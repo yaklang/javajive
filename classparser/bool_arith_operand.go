@@ -1,130 +1,11 @@
 package javaclassparser
 
-import (
-	"strconv"
-	"strings"
-)
-
-// fixBoolUsedAsArithOperand wraps a boolean decompiler local used as a
-// `*`/`+`/`-` operand with `((ident) ? (1) : (0))`. CodecEncoding encodes a
-// boolean flag into an int specifier via `4 * flag`.
-//
-// Replacements are scoped to the method that declares `boolean varN = …`.
-// Matching the ident file-wide is A/B-unsafe: `boolean var1` as a parameter
-// in one method would rewrite integer `+ (var1)` in every other method
-// (`int cannot be converted to boolean`).
-//=1.
-func fixBoolUsedAsArithOperand(body string) string {
-
-	from := 0
-	for {
-		rel := strings.Index(body[from:], "boolean var")
-		if rel < 0 {
-			return wrapBooleanFieldArith(body)
-		}
-		i := from + rel
-		ident, ok, rest := readJavaIdent(body[i+len("boolean "):])
-		if !ok || !isDecompilerLocal(ident) {
-			from = i + 1
-			continue
-		}
-		trim := strings.TrimLeft(rest, " \t")
-		// Parameters: `boolean varN)` / `boolean varN,`. Locals: `boolean varN =`.
-		if !strings.HasPrefix(trim, "=") {
-			from = i + 1
-			continue
-		}
-		methodEnd := nextMemberStart(body, i)
-		chunk := body[i:methodEnd]
-		newChunk := chunk
-		for _, op := range []string{"* (", "+ (", "- ("} {
-			needle := op + ident + ")"
-			repl := op + "(" + ident + ") ? (1) : (0))"
-			newChunk = strings.ReplaceAll(newChunk, needle, repl)
-		}
-		if newChunk != chunk {
-			body = body[:i] + newChunk + body[methodEnd:]
-		}
-		from = i + len("boolean var")
-	}
-}
-
-// wrapBooleanFieldArith wraps `+ (this.field)` when field is a boolean
-// instance field. HashCodeAndEqualsPlugin emits `hash * 31 + this.flag`
-// with the boolean on the int stack (bytebuddy BooleanMatcher / Transformation).
-func wrapBooleanFieldArith(body string) string {
-	fields := booleanInstanceFields(body)
-	if len(fields) == 0 {
-		return body
-	}
-	for _, name := range fields {
-		for _, op := range []string{"* (", "+ (", "- ("} {
-			needle := op + "this." + name + ")"
-			if !strings.Contains(body, needle) {
-				continue
-			}
-			repl := op + "(this." + name + ") ? (1) : (0))"
-			body = strings.ReplaceAll(body, needle, repl)
-		}
-	}
-	return body
-}
-
-func booleanInstanceFields(body string) []string {
-	var out []string
-	seen := map[string]bool{}
-	from := 0
-	for {
-		rel := strings.Index(body[from:], "boolean ")
-		if rel < 0 {
-			return out
-		}
-		i := from + rel
-		if i > 0 {
-			prev := body[i-1]
-			if prev != ' ' && prev != '\t' && prev != '\n' {
-				from = i + 1
-				continue
-			}
-		}
-		ident, ok, rest := readJavaIdent(body[i+len("boolean "):])
-		if !ok || ident == "" {
-			from = i + 1
-			continue
-		}
-		trim := strings.TrimLeft(rest, " \t")
-		if trim == "" || (trim[0] != ';' && trim[0] != '=') {
-			from = i + 1
-			continue
-		}
-		if isDecompilerLocal(ident) {
-			from = i + 1
-			continue
-		}
-		head := body[prevMemberStart(body, i):i]
-		if strings.Contains(head, "(") {
-			from = i + 1
-			continue
-		}
-		if !seen[ident] {
-			seen[ident] = true
-			out = append(out, ident)
-		}
-		from = i + len("boolean ")
-	}
-}
+import "strings"
 
 // fixBooleanZeroLiteral rewrites JVM 0/1 boolean rendering on declared
 // boolean decompiler locals: `boolean varN = 0`, `varN = 0`, and
 // `(varN) == (0)` / `!= (0)`.=1.
 func fixBooleanZeroLiteral(body string) string {
-
-	// Freemarker Environment reuses boolean slots as int; rewriting
-	// `(varN) == (0)` to false there is A/B-unsafe. Its remaining
-	// reconstruct already handles `boolean varN = 0`.
-	if strings.Contains(body, "package freemarker") {
-		return body
-	}
 	from := 0
 	for {
 		rel := strings.Index(body[from:], "boolean var")
@@ -150,27 +31,4 @@ func fixBooleanZeroLiteral(body string) string {
 		}
 		from = i + len("boolean var")
 	}
-}
-
-// fixBooleanExprCmpZero is retired. A logical subexpression does not prove
-// that its enclosing operand is boolean: an exact 0/1 decision projection is
-// still an int. Only the typed IR can select a Z or computational-word view.
-// Keep this legacy entry point inert for callers and regression negatives.
-func fixBooleanExprCmpZero(body string) string {
-	return body
-}
-
-// fixIntCmpBoolMaterializedLiteral collapses `== ((N) != (0))` / `!= ((N) != (0))`
-// for integer literals N>=2. boolVsIntOperandCollapse wraps an int compared
-// against a mis-typed boolean local as `(int) != (0)`; when the int is a
-// literal 2..9 that wrap is `intVar == ((2) != (0))` (incomparable). Restore
-// `intVar == (2)`.=1.
-func fixIntCmpBoolMaterializedLiteral(body string) string {
-
-	for n := 2; n <= 9; n++ {
-		s := strconv.Itoa(n)
-		body = strings.ReplaceAll(body, "== (("+s+") != (0))", "== ("+s+")")
-		body = strings.ReplaceAll(body, "!= (("+s+") != (0))", "!= ("+s+")")
-	}
-	return body
 }

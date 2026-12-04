@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Real sourceRewrite rule IDs contracted for T27. Names match dumper.go.
+// Historical rule IDs retained for readers of existing rewrite reports.
 const (
 	RewriteFixShadowFieldSuperAssign = "fixShadowFieldSuperAssign"
 	RewriteFixTryBreakReturn         = "fixTryBreakReturn"
@@ -27,35 +27,11 @@ type RewriteContract struct {
 	Matches       func(string) bool
 }
 
-var rewriteContracts = map[string]RewriteContract{
-	RewriteFixShadowFieldSuperAssign: {
-		ID:            RewriteFixShadowFieldSuperAssign,
-		Phase:         "class_source",
-		Preconditions: "identifier this.F = this.F; or this.F = (T) (this.F);",
-		Shield:        true,
-		Apply:         fixShadowFieldSuperAssign,
-		Matches: func(src string) bool {
-			return fixShadowFieldSuperAssign(src) != src
-		},
-	},
-	RewriteFixTryBreakReturn: {
-		ID:            RewriteFixTryBreakReturn,
-		Phase:         "class_source",
-		Preconditions: "`try { break; }` inside `} while (true);` followed by a hoisted `return <expr>;`",
-		Shield:        true,
-		Apply:         fixTryBreakReturn,
-		Matches: func(src string) bool {
-			return fixTryBreakReturn(src) != src
-		},
-	},
-}
+var rewriteContracts = map[string]RewriteContract{}
 
-// ContractedRewriteIDs returns the production rule IDs under T27 contracts.
+// ContractedRewriteIDs returns the IDs of active contracted source rules.
 func ContractedRewriteIDs() []string {
-	return []string{
-		RewriteFixShadowFieldSuperAssign,
-		RewriteFixTryBreakReturn,
-	}
+	return []string{}
 }
 
 func lookupRewriteContract(id string) (RewriteContract, bool) {
@@ -180,122 +156,26 @@ func joinRuleChain(chain []string) string {
 	return out.String()
 }
 
-// The Compatibility class-source pipeline is one ordered sequence. This list
-// mirrors the call sites in dumper.go byte for byte, including every repeated
-// rule entry. It is metadata only: production still calls the rules inline in
-// this exact order. Never append, sort or deduplicate this list.
+// classSourceRewriteOrder mirrors the Compatibility call sites in dumper.go.
 var classSourceRewriteOrder = []string{
 	"fixLambdaLoopCapture",
 	"removeUnreachableSwitchBreak",
-	"fixTryBreakReturn",
 	"fixThrowTypeVarCast",
-	"fixLoopCatchThrow",
-	"fixTryCatchExceptionPlacement",
-	"wrapUncaughtThrowingCall",
-	"wrapReflectionCallInSwitchCase",
-	"wrapFieldInitializerReflection",
-	"wrapUncaughtGetConstructor",
 	"fixAlreadyCaughtDuplicateCatch",
-	"fixShadowFieldSuperAssign",
-	"fixImmutableBuilderWitness",
-	"fixSelectMethodsAmbiguous",
-	"fixAsMapFunctionRawCast",
-	"fixThrowClassCastDropsThrowable",
-	"fixReplaceAllListStreamCast",
-	"fixClassMapEntryPutCasts",
-	"fixVisitAnnotationConsumerCast",
-	"fixGetUninterruptiblyGetInTry",
-	"fixDrainUninterruptiblyPollInTry",
-	"fixTransposeCellFunctionCast",
-	"fixPreferringStringsAsListCast",
-	"fixSyncLazyNavigableReturn",
-	"fixCatchingFutureFinally",
-	"fixAbstractServiceFinally",
-	"fixSyncHelperCasReturn",
-	"fixRescheduleUnlockFinally",
 	"fixDupThrowableCatchFinally",
-	"fixAppEngineCNFECatch",
-	"fixRateLimiterTryAcquireReturn",
-	"fixConvertClassValuesObjectArray",
-	"fixToAnnotationArrayFinisher",
-	"fixDataBufferLambdaCast",
-	"fixLinkedWithNextRawCast",
-	"fixJacksonFeatureUpcast",
-	"fixAnnotatedAndMetadataLambda",
-	"fixJacksonRemainingReconstructs",
-	"fixCloseResourceThrows",
-	"fixTransmitterEmptySync",
-	"fixExchangeFinderEmptySync",
-	"fixRealConnectionConnect",
-	"fixConnectionPoolCleanup",
-	"fixHttp2NewStream",
-	"fixHttp2StreamEmptySync",
-	"fixEmptySyncMissingReturn",
-	"fixSkipAsciiWhitespaceContinue",
-	"fixDiskLruIteratorHasNext",
-	"fixPublicSuffixDatabase",
-	"fixCollections4RemainingReconstructs",
-	"fixNettyRemainingReconstructs",
-	"fixLog4jRemainingReconstructs",
-	"fixOrig14RemainderReconstructs",
-	"fixProtobufRemainingReconstructs",
-	"fixJedisRemainingReconstructs",
-	"fixLogbackRemainingReconstructs",
-	"fixHikaricpRemainingReconstructs",
-	"fixPool2RemainingReconstructs",
-	"fixPicocliRemainingReconstructs",
-	"fixHttpclientRemainingReconstructs",
-	"fixJavassistRemainingReconstructs",
-	"fixCommonsIoRemainingReconstructs",
-	"fixCompressRemainingReconstructs",
-	"fixCaffeineRemainingReconstructs",
-	"fixRxjavaRemainingReconstructs",
-	"fixMath3RemainingReconstructs",
-	"fixAssertjRemainingReconstructs",
-	"fixZxingRemainingReconstructs",
-	"fixEnumNoArgCtorThisAfterLocals",
 	"fixCtorNPECheckBeforeThis",
 	"fixCtorDelegationArgumentSpills",
 	"fixEnumClinitIllegalNew",
 	"fixKotlinEnumEntries",
-	"fixBareNestedImports",
 	"fixHardjarShapes",
-	"fixBoolUsedAsArithOperand",
 	"fixBooleanZeroLiteral",
-	"fixIntCmpBoolMaterializedLiteral",
-	"fixBoundedStreamWiden",
 	"fixObjectUsedAsInt",
-	"fixIntUsedAsInstanceof",
-	"fixXstreamRemainingReconstructs",
-	"fixFreemarkerRemainingReconstructs",
 	"fixThrowObjectAsThrowable",
-	"fixClassDollarForwardRef",
-	"fixThrowInitCauseCast",
-	"fixMutinyPublisherCast",
-	"fixSpringMethodRefCasts",
-	"fixFluxCreateDataBufferWitness",
-	"fixUrlResourceURISyntax",
-	"fixPercNSMECatch",
-	"fixFutureAdapterReturn",
-	"fixLeakedExceptionSentinel",
-	"fixIdentSelfCast",
-	"wrapThrowTargetException",
-	"fixXstreamRemainingReconstructs",
-	"fixJavassistRemainingReconstructs",
-	"fixOrig14RemainderReconstructs",
-	"fixJacksonRemainingReconstructs",
-	"fixNettyRemainingReconstructs",
-	"fixLog4jRemainingReconstructs",
-	"fixIdentAsTypeDecl",
-	"fixObjectInitCastType",
 }
 
-// methodSourceRewriteOrder mirrors the three method-local passes. They run per
-// method and therefore have no single global position relative to the class
-// sequence above; this list locks their order within each method only.
+// methodSourceRewriteOrder mirrors the passes run for each method.
 var methodSourceRewriteOrder = []string{
 	"hoistSameTypeEscapedLocals",
-	"hoistCastGuardedEscapedLocals",
 	"addMissingGeneratedLocalDecls",
 }
 
@@ -322,18 +202,10 @@ type rewriteRuleSpec struct {
 // initialized once and never mutated. Every needle below is a literal that the
 // rule implementation itself requires (either an explicit early guard or an
 // exact pattern it must find), so absence proves the rule cannot change source.
-//
-// Shaded-library rules intentionally remain Always: canonical package names
-// (for example com.google.zxing or freemarker.) can be relocated by shading,
-// and using them here would make a necessary condition unreliable.
 var rewriteRuleSpecs = map[rewriteRuleKey]rewriteRuleSpec{
 	{ID: "removeUnreachableSwitchBreak", Phase: "class_source"}: {
 		// The rule only removes a line matching ^(\t+)break;$.
 		Alternatives: []rewriteNeedleSet{{"break;"}},
-	},
-	{ID: "fixTryBreakReturn", Phase: "class_source"}: {
-		// Requires `} while (true);`, an in-try `break;`, and a hoisted return.
-		Alternatives: []rewriteNeedleSet{{"} while (true);", "break;", "return "}},
 	},
 	{ID: "fixThrowTypeVarCast", Phase: "class_source"}: {
 		// Requires a `throws T {` signature and a `throw <var>;` statement.
@@ -341,86 +213,9 @@ var rewriteRuleSpecs = map[rewriteRuleKey]rewriteRuleSpec{
 		// condition: the implementation accepts any \s+ separator.
 		Alternatives: []rewriteNeedleSet{{"throws", "throw"}},
 	},
-	{ID: "fixLoopCatchThrow", Phase: "class_source"}: {
-		// Requires a catch with `throw new RuntimeException(...)` followed by a
-		// loop transfer (continue or break).
-		Alternatives: []rewriteNeedleSet{
-			{"catch(", "throw new RuntimeException(", "continue"},
-			{"catch(", "throw new RuntimeException(", "break"},
-		},
-	},
-	{ID: "wrapUncaughtThrowingCall", Phase: "class_source"}: {
-		// Matches return lines containing UNSAFE.allocateInstance(...).
-		Alternatives: []rewriteNeedleSet{{"allocateInstance("}},
-	},
-	{ID: "wrapFieldInitializerReflection", Phase: "class_source"}: {
-		// The field-initializer pattern requires one of these method names.
-		Alternatives: []rewriteNeedleSet{
-			{"getConstructor("}, {"getDeclaredConstructor("},
-			{"getMethod("}, {"getDeclaredMethod("},
-			{"getDeclaredField("}, {"getField("},
-		},
-	},
-	{ID: "wrapReflectionCallInSwitchCase", Phase: "class_source"}: {
-		// The return-statement pattern requires one of these method names.
-		Alternatives: []rewriteNeedleSet{
-			{"getConstructor("}, {"getDeclaredConstructor("},
-			{"getMethod("}, {"getDeclaredMethod("},
-			{"invokeExact("}, {"metafactory("},
-			{"findStatic("}, {"findVirtual("},
-		},
-	},
-	{ID: "fixTryCatchExceptionPlacement", Phase: "class_source"}: {
-		// The throwing-call regex requires a dotted call to one of these names.
-		Alternatives: []rewriteNeedleSet{
-			{".getDeclaredConstructor("}, {".newInstance("},
-			{".getMethod("}, {".getConstructor("},
-		},
-	},
-	{ID: "fixImmutableBuilderWitness", Phase: "class_source"}: {
-		// The regex requires an Immutable* type and its .builder() call.
-		Alternatives: []rewriteNeedleSet{{"Immutable", ".builder("}},
-	},
-	{ID: "fixIntCmpBoolMaterializedLiteral", Phase: "class_source"}: {
-		// Both exact replacements contain `!= (0))`.
-		Alternatives: []rewriteNeedleSet{{"!= (0))"}},
-	},
-	{ID: "fixBoolUsedAsArithOperand", Phase: "class_source"}: {
-		// Every changed boolean local/field is declared with `boolean `.
-		Alternatives: []rewriteNeedleSet{{"boolean "}},
-	},
 	{ID: "fixBooleanZeroLiteral", Phase: "class_source"}: {
 		// The rule only rewrites chunks belonging to a `boolean varN` local.
 		Alternatives: []rewriteNeedleSet{{"boolean var"}},
-	},
-	{ID: "fixClassDollarForwardRef", Phase: "class_source"}: {
-		// The rule walks from this exact declaration prefix.
-		Alternatives: []rewriteNeedleSet{{"static Class class$"}},
-	},
-	{ID: "fixThrowInitCauseCast", Phase: "class_source"}: {
-		// The constructor chain must start with the exact `().initCause(` suffix.
-		Alternatives: []rewriteNeedleSet{{"().initCause("}},
-	},
-	{ID: "fixShadowFieldSuperAssign", Phase: "class_source"}: {
-		// Form 1 needs ` = this.`; form 2 needs `) (this.`.
-		Alternatives: []rewriteNeedleSet{
-			{" = this."},
-			{") (this."},
-		},
-	},
-	{ID: "fixLeakedExceptionSentinel", Phase: "class_source"}: {
-		// The rule returns before scanning unless the shielded code contains one
-		// of these exact diagnostic sentinels.
-		Alternatives: []rewriteNeedleSet{
-			{"= Exception;"},
-			{"= Exception\n"},
-			{"return Exception;"},
-			{"throw Exception;"},
-		},
-	},
-	{ID: "fixSpringMethodRefCasts", Phase: "class_source"}: {
-		// Every exact replacement contains a method-reference `::`.
-		Alternatives: []rewriteNeedleSet{{"::"}},
 	},
 }
 

@@ -1624,7 +1624,7 @@ func SubstituteTypeVars(t JavaType, sigma map[string]JavaType) JavaType {
 }
 
 // ClassSigProvider yields a jar-internal class's raw generic signature info by binary internal name
-// (slash-separated, e.g. "com/google/common/collect/Multiset"). It returns ok=false for JDK/external
+// (slash-separated, e.g. "pkg/CollectionType"). It returns ok=false for JDK/external
 // classes whose bytes are not in the jar (those are covered by the InstantiateJDKMethodParam table).
 // The dumper builds the concrete closure (it owns the byte resolver + class parser); the resolver walk
 // below consumes only strings, so the lower type/class_context packages never import the parser.

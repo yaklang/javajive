@@ -8,25 +8,6 @@ import (
 	"testing"
 )
 
-func TestIdentSelfCastRewritesParenForms(t *testing.T) {
-	in := "throw (var1) var1;\nthrow new Foo((var2)(var2));\nreturn (Throwable) var3;\n"
-
-	on := fixIdentSelfCast(in)
-	if strings.Contains(on, "(var1) var1") || strings.Contains(on, "(var2)(var2)") {
-		t.Errorf("ON still has self-cast:\n%s", on)
-	}
-	if !strings.Contains(on, "throw var1;") {
-		t.Errorf("ON missing throw var1:\n%s", on)
-	}
-	if !strings.Contains(on, "new Foo(var2)") {
-		t.Errorf("ON missing new Foo(var2):\n%s", on)
-	}
-	if !strings.Contains(on, "(Throwable) var3") {
-		t.Errorf("ON must keep real type cast, got:\n%s", on)
-	}
-
-}
-
 func TestCallableStatementSelfCastIsLoadBearing(t *testing.T) {
 	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/FailOnTimeout$CallableStatement.class", "call", "()Ljava/lang/Throwable;")
 	code, object := reviewedControlCode(t, raw, "call", "()Ljava/lang/Throwable;", []string{"0:17:20:java/lang/Exception", "0:17:23:java/lang/Throwable"})

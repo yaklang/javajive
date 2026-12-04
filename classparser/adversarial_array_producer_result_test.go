@@ -324,22 +324,3 @@ func arrayProducerOriginalNarrowing(t *testing.T, raw []byte, name, parameters s
 	t.Fatal("authored original array consumer absent", name)
 	return false
 }
-
-func TestAdversarialArrayResultSourceTextCannotChangeCheckedViews(t *testing.T) {
-	for _, source := range []string{
-		`class C{String scope="assertj";Object run(Object value){return selected((String[])(convertToValues(value)));}}`,
-		`class C{String data="assertj (String[])(convertToPayload(payload))";}`,
-	} {
-		if got := fixAssertjRemainingReconstructs(source); got != source {
-			t.Fatalf("class text changed an original array check, overload view or application data:\nbefore %s\nafter %s", source, got)
-		}
-	}
-	for _, variable := range []string{"var1", "var2"} {
-		for _, argument := range []string{variable, "(Object)(" + variable + ")"} {
-			source := `class IpSubnetFilter{Object run(){return Arrays.asList(((Object[])(ObjectUtil.checkNotNull(` + argument + `,"rules"))));}}`
-			if got := fixNettyRemainingReconstructs(source); got != source {
-				t.Fatalf("class spelling cannot narrow an original array check:\nbefore %s\nafter %s", source, got)
-			}
-		}
-	}
-}

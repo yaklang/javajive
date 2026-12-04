@@ -260,7 +260,7 @@ func assertReviewedClassCacheInitializer(t *testing.T) {
 		cache := requireReviewedPattern(t, source, `static\s+Class\s+(class\$[\w$]+);`)[1]
 		producer := requireReviewedPattern(t, body, `Class\s+(\w+)\s*=\s*class\$\("com.thoughtworks.xstream.core.util.CustomObjectInputStream"\);`)[1]
 		requireReviewedPattern(t, body, regexp.QuoteMeta(cache)+`\s*=\s*`+regexp.QuoteMeta(producer)+`;`)
-		view := requireReviewedPattern(t, body, `Class\s+(\w+)\s*=\s*null;`)[1]
+		view := requireReviewedPattern(t, body, `Class\s+(\w+)\s*(?:=\s*null)?;`)[1]
 		requireReviewedPattern(t, body, regexp.QuoteMeta(view)+`\s*=\s*`+regexp.QuoteMeta(producer)+`;`)
 		requireReviewedPattern(t, body, regexp.QuoteMeta(view)+`\s*=\s*`+regexp.QuoteMeta(cache)+`;`)
 		requireReviewedPattern(t, body, `DATA_HOLDER_KEY\s*=\s*`+regexp.QuoteMeta(view)+`\.getName\(\);`)

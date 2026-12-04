@@ -126,28 +126,6 @@ func TestNativeAnonymousNumberingRequiresActualSourceOrder(t *testing.T) {
 	}
 }
 
-func TestNativeAnonymousMemberScopeIsOpaqueToCallerRecovery(t *testing.T) {
-	body := `String text = "/*jdec-owned-anonymous-ordinal:1*/new Fake() {}";
-return /*jdec-owned-anonymous-ordinal:1*/new Parent(new int[]{1,2}) {
- int read(Object var1) { NumericDocValues var3 = lookup(var1); return var3.get(); }
-};`
-	rule := func(s string) string {
-		s = hoistSameTypeEscapedLocals(s)
-		s = hoistCastGuardedEscapedLocals(s)
-		return addMissingGeneratedLocalDecls(s, "Object var1, float var3", "Owner", nil, "Parent")
-	}
-	got := nativeRewriteEnclosingScope(body, rule)
-	if got != body {
-		t.Fatalf("caller rewrote member scope:\n%s", got)
-	}
-	if got := nativeRewriteEnclosingScope(body, func(s string) string { return strings.ReplaceAll(s, "/*jdec lexical members 0*/", "") }); got != body {
-		t.Fatal("accepted lost member fragment")
-	}
-	if got := nativeRewriteEnclosingScope(body, func(s string) string { return s + s }); got != body {
-		t.Fatal("accepted duplicated member fragment")
-	}
-}
-
 func TestNativeEnclosingSourceRecoveryKeepsCallerArgumentsAndProofLimits(t *testing.T) {
 	source := `consume(/*jdec-owned-anonymous-ordinal:1*/new Parent(outerArg) { int read(){return outerArg;} });`
 	for _, phase := range []string{"method_source", "class_source"} {

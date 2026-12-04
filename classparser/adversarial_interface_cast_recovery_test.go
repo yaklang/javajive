@@ -56,16 +56,3 @@ class InterfaceViewDriver{
 func TestAdversarialInterfaceViewsKeepOriginalChecksAndSelectedBinding(t *testing.T) {
 	runCheckedTypeViewsRoundTrip(t, interfaceCastRecoveryFixture, []string{"InterfaceViews", "RenamedInterfaceViews"}, "InterfaceViewDriver", "21:interface:cast:binding:priority:literal\n", "interface")
 }
-
-func TestAdversarialInterfaceSourceWordsCannotEraseChecks(t *testing.T) {
-
-	for _, source := range []string{
-		`class C{String marker="assertj";Object isCloseTo(Object x){return selected((Temporal)(Narrow)x);}}`,
-		`class C{String marker="assertj";Object isCloseTo(Object x){return selected((TemporalOffset)(Specific)x);}}`,
-		`class C{String data="assertj isCloseTo (Temporal)(payload) (TemporalOffset)(payload)";}`,
-	} {
-		if got := fixAssertjRemainingReconstructs(source); got != source {
-			t.Fatalf("source spelling cannot erase an original interface check, overload view or application data:\nbefore %s\nafter %s", source, got)
-		}
-	}
-}

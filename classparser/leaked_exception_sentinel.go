@@ -8,14 +8,13 @@ import (
 // placeholder as the bare type name `Exception` (invalid Java: "cannot find symbol"):
 //
 //  1. If-diamond merge then try/catch around a loop nest: one arm keeps the try body, the other
-//     keeps only `T varN = Exception; return X`. Copy the sibling try/catch over the leaked arm
-//     (guava InetAddresses.textToNumericFormatV6).
+//     keeps only `T varN = Exception; return X`. Copy the sibling try/catch over the leaked arm.
 //  2. If-diamond merge then try/finally: 0-arg tryLock() success inlines the finally's any-handler
 //     (`var = Exception; unlock; throw`) instead of joining the post-merge try. Replace that arm
-//     with the sibling timed-tryLock else body (guava Monitor.enterWhen(Guard,long,TimeUnit)).
+//     with the sibling timed-tryLock else body.
 //
 // Catch parameters renamed `varN_1` while the rethrow still uses uninitialized `varN` are rewritten
-// to `throw varN_1`..
+// to `throw varN_1`.
 func fixLeakedExceptionSentinel(body string) string {
 	return rewriteJavaCode(body, fixLeakedExceptionSentinelCode)
 }

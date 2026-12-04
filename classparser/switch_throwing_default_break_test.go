@@ -6,66 +6,6 @@ import (
 	"testing"
 )
 
-// TestSwitchThrowingDefaultBreakIsLoadBearing pins the throwing-default force-break in
-// addBreakToSwitchCases. Spring ASM ClassReader's opcode-size switch assigns `varN = varN + k`
-// per case then `default: throw`; the compound-assignment heuristic treated those as fall-through
-// dependencies and skipped the break, so cases fell into the throw and the post-switch `continue;`
-// was unreachable. The force-break fires when the default throws AND a real statement follows the
-// switch.. Real hit: spring-core ClassReader.readCode.
-// TestAddBreakToSwitchCasesThrowingDefaultGrouped drives addBreakToSwitchCases on the
-// ClassReader shape: grouped empty labels, independent `x = x + k` bodies, throwing default,
-// and a real post-switch statement. Empty labels must keep falling through; each assignment
-// group must get a break so the post-switch statement stays reachable.
-func TestAddBreakToSwitchCasesThrowingDefaultGrouped(t *testing.T) {
-	in := "" +
-		"\tswitch ((buf[off]) & (255)){\n" +
-		"\tcase 16:\n" +
-		"\n" +
-		"\tcase 188:\n" +
-		"\t\tvar4 = (var4) + (2);\n" +
-		"\tcase 17:\n" +
-		"\n" +
-		"\tcase 193:\n" +
-		"\t\tvar4 = (var4) + (3);\n" +
-		"\tcase 185:\n" +
-		"\n" +
-		"\tcase 186:\n" +
-		"\t\tvar4 = (var4) + (5);\n" +
-		"\tdefault:\n" +
-		"\t\tthrow new IllegalArgumentException();\n" +
-		"\t}\n" +
-		"\tcontinue;\n"
-
-	got := addBreakToSwitchCases(in)
-	if !assignmentThenBreak(got, "+ (2);") {
-		t.Errorf("expected break after + (2) group, got:\n%s", got)
-	}
-	if !assignmentThenBreak(got, "+ (3);") {
-		t.Errorf("expected break after + (3) group, got:\n%s", got)
-	}
-	if !assignmentThenBreak(got, "+ (5);") {
-		t.Errorf("expected break after + (5) group, got:\n%s", got)
-	}
-	// Empty grouped labels must not grow their own break (that would split the group).
-	if strings.Contains(got, "case 16:\n\t\tbreak;") || strings.Contains(got, "case 16:\n\tbreak;") {
-		t.Errorf("must not insert break on empty case 16:\n%s", got)
-	}
-
-}
-
-func TestAddBreakToSwitchCasesClassReaderOpcodeSwitch(t *testing.T) {
-	raw, err := os.ReadFile("testdata/regression/classreader_opcode_switch.txt")
-	if err != nil {
-		t.Fatalf("read snippet: %v", err)
-	}
-
-	got := addBreakToSwitchCases(string(raw))
-	if !assignmentThenBreak(got, "+ (2);") {
-		t.Errorf("ClassReader opcode switch: expected break after + (2), got window:\n%s", opcodeSizeSwitchBody(got))
-	}
-
-}
-
 func TestSwitchThrowingDefaultBreakIsLoadBearing(t *testing.T) {
 	data, err := os.ReadFile("testdata/regression/SpringAsmClassReader.class")
 	if err != nil {

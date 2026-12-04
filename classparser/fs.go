@@ -421,7 +421,7 @@ func isClassResourceError(err error) bool {
 }
 
 // enumSiblingResolver resolves a sibling class's RAW bytes by binary internal name (slash form, e.g.
-// "com/google/common/math/LongMath$1") from the underlying zip, feeding enum constant-body folding.
+// "pkg/Outer$1") from the underlying zip, feeding enum constant-body folding.
 func (z *JarFS) enumSiblingResolver() func(internalName string) ([]byte, bool) {
 	return func(internalName string) ([]byte, bool) {
 		raw, err := z.readJarEntry(internalName + ".class")

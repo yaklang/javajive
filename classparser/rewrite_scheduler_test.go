@@ -45,11 +45,11 @@ func TestRewriteSchedulerOrderMatchesDumperCallSites(t *testing.T) {
 	if !slices.Equal(gotMethod, methodSourceRewriteOrder) {
 		t.Fatalf("method-source order drifted:\n got=%v\nwant=%v", gotMethod, methodSourceRewriteOrder)
 	}
-	if len(classSourceRewriteOrder) != 103 {
-		t.Fatalf("class-source registry length = %d, want 103", len(classSourceRewriteOrder))
+	if len(classSourceRewriteOrder) != 13 {
+		t.Fatalf("class-source registry length = %d, want 13", len(classSourceRewriteOrder))
 	}
-	if len(methodSourceRewriteOrder) != 3 {
-		t.Fatalf("method-source registry length = %d, want 3", len(methodSourceRewriteOrder))
+	if len(methodSourceRewriteOrder) != 2 {
+		t.Fatalf("method-source registry length = %d, want 2", len(methodSourceRewriteOrder))
 	}
 	classCount := map[string]int{}
 	for _, id := range classSourceRewriteOrder {
@@ -91,7 +91,7 @@ func TestRewriteSchedulerNecessaryConditionDNF(t *testing.T) {
 	if !rewriteRuleApplicable("unregistered-rule", "class_source", "") {
 		t.Fatal("unregistered rule must remain Always")
 	}
-	if !rewriteRuleApplicable("fixIntCmpBoolMaterializedLiteral", "method_source", "") {
+	if !rewriteRuleApplicable("fixBooleanZeroLiteral", "method_source", "") {
 		t.Fatal("phase mismatch must remain Always")
 	}
 }
@@ -137,24 +137,6 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"}\n",
 		},
 		{
-			id: "fixTryBreakReturn", phase: "class_source",
-			rule: fixTryBreakReturn,
-			positive: "\t\tdo{\n" +
-				"\t\t\ttry{\n" +
-				"\t\t\t\tbreak;\n" +
-				"\t\t\t}catch(Exception var0){\n" +
-				"\t\t\t}\n" +
-				"\t\t} while (true);\n" +
-				"\t\treturn var0;\n",
-			nearMiss: "\t\tdo{\n" +
-				"\t\t\ttry{\n" +
-				"\t\t\t\tbreak;\n" +
-				"\t\t\t}catch(Exception var0){\n" +
-				"\t\t\t}\n" +
-				"\t\t} while (false);\n" +
-				"\t\treturn var0;\n",
-		},
-		{
 			id: "fixThrowTypeVarCast", phase: "class_source",
 			rule: fixThrowTypeVarCast,
 			positive: "\tpublic <T extends Throwable> void f(Throwable var0) throws T {\n" +
@@ -165,138 +147,10 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"\t}\n",
 		},
 		{
-			id: "fixLoopCatchThrow", phase: "class_source",
-			rule: fixLoopCatchThrow,
-			positive: "\tvoid f() {\n" +
-				"\t\tfor (;;) {\n" +
-				"\t\t\ttry{\n" +
-				"\t\t\t\tthis.g();\n" +
-				"\t\t\t}catch(Exception var0){\n" +
-				"\t\t\t\tthrow new RuntimeException(var0);\n" +
-				"\t\t\t}\n" +
-				"\t\t\tcontinue;\n" +
-				"\t\t}\n" +
-				"\t}\n",
-			nearMiss: "\tvoid f() {\n" +
-				"\t\tfor (;;) {\n" +
-				"\t\t\ttry{\n" +
-				"\t\t\t\tthis.g();\n" +
-				"\t\t\t}catch(Exception var0){\n" +
-				"\t\t\t\tthrow new RuntimeException(var0);\n" +
-				"\t\t\t}\n" +
-				"\t\t\treturn;\n" +
-				"\t\t}\n" +
-				"\t}\n",
-		},
-		{
-			id: "wrapUncaughtThrowingCall", phase: "class_source",
-			rule: wrapUncaughtThrowingCall,
-			positive: "\tvoid f() {\n" +
-				"\t\treturn UNSAFE.allocateInstance(var0);\n" +
-				"\t}\n",
-			nearMiss: "\tvoid f() {\n" +
-				"\t\treturn UNSAFE.getInstance(var0);\n" +
-				"\t}\n",
-		},
-		{
-			id: "wrapFieldInitializerReflection", phase: "class_source",
-			rule:     wrapFieldInitializerReflection,
-			positive: "\tprivate static final long valueOffset = UNSAFE.objectFieldOffset(Class.class.getDeclaredField(\"value\"));\n",
-			nearMiss: "\tprivate static final long valueOffset = UNSAFE.objectFieldOffset(Class.class.findField(\"value\"));\n",
-		},
-		{
-			id: "wrapReflectionCallInSwitchCase", phase: "class_source",
-			rule: wrapReflectionCallInSwitchCase,
-			positive: "\tvoid f() {\n" +
-				"\t\tswitch (var0) {\n" +
-				"\t\t\tcase 1:\n" +
-				"\t\t\t\treturn Class.class.getMethod(\"x\");\n" +
-				"\t\t}\n" +
-				"\t}\n",
-			nearMiss: "\tvoid f() {\n" +
-				"\t\tswitch (var0) {\n" +
-				"\t\t\tcase 1:\n" +
-				"\t\t\t\treturn Class.class.lookupMethod(\"x\");\n" +
-				"\t\t}\n" +
-				"\t}\n",
-		},
-		{
-			id: "fixTryCatchExceptionPlacement", phase: "class_source",
-			rule: fixTryCatchExceptionPlacement,
-			positive: "if (cond){\n" +
-				"\tctor = type.getDeclaredConstructor();\n" +
-				"}\n" +
-				"try{\n" +
-				"\ttry{\n" +
-				"\t\tready();\n" +
-				"\t}catch(Exception ex){\n" +
-				"\t\tthrow new RuntimeException(ex);\n" +
-				"\t}\n" +
-				"}catch(Throwable t){ }\n",
-			nearMiss: "if (cond){\n" +
-				"\tctor = type.create();\n" +
-				"}\n" +
-				"try{\n" +
-				"\ttry{\n" +
-				"\t\tready();\n" +
-				"\t}catch(Exception ex){\n" +
-				"\t\tthrow new RuntimeException(ex);\n" +
-				"\t}\n" +
-				"}catch(Throwable t){ }\n",
-		},
-		{
-			id: "fixImmutableBuilderWitness", phase: "class_source",
-			rule:     fixImmutableBuilderWitness,
-			positive: "\tprivate static final ImmutableMap<String, Foo> VALUE_PARSERS = ImmutableMap.builder().put(\"a\", new Foo()).build();\n",
-			nearMiss: "\tprivate static final HashMap<String, Foo> VALUE_PARSERS = HashMap.builder().put(\"a\", new Foo()).build();\n",
-		},
-		{
-			id: "fixIntCmpBoolMaterializedLiteral", phase: "class_source",
-			rule:     fixIntCmpBoolMaterializedLiteral,
-			positive: "if ((!(var5)) && ((var7_1) == ((2) != (0)))){\n",
-			nearMiss: "if ((!(var5)) && ((var7_1) == ((2) != (1)))){\n",
-		},
-		{
-			id: "fixBoolUsedAsArithOperand", phase: "class_source",
-			rule:     fixBoolUsedAsArithOperand,
-			positive: "\t\tboolean var8_1 = false;\n\t\tvar9_1 = (((141) + (var6_1)) + ((2) * (var7_1))) + ((4) * (var8_1));\n",
-			nearMiss: "\t\tint var8_1 = 0;\n\t\tvar9_1 = (((141) + (var6_1)) + ((2) * (var7_1))) + ((4) * (var8_1));\n",
-		},
-		{
 			id: "fixBooleanZeroLiteral", phase: "class_source",
 			rule:     fixBooleanZeroLiteral,
 			positive: "boolean var10 = this.excludeField(var9,true);\n\t\t\t\tif (((var10) == (0)) && (!(var11))){\n\t\t\t\t\tvar10 = 0;\n\t\t\t\t\tvar10 = 1;\n",
 			nearMiss: "int var10 = this.excludeField(var9,true);\n\t\t\t\tif (((var10) == (0)) && (!(var11))){\n\t\t\t\t\tvar10 = 0;\n\t\t\t\t\tvar10 = 1;\n",
-		},
-		{
-			id: "fixClassDollarForwardRef", phase: "class_source",
-			rule:     fixClassDollarForwardRef,
-			positive: "\tstatic final String DATA_HOLDER_KEY = class$Foo.getName();\n\tstatic Class class$Foo;\n",
-			nearMiss: "\tstatic final String DATA_HOLDER_KEY = class$Foo.getName();\n",
-		},
-		{
-			id: "fixThrowInitCauseCast", phase: "class_source",
-			rule:     fixThrowInitCauseCast,
-			positive: "\t\t\tthrow new NoClassDefFoundError().initCause((Throwable)(var1));\n",
-			nearMiss: "\t\t\tthrow new NoClassDefFoundError().cause((Throwable)(var1));\n",
-		},
-		{
-			id: "fixShadowFieldSuperAssign", phase: "class_source",
-			rule:     fixShadowFieldSuperAssign,
-			positive: "this.poolLock = this.poolLock;\nthis.leasedConnections = (Set) (this.leasedConnections);",
-			nearMiss: "this.poolLock = poolLock;\n",
-		},
-		{
-			id: "fixLeakedExceptionSentinel", phase: "class_source",
-			rule:     fixLeakedExceptionSentinel,
-			positive: "catch(Exception var0_1){\n\tObject var2 = Exception;\n\tthrow var0;\n}\n",
-			nearMiss: "catch(Exception var0_1){\n\tObject var2 = null;\n\tthrow var0;\n}\n",
-		},
-		{
-			id: "fixSpringMethodRefCasts", phase: "class_source",
-			rule:     fixSpringMethodRefCasts,
-			positive: "\t\treturn helper.synthesize(MergedAnnotation::isPresent);\n",
-			nearMiss: "\t\treturn helper.synthesize(MergedAnnotation.isPresent);\n",
 		},
 	}
 }
@@ -364,10 +218,10 @@ func schedulerTestHash(source string) string {
 
 func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 	initial := "class T {\n" +
-		"\tvoid f() {\n" +
+		"\tpublic <T extends Throwable> void f(Throwable var1) throws T {\n" +
 		"\t\tboolean var0 = false;\n" +
 		"\t\tvar0 = 0;\n" +
-		"\t\tthrow new NoClassDefFoundError().initCause((Throwable)(var0));\n" +
+		"\t\tthrow var1;\n" +
 		"\t}\n" +
 		"}\n"
 
@@ -380,12 +234,12 @@ func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 		}
 		source := initial
 		source = d.sourceRewrite("fixBooleanZeroLiteral", "class_source", source, fixBooleanZeroLiteral)
-		source = d.sourceRewrite("fixThrowInitCauseCast", "class_source", source, fixThrowInitCauseCast)
+		source = d.sourceRewrite("fixThrowTypeVarCast", "class_source", source, fixThrowTypeVarCast)
 		source = d.sourceRewrite("scheduler-always-rule", "class_source", source, func(src string) string {
 			return strings.ReplaceAll(src, "class T", "class U")
 		})
-		// This registered rule has no exact literal trigger in the sequence.
-		source = d.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", source, fixIntCmpBoolMaterializedLiteral)
+		// The fixture has no switch breaks, so the scheduler can skip this rule.
+		source = d.sourceRewrite("removeUnreachableSwitchBreak", "class_source", source, removeUnreachableSwitchBreak)
 		return source, report, d.rewriteSchedulerStats
 	}
 
@@ -415,11 +269,11 @@ func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 
 	s0 := initial
 	s1 := fixBooleanZeroLiteral(s0)
-	s2 := fixThrowInitCauseCast(s1)
+	s2 := fixThrowTypeVarCast(s1)
 	s3 := strings.ReplaceAll(s2, "class T", "class U")
 	want := []RewriteRecord{
 		{Rule: "fixBooleanZeroLiteral", Phase: "class_source", BeforeHash: schedulerTestHash(s0), AfterHash: schedulerTestHash(s1)},
-		{Rule: "fixThrowInitCauseCast", Phase: "class_source", BeforeHash: schedulerTestHash(s1), AfterHash: schedulerTestHash(s2)},
+		{Rule: "fixThrowTypeVarCast", Phase: "class_source", BeforeHash: schedulerTestHash(s1), AfterHash: schedulerTestHash(s2)},
 		{Rule: "scheduler-always-rule", Phase: "class_source", BeforeHash: schedulerTestHash(s2), AfterHash: schedulerTestHash(s3)},
 	}
 	if !reflect.DeepEqual(onReport.RulesApplied, want) {
@@ -464,7 +318,7 @@ func TestRewriteSchedulerDisableOption(t *testing.T) {
 	run := func(disable bool) rewriteSchedulerMetrics {
 		t.Helper()
 		d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility, DisableRewriteScheduler: disable}}
-		_ = d.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", source, fixIntCmpBoolMaterializedLiteral)
+		_ = d.sourceRewrite("fixBooleanZeroLiteral", "class_source", source, fixBooleanZeroLiteral)
 		return d.rewriteSchedulerStats
 	}
 	if got := run(false); got != (rewriteSchedulerMetrics{Considered: 1, Skipped: 1}) {
@@ -476,11 +330,11 @@ func TestRewriteSchedulerDisableOption(t *testing.T) {
 }
 
 func TestRewriteSchedulerRebuildsApplicabilityAfterAcceptedRewrite(t *testing.T) {
-	source := "void f() {\n\tint var1 = 0;\n}\n"
+	source := "class T {\n\tvoid f() {\n\t\tint var1 = 0;\n\t}\n}\n"
 	d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}}
 
-	// Prime the index with "!= (0)) absent".
-	skipped := d.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", source, fixIntCmpBoolMaterializedLiteral)
+	// Prime the index before the boolean declaration appears.
+	skipped := d.sourceRewrite("fixBooleanZeroLiteral", "class_source", source, fixBooleanZeroLiteral)
 	if skipped != source {
 		t.Fatalf("rule changed a source with no literal trigger: %q", skipped)
 	}
@@ -490,20 +344,20 @@ func TestRewriteSchedulerRebuildsApplicabilityAfterAcceptedRewrite(t *testing.T)
 
 	// An accepted rewrite must invalidate the old index.
 	mutated := d.sourceRewrite("scheduler-inject-literal", "class_source", source, func(text string) string {
-		return text + "if ((var1) == ((2) != (0))){\n}\n"
+		return strings.Replace(text, "int var1 = 0;", "boolean var1 = false;\n\t\tvar1 = 0;", 1)
 	})
 	if mutated == source {
 		t.Fatal("injection rewrite did not change source")
 	}
-	changed := d.sourceRewrite("fixIntCmpBoolMaterializedLiteral", "class_source", mutated, fixIntCmpBoolMaterializedLiteral)
+	changed := d.sourceRewrite("fixBooleanZeroLiteral", "class_source", mutated, fixBooleanZeroLiteral)
 	if changed == mutated {
 		t.Fatal("stale applicability index skipped a now-applicable rule")
 	}
-	if !strings.Contains(changed, "(var1) == (2)") {
-		t.Fatalf("rewrite did not collapse the materialized literal:\n%s", changed)
+	if strings.Contains(changed, "var1 = 0;") || !strings.Contains(changed, "\tvar1 = false;") {
+		t.Fatalf("rewrite did not render the boolean assignment:\n%s", changed)
 	}
 	if d.rewriteSchedulerStats.Invoked != 2 {
-		t.Fatalf("invocation count = %d, want 2 (injection + materialized literal)", d.rewriteSchedulerStats.Invoked)
+		t.Fatalf("invocation count = %d, want 2 (injection + boolean literal)", d.rewriteSchedulerStats.Invoked)
 	}
 }
 

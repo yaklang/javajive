@@ -10,79 +10,6 @@ import (
 	"testing"
 )
 
-func TestSpuriousNSMECatchDropsUnionWithoutReflection(t *testing.T) {
-	in := "}try{\nthis.uri = new URI(var2.getUri());\n}catch(URISyntaxException | NoSuchMethodException var3){\nthrow var3;\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: expected NSME dropped from URI-only try, got:\n%s", on)
-	}
-	if !strings.Contains(on, "catch(URISyntaxException var3)") {
-		t.Errorf("ON: expected URISyntaxException-only catch, got:\n%s", on)
-	}
-
-}
-
-func TestSpuriousNSMECatchKeepsGetConstructorTry(t *testing.T) {
-	in := "try{\nCONSTRUCTOR = cls.getConstructor(new Class[0]);\n}catch(RuntimeException | NoSuchMethodException var1){\nthrow var1;\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if !strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: must keep NSME on getConstructor try, got:\n%s", on)
-	}
-}
-
-func TestSpuriousNSMECatchIgnoresNoArgGetMethod(t *testing.T) {
-	in := "try{\nthis.method = var2.getMethod();\n}catch(URISyntaxException | NoSuchMethodException var3){\nthrow var3;\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: no-arg getMethod() is not Class.getMethod, got:\n%s", on)
-	}
-}
-
-func TestSpuriousNSMECatchIgnoresCtClassGetDeclaredConstructor(t *testing.T) {
-	in := "try{\nvar2.getDeclaredConstructor((CtClass[])(null));\n}catch(NotFoundException | NoSuchMethodException var3){\nvar2.addConstructor(CtNewConstructor.defaultConstructor(var2));\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: CtClass.getDeclaredConstructor(CtClass[]) is not Class.getDeclaredConstructor, got:\n%s", on)
-	}
-}
-
-func TestSpuriousNSMECatchIgnoresCtClassGetDeclaredMethod(t *testing.T) {
-	in := "try{\nthis.trapMethod = var3.getDeclaredMethod(\"trap\");\n}catch(NotFoundException | NoSuchMethodException var3){\nthrow new RuntimeException(\"broken\");\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: CtClass.getDeclaredMethod(String) is not Class.getDeclaredMethod, got:\n%s", on)
-	}
-}
-
-func TestSpuriousNSMECatchIgnoresCtClassGetMethodTwoStrings(t *testing.T) {
-	in := "try{\nCtClass var3 = var2.get(var1);\nreturn var3.getMethod(this.methodname,this.methodDescriptor).getDeclaringClass().getName().equals(this.classname);\n}catch(NoSuchMethodException var3){\nreturn false;\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: CtClass.getMethod(String,String) is not Class.getMethod, got:\n%s", on)
-	}
-	if !strings.Contains(on, "catch(NotFoundException var3)") {
-		t.Errorf("ON: expected NSME rewritten to NotFoundException, got:\n%s", on)
-	}
-}
-
-func TestSpuriousNSMECatchIgnoresSingleArgGetMethod(t *testing.T) {
-	in := "try{\nMethodInfo var4 = this.pool.get(var3).getClassFile2().getMethod(var1);\n}catch(NotFoundException | NoSuchMethodException var4){\nthrow new RuntimeException(var3);\n}"
-
-	on := fixSpuriousNSMECatch(in)
-	if strings.Contains(on, "NoSuchMethodException") {
-		t.Errorf("ON: ClassFile.getMethod(String) is not Class.getMethod, got:\n%s", on)
-	}
-	if !strings.Contains(on, "catch(NotFoundException var4)") {
-		t.Errorf("ON: expected NotFoundException-only catch, got:\n%s", on)
-	}
-}
-
 func TestRequestWrapperKeepsExceptionTableCatchType(t *testing.T) {
 	raw, err := os.ReadFile("testdata/regression/RequestWrapper.class")
 	if err != nil {
@@ -104,22 +31,4 @@ func TestRequestWrapperKeepsExceptionTableCatchType(t *testing.T) {
 	// getMethod() on RequestLine has a different descriptor from Class.getMethod;
 	// it must not change this catch even when the old pruning workaround is off.
 
-}
-
-func TestSpuriousNSMEKeepsClassArrayLocal(t *testing.T) {
-	in := "try{\nClass<?>[] types = new Class<?>[1];\ntypes[0] = value.getClass();\nvalue.getClass().getDeclaredConstructor(types);\n}catch(InstantiationException | NoSuchMethodException e){\nthrow new RuntimeException(e);\n}"
-	if out := fixSpuriousNSMECatch(in); !strings.Contains(out, "NoSuchMethodException") {
-		t.Fatalf("dropped exception from reflective call with Class[] local:\n%s", out)
-	}
-	ct := strings.ReplaceAll(in, "Class<?>[]", "CtClass[]")
-	if out := fixSpuriousNSMECatch(ct); strings.Contains(out, "NoSuchMethodException") {
-		t.Fatalf("CtClass[] was mistaken for java.lang.Class[]:\n%s", out)
-	}
-}
-
-func TestSpuriousNSMEKeepsClassLiteralWithHoistedArray(t *testing.T) {
-	in := "Class[] types = new Class[]{String.class};\ntry{\nString.class.getDeclaredConstructor(types);\n}catch(NoSuchMethodException e){\nthrow new RuntimeException(e);\n}"
-	if got := fixSpuriousNSMECatch(in); got != in {
-		t.Fatalf("lost reflection catch:\n%s", got)
-	}
 }

@@ -991,12 +991,12 @@ type FunctionCallExpression struct {
 	// whose receiver is `this` and whose target class is NOT the current class, this is a `super.m()`
 	// call (the only other invokespecial forms are constructors and private same-class calls). It must
 	// render as `super.m()`, never `this.m()` -- the latter re-dispatches virtually to the overriding
-	// method and recurses infinitely (e.g. guava CaseFormat constant-body `convert` -> StackOverflow).
+	// method and recurses infinitely.
 	IsSpecialInvoke bool
 	// Descriptor is the raw JVM method descriptor of the call target (e.g.
-	// `(Ljava/lang/Object;Ljava/lang/Iterable;)Lcom/google/common/collect/ImmutableMultimap$Builder;`),
+	// `(Ljava/lang/Object;Ljava/lang/Iterable;)Lpkg/Builder;`),
 	// copied from the resolved constant-pool member. It DISAMBIGUATES same-arity overloads that the
-	// arity-keyed MethodSignatures table drops as ambiguous (guava Builder `putAll(K, Iterable)` vs the
+	// arity-keyed MethodSignatures table drops as ambiguous (`putAll(K, Iterable)` vs the
 	// varargs `putAll(K, V...)`; `add(E)` vs `add(E...)`), enabling a precise descriptor-keyed same-class
 	// signature lookup (sameClassMethodParamType). Empty for synthesized calls with no pool member.
 	Descriptor string

@@ -22,41 +22,6 @@ func TestBooleanZeroLiteralSnippet(t *testing.T) {
 	}
 }
 
-func TestBooleanExprCmpZeroSnippet(t *testing.T) {
-	for _, input := range []string{
-		"if (((Entities.isBaseNamedEntity(name)) || (named && suffix)) == (0)){\n",
-		"if ((((a) || (b)) ? (1) : (0)) == (0)){\n",
-		"if (((a && b) ? (2) : (3)) == (0)){\n",
-	} {
-		if got := fixBooleanExprCmpZero(input); got != input {
-			t.Fatalf("source syntax cannot prove the comparison operand type: %s", got)
-		}
-	}
-}
-
-func TestBooleanExprCmpZeroNeSnippet(t *testing.T) {
-	for _, input := range []string{
-		"if ((((this.ch) == (45)) || ((this.ch) == (43))) != (0)){\n",
-		"if ((((a) || (b)) ? (1) : (0)) != (0)){\n",
-		"if (((a && b) ? (-2) : (-1)) != (0)){\n",
-	} {
-		if got := fixBooleanExprCmpZero(input); got != input {
-			t.Fatalf("a logical child is not a boolean enclosing operand: %s", got)
-		}
-	}
-}
-
-func TestIntCmpBoolMaterializedLiteralSnippet(t *testing.T) {
-	in := "if ((!(var5)) && ((var7_1) == ((2) != (0)))){\n"
-	out := fixIntCmpBoolMaterializedLiteral(in)
-	if !strings.Contains(out, "(var7_1) == (2)") {
-		t.Fatalf("literal-2 wrap not collapsed:\n%s", out)
-	}
-	if strings.Contains(out, "(2) != (0)") {
-		t.Fatalf("still wrapped:\n%s", out)
-	}
-}
-
 func TestJodaTwoDigitYearIntCmpIsLoadBearing(t *testing.T) {
 	raw, code, _ := reviewedFixtureMethod(t, "testdata/regression/TwoDigitYear.class", "parseInto", "")
 	assertReviewedOpcode(t, code, 104, core.OP_IINC, 7, 1)
@@ -65,8 +30,10 @@ func TestJodaTwoDigitYearIntCmpIsLoadBearing(t *testing.T) {
 	assertReviewedSources(t, raw, func(source string) {
 		body := reviewedSourceMethod(t, source, `public int parseInto\(`)
 		comparison := requireReviewedPattern(t, body, `\((\w+)\)\s*==\s*\(2\)`)
-		requireReviewedPattern(t, body, `int\s+`+regexp.QuoteMeta(comparison[1])+`\s*=`)
-		requireReviewedPattern(t, body, regexp.QuoteMeta(comparison[1])+`\+\+`)
+		counter := regexp.QuoteMeta(comparison[1])
+		requireReviewedPattern(t, body, `int\s+`+counter+`\s*(?:=|;)`)
+		requireReviewedPattern(t, body, `\b`+counter+`\s*=\s*0;`)
+		requireReviewedPattern(t, body, counter+`\+\+`)
 		if strings.Contains(body, "(2) != (0)") {
 			t.Fatalf("numeric equality became a boolean-materialized literal:\n%s", body)
 		}

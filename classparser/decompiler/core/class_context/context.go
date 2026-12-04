@@ -371,13 +371,12 @@ type ClassContext struct {
 	DeclarationSourceName func(binaryName string) (sourceName string, known bool)
 	// SiblingCtorSig resolves a jar-internal class's CONSTRUCTOR generic Signature by binary internal name
 	// (slash-form) and DESCRIPTOR argument count. It returns the raw `<init>` Signature string (e.g.
-	// `(Lcom/google/common/graph/BaseGraph<TN;>;TN;)V` for IncidentEdgeSet) or ok=false for JDK/external
+	// `(Lpkg/BaseGraph<TN;>;TN;)V`) or ok=false for JDK/external
 	// classes, ambiguous overloads (same arity), or offset-mismatched inner-class ctors (a non-static
 	// inner's ctor Signature omits the synthetic leading this$0, so its param count differs from the
 	// descriptor -- skipped to avoid mis-indexing). SiblingClassSig deliberately SKIPS <init>; this fills
 	// that gap so a `super(...)` call can recover which arguments feed a bare type-variable ctor parameter
-	// and re-emit the erased `(N)`/`(C)` cast (guava graph IncidentEdgeSet subclasses' `super(g, node)`,
-	// RegularContiguousSet anonymous iterators' `super(first)`). The dumper builds this closure (it owns the
+	// and re-emit the erased `(N)`/`(C)` cast. The dumper builds this closure (it owns the
 	// byte resolver + parser); the type/class_context packages consume only strings. Nil on the single-class
 	// path; set only on the jar / DecompileWithResolver path. Kill-switch consumer:
 	// legacy option.

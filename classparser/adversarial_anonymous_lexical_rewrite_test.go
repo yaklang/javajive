@@ -41,7 +41,7 @@ func TestAdversarialAnonymousLexicalOracleRejectsMutants(t *testing.T) {
 				interrupted := ctx.Err() != nil
 				cancel()
 				if mutant.replacement == "" {
-					if interrupted || err != nil || string(output) != "lexical:identity:null:effect:exception:sibling\n" {
+					if interrupted || err != nil || strings.ReplaceAll(string(output), "\r\n", "\n") != "lexical:identity:null:effect:exception:sibling\n" {
 						t.Fatalf("original oracle: %v %s", err, output)
 					}
 				} else if interrupted || err == nil || !strings.Contains(string(output), "java.lang.AssertionError:") || strings.Contains(string(output), "VerifyError") || strings.Contains(string(output), "LinkageError") {
@@ -62,15 +62,25 @@ func TestNativeClassRecoveryCannotBorrowAnonymousMemberBinding(t *testing.T) {
 		for _, ordinal := range []string{"1", "2"} {
 			source = strings.Replace(source, "return new Probe", "return /*jdec-owned-anonymous-ordinal:"+ordinal+":"+owner+"*/new Probe", 1)
 		}
-		rule := func(s string) string { return fixRxjavaRemainingWithBinding(s, true) }
+		rule := func(s string) string {
+			return rewriteJavaCode(s, func(code string) string {
+				return strings.NewReplacer(
+					"return function.apply(key);", "return function.apply(null);",
+					"return conversion.apply(key);", "return conversion.apply(null);",
+				).Replace(code)
+			})
+		}
 		unowned := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}}
-		if unowned.sourceRewrite("fixRxjavaRemainingReconstructs", "class_source", source, rule) == source {
-			t.Fatal("fixture did not exercise the legacy receiver-binding recovery")
+		if unowned.sourceRewrite("syntheticRule", "class_source", source, rule) == source {
+			t.Fatal("fixture did not exercise the unshielded anonymous expression")
 		}
 		for _, phase := range []string{"class_source", "method_source"} {
 			t.Run(owner+"/"+phase, func(t *testing.T) {
 				d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}, nativeAnonymousRoot: &nativeAnonymousFamily{}}
-				rebuiltSource := d.sourceRewrite("fixRxjavaRemainingReconstructs", phase, source, rule)
+				rebuiltSource := d.sourceRewrite("syntheticRule", phase, source, rule)
+				if rebuiltSource != source {
+					t.Fatal("rewrite changed an owned anonymous expression")
+				}
 				for _, debug := range []string{"none", "source,lines,vars"} {
 					t.Run(debug, func(t *testing.T) {
 						for _, compiler := range []string{"modern", "original8"} {
@@ -104,7 +114,7 @@ func TestNativeClassRecoveryCannotBorrowAnonymousMemberBinding(t *testing.T) {
 											t.Fatal(err)
 										}
 									}
-									if got := t04RunJava(t, java, out, "LexicalFunctionDriver"); got != "lexical:identity:null:effect:exception:sibling\n" {
+									if got := strings.ReplaceAll(t04RunJava(t, java, out, "LexicalFunctionDriver"), "\r\n", "\n"); got != "lexical:identity:null:effect:exception:sibling\n" {
 										t.Fatalf("independent runtime oracle: %q", got)
 									}
 								}

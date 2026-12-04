@@ -104,3 +104,7 @@ func TestAdversarialLambdaCaptureAliasNamesRespectSiblingScopesAndReservedTokens
 		}
 	}
 }
+
+func fixLambdaLoopCapture(body string) string {
+	return fixLambdaLoopCaptureWithStableBindings(body, nil)
+}

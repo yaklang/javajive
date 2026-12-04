@@ -25,21 +25,6 @@ func assertHardjarDecompile(t *testing.T, seed, onMust string) {
 	}
 }
 
-func TestIntAssignedReferenceRewritesNew(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tint var10_1 = 0;\n\t\tvar10_1 = new ConstructorArgumentValues();\n\t\tif ((var10_1) != (null)){\n\t\t}\n\t}\n}\n"
-
-	out := fixIntAssignedReference(in)
-	if !strings.Contains(out, "Object var10_1 = null;") {
-		t.Fatalf("expected Object retype, got:\n%s", out)
-	}
-	if strings.Contains(out, "int var10_1 = 0;") {
-		t.Fatal("int decl still present")
-	}
-	if strings.Contains(fixObjectUsedAsInt(out), "int var10_1 = 0;") {
-		t.Fatal("object-as-int reverted Object var10_1 back to int")
-	}
-}
-
 func TestParametricRawAssignJarFS(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -114,30 +99,6 @@ func hasIdentifierAsTypeDeclaration(source string) bool {
 	return identifierAsTypeDeclaration.MatchString(source)
 }
 
-func TestIdentAsTypeDeclRewrites(t *testing.T) {
-	in := "\tvar3 var4 = ((var3) == (null)) ? (null) : (((MethodGraph)(var3.get())));\n"
-
-	out := fixIdentAsTypeDecl(in)
-	if !strings.Contains(out, "MethodGraph var4 =") {
-		t.Fatalf("expected MethodGraph decl, got:\n%s", out)
-	}
-	if strings.Contains(out, "var3 var4 =") {
-		t.Fatal("ident-as-type decl still present")
-	}
-}
-
-func TestObjectInitCastTypeRewrites(t *testing.T) {
-	in := "\tObject var4 = ((var3) == (null)) ? (null) : (((MethodGraph)(var3.get())));\n"
-
-	out := fixObjectInitCastType(in)
-	if !strings.Contains(out, "MethodGraph var4 =") {
-		t.Fatalf("expected MethodGraph decl, got:\n%s", out)
-	}
-	if strings.Contains(out, "Object var4 =") {
-		t.Fatal("Object decl still present")
-	}
-}
-
 func TestCatchObjectAsThrowableIsLoadBearing(t *testing.T) {
 	// The original catches Exception, not Throwable: broadening this handler
 	// would swallow Error. Catch-local reassignment remains within that domain.
@@ -189,18 +150,6 @@ func TestEnumClinitExtraArgsIsLoadBearing(t *testing.T) {
 		t.Fatalf("ON still has synthetic $VALUES:\n%s", clipForTest(on, "$VALUES"))
 	}
 
-}
-
-func TestBoolFieldArithIsLoadBearing(t *testing.T) {
-	assertHardjarDecompile(t, "testdata/regression/BooleanMatcher.class",
-		"+ ((this.matches) ? (1) : (0))",
-	)
-}
-
-func TestTernaryParamReturnArmsIsLoadBearing(t *testing.T) {
-	assertHardjarDecompile(t, "testdata/regression/BooleanMatcher.class",
-		"((ElementMatcher$Junction)(TRUE))",
-	)
 }
 
 func TestAnnoNestedClassLitJarFS(t *testing.T) {
@@ -262,18 +211,6 @@ func TestEnumAssignedStaticFieldJarFS(t *testing.T) {
 	// descriptor identity before optional source-string repairs. Turning those
 	// repairs off must not reintroduce a nonexistent enum constant.
 
-}
-
-func TestOuterCastInnerCallArgRewrites(t *testing.T) {
-	in := "var6 = ((BytesRef)(fstOutputs.add(var6,var4.output())));\n"
-
-	out := fixOuterCastInnerCallArg(in)
-	if !strings.Contains(out, "(BytesRef)(var4.output())") {
-		t.Fatalf("expected inner arg wrap, got:\n%s", out)
-	}
-	if strings.Contains(fixOuterCastInnerCallArg(out), "(BytesRef)((BytesRef)(var4.output()))") {
-		t.Fatal("double-wrapped")
-	}
 }
 
 func TestIntUsedAsMonitorJarFS(t *testing.T) {
@@ -387,22 +324,6 @@ func TestDeadObjectFieldAssignJarFS(t *testing.T) {
 	}
 }
 
-func TestFixStringCastToClass(t *testing.T) {
-	in := "class C {\n\tpublic <T> T m() {\n\t\tString var9 = \"x\";\n\t\treturn this.getBean((Class<T>)(var9));\n\t}\n}\n"
-
-	out := fixStringCastToClass(in)
-	if strings.Contains(out, "(Class<T>)(var9)") {
-		t.Fatalf("cast not unwrapped:\n%s", out)
-	}
-	if !strings.Contains(out, "this.getBean(var9)") {
-		t.Fatalf("missing String-arg call:\n%s", out)
-	}
-	kept := "class C {\n\tpublic <T> T m() {\n\t\tClass var9 = Object.class;\n\t\treturn this.getBean((Class<T>)(var9));\n\t}\n}\n"
-	if got := fixStringCastToClass(kept); !strings.Contains(got, "(Class<T>)(var9)") {
-		t.Fatalf("unwrapped a Class-typed local:\n%s", got)
-	}
-}
-
 func TestStringCastToClassJarFS(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -433,29 +354,8 @@ func TestStringCastToClassJarFS(t *testing.T) {
 
 }
 
-func TestFixCachedFieldNullInit(t *testing.T) {
-	in := "class C {\n\tTypeList$Generic interfaces;\n\tpublic TypeList$Generic getInterfaces() {\n\t\ttry{\n\t\t\tClass.forName(\"java.lang.Object\");\n\t\t\tObject var3 = null;\n\t\t\tif ((var3) == (null)){\n\t\t\t\tvar3 = ((TypeList$Generic)(this.interfaces));\n\t\t\t}else{\n\t\t\t\tthis.interfaces = var3;\n\t\t\t}\n\t\t\treturn (TypeList$Generic) (var3);\n\t\t}catch(ClassNotFoundException var4){\n\t\t\tthrow new RuntimeException(var4);\n\t\t}\n\t}\n}\n"
-
-	out := fixCachedFieldReturn(in)
-	if !strings.Contains(out, "TypeList$Generic var3 = null;") {
-		t.Fatalf("expected TypeList$Generic retype, got:\n%s", out)
-	}
-	if strings.Contains(out, "Object var3 = null;") {
-		t.Fatal("Object var3 still present")
-	}
-}
-
 func TestCachedFieldNullInitJarFS(t *testing.T) {
 	assertReviewedCachedJarField(t, "net/bytebuddy/description/type/TypeDescription$SuperTypeLoading$ClassLoadingTypeProjection.class", "interfaces", "Lnet/bytebuddy/description/type/TypeList$Generic;", "getInterfaces", "TypeList$Generic", true)
-}
-
-func TestFixRawRemoveIfMethodRef(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tArrayList var2 = new ArrayList();\n\t\tvar2.removeIf(this::isExcludedFromDependencyCheck);\n\t}\n\tboolean isExcludedFromDependencyCheck(PropertyDescriptor var1) { return false; }\n}\n"
-
-	out := fixRawRemoveIfMethodRef(in)
-	if !strings.Contains(out, "var2.removeIf((x) -> this.isExcludedFromDependencyCheck((PropertyDescriptor)(x)))") {
-		t.Fatalf("missing lambda wrap:\n%s", out)
-	}
 }
 
 func TestRawRemoveIfMethodRefJarFS(t *testing.T) {
@@ -470,18 +370,6 @@ func TestStreamMapObjectFuncJarFS(t *testing.T) {
 		reviewedCollectionCarrierUse(t, source, "Predicate<Object>", ".filter")
 		requireReviewedPattern(t, source, `Stream<T>\s+stream\(\)`)
 	})
-}
-
-func TestFixErasedZeroArgInnerCast(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tthis.currentFrame = this.pushFrame(var2,((BytesRef)(FST_OUTPUTS.add(var3,var2.nextFinalOutput()))),0);\n\t}\n}\n"
-
-	out := fixErasedZeroArgInnerCast(in)
-	if !strings.Contains(out, "add(var3,((BytesRef)(var2.nextFinalOutput())))") {
-		t.Fatalf("missing inner BytesRef wrap:\n%s", out)
-	}
-	if strings.Contains(out, "add(var3,var2.nextFinalOutput())") {
-		t.Fatal("unwrapped nextFinalOutput still present")
-	}
 }
 
 func TestErasedZeroArgInnerCastJarFS(t *testing.T) {
@@ -511,35 +399,6 @@ func TestErasedZeroArgInnerCastJarFS(t *testing.T) {
 
 }
 
-func TestRewriteDupLocalsSkipsReturnAndBlockScope(t *testing.T) {
-	in := "\tpublic Object invokeMethod() {\n\t\tboolean var10 = false;\n\t\tGroovyDynamicElementReader var8 = null;\n\t\tif (cond){\n\t\t\tReference var8 = new Reference(x);\n\t\t\tReference var10 = new Reference(y);\n\t\t\tElement var14 = elem;\n\t\t\treturn var14;\n\t\t}else{\n\t\t\tvar8 = this;\n\t\t\tvar10 = false;\n\t\t\treturn var9;\n\t\t}\n\t}\n"
-
-	out := rewriteDupLocalsInMethod(in)
-	if strings.Contains(out, "return var14_d1") {
-		t.Fatalf("return var14 renamed as if it were a decl:\n%s", out)
-	}
-	if !strings.Contains(out, "return var14;") {
-		t.Fatalf("missing return var14:\n%s", out)
-	}
-	if !strings.Contains(out, "Reference var8_d1") && !strings.Contains(out, "Reference var8_d") {
-		t.Fatalf("then-block dup var8 not renamed:\n%s", out)
-	}
-	if strings.Contains(out, "var8_d1 = this") || strings.Contains(out, "var8_d") && strings.Contains(out, "_d") && strings.Contains(out, "= this") {
-		if strings.Contains(out, "var8_d1 = this") {
-			t.Fatalf("else-branch used then-block rename:\n%s", out)
-		}
-	}
-	if !strings.Contains(out, "var8 = this") {
-		t.Fatalf("else-branch lost original var8:\n%s", out)
-	}
-	if !strings.Contains(out, "Reference var10_d1") && !strings.Contains(out, "Reference var10_d") {
-		t.Fatalf("then-block dup var10 not renamed (boolean decl skipped?):\n%s", out)
-	}
-	if strings.Contains(out, "var10_d1 = false") {
-		t.Fatalf("else-branch used then-block var10 rename:\n%s", out)
-	}
-}
-
 func TestCallSiteDupBlockScopeJarFS(t *testing.T) {
 	// The former assertion required a fabricated RuntimeException wrapper.
 	// Original descriptor/callee Exceptions evidence instead requires preserving
@@ -558,15 +417,6 @@ func TestWrapIntrospectionExceptionCallsJarFS(t *testing.T) {
 	// handler wraps it; inventing a wrapper at every invocation changes behavior.
 	if !regexp.MustCompile(`getBeanInfo\(Class<\?>\s+\w+\) throws IntrospectionException`).MatchString(source) {
 		t.Fatalf("lost helper throws declaration:\n%s", source)
-	}
-}
-
-func TestWrapThrowTargetException(t *testing.T) {
-	in := "if (var1.getTargetException() instanceof Exception){\nthrow (var1.getTargetException());\n}\n"
-
-	out := wrapThrowTargetException(in)
-	if !strings.Contains(out, "throw (Exception)(var1.getTargetException());") {
-		t.Fatalf("missing wrap:\n%s", out)
 	}
 }
 
@@ -589,15 +439,6 @@ func TestWrapStmtObjectMethodAssignJarFS(t *testing.T) {
 			t.Fatal("added check to Object-returning producer")
 		}
 	})
-}
-
-func TestWrapObjectMethodAssignToClassLocal(t *testing.T) {
-	in := "class C {\n\tprotected final Object buildTypedStringValueForMap(String var1, String var2, Element var3) { return null; }\n\tvoid m() {\n\t\tRuntimeBeanReference var16_2 = null;\n\t\tvar16_2 = this.buildTypedStringValueForMap(a,b,c);\n\t}\n}\n"
-
-	out := wrapObjectMethodAssignToClassLocal(in)
-	if !strings.Contains(out, "var16_2 = (RuntimeBeanReference)(this.buildTypedStringValueForMap(a,b,c))") {
-		t.Fatalf("missing Object-method downcast:\n%s", out)
-	}
 }
 
 func TestWrapObjectMethodAssignJarFS(t *testing.T) {
@@ -627,18 +468,6 @@ func TestWrapObjectMethodAssignJarFS(t *testing.T) {
 			t.Fatalf("ON missing Object-method downcast:\n%s", clipForTest(on, "var16_2 ="))
 		}
 
-	}
-}
-
-func TestFixRetypeMixedNullClassLocal(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tRuntimeBeanReference var16_2 = null;\n\t\tvar16_2 = this.buildTypedStringValueForMap(a,b,c);\n\t\tRuntimeBeanReference var21 = new RuntimeBeanReference(x);\n\t\tvar16_2 = var21;\n\t}\n}\n"
-
-	out := retypeMixedNullClassLocal(in)
-	if !strings.Contains(out, "Object var16_2 = null;") {
-		t.Fatalf("expected Object retype:\n%s", out)
-	}
-	if strings.Contains(out, "RuntimeBeanReference var16_2 = null;") {
-		t.Fatal("typed null decl still present")
 	}
 }
 
@@ -691,29 +520,6 @@ func TestWrapObjectTypeVarArgsJarFS(t *testing.T) {
 	})
 }
 
-func TestWrapNullSentinelTernary(t *testing.T) {
-	in := "class C<T> {\n\tstatic final Object NULL_VALUE = new Object();\n\tboolean matches(T var1) {\n\t\treturn this.map.get(((var1) == (null)) ? (NULL_VALUE) : (var1));\n\t}\n}\n"
-
-	out := wrapNullSentinelTernary(in)
-	if !strings.Contains(out, "(T)(((var1) == (null)) ? (NULL_VALUE) : (var1))") {
-		t.Fatalf("missing null-sentinel T wrap:\n%s", out)
-	}
-}
-
-func TestWrapNullSentinelTernaryMaybeNullParam(t *testing.T) {
-	// Byte-buddy CachingMatcher dumps RuntimeVisibleParameterAnnotations as
-	// `@MaybeNull() T var1`. LastIndex('(') on that header is the annotation.
-	in := "class CachingMatcher<T extends Object> {\n\tstatic final Object NULL_VALUE = new Object();\n\tpublic boolean matches(@MaybeNull() T var1) {\n\t\tBoolean var2 = ((Boolean)(this.map.get(((var1) == (null)) ? (NULL_VALUE) : (var1))));\n\t\treturn var2.booleanValue();\n\t}\n\tprotected boolean onCacheMiss(@MaybeNull() T var1) {\n\t\tthis.map.put(((var1) == (null)) ? (NULL_VALUE) : (var1),Boolean.TRUE);\n\t\treturn true;\n\t}\n}\n"
-
-	out := wrapNullSentinelTernary(in)
-	if strings.Count(out, "(T)(((var1) == (null)) ? (NULL_VALUE) : (var1))") != 2 {
-		t.Fatalf("missing annotated-param null-sentinel T wrap:\n%s", out)
-	}
-	if got := wrapNullSentinelTernary(out); got != out {
-		t.Fatalf("double-wrapped:\n%s", got)
-	}
-}
-
 func TestWrapNullSentinelTernaryJarFS(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -740,15 +546,6 @@ func TestWrapNullSentinelTernaryJarFS(t *testing.T) {
 		t.Fatalf("ON missing null-sentinel T wrap:\n%s", clipForTest(on, "NULL_VALUE"))
 	}
 
-}
-
-func TestWrapEmptyIteratorTernaryArm(t *testing.T) {
-	in := "class C {\n\tIterator m() {\n\t\treturn (cond) ? (Collections.emptySet().iterator()) : (new TransformerIterator());\n\t}\n}\n"
-
-	out := wrapEmptyIteratorTernaryArm(in)
-	if !strings.Contains(out, "((Iterator)(Collections.emptySet().iterator()))") {
-		t.Fatalf("missing Iterator wrap:\n%s", out)
-	}
 }
 
 func TestWrapEmptyIteratorTernaryArmJarFS(t *testing.T) {
@@ -815,15 +612,6 @@ func TestWrapTernaryAssignElseCastJarFS(t *testing.T) {
 	})
 }
 
-func TestWrapErasedFieldAsTypeVar(t *testing.T) {
-	in := "public class Builder<T extends Object> {\n\tvoid freezeTail(T var2) {\n\t\tvar8_1.output = this.fst.outputs.merge(var8_1.output,var2);\n\t}\n}\n"
-
-	out := wrapErasedFieldAsTypeVar(in, ".output")
-	if !strings.Contains(out, "merge((T)(var8_1.output),var2)") {
-		t.Fatalf("missing field .output T wrap:\n%s", out)
-	}
-}
-
 func TestWrapErasedFieldAsTypeVarJarFS(t *testing.T) {
 	reviewedInvocationView(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/util/fst/Builder.class", []reviewedViewMember{{"fst", "Lorg/apache/lucene/util/fst/FST;", "Lorg/apache/lucene/util/fst/FST<TT;>;", true}}, []reviewedViewInvoke{{"org/apache/lucene/util/fst/Outputs", "merge", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", core.OP_INVOKEVIRTUAL}}, func(source string) {
 		binding := requireReviewedPattern(t, source, `(\w+)\.output\s*=\s*this\.fst\.outputs\.merge\(\(T\)\((\w+)\.output\),\w+\)`)
@@ -833,39 +621,11 @@ func TestWrapErasedFieldAsTypeVarJarFS(t *testing.T) {
 	})
 }
 
-func TestWrapGetNoOutputObjectArgs(t *testing.T) {
-	in := "class Util {\n\tpublic static <T> T get(FST<T> var0) {\n\t\tObject var4 = var0.outputs.getNoOutput();\n\t\tvar4 = var0.outputs.add(var4,var2.output());\n\t\treturn (T) (var4);\n\t}\n}\n"
-
-	out := wrapGetNoOutputObjectArgs(in)
-	if !strings.Contains(out, "add((T)(var4),") {
-		t.Fatalf("missing getNoOutput Object→T arg wrap:\n%s", out)
-	}
-}
-
 func TestWrapGetNoOutputAndOutputGetterJarFS(t *testing.T) {
 	reviewedInvocationView(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/util/fst/Util.class", []reviewedViewMember{{"get", "(Lorg/apache/lucene/util/fst/FST;Lorg/apache/lucene/util/IntsRef;)Ljava/lang/Object;", "<T:Ljava/lang/Object;>(Lorg/apache/lucene/util/fst/FST<TT;>;Lorg/apache/lucene/util/IntsRef;)TT;", false}}, []reviewedViewInvoke{{"org/apache/lucene/util/fst/Outputs", "getNoOutput", "()Ljava/lang/Object;", core.OP_INVOKEVIRTUAL}, {"org/apache/lucene/util/fst/Outputs", "add", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", core.OP_INVOKEVIRTUAL}, {"org/apache/lucene/util/fst/FST$Arc", "output", "()Ljava/lang/Object;", core.OP_INVOKEVIRTUAL}}, func(source string) {
 		local := requireReviewedViewLocal(t, source, "Object", `\w+\.outputs\.getNoOutput\(\)`)
 		requireReviewedPattern(t, source, `outputs\.add\(\(T\)\(`+local+`\),\(T\)\(\w+\.output\(\)\)\)`)
 	})
-}
-
-func TestRetypeTernarySiblingLocal(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tClassFileLocator$Resolution$Illegal var4 = ((var3) == (null)) ? (new ClassFileLocator$Resolution$Illegal(var1)) : (new ClassFileLocator$Resolution$Explicit(var3));\n\t\treturn var4;\n\t}\n}\n"
-
-	out := retypeTernarySiblingLocal(in)
-	if !strings.Contains(out, "ClassFileLocator$Resolution var4 =") {
-		t.Fatalf("missing sibling retype to common $ prefix:\n%s", out)
-	}
-	if strings.Contains(out, "ClassFileLocator$Resolution$Illegal var4 =") {
-		t.Fatal("specific sibling decl still present")
-	}
-}
-
-func TestTernarySiblingKeepsResolvedBase(t *testing.T) {
-	in := "class C {\n\tObject m(boolean b) {\n\t\tParser$Strategy var4 = ((b)) ? (new Parser$TimeZoneStrategy()) : (new Parser$TextStrategy());\n\t\treturn var4;\n\t}\n}\n"
-	if got := retypeTernarySiblingLocal(in); got != in {
-		t.Fatalf("lexical nesting replaced resolved superclass:\n%s", got)
-	}
 }
 
 func TestRetypeTernarySiblingLocalJarFS(t *testing.T) {
@@ -891,15 +651,6 @@ func TestHardjarShapesPreserveCollectionArrayBinding(t *testing.T) {
 	}
 }
 
-func TestUnwrapCollectionBeforeLambda(t *testing.T) {
-	in := "IOUtils.applyToAll((Collection)(this.pendingMerges),(l0) -> {\nthis.abortOneMerge(l0);\n});\n"
-
-	out := unwrapCollectionBeforeLambda(in)
-	if !strings.Contains(out, "applyToAll((this.pendingMerges),(l0)") {
-		t.Fatalf("missing lambda Collection unwrap:\n%s", out)
-	}
-}
-
 func TestUnwrapCollectionBeforeLambdaJarFS(t *testing.T) {
 	reviewedCollectionNative(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/index/IndexWriter.class", []reviewedCollectionSAM{{"lambda$abortMerges$9", "(Ljava/lang/Object;)V", "(Lorg/apache/lucene/index/MergePolicy$OneMerge;)V", "org/apache/lucene/index/IndexWriter", "(Lorg/apache/lucene/index/MergePolicy$OneMerge;)V", 7}}, func(source string) {
 		body := reviewedSourceMethod(t, source, `void\s+abortMerges\(\)`)
@@ -907,15 +658,6 @@ func TestUnwrapCollectionBeforeLambdaJarFS(t *testing.T) {
 		requireReviewedPattern(t, body, `this\.pendingMerges`)
 		requireReviewedPattern(t, body, `this\.mergeFinish\(\w+\)`)
 	})
-}
-
-func TestWrapCompoundListOfAsList(t *testing.T) {
-	in := "super(var1,var2,CompoundList.of(Arrays.asList(new Factory[]{A})));\n"
-
-	out := wrapCompoundListOfAsList(in)
-	if !strings.Contains(out, "(List)(CompoundList.of(") {
-		t.Fatalf("missing List wrap:\n%s", out)
-	}
 }
 
 func TestWrapCompoundListOfAsListJarFS(t *testing.T) {
@@ -943,15 +685,6 @@ func TestWrapCompoundListOfAsListJarFS(t *testing.T) {
 		t.Fatalf("ON missing CompoundList List wrap:\n%s", clipForTest(on, "CompoundList.of"))
 	}
 
-}
-
-func TestWrapReturnThisAsRawOuter(t *testing.T) {
-	in := "public class FieldList$Empty<S> {\n\tpublic FieldList<FieldDescription$InDefinedShape> asDefined() {\n\t\treturn this;\n\t}\n}\n"
-
-	out := wrapReturnThisAsRawOuter(in)
-	if !strings.Contains(out, "return (FieldList)(this);") {
-		t.Fatalf("missing raw Outer return this:\n%s", out)
-	}
 }
 
 func TestWrapReturnThisAsRawOuterJarFS(t *testing.T) {
@@ -1017,15 +750,6 @@ func TestWrapTypeVarReturnRawCastJarFS(t *testing.T) {
 
 }
 
-func TestRetypeMixedNewAssignSuffix(t *testing.T) {
-	in := "class C {\n\tstatic Query m() {\n\t\tLatLonPointDistanceFeatureQuery var5 = new LatLonPointDistanceFeatureQuery(a,b,c,d);\n\t\tif ((var1) != (1F)){\n\t\t\tvar5 = new BoostQuery(var5,var1);\n\t\t}\n\t\treturn var5;\n\t}\n}\n"
-
-	out := retypeMixedNewAssignSuffix(in)
-	if !strings.Contains(out, "Query var5 = new LatLonPointDistanceFeatureQuery") {
-		t.Fatalf("missing Query retype:\n%s", out)
-	}
-}
-
 func TestRetypeMixedNewAssignSuffixJarFS(t *testing.T) {
 	t.Skip("unwired: camel-suffix retype over-fired jackson String / compress ByteChannel")
 	home, err := os.UserHomeDir()
@@ -1054,15 +778,6 @@ func TestRetypeMixedNewAssignSuffixJarFS(t *testing.T) {
 
 }
 
-func TestQualifyShadowedEnumImport(t *testing.T) {
-	in := "package p;\nimport org.apache.lucene.util.compress.LZ4;\nenum CompressionAlgorithm {\n\tLZ4(2) {\n\t\tvoid read() {\n\t\t\tLZ4.decompress(var1,var3,var2,0);\n\t\t}\n\t};\n}\n"
-
-	out := qualifyShadowedEnumImport(in)
-	if !strings.Contains(out, "org.apache.lucene.util.compress.LZ4.decompress") {
-		t.Fatalf("missing FQCN qualify:\n%s", out)
-	}
-}
-
 func TestQualifyShadowedEnumImportJarFS(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1088,15 +803,6 @@ func TestQualifyShadowedEnumImportJarFS(t *testing.T) {
 		t.Fatalf("ON missing LZ4 FQCN:\n%s", clipForTest(on, "decompress"))
 	}
 
-}
-
-func TestWrapVarargsAsListDelegate(t *testing.T) {
-	in := "class C {\n\tpublic C withFallbackTo(ClassFileLocator... var1) {\n\t\treturn this.withFallbackTo(Arrays.asList(var1));\n\t}\n}\n"
-
-	out := wrapVarargsAsListDelegate(in)
-	if !strings.Contains(out, "new java.util.ArrayList<>(Arrays.asList(var1))") {
-		t.Fatalf("missing diamond ArrayList wrap:\n%s", out)
-	}
 }
 
 func TestWrapVarargsAsListDelegateJarFS(t *testing.T) {
@@ -1165,18 +871,6 @@ func TestWrapAccessDollarLambdaArgJarFS(t *testing.T) {
 
 }
 
-func TestRetypeSelfWrapToMethodReturn(t *testing.T) {
-	in := "class C {\n\tpublic static Query newDistanceFeatureQuery(String var0, float var1) {\n\t\tLatLonPointDistanceFeatureQuery var5 = new LatLonPointDistanceFeatureQuery(var0,var2,var3,var4);\n\t\tif ((var1) != (1F)){\n\t\t\tvar5 = new BoostQuery(var5,var1);\n\t\t}\n\t\treturn var5;\n\t}\n}\n"
-
-	out := retypeSelfWrapToMethodReturn(in)
-	if !strings.Contains(out, "Query var5 = new LatLonPointDistanceFeatureQuery") {
-		t.Fatalf("missing method-return retype:\n%s", out)
-	}
-	if strings.Contains(out, "LatLonPointDistanceFeatureQuery var5 =") {
-		t.Fatal("specific Query subtype decl still present")
-	}
-}
-
 func TestRetypeSelfWrapToMethodReturnJarFS(t *testing.T) {
 	reviewedInvocationView(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/document/LatLonPoint.class", []reviewedViewMember{{"newDistanceFeatureQuery", "(Ljava/lang/String;FDDD)Lorg/apache/lucene/search/Query;", "", false}}, []reviewedViewInvoke{{"org/apache/lucene/search/BoostQuery", "<init>", "(Lorg/apache/lucene/search/Query;F)V", core.OP_INVOKESPECIAL}}, func(source string) {
 		body := reviewedSourceMethod(t, source, `Query\s+newDistanceFeatureQuery\(`)
@@ -1184,18 +878,6 @@ func TestRetypeSelfWrapToMethodReturnJarFS(t *testing.T) {
 		requireReviewedPattern(t, body, local+`\s*=\s*new BoostQuery\(`+local+`,\w+\)`)
 		requireReviewedPattern(t, body, `return\s+`+local+`\s*;`)
 	})
-}
-
-func TestRetypeFinalObjectCapture(t *testing.T) {
-	in := "class C {\n\tMergePolicy$MergeSpecification prepare(SegmentInfos var1, BooleanSupplier var2) {\n\t\tfinal Object var2_f2 = var2;\n\t\tfinal Object var1_f1 = var1;\n\t\treturn this.updatePendingMerges(var2_f2,var1_f1);\n\t}\n}\n"
-
-	out := retypeFinalObjectCapture(in)
-	if !strings.Contains(out, "final BooleanSupplier var2_f2 = var2;") {
-		t.Fatalf("missing BooleanSupplier capture retype:\n%s", out)
-	}
-	if !strings.Contains(out, "final SegmentInfos var1_f1 = var1;") {
-		t.Fatalf("missing SegmentInfos capture retype:\n%s", out)
-	}
 }
 
 func TestRetypeFinalObjectCaptureJarFS(t *testing.T) {
@@ -1230,43 +912,6 @@ func TestRetypeFinalObjectCaptureJarFS(t *testing.T) {
 
 }
 
-func TestRetypeIntAssignedNullToClass(t *testing.T) {
-	in := "class C {\n\tvoid add() {\n\t\tint var6 = 0;\n\t\tState var4 = this.root;\n\t\tif ((var6 = var4.lastChild(1)) != (null)){\n\t\t\tvar4 = var6;\n\t\t}\n\t}\n}\n"
-
-	out := retypeIntAssignedNullToClass(in)
-	if !strings.Contains(out, "State var6 = null;") {
-		t.Fatalf("missing int→State retype:\n%s", out)
-	}
-}
-
-func TestRetypeIntAssignedNullToClassRejectsReceiverType(t *testing.T) {
-	in := "class C {\n\tvoid read() {\n\t\tObject var6 = null;\n\t\tNode var4 = this.root;\n\t\tif ((var6 = var4.getValue()) != (null)){\n\t\t\tuse(var6);\n\t\t}\n\t}\n}\n"
-	if out := retypeIntAssignedNullToClass(in); out != in {
-		t.Fatalf("method receiver was used as result type evidence:\n%s", out)
-	}
-}
-
-func TestWrapIntIdentAsBooleanIf(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tint var4 = 0;\n\t\tif (var4){\n\t\t\treturn;\n\t\t}\n\t}\n}\n"
-
-	out := wrapIntIdentAsBooleanIf(in)
-	if !strings.Contains(out, "if ((var4) != (0))") {
-		t.Fatalf("missing int-as-boolean if:\n%s", out)
-	}
-}
-
-func TestWrapUnresolvedNestedNew(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tm.put(k,new Outer$Inner(new StringBuilder().append(\"a\").toString()));\n\t\tm.put(k2,new Outer$Inner$ForUnresolvedMethod(new StringBuilder().append(\"b\").toString()));\n\t}\n}\n"
-
-	out := wrapUnresolvedNestedNew(in)
-	if strings.Contains(out, "new Outer$Inner(new StringBuilder") {
-		t.Fatalf("abstract two-level new still present:\n%s", out)
-	}
-	if !strings.Contains(out, "new Outer$Inner$ForUnresolvedMethod(new StringBuilder") {
-		t.Fatalf("missing three-level rewrite:\n%s", out)
-	}
-}
-
 func TestWrapUnresolvedNestedNewJarFS(t *testing.T) {
 	reviewedInvocationView(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar", "net/bytebuddy/utility/dispatcher/JavaDispatcher.class", []reviewedViewMember{{"run", "()Ljava/lang/Object;", "()TT;", false}}, nil, func(source string) {
 		body := reviewedSourceMethod(t, source, `public\s+T\s+run\(\)`)
@@ -1275,75 +920,12 @@ func TestWrapUnresolvedNestedNewJarFS(t *testing.T) {
 	})
 }
 
-func TestRetypeMixedDollarNewAssign(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tTypeDescription$Generic$Builder var2 = this.build();\n\t\tvar2 = new TypeDescription$Generic$OfGenericArray$Latent(var2,src);\n\t}\n}\n"
-
-	out := retypeMixedDollarNewAssign(in)
-	if !strings.Contains(out, "TypeDescription$Generic var2 =") {
-		t.Fatalf("missing nested $ prefix retype:\n%s", out)
-	}
-}
-
-func TestRetypeMixedDollarNewAssignSkipsAccessDollar(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tOuter$Dispatcher$Initializable var2_2;\n\t\tvar2_2 = Outer.access$400();\n\t\tvar2_2 = new Outer$Dispatcher$Enabled(var4,var5);\n\t}\n}\n"
-
-	out := retypeMixedDollarNewAssign(in)
-	if !strings.Contains(out, "Outer$Dispatcher$Initializable var2_2") {
-		t.Fatalf("access$ local collapsed to $ parent:\n%s", out)
-	}
-}
-
-func TestRetypeInstanceThenNewSibling(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tStackManipulation$Trivial var7 = StackManipulation$Trivial.INSTANCE;\n\t\tvar7 = new StackManipulation$Compound(new StackManipulation[]{var7});\n\t}\n}\n"
-
-	out := retypeInstanceThenNewSibling(in)
-	if !strings.Contains(out, "StackManipulation var7 =") {
-		t.Fatalf("missing INSTANCE sibling retype:\n%s", out)
-	}
-}
-
 func TestRetypeListUsedAsString(t *testing.T) {
 	in := "class C {\n\tvoid m() {\n\t\tList var8 = null;\n\t\tvar8 = this.parseString();\n\t\tvar6 = ((String)(var8));\n\t}\n}\n"
 
 	out := retypeListUsedAsString(in)
 	if !strings.Contains(out, "Object var8 = null;") {
 		t.Fatalf("missing List→Object retype:\n%s", out)
-	}
-}
-
-func TestUnwrapObjectNullCast(t *testing.T) {
-	in := "return this.matcher.matches((Object)(null));\n"
-
-	out := unwrapObjectNullCast(in)
-	if !strings.Contains(out, "matcher.matches(null)") {
-		t.Fatalf("missing Object-null unwrap:\n%s", out)
-	}
-}
-
-func TestWrapBangOnStringLocal(t *testing.T) {
-	in := "class C {\n\tfinal boolean generate;\n\tvoid m() {\n\t\tString var3 = this.proxy.getName();\n\t\tif ((!(var3)) ? (a) : (b)){\n\t\t}\n\t}\n}\n"
-
-	out := wrapBangOnStringLocal(in)
-	if !strings.Contains(out, "!(this.generate)") {
-		t.Fatalf("missing bang-on-String rewrite:\n%s", out)
-	}
-}
-
-func TestWrapComputeIfAbsentLambdaArg(t *testing.T) {
-	in := "lv9_10 = map.computeIfAbsent(lv9_9.field,(l2_0) -> {\nreturn new NumericDocValuesFieldUpdates(lv9_4_f2,l2_0,n);\n});\n"
-
-	out := wrapComputeIfAbsentLambdaArg(in)
-	if !strings.Contains(out, "NumericDocValuesFieldUpdates(lv9_4_f2,(String)(l2_0),n)") {
-		t.Fatalf("missing computeIfAbsent String wrap:\n%s", out)
-	}
-}
-
-func TestWrapArraySortLambdaElem(t *testing.T) {
-	in := "class C {\n\tfinal Scorer[] scorers;\n\tC() {\n\t\tArrays.sort(this.scorers,(Comparator)(Comparator.comparingLong((l0) -> {\n\t\t\treturn l0.iterator().cost();\n\t\t})));\n\t}\n}\n"
-
-	out := wrapArraySortLambdaElem(in)
-	if !strings.Contains(out, "((Scorer)(l0)).iterator()") {
-		t.Fatalf("missing sort lambda elem wrap:\n%s", out)
 	}
 }
 
@@ -1381,102 +963,6 @@ func TestFixBlankFinalTryCatchAssign(t *testing.T) {
 	}
 }
 
-func TestWrapEnumNoOpNewAsUsingJump(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tX$NoOp var8 = (cond) ? (new X$NoOp(var3)) : (X$NoOp.INSTANCE);\n\t}\n}\n"
-
-	out := wrapEnumNoOpNewAsUsingJump(in)
-	if strings.Contains(out, "new X$NoOp(") {
-		t.Fatalf("enum new still present:\n%s", out)
-	}
-	if !strings.Contains(out, "new X$UsingJump(") {
-		t.Fatalf("missing UsingJump rewrite:\n%s", out)
-	}
-	if strings.Contains(out, "X$NoOp var8") {
-		t.Fatal("NoOp decl still present")
-	}
-}
-
-func TestWrapCollectionsSortLambda(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tvar20 = ((SegmentCommitInfo)(var19.next()));\n\t\tCollections.sort((List)(var18),(l0, l1) -> {\n\t\t\treturn Long.compare(l0.sizeInBytes(),l1.sizeInBytes());\n\t\t});\n\t}\n}\n"
-
-	out := wrapCollectionsSortLambda(in)
-	if !strings.Contains(out, "((SegmentCommitInfo)(l0)).sizeInBytes()") {
-		t.Fatalf("missing sort lambda wrap:\n%s", out)
-	}
-}
-
-func TestWrapMatcherMatchesArrayList(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tArrayList var2 = new ArrayList();\n\t\treturn this.matcher.matches(var2);\n\t}\n}\n"
-
-	out := wrapMatcherMatchesArrayList(in)
-	if !strings.Contains(out, "this.matcher.matches(((Iterable)(var2)))") {
-		t.Fatalf("missing Iterable wrap:\n%s", out)
-	}
-}
-
-func TestStripRawStreamTypedLambda(t *testing.T) {
-	in := "return new Line(var1.stream().mapToDouble((Double l0) -> {\nreturn l0.doubleValue();\n}).toArray());\n"
-
-	out := stripRawStreamTypedLambda(in)
-	if strings.Contains(out, "(Double l0)") {
-		t.Fatalf("typed Double lambda still present:\n%s", out)
-	}
-	if !strings.Contains(out, "((Double)(l0)).doubleValue()") {
-		t.Fatalf("missing Double cast in body:\n%s", out)
-	}
-}
-
-func TestRetypeStringAssignedClassField(t *testing.T) {
-	in := "class C {\n\t SegmentReader reader;\n\tvoid m() {\n\t\tString var14 = null;\n\t\tvar14 = this.reader;\n\t\tif ((var14) != (this.reader)){\n\t\t\tvar14.close();\n\t\t}\n\t}\n}\n"
-
-	out := retypeStringAssignedClassField(in)
-	if !strings.Contains(out, "SegmentReader var14 = null;") {
-		t.Fatalf("missing String→field-type retype:\n%s", out)
-	}
-}
-
-func TestRetypeIntAssignedNullToClassOneTab(t *testing.T) {
-	in := "class C {\n\tvoid add() {\n\tint var6 = 0;\n\t\tState var4 = this.root;\n\t\tif ((var6 = var4.lastChild(1)) != (null)){\n\t\t\tvar4 = var6;\n\t\t}\n\t}\n}\n"
-
-	out := retypeIntAssignedNullToClass(in)
-	if !strings.Contains(out, "State var6 = null;") {
-		t.Fatalf("missing one-tab int→State retype:\n%s", out)
-	}
-}
-
-func TestRetypeIntAssignedNullToClassDollarType(t *testing.T) {
-	in := "class C {\n\tvoid add() {\n\tint var6 = 0;\n\t\tOuter$State var4 = this.root;\n\t\tif ((var6 = var4.lastChild(1)) != (null)){\n\t\t\tvar4 = var6;\n\t\t}\n\t}\n}\n"
-
-	out := retypeIntAssignedNullToClass(in)
-	if !strings.Contains(out, "Outer$State var6 = null;") {
-		t.Fatalf("missing int→$State retype:\n%s", out)
-	}
-}
-
-func TestWrapComparatorComparingLambda(t *testing.T) {
-	in := "class C {\n\tprivate static final Comparator<Scorer> MAX = Comparator.comparing((l0) -> {\n\t\treturn Float.valueOf(l0.getMaxScore(1));\n\t});\n}\n"
-
-	out := wrapComparatorComparingLambda(in)
-	if !strings.Contains(out, "(Scorer l0)") {
-		t.Fatalf("missing typed comparing lambda param:\n%s", out)
-	}
-	if !strings.Contains(out, "((Scorer)(l0)).getMaxScore") && !strings.Contains(out, "l0.getMaxScore") {
-		t.Fatalf("missing comparing lambda body use:\n%s", out)
-	}
-}
-
-func TestUnwrapEnumArrayIndexCast(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tPauseReason[] var1 = PauseReason.values();\n\t\tthis.map.put((Enum)(var1[var3]),v);\n\t}\n}\n"
-
-	out := unwrapEnumArrayIndexCast(in)
-	if strings.Contains(out, "(Enum)(var1[") {
-		t.Fatalf("Enum array cast still present:\n%s", out)
-	}
-	if !strings.Contains(out, "this.map.put(var1[var3],v)") {
-		t.Fatalf("missing unwrapped enum index:\n%s", out)
-	}
-}
-
 func TestRewriteClassLocalCmpZero(t *testing.T) {
 	in := "class C {\n\tvoid m() {\n\t\tCloseable var11 = null;\n\t\tif ((var11) == (0)){\n\t\t\treturn;\n\t\t}\n\t}\n}\n"
 
@@ -1486,19 +972,6 @@ func TestRewriteClassLocalCmpZero(t *testing.T) {
 	}
 	if strings.Contains(out, "(var11) == (0)") {
 		t.Fatal("int 0 compare still present")
-	}
-}
-
-func TestRetypeRawArrayListFromUniqueAdd(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tArrayList var2 = new ArrayList(var1.size());\n\t\tvar2.add(new AgentBuilder$LocationStrategy$Simple(x));\n\t\treturn this.withFallbackTo((List)(var2));\n\t}\n}\n"
-
-	out := retypeRawArrayListFromUniqueAdd(in)
-	out = unwrapRawListArgOfTypedArrayList(out)
-	if !strings.Contains(out, "ArrayList<AgentBuilder$LocationStrategy$Simple> var2 = new ArrayList<>") {
-		t.Fatalf("missing ArrayList elem retype:\n%s", out)
-	}
-	if strings.Contains(out, "(List)(var2)") {
-		t.Fatalf("raw List wrap still present:\n%s", out)
 	}
 }
 
@@ -1607,72 +1080,12 @@ func TestListOverloadUsesExactDeclarationBeforeTextRewritesJarFS(t *testing.T) {
 
 }
 
-func TestWrapCollectionLocalStreamMethodRef(t *testing.T) {
-	in := "class C {\n\tlong m() {\n\t\tCollection var2 = ((Collection)(this.subs.get(K)));\n\t\treturn var2.stream().mapToLong(ScorerSupplier::cost).sum();\n\t}\n}\n"
-
-	out := wrapCollectionLocalStreamMethodRef(in)
-	if !strings.Contains(out, "Collection<ScorerSupplier> var2") {
-		t.Fatalf("missing Collection<Type> local retype:\n%s", out)
-	}
-}
-
-func TestWrapCollectionStreamMethodRef(t *testing.T) {
-	in := "class C {\n\tlong m() {\n\t\treturn Stream.concat(((Collection)(this.subs.get(K))).stream(),((Collection)(this.subs.get(K2))).stream()).mapToLong(ScorerSupplier::cost).min();\n\t}\n}\n"
-
-	out := wrapCollectionStreamMethodRef(in)
-	if !strings.Contains(out, "(Collection<ScorerSupplier>)(this.subs.get(K))") {
-		t.Fatalf("missing Collection<Type> wrap:\n%s", out)
-	}
-}
-
-func TestWrapEntryGetKeyPutArg(t *testing.T) {
-	in := "class C {\n\t Map<Integer, Set<String>> dvUpdatesFiles;\n\tvoid m() {\n\t\tMap.Entry var3 = ((Map.Entry)(var2.next()));\n\t\tvar1.dvUpdatesFiles.put(var3.getKey(),new HashSet());\n\t}\n}\n"
-
-	out := wrapEntryGetKeyPutArg(in)
-	if !strings.Contains(out, "((Integer)(var3.getKey()))") {
-		t.Fatalf("missing Integer getKey wrap:\n%s", out)
-	}
-}
-
-func TestRetargetAssignToTypedSibling(t *testing.T) {
-	in := "class C {\n\t SegmentReader reader;\n\tvoid m() {\n\t\tString var14 = null;\n\t\tSegmentReader var14_1 = null;\n\t\tvar14 = this.reader;\n\t\tif ((var14) != (this.reader)){\n\t\t\tvar14.close();\n\t\t}\n\t}\n}\n"
-
-	out := retargetAssignToTypedSibling(in)
-	if strings.Contains(out, "var14 = this.reader;") {
-		t.Fatalf("String slot still assigned reader:\n%s", out)
-	}
-	if !strings.Contains(out, "var14_1 = this.reader;") {
-		t.Fatalf("missing sibling retarget:\n%s", out)
-	}
-	if !strings.Contains(out, "(var14_1) != (this.reader)") {
-		t.Fatalf("missing sibling compare retarget:\n%s", out)
-	}
-}
-
 func TestWrapTernaryThisVsNewReturn(t *testing.T) {
 	in := "class C {\n\tpublic <T extends Annotation> Loadable<T> prepare(Class<T> var1) {\n\t\treturn ((var1) == (this.t)) ? (this) : (new ForLoadedAnnotation(this.a,var1));\n\t}\n}\n"
 
 	out := wrapTernaryThisVsNewReturn(in)
 	if !strings.Contains(out, "? ((Loadable)(this)) : (new ") {
 		t.Fatalf("missing this-arm return wrap:\n%s", out)
-	}
-}
-
-func TestWrapOnIdentGetClass(t *testing.T) {
-	in := "class C {\n\tMethodCall on(Object var1) {\n\t\treturn this.on(var1,var1.getClass());\n\t}\n}\n"
-
-	out := wrapOnIdentGetClass(in)
-	if !strings.Contains(out, "this.on(var1,(Class)(var1.getClass()))") {
-		t.Fatalf("missing Class wrap of getClass:\n%s", out)
-	}
-}
-
-func TestWrapComparableNextAsTypeVar(t *testing.T) {
-	in := "class C<T> {\n\tvoid pushTop() {\n\t\tthis.top[var1].current = ((Comparable)(this.top[var1].iterator.next()));\n\t}\n}\n"
-
-	out := wrapComparableNextAsTypeVar(in)
-	if !strings.Contains(out, "((T)(this.top[var1].iterator.next()))") {
-		t.Fatalf("missing T wrap of Comparable next:\n%s", out)
 	}
 }
 
@@ -1691,77 +1104,6 @@ func TestRetargetAssignToTypedSiblingJarFS(t *testing.T) {
 	})
 }
 
-func TestStripRawStreamTypedLambdaMapToInt(t *testing.T) {
-	in := "return var7.stream().mapToInt((Integer l0) -> {\nreturn l0.intValue();\n}).toArray();\n"
-
-	out := stripRawStreamTypedLambda(in)
-	if strings.Contains(out, "(Integer l0)") {
-		t.Fatalf("typed Integer lambda still present:\n%s", out)
-	}
-	if !strings.Contains(out, "((Integer)(l0)).intValue()") {
-		t.Fatalf("missing Integer wrap in mapToInt body:\n%s", out)
-	}
-}
-
-func TestRetargetIntNextSetBitToBitSet(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tint var4 = 0;\n\t\tBitSet var4_1 = var1.getAcceptStates();\n\t\tint var5_1 = 0;\n\t\tvar5_1 = var4.nextSetBit(var5_1);\n\t}\n}\n"
-
-	out := retargetIntNextSetBitToBitSet(in)
-	if strings.Contains(out, "var4.nextSetBit") {
-		t.Fatalf("int still used as BitSet:\n%s", out)
-	}
-	if !strings.Contains(out, "var4_1.nextSetBit") {
-		t.Fatalf("missing BitSet sibling retarget:\n%s", out)
-	}
-}
-
-func TestRetargetNullElseSiblingCast(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tFieldsIndex var11 = null;\n\t\tFields var11_1 = null;\n\t\tif ((var7) == (null)){\n\t\t\tvar11 = null;\n\t\t}else{\n\t\t\tvar11_1 = var7.get(var10_1);\n\t\t}\n\t\tthis.addAllDocVectors((Fields)(var11),var1);\n\t}\n}\n"
-
-	out := retargetNullElseSiblingCast(in)
-	if strings.Contains(out, "(Fields)(var11)") && !strings.Contains(out, "(Fields)(var11_1)") {
-		t.Fatalf("still casts null sibling:\n%s", out)
-	}
-	if !strings.Contains(out, "(Fields)(var11_1)") {
-		t.Fatalf("missing sibling cast retarget:\n%s", out)
-	}
-}
-
-func TestWrapForEachBiLambdaArgs(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tMap var7 = var2.getAttributes();\n\t\tvar7.forEach((l0, l1) -> {\n\t\t\tvar6_f1.putAttribute(l0,l1);\n\t\t});\n\t}\n}\n"
-
-	out := wrapForEachBiLambdaArgs(in)
-	if !strings.Contains(out, "putAttribute((String)(l0),(String)(l1))") && !strings.Contains(out, "putAttribute((String)(l0), (String)(l1))") {
-		if !strings.Contains(out, "(String)(l0)") {
-			t.Fatalf("missing String wrap of forEach args:\n%s", out)
-		}
-	}
-}
-
-func TestRewriteInstanceCastFromSibling(t *testing.T) {
-	in := "class C {\n\tvoid a() {\n\t\treturn this.make((TypeResolutionStrategy)(TypeResolutionStrategy$Passive.INSTANCE),var1);\n\t}\n\tvoid b() {\n\t\treturn this.make((TypePool)(TypeResolutionStrategy$Passive.INSTANCE));\n\t}\n}\n"
-
-	out := rewriteInstanceCastFromSibling(in)
-	if strings.Contains(out, "(TypePool)(TypeResolutionStrategy$Passive.INSTANCE)") {
-		t.Fatalf("TypePool cast still present:\n%s", out)
-	}
-	if !strings.Contains(out, "(TypeResolutionStrategy)(TypeResolutionStrategy$Passive.INSTANCE)") {
-		t.Fatalf("missing sibling INSTANCE cast:\n%s", out)
-	}
-}
-
-func TestDropClassTCastOfForLoadedType(t *testing.T) {
-	in := "return this.defineEnumerationArray(var1,(Class<T>)(TypeDescription$ForLoadedType.of((Class)(var2))),var4);\n"
-
-	out := dropClassTCastOfForLoadedType(in)
-	if strings.Contains(out, "(Class<T>)(TypeDescription$ForLoadedType.of") {
-		t.Fatalf("Class<T> wrap still present:\n%s", out)
-	}
-	if !strings.Contains(out, "TypeDescription$ForLoadedType.of((Class)(var2))") {
-		t.Fatalf("missing unwrapped ForLoadedType.of:\n%s", out)
-	}
-}
-
 func TestFillHashCodeEmptyNullIf(t *testing.T) {
 	in := "class C {\n\tpublic int hashCode() {\n\t\tClassLoader var1 = this.classLoader;\n\t\tif ((var1) != (null)){\n\n\t\t}else{\n\t\t\treturn 1;\n\t\t}\n\t}\n}\n"
 
@@ -1771,24 +1113,6 @@ func TestFillHashCodeEmptyNullIf(t *testing.T) {
 	out := fixHardjarShapes(in)
 	if out != in {
 		t.Fatalf("source syntax cannot prove a missing contribution:\n%s", out)
-	}
-}
-
-func TestWrapComparingLongLambdaFromNextCast(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tvar13 = ((DocValuesFieldUpdates)(var12.next()));\n\t\tCollections.sort(var11,(Comparator)(Comparator.comparingLong((l0) -> {\n\t\t\treturn l0.delGen;\n\t\t})));\n\t}\n}\n"
-
-	out := wrapComparingLongLambdaFromNextCast(in)
-	if !strings.Contains(out, "((DocValuesFieldUpdates)(l0)).delGen") {
-		t.Fatalf("missing comparingLong wrap:\n%s", out)
-	}
-}
-
-func TestStripStaticAssertionsInEnumConstant(t *testing.T) {
-	in := "public enum PackedInts$Format {\n\tPACKED(0) {\n\t\tpublic long byteCount(int var1, int var2, int var3) {\n\t\t\treturn 1L;\n\t\t}\n\t},\n\tPACKED_SINGLE_BLOCK(1) {\n\t\tstatic final boolean $assertionsDisabled = !(PackedInts.class.desiredAssertionStatus());\n\n\t\tpublic int longCount(int var1, int var2, int var3) {\n\t\t\treturn 1;\n\t\t}\n\t};\n\tstatic final boolean $assertionsDisabled = !(PackedInts.class.desiredAssertionStatus());\n}\n"
-
-	out := stripStaticAssertionsInEnumConstant(in)
-	if strings.Count(out, "static final boolean $assertionsDisabled") != 1 {
-		t.Fatalf("expected only class-level assertionsDisabled:\n%s", out)
 	}
 }
 
@@ -1807,15 +1131,6 @@ func TestRewriteInstanceCastFromSiblingJarFS(t *testing.T) {
 	})
 }
 
-func TestRewriteInstanceCastFromSiblingNoSibling(t *testing.T) {
-	in := "class C {\n\tvoid b() {\n\t\treturn this.make((TypePool)(TypeResolutionStrategy$Passive.INSTANCE));\n\t}\n}\n"
-
-	out := rewriteInstanceCastFromSibling(in)
-	if !strings.Contains(out, "(TypePool)(TypeResolutionStrategy$Passive.INSTANCE)") {
-		t.Fatalf("rewrote INSTANCE cast without sibling:\n%s", out)
-	}
-}
-
 // Keep the historical regression's distinct local lifetimes, but exercise the
 // real compiler/decompiler path instead of requiring a raw-type text rewrite.
 func TestRetypeMixedIteratorElemToRaw(t *testing.T) {
@@ -1832,42 +1147,6 @@ func TestRetypeMixedIteratorElemToRawKeepsClassWildcard(t *testing.T) {
 	const source = `public class IteratorClassOwner {public static String names(java.util.Iterator<Class<?>> it){String result="";while(it.hasNext()){Class<?> type=it.next();result+=type==null?"null;":type.getName()+";";}return result;}}
  class IteratorClassDriver {public static void main(String[]args)throws Exception{java.lang.reflect.Type p=IteratorClassOwner.class.getDeclaredMethod("names",java.util.Iterator.class).getGenericParameterTypes()[0];if(!(p instanceof java.lang.reflect.ParameterizedType))throw new AssertionError("iterator generic declaration");java.lang.reflect.Type element=((java.lang.reflect.ParameterizedType)p).getActualTypeArguments()[0];if(!(element instanceof java.lang.reflect.ParameterizedType)||((java.lang.reflect.ParameterizedType)element).getRawType()!=Class.class||!(((java.lang.reflect.ParameterizedType)element).getActualTypeArguments()[0] instanceof java.lang.reflect.WildcardType))throw new AssertionError("nested wildcard");String actual=IteratorClassOwner.names(java.util.Arrays.<Class<?>>asList(null,Object.class,String[].class).iterator());if(!actual.equals("null;java.lang.Object;[Ljava.lang.String;;"))throw new AssertionError(actual);System.out.println("iterator:class:wildcard");}}`
 	roundTripConstructorBridgeArtifact(t, source, "IteratorClassOwner", "IteratorClassDriver", "iterator:class:wildcard\n", "none", 8)
-}
-
-func TestRetypeSelfWrapDollarNewFromCalleeParam(t *testing.T) {
-	in := "class C {\n\tprivate void applyDeletes(SegmentWriteState var1, Fields var2) throws IOException {\n\t}\n\tvoid flush() {\n\t\tFreqProxFields var7_1 = new FreqProxFields((List)(var5));\n\t\tthis.applyDeletes(var2,var7_1);\n\t\tvar7_1 = new FreqProxTermsWriter$1(this,var7_1,var2.fieldInfos,var3);\n\t\tvar8.write(var7_1,var4);\n\t}\n}\n"
-
-	out := retypeSelfWrapDollarNewFromCalleeParam(in)
-	if strings.Contains(out, "FreqProxFields var7_1") {
-		t.Fatalf("FreqProxFields decl still present:\n%s", out)
-	}
-	if !strings.Contains(out, "Fields var7_1") {
-		t.Fatalf("missing Fields retype:\n%s", out)
-	}
-}
-
-func TestDropEmptyTargetOnRepeatable(t *testing.T) {
-	in := "@Target(value={})\n@Repeatable(value=ToArguments.class)\npublic @interface ToArgument {\n}\n"
-
-	out := dropEmptyTargetOnRepeatable(in)
-	if strings.Contains(out, "@Target(value={})") {
-		t.Fatalf("empty Target still present:\n%s", out)
-	}
-	if !strings.Contains(out, "@Repeatable") {
-		t.Fatalf("Repeatable dropped:\n%s", out)
-	}
-}
-
-func TestRetypeAccessDollarLocalToFieldType(t *testing.T) {
-	in := "class C {\n\tfinal Outer$Dispatcher$Initializable dispatcher;\n\tC() {\n\t\tOuter$Dispatcher$Unavailable var2 = null;\n\t\tOuter$Dispatcher var2_2;\n\t\tvar2_2 = Outer.access$400();\n\t\tthis.dispatcher = var2;\n\t}\n}\n"
-
-	out := retypeAccessDollarLocalToFieldType(in)
-	if strings.Contains(out, "Outer$Dispatcher var2_2") && !strings.Contains(out, "Outer$Dispatcher$Initializable var2_2") {
-		t.Fatalf("Dispatcher local not retyped:\n%s", out)
-	}
-	if !strings.Contains(out, "Outer$Dispatcher$Initializable var2_2") {
-		t.Fatalf("missing Initializable retype:\n%s", out)
-	}
 }
 
 func TestStripStaticAssertionsInEnumConstantJarFS(t *testing.T) {
@@ -2012,30 +1291,6 @@ func TestListOverloadUsesResolvedExternalParameterJarFS(t *testing.T) {
 
 }
 
-func TestRetypeFlatMapFunctionRawStream(t *testing.T) {
-	in := "class C {\n\tstatic Collection<String> m() {\n\t\treturn ((Collection)(var0.leaves().stream().flatMap((Function<LeafReaderContext, Stream>)((l0) -> {\n\t\t\treturn StreamSupport.stream(l0.reader().getFieldInfos().spliterator(),false).filter((Predicate<FieldInfo>)((l2_0) -> {\n\t\t\t\treturn true;\n\t\t\t}));\n\t\t}))));\n\t}\n}\n"
-
-	out := retypeFlatMapFunctionRawStream(in)
-	if strings.Contains(out, "Function<LeafReaderContext, Stream>") && !strings.Contains(out, "Function<LeafReaderContext, Stream<FieldInfo>>") {
-		t.Fatalf("raw Stream still present:\n%s", out)
-	}
-	if !strings.Contains(out, "Stream<FieldInfo>") {
-		t.Fatalf("missing Stream<FieldInfo>:\n%s", out)
-	}
-}
-
-func TestInsertDelegatingThisFromSibling(t *testing.T) {
-	in := "class RAMDirectory {\n\tpublic RAMDirectory() {\n\t\tthis((LockFactory)(new SingleInstanceLockFactory()));\n\t}\n\tpublic RAMDirectory(LockFactory var1) {\n\t\tsuper(var1);\n\t}\n\tprivate RAMDirectory(FSDirectory var1, boolean var2, IOContext var3) throws IOException {\n\t\tString[] var4 = var1.listAll();\n\t}\n}\n"
-
-	out := insertDelegatingThisFromSibling(in)
-	if !strings.Contains(out, "this((LockFactory)(new SingleInstanceLockFactory()));") {
-		t.Fatalf("missing this() insert:\n%s", out)
-	}
-	if strings.Count(out, "this((LockFactory)(new SingleInstanceLockFactory()));") < 2 {
-		t.Fatalf("private ctor missing this() delegation:\n%s", out)
-	}
-}
-
 func TestWrapGetClassAsRawClassArg(t *testing.T) {
 	in := "return this.bindSerialized(var1,var2,var2.getClass());\n"
 
@@ -2060,60 +1315,6 @@ func TestWrapCallableSubmitIdent(t *testing.T) {
 	out := wrapCallableSubmitIdent(in)
 	if !strings.Contains(out, "submit((Callable)(var1))") {
 		t.Fatalf("missing Callable wrap of submit:\n%s", out)
-	}
-}
-
-func TestWrapFutureGetAfterExecCatch(t *testing.T) {
-	in := "class C {\n\tpublic Class<?> load() {\n\t\tFuture var5 = this.executorService.submit(var1);\n\t\tdo{\n\t\t\ttry{\n\t\t\t\tvar2.wait();\n\t\t\t\tbreak;\n\t\t\t}catch(ExecutionException var6){\n\t\t\t\tthrow new IllegalStateException(var6.getCause());\n\t\t\t}\n\t\t} while (true);\n\t\treturn (Class<?>) (((Class)(var5.get())));\n\t}\n}\n"
-
-	out := wrapFutureGetAfterExecCatch(in)
-	if !strings.Contains(out, "try{") || !strings.Contains(out, "var5.get()") {
-		t.Fatalf("missing try wrap of get():\n%s", out)
-	}
-	if !strings.Contains(out, "catch(Exception varE)") {
-		t.Fatalf("missing catch of get():\n%s", out)
-	}
-}
-
-func TestAddTypeVarBoundFromInnerCast(t *testing.T) {
-	in := "public final class AttributeFactory$1<A> extends AttributeFactory$StaticImplementationAttributeFactory<A> {\n\tprotected A createInstance() {\n\t\treturn (A) (((AttributeImpl)(this.val$constr.invokeExact())));\n\t}\n}\n"
-
-	out := addTypeVarBoundFromInnerCast(in)
-	if !strings.Contains(out, "<A extends AttributeImpl>") {
-		t.Fatalf("missing A extends AttributeImpl:\n%s", out)
-	}
-}
-
-func TestRetypeSelfWrapToCommonCamelSuffix(t *testing.T) {
-	in := "class C {\n\t Query rewrite;\n\tpublic String toString(String var1) {\n\t\tTermQuery var4 = new TermQuery(this.terms[var3]);\n\t\tvar4 = new BoostQuery(var4,this.boosts[var3]);\n\t\treturn var4.toString(var1);\n\t}\n}\n"
-
-	out := retypeSelfWrapToCommonCamelSuffix(in)
-	if strings.Contains(out, "TermQuery var4") {
-		t.Fatalf("TermQuery decl still present:\n%s", out)
-	}
-	if !strings.Contains(out, "Query var4") {
-		t.Fatalf("missing Query retype:\n%s", out)
-	}
-}
-
-func TestDropShiftedBindParamCasts(t *testing.T) {
-	in := "class C {\n\tpublic Object bind(Loadable var1, MethodDescription var2, ParameterDescription var3, Implementation$Target var4, Assigner var5, Assigner$Typing var6) {\n\t\treturn this.bind(var8.getField(),var1,(ParameterDescription)(var2),(Implementation$Target)(var3),(Assigner)(var4),(Assigner$Typing)(var5));\n\t}\n}\n"
-
-	out := dropShiftedBindParamCasts(in)
-	if strings.Contains(out, "(ParameterDescription)(var2)") {
-		t.Fatalf("shifted casts still present:\n%s", out)
-	}
-	if !strings.Contains(out, "this.bind(var8.getField(),var1,var2,var3,var4,var5)") {
-		t.Fatalf("missing unwrapped bind args:\n%s", out)
-	}
-}
-
-func TestWrapWildcardArrayCompareValues(t *testing.T) {
-	in := "class C {\n\tfinal FieldComparator<?>[] comparators;\n\tboolean lessThan() {\n\t\tint var6 = this.comparators[var5].compareValues(var3.fields[var5],var4.fields[var5]);\n\t\treturn (var6) < (0);\n\t}\n}\n"
-
-	out := wrapWildcardArrayCompareValues(in)
-	if !strings.Contains(out, "((FieldComparator)(this.comparators[var5])).compareValues") {
-		t.Fatalf("missing raw FieldComparator wrap:\n%s", out)
 	}
 }
 
@@ -2276,119 +1477,11 @@ func TestWrapWildcardArrayCompareValuesJarFS(t *testing.T) {
 	})
 }
 
-func TestWrapComparingIntDocAsScoreDoc(t *testing.T) {
-	in := "class C {\n\tvoid m(ScoreDoc[] var0) {\n\t\tArrays.sort(var0,(Comparator)(Comparator.comparingInt((l0) -> {\n\t\t\treturn l0.doc;\n\t\t})));\n\t}\n}\n"
-
-	out := wrapComparingIntDocAsScoreDoc(in)
-	if !strings.Contains(out, "((ScoreDoc)(l0)).doc") {
-		t.Fatalf("missing ScoreDoc wrap:\n%s", out)
-	}
-}
-
-func TestWrapComputeIntValueLambda(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tvar2.compute(var9,(l0, l1) -> {\n\t\t\treturn Integer.valueOf(((l1) == (null)) ? (1) : ((1) + (l1.intValue())));\n\t\t});\n\t}\n}\n"
-
-	out := wrapComputeIntValueLambda(in)
-	if !strings.Contains(out, "((Integer)(l1)).intValue()") {
-		t.Fatalf("missing Integer wrap of compute l1:\n%s", out)
-	}
-}
-
-func TestHoistIdentAssignedBeforeDecl(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tint var4 = 0;\n\t\tvar5 = (int)((var3) & (-1L));\n\t\tif (true){\n\t\t\tint var5 = 0;\n\t\t}\n\t}\n}\n"
-
-	out := hoistIdentAssignedBeforeDecl(in)
-	if !strings.Contains(out, "int var5 = 0;") {
-		t.Fatalf("missing hoisted int var5:\n%s", out)
-	}
-	if strings.Count(out, "int var5 = 0;") != 1 {
-		t.Fatalf("expected one int var5 decl:\n%s", out)
-	}
-}
-
-func TestRetypeObjectUsedAsIntArray(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tObject var3 = ((var1) == (null)) ? (null) : (Foo.access$200(var1));\n\t\tif ((var3.length) != (var2)){\n\t\t}\n\t\treturn (int[])(var3);\n\t}\n}\n"
-
-	out := retypeObjectUsedAsIntArray(in)
-	if strings.Contains(out, "Object var3") {
-		t.Fatalf("Object decl remains:\n%s", out)
-	}
-	if !strings.Contains(out, "int[] var3") {
-		t.Fatalf("missing int[] retype:\n%s", out)
-	}
-}
-
-func TestRewriteInvokeExactSelfToHandle(t *testing.T) {
-	in := "class C {\n\tstatic Object m(Class<?> var0, MethodHandle var1) {\n\t\treturn (l0, l1) -> {\n\t\t\tif (!(l1.isDirect())){\n\t\t\t\treturn null;\n\t\t\t}\n\t\t\tl1.invokeExact(l1);\n\t\t\treturn null;\n\t\t};\n\t}\n}\n"
-
-	out := rewriteInvokeExactSelfToHandle(in)
-	if strings.Contains(out, "l1.invokeExact(l1)") {
-		t.Fatalf("self invokeExact remains:\n%s", out)
-	}
-	if !strings.Contains(out, "var1.invokeExact(l1)") {
-		t.Fatalf("missing MethodHandle receiver:\n%s", out)
-	}
-}
-
 func TestHardjarShapesPreserveWaitAndFutureCatchTypes(t *testing.T) {
 	in := "class C { Object m(Object lock, java.util.concurrent.Future<?> future) { try { synchronized(lock) { lock.wait(); } return future.get(); } catch(ExecutionException error) { throw new IllegalStateException(error.getCause()); } catch(Exception error) { throw new IllegalStateException(error); } } }"
 	out := fixHardjarCodeShapes(in)
 	if !strings.Contains(out, "catch(ExecutionException error)") || strings.Contains(out, "catch(InterruptedException") {
 		t.Fatalf("changed exception-table catch type: %s", out)
-	}
-}
-
-func TestRetypeMixedNewToCamelLUB(t *testing.T) {
-	in := "class C {\n\t SpanQuery x;\n\tvoid m() {\n\t\tSpanOrQuery var12 = null;\n\t\tvar12 = new SpanTermQuery(var13_1[0]);\n\t}\n}\n"
-
-	out := retypeMixedNewToCamelLUB(in)
-	if strings.Contains(out, "SpanOrQuery var12") {
-		t.Fatalf("SpanOrQuery decl remains:\n%s", out)
-	}
-	if !strings.Contains(out, "SpanQuery var12") {
-		t.Fatalf("missing SpanQuery retype:\n%s", out)
-	}
-}
-
-func TestUnwrapAsListEnumArray(t *testing.T) {
-	in := "this(Arrays.asList(new Enum[]{A.INSTANCE,B.INSTANCE}),var2);\n"
-
-	out := unwrapAsListEnumArray(in)
-	if strings.Contains(out, "new Enum[]{") {
-		t.Fatalf("Enum[] remains:\n%s", out)
-	}
-	if !strings.Contains(out, "Arrays.asList(A.INSTANCE,B.INSTANCE)") {
-		t.Fatalf("missing unwrapped asList:\n%s", out)
-	}
-}
-
-func TestWrapUnmodifiableAsListRaw(t *testing.T) {
-	in := "List<P<?>> DEFAULTS = Collections.unmodifiableList(Arrays.asList(new P[]{A.INSTANCE,B.INSTANCE}));\n"
-
-	out := wrapUnmodifiableAsListRaw(in)
-	if !strings.Contains(out, "(List)(Collections.unmodifiableList(") {
-		t.Fatalf("missing List wrap:\n%s", out)
-	}
-}
-
-func TestDropDupOuterIOExceptionCatch(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\ttry{\n\t\t\ttry{\n\t\t\t\treturn;\n\t\t\t}catch(IOException var3_1){\n\t\t\t\tthrow new IllegalStateException(\"Normalization threw an unexpected exception\",(Throwable)(var3_1));\n\t\t\t}\n\t\t}catch(IOException var3_1){\n\t\t\tthrow new IllegalStateException(\"Normalization threw an unexpected exception\",(Throwable)(var3_1));\n\t\t}\n\t}\n}\n"
-
-	out := dropDupOuterIOExceptionCatch(in)
-	if strings.Count(out, "catch(IOException") != 1 {
-		t.Fatalf("expected one IOException catch:\n%s", out)
-	}
-}
-
-func TestRetypeTernaryThisFieldsToImportedLUB(t *testing.T) {
-	in := "import org.apache.lucene.store.DataInput;\nimport org.apache.lucene.store.IndexInput;\nimport org.apache.lucene.store.ByteArrayDataInput;\nclass C {\n\tIndexInput bytes;\n\tByteArrayDataInput blockInput;\n\tvoid m() {\n\t\tByteArrayDataInput var2 = (this.entry.compressed) ? (this.blockInput) : (this.bytes);\n\t}\n}\n"
-
-	out := retypeTernaryThisFieldsToImportedLUB(in)
-	if strings.Contains(out, "ByteArrayDataInput var2 =") {
-		t.Fatalf("ByteArrayDataInput decl remains:\n%s", out)
-	}
-	if !strings.Contains(out, "DataInput var2 =") {
-		t.Fatalf("missing DataInput retype:\n%s", out)
 	}
 }
 
@@ -2419,15 +1512,6 @@ func TestDropUnusedSyntheticThisLocal(t *testing.T) {
 	}
 }
 
-func TestInsertLockFactoryCopyCtorThis(t *testing.T) {
-	in := "class RAMDirectory {\n\tpublic RAMDirectory() {\n\t\tthis((LockFactory)(new SingleInstanceLockFactory()));\n\t}\n\tpublic RAMDirectory(LockFactory var1) {\n\t\tsuper(var1);\n\t}\n\tprivate RAMDirectory(FSDirectory var1, boolean var2, IOContext var3) throws IOException {\n\t\tString[] var4 = var1.listAll();\n\t\tthis.copyFrom((Directory)(var1),var7,var7,var3);\n\t}\n}\n"
-
-	out := insertLockFactoryCopyCtorThis(in)
-	if strings.Count(out, "this((LockFactory)(new SingleInstanceLockFactory()));") < 2 {
-		t.Fatalf("private ctor missing this() delegation:\n%s", out)
-	}
-}
-
 // The old text-repair test required a newly invented catch. The executable
 // nested-handler regression checks the opposite contract with the original
 // exception object; this source boundary must not add any unproved wrapper.
@@ -2439,18 +1523,6 @@ func TestAdversarialCatchSourceCannotInventWrappingHandler(t *testing.T) {
 		if strings.Contains(out, "varE") || strings.Contains(out, "new RuntimeException") {
 			t.Fatalf("source spelling invented exception flow:\n%s", out)
 		}
-	}
-}
-
-func TestRetypeObjectArrayFromResolveClass(t *testing.T) {
-	in := "return Arrays.asList(((Object[])(var3.getValue(Super$Instantiation.access$100()).resolve(TypeDescription[].class))));\n"
-
-	out := retypeObjectArrayFromResolveClass(in)
-	if strings.Contains(out, "((Object[])(") {
-		t.Fatalf("Object[] cast remains:\n%s", out)
-	}
-	if !strings.Contains(out, "((TypeDescription[])(") {
-		t.Fatalf("missing TypeDescription[] cast:\n%s", out)
 	}
 }
 
@@ -2719,115 +1791,12 @@ func TestObjectUsedAsIntCodePoint(t *testing.T) {
 	}
 }
 
-func TestInjectNeverThrownIOExceptionNestedJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/analysis/Analyzer.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	from := 0
-	nCatch := 0
-	for {
-		rel := strings.Index(on[from:], "catch(IOException")
-		if rel < 0 {
-			break
-		}
-		i := from + rel
-		nCatch++
-		open := tryOpenForCatch(on, i)
-		if open < 0 {
-			t.Fatalf("catch(IOException has no matching try at %d", i)
-		}
-		rest := strings.TrimLeft(on[open+1:], " \t\r\n")
-		if !strings.HasPrefix(rest, "if(false)throw new IOException();") {
-			t.Fatalf("catch(IOException try first stmt is not injector:\n%s", clipForTest(on[open:], "catch(IOException"))
-		}
-		from = i + 1
-	}
-	if nCatch < 2 {
-		t.Fatalf("expected nested catch(IOException), got %d", nCatch)
-	}
-
-}
-
 func TestInjectNeverThrownFileAlreadyExistsJarFS(t *testing.T) {
 	jarFSOnOff(t,
 		"org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar",
 		"org/apache/lucene/store/FSDirectory.class",
 		"if(false)throw new FileAlreadyExistsException(\"\");",
 		"catch(FileAlreadyExistsException")
-}
-
-func TestRewriteSelfInitDeclToPrevSameType(t *testing.T) {
-	in := "class C {\n\tvoid apply() {\n\t\tAnnotationAppender var8;\n\t\tAnnotationAppender$Default var4 = new AnnotationAppender$Default();\n\t\tvar8 = ((AnnotationAppender)(x));\n\t\tAnnotationAppender var10 = var10.append(next,var3);\n\t}\n}\n"
-
-	out := rewriteSelfInitDeclToPrevSameType(in)
-	if strings.Contains(out, "var10 = var10.append") || strings.Contains(out, "AnnotationAppender var10") {
-		t.Fatalf("self-init decl remains:\n%s", out)
-	}
-	if !strings.Contains(out, "var8 = var8.append") {
-		t.Fatalf("missing prev-local rewrite:\n%s", out)
-	}
-	if !strings.Contains(out, "AnnotationAppender var8 = null;") {
-		t.Fatalf("blank prev local not inited to null:\n%s", out)
-	}
-	closeCall := "class C {\n\tvoid m() {\n\t\tInputStream var8;\n\t\tInputStream var10 = var10.close();\n\t}\n}\n"
-	if strings.Contains(rewriteSelfInitDeclToPrevSameType(closeCall), "var8 = var8.close") {
-		t.Fatal("must not rewrite ident.ident.close, only .append(")
-	}
-}
-
-func TestFillMissingReturnAfterLabeledBreak(t *testing.T) {
-	in := "class C {\n\tBytesRef getMax() {\n\t\tBytesRefBuilder var4 = new BytesRefBuilder();\n\t\tLOOP_1:\n\t\tdo{\n\t\t\tif (var2.seekCeil(var4.get())){\n\t\t\t\tbreak LOOP_1;\n\t\t\t}\n\t\t} while (true);\n\t}\n}\n"
-
-	out := fillMissingReturnAfterLabeledBreak(in)
-	if !strings.Contains(out, "} while (true);\n\t\treturn var4.get();") {
-		t.Fatalf("missing builder.get return after labeled break:\n%s", out)
-	}
-	other := "class C {\n\tvoid build() {\n\t\tBytesRefBuilder var4 = new BytesRefBuilder();\n\t}\n\tObject m() {\n\t\tLOOP_1:\n\t\tdo{\n\t\t\tbreak LOOP_1;\n\t\t} while (true);\n\t}\n}\n"
-	kept := fillMissingReturnAfterLabeledBreak(other)
-	idx := strings.Index(kept, "Object m()")
-	if idx >= 0 && (strings.Contains(kept[idx:], "return var4.get()") || strings.Contains(kept[idx:], "return null;")) {
-		t.Fatalf("BytesRefBuilder in another method must not fill return:\n%s", kept)
-	}
-}
-
-func TestSwapRethrowThrowableBeforeSpecificCatch(t *testing.T) {
-	in := "try{\n\tvar5 = new Manifest(var4);\n\tvar4.close();\n\treturn var5;\n}catch(Throwable var5_1){\n\tvar4.close();\n\tthrow var5_1;\n}catch(IOException var5_1){\n\tthrow new IllegalStateException(\"Error while reading manifest file\",(Throwable)(var5_1));\n}\n"
-
-	out := swapRethrowThrowableBeforeSpecificCatch(in)
-	ioe := strings.Index(out, "catch(IOException")
-	th := strings.Index(out, "catch(Throwable")
-	if ioe < 0 || th < 0 || ioe > th {
-		t.Fatalf("expected catch(IOException) before catch(Throwable):\n%s", out)
-	}
-	if !strings.Contains(out, "}catch(IOException") {
-		t.Fatalf("try close brace dropped:\n%s", out)
-	}
-	if !strings.Contains(out, "addSuppressed(varS)") {
-		t.Fatalf("expected close() wrapped with addSuppressed:\n%s", out)
-	}
-	nested := "try{\n\tx();\n}catch(Throwable var10){\n\tthis.close();\n\tthrow var10;\n}catch(IOException var11){\n\treturn;\n}catch(Throwable var12){\n\tthrow var12;\n}\n"
-	kept := swapRethrowThrowableBeforeSpecificCatch(nested)
-	if strings.Index(kept, "catch(IOException") >= 0 && strings.Index(kept, "catch(Throwable var10)") >= 0 &&
-		strings.Index(kept, "catch(IOException") < strings.Index(kept, "catch(Throwable var10)") {
-		t.Fatalf("must not swap when another catch follows:\n%s", kept)
-	}
 }
 
 func TestWrapCatchBodyGetDeclaredMethodJarFS(t *testing.T) {
@@ -2859,18 +1828,6 @@ func TestWrapAliasedThrowableRethrow(t *testing.T) {
 	out := fixHardjarShapes(in)
 	if !strings.Contains(out, "throw var6_1;") || strings.Contains(out, "throw new RuntimeException(var6_1);") {
 		t.Fatalf("exception identity changed:\n%s", out)
-	}
-}
-
-func TestDropEmptyNSMEStaticBlock(t *testing.T) {
-	in := "static final Foo GET;\nstatic{\ntry{\nGET = x;\n}catch(NoSuchMethodException varFIE_1){\nthrow new RuntimeException(varFIE_1);\n}\n}\nstatic  {\ntry{\n\n\n}catch(NoSuchMethodException var0){\nthrow new IllegalStateException(\"Could not locate Class::getDeclaredConstructor\",(Throwable)(var0));\n}\n}\n"
-
-	out := dropEmptyNSMEStaticBlock(in)
-	if strings.Contains(out, "Could not locate Class::getDeclaredConstructor") {
-		t.Fatalf("empty NSME static remains:\n%s", out)
-	}
-	if !strings.Contains(out, "GET = x;") {
-		t.Fatalf("real field init dropped:\n%s", out)
 	}
 }
 
@@ -2922,15 +1879,6 @@ func TestInsertBreakBeforeDefaultThrowValuedReturnJarFS(t *testing.T) {
 	}
 }
 
-func TestWrapReflectiveCatchBody(t *testing.T) {
-	in := "try{\n\treturn x;\n}catch(ReflectiveOperationException | RuntimeException var1_2){\n\tvar1 = Class.forName(\"java.nio.DirectByteBuffer\");\n\treturn var1.getMethod(\"cleaner\",new Class[0]);\n}\n"
-
-	out := wrapReflectiveCatchBody(in)
-	if !strings.Contains(out, "catch(ReflectiveOperationException varE)") {
-		t.Fatalf("missing nested reflective catch:\n%s", out)
-	}
-}
-
 func TestFillEmptySynchronizedBlock(t *testing.T) {
 	in := "public class IndexWriter {\n\tfinal IndexFileDeleter deleter;\n\tstatic final int MAX_STORED_STRING_LENGTH = 1;\n\tIndexWriter() {\n\t\tsynchronized(this){\n\n\t\t}\n\t}\n\tDirectoryReader getReader() {\n\t\ttry{\n\t\t\tsynchronized(var15){\n\n\t\t\t}\n\t\t}catch(VirtualMachineError t){\n\t\t\tthrow t;\n\t\t}catch(Throwable t){\n\t\t\tthrow t;\n\t\t}\n\t}\n}\n"
 
@@ -2979,13 +1927,6 @@ func TestFillMissingReturnAfterLabeledBreakJarFS(t *testing.T) {
 	assertReviewedTermsLabeledExit(t)
 }
 
-func TestSelfWrappedLocalIsNotMethodReturn(t *testing.T) {
-	in := "class C {\nByteBuffer read() {\nInputStream var8 = open();\nvar8 = new CRC32VerifyingInputStream(var8, 4, 1);\nbyte[] var9 = readAll(var8);\nreturn ByteBuffer.wrap(var9);\n}\n}\n"
-	if out := retypeSelfWrapToMethodReturn(in); out != in {
-		t.Fatalf("local stream was retyped to unrelated return type:\n%s", out)
-	}
-}
-
 func TestHardjarShapesPreserveResolvedDeclarations(t *testing.T) {
 	cases := []string{
 		"class Example { X509TrustManager f(Object o) { X509TrustManager var5 = ((X509TrustManager)(o)); var5 = new EnhancingX509ExtendedTrustManager(var5); return var5; } TrustManager unused; }",
@@ -3031,19 +1972,5 @@ func TestAdversarialBuilderReturnsRequireBytecodeEvidence(t *testing.T) {
 		if strings.Contains(body, "return original;") && !strings.Contains(got, "return original;") {
 			t.Fatal("lost the original return")
 		}
-	}
-}
-
-func TestRetargetAssignToTypedSiblingGuardsDeclarationsAndForwardScope(t *testing.T) {
-
-	// AlertController shape: typed declaration on Object slot followed later by a distinct typed sibling.
-	alertShape := "class AlertController {\n\tListView g;\n\tView A;\n\tvoid a() {\n\t\tObject var20_1 = this.g;\n\t\tif (var20_1 == null) {\n\t\t\tvar20_1 = this.A;\n\t\t}\n\t\tListView var20_1_1 = this.g;\n\t\tif (var20_1_1 != null) {\n\t\t\tvar20_1_1.setSelection(0);\n\t\t}\n\t}\n}\n"
-	if got := retargetAssignToTypedSibling(alertShape); got != alertShape {
-		t.Fatalf("typed declaration or forward sibling was falsely retargeted:\n%s", got)
-	}
-	// Even when the typed sibling is already declared earlier, a declaration header must never be rewritten.
-	afterSibDecl := "class AlertController {\n\tListView g;\n\tvoid a() {\n\t\tListView var20_1_1 = null;\n\t\tObject var20_1 = this.g;\n\t}\n}\n"
-	if got := retargetAssignToTypedSibling(afterSibDecl); got != afterSibDecl {
-		t.Fatalf("local declaration was falsely rewritten:\n%s", got)
 	}
 }

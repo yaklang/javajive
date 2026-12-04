@@ -57,7 +57,6 @@ public class Struct {
 				}
 			}
 			run(source)
-			run(fixProtobufRemainingReconstructs(source))
 		})
 	}
 }

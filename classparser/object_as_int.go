@@ -6,8 +6,7 @@ import (
 
 // fixObjectUsedAsInt retypes `Object varN = null` to `int varN = 0` when the
 // local is used as an int (compared with -1, added, or passed as a write
-// length). commons-io IOUtils.copyLarge: a read() int reuses an Object slot.
-//=1.
+// length).
 func fixObjectUsedAsInt(body string) string {
 
 	from := 0
@@ -33,37 +32,12 @@ func fixObjectUsedAsInt(body string) string {
 	}
 }
 
-func fixIntUsedAsInstanceof(body string) string {
-
-	from := 0
-	for {
-		rel := strings.Index(body[from:], "int var")
-		if rel < 0 {
-			return body
-		}
-		i := from + rel
-		ident, ok, rest := readJavaIdent(body[i+len("int "):])
-		if !ok || !isDecompilerLocal(ident) || !strings.HasPrefix(rest, " = 0;") {
-			from = i + 1
-			continue
-		}
-		methodEnd := nextMemberStart(body, i)
-		chunk := body[i:methodEnd]
-		if strings.Contains(chunk, ident+" instanceof") || strings.Contains(chunk, ident+".getClass()") {
-			body = body[:i] + "Object " + ident + " = null;" + rest[len(" = 0;"):]
-			from = i + len("Object "+ident+" = null;")
-			continue
-		}
-		from = i + 1
-	}
-}
-
 func objectUsedAsInt(chunk, ident string) bool {
 	embeddedRef, embeddedInt := embeddedAssignComparisonEvidence(chunk, ident)
 
 	// A local used as a monitor, assigned `new`, or compared to null is a
 	// reference slot. Those coinciding with `) > (` elsewhere in the member
-	// must not flip it back to int (ConstructorResolver lock object).
+	// must preserve the reference type.
 	if strings.Contains(chunk, "synchronized("+ident) ||
 		strings.Contains(chunk, ident+" = new ") ||
 		strings.Contains(chunk, ident+") == (null)") ||
@@ -98,7 +72,7 @@ func objectUsedAsInt(chunk, ident string) bool {
 // following an embedded assignment to ident.  A late source repair used to
 // combine `(ident = ...)` with any `>`/`==` elsewhere in the method, so an
 // Object proven by `(ident = get()) != null` was retyped to int when an unrelated
-// branch compared two numbers (Caffeine BoundedLocalCache.refreshIfNeeded).
+// branch compared two numbers.
 //
 // The closing parenthesis is found with a small Java-expression scanner rather
 // than a regexp: method calls can nest parentheses and string/character literals

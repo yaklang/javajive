@@ -105,15 +105,3 @@ class FactoryWordDriver{
 		})
 	}
 }
-
-func TestAdversarialNaturalFactorySourceWordsCannotEraseInvocation(t *testing.T) {
-
-	for _, source := range []string{
-		`class C{String marker="assertj";int run(Token var1,Token var2){return Comparator.naturalOrder().compare(var1,var2);}}`,
-		`class C{String data="assertj return Comparator.naturalOrder().compare(var1,var2)";}`,
-	} {
-		if got := fixAssertjRemainingReconstructs(source); got != source {
-			t.Fatalf("source spelling cannot erase a factory or mutate literal data:\nbefore %s\nafter %s", source, got)
-		}
-	}
-}

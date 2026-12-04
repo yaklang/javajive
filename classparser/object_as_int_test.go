@@ -6,16 +6,6 @@ import (
 	"testing"
 )
 
-func TestIntUsedAsInstanceofRewritesSnippet(t *testing.T) {
-	in := "int var14 = 0;\n\t\tvar14 = var9.templateOrException;\n\t\tif (var14 instanceof Template){\n\t\t}\n"
-
-	on := fixIntUsedAsInstanceof(in)
-	if !strings.Contains(on, "Object var14 = null;") {
-		t.Fatalf("ON expected Object var14, got:\n%s", on)
-	}
-
-}
-
 func TestNextMemberStartStopsAtByteArrayMethod(t *testing.T) {
 	in := "" +
 		"\tbyte[] createCentralFileHeader() {\n" +
@@ -40,32 +30,6 @@ func TestNextMemberStartStopsAtByteArrayMethod(t *testing.T) {
 	}
 	if !strings.Contains(chunk, ") + (1)") {
 		t.Fatalf("chunk dropped int uses:\n%s", chunk)
-	}
-}
-
-func TestObjectUsedAsIntDoesNotUndoAcrossByteArrayMethod(t *testing.T) {
-	in := "" +
-		"\tbyte[] createCentralFileHeader() {\n" +
-		"\t\tObject var6 = null;\n" +
-		"\t\tvar6 = var5_1.length;\n" +
-		"\t\tbyte[] var11 = new byte[(((46) + (var9)) + (var6)) + (var10)];\n" +
-		"\t\treturn var11;\n" +
-		"\t}\n" +
-		"\tbyte[] createLocalFileHeader() {\n" +
-		"\t\tZipExtraField var6 = null;\n" +
-		"\t\tif (var6 instanceof ResourceAlignmentExtraField){\n" +
-		"\t\t}\n" +
-		"\t}\n"
-
-	on := fixIntUsedAsInstanceof(fixObjectUsedAsInt(in))
-	if !strings.Contains(on, "int var6 = 0;") {
-		t.Fatalf("ON expected int var6, got:\n%s", on)
-	}
-	if strings.Contains(on, "Object var6 = null;") {
-		t.Fatalf("int-instanceof undid object-as-int:\n%s", on)
-	}
-	if !strings.Contains(on, "ZipExtraField var6") {
-		t.Fatalf("ON dropped next-method var6:\n%s", on)
 	}
 }
 
@@ -112,21 +76,24 @@ func TestBoundedLocalCacheRefreshEmbeddedReferencesStayObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, decl := range []string{"Object var6 = null;", "Object var8 = null;"} {
-		if !strings.Contains(on, decl) {
-			t.Fatalf("reference declaration %q was lost:\n%s", decl, clipForTest(on, "refreshIfNeeded"))
-		}
+	body := reviewedSourceMethod(t, on, `void refreshIfNeeded\(`)
+	key := requireReviewedPattern(t, body, `(\w+)\s*=\s*\w+\.getKey\(\)\)\s*!=\s*\(null\)`)[1]
+	value := requireReviewedPattern(t, body, `(\w+)\s*=\s*\w+\.getValue\(\)\)\s*!=\s*\(null\)`)[1]
+	if key == value {
+		t.Fatalf("key and value share a local:\n%s", body)
 	}
-	if strings.Contains(on, "int var6 = 0;") || strings.Contains(on, "int var8 = 0;") {
-		t.Fatalf("embedded reference assignment was retyped as int:\n%s", clipForTest(on, "refreshIfNeeded"))
+	for _, local := range []string{key, value} {
+		requireReviewedPattern(t, body, `\bObject\s+`+local+`\s*(?:=\s*null)?;`)
 	}
-
 }
 
 func TestZipArchiveOutputStreamExtraLengthIsLoadBearing(t *testing.T) {
-	assertKillSwitchDecompile(t, "testdata/regression/ZipArchiveOutputStream.class",
-		"int var6 = 0;",
-	)
+	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/ZipArchiveOutputStream.class", "createCentralFileHeader", "(Lorg/apache/commons/compress/archivers/zip/ZipArchiveEntry;Ljava/nio/ByteBuffer;Lorg/apache/commons/compress/archivers/zip/ZipArchiveOutputStream$EntryMetaData;Z)[B")
+	assertReviewedSources(t, raw, func(source string) {
+		body := reviewedSourceMethod(t, source, `byte\[\] createCentralFileHeader\(ZipArchiveEntry \w+, ByteBuffer`)
+		length := requireReviewedPattern(t, body, `\b(\w+)\s*=\s*\w+\.length;`)[1]
+		requireReviewedPattern(t, body, `\bint\s+`+length+`\s*(?:=|;)`)
+	})
 }
 
 func TestTemplateCacheTemplateOrExceptionStaysObject(t *testing.T) {
@@ -138,10 +105,16 @@ func TestTemplateCacheTemplateOrExceptionStaysObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(on, "Object var14 = null;") {
-		t.Fatalf("expected Object var14 for templateOrException slot:\n%s", clipForTest(on, "var14"))
+	local := requireReviewedPattern(t, on, `\b(\w+)\s*=\s*\w+\.templateOrException;`)[1]
+	requireReviewedPattern(t, on, `\bObject\s+`+local+`\s*(?:=\s*null)?;`)
+}
+
+func TestObjectUsedAsIntRewritesReadLength(t *testing.T) {
+	in := "\tObject var9 = null;\n\t\t\t\t\tif ((-1) != (var9 = var0.read(var4,0,var6))){\n"
+
+	on := fixObjectUsedAsInt(in)
+	if !strings.Contains(on, "int var9 = 0;") {
+		t.Errorf("ON expected int var9, got:\n%s", on)
 	}
-	if strings.Contains(on, "int var14 = 0;") {
-		t.Fatal("object-as-int over-matched TemplateCache var14")
-	}
+
 }

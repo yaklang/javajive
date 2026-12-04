@@ -135,14 +135,6 @@ func TestInegShortUnaryNumericPromotionCast(t *testing.T) {
 	}
 }
 
-func TestImportedSuffixLUBRejectsCrossPackageMatch(t *testing.T) {
-	in := "package org.example.render;\nimport java.util.regex.Matcher;\nimport org.example.text.AsciiMatcher;\nimport org.example.text.CharMatcher;\nclass C {\n\tprivate final AsciiMatcher a;\n\tprivate final CharMatcher b;\n\tvoid m(boolean flag) {\n\t\tCharMatcher var1 = (flag) ? (this.b) : (this.a);\n\t}\n}\n"
-	out := retypeTernaryThisFieldsToImportedLUB(in)
-	if out != in {
-		t.Fatalf("cross-package suffix match clobbered proved supertype:\n%s", out)
-	}
-}
-
 // JLS 14.15: an inner switch nested inside an `if` inside an outer switch arm
 // may both break out of the outer switch (skipping the post-if code) and fall
 // out of the inner switch into the post-if code. Both Precision and
