@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -10,6 +11,271 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
+
+type ternaryArmResult struct {
+	ternary *values.TernaryExpression
+	merge   *OpCode
+}
+
+func (d *Decompiler) recordTernaryArms(branch, merge *OpCode, tern *values.TernaryExpression) {
+	for _, arm := range []values.JavaValue{tern.TrueValue, tern.FalseValue} {
+		if r, ok := values.UnpackSoltValue(arm).(*values.JavaRef); ok && r != nil && !r.IsThis && !r.IsParam {
+			if d.ternaryArmResults == nil {
+				d.ternaryArmResults = make(map[*OpCode][]ternaryArmResult)
+			}
+			d.ternaryArmResults[branch] = append(d.ternaryArmResults[branch], ternaryArmResult{tern, merge})
+			return
+		}
+	}
+}
+
+// InlineTernaryArmTemps transfers a private definition while the selecting
+// condition and the original incoming stack word are both still available.
+func (d *Decompiler) InlineTernaryArmTemps() {
+	if len(d.ternaryArmResults) == 0 {
+		return
+	}
+	var nodes []*Node
+	WalkGraph(d.RootNode, func(n *Node) ([]*Node, error) { nodes = append(nodes, n); return n.Next, nil })
+	for _, source := range nodes {
+		a, ok := source.Statement.(*statements.AssignStatement)
+		if !ok || a.ArrayMember != nil || !(a.IsFirst || a.IsDeclare) || !a.HasOriginPC || len(source.Source) != 1 || len(source.Next) > 1 {
+			continue
+		}
+		parent := source.Source[0]
+		cond := parent
+		for steps := 0; steps < 512 && len(cond.Next) == 1 && len(cond.Source) == 1; steps++ {
+			cond = cond.Source[0]
+		}
+		c, ok := cond.Statement.(*statements.ConditionStatement)
+		if !ok || c.Callback == nil || !cond.HasOriginPC || len(cond.Next) != 2 {
+			continue
+		}
+		ref, ok := values.UnpackSoltValue(a.LeftValue).(*values.JavaRef)
+		if !ok || ref == nil || ref.IsParam || ref.IsThis || a.JavaValue == nil || ref.Type() == nil || a.JavaValue.Type() == nil || ref.Type().String(d.FunctionContext) != a.JavaValue.Type().String(d.FunctionContext) {
+			continue
+		}
+		if n, known := countLocalUses(a.JavaValue, ref, map[values.JavaValue]bool{}); !known || n != 0 {
+			continue
+		}
+		branch := d.opcodeAtOffset(cond.OriginPC)
+		if branch == nil || len(branch.Target) != 2 {
+			continue
+		}
+		for _, result := range d.ternaryArmResults[branch] {
+			tern, merge := result.ternary, result.merge
+			var arm *values.JavaValue
+			for side, v := range []*values.JavaValue{&tern.FalseValue, &tern.TrueValue} {
+				if local, _ := values.UnpackSoltValue(*v).(*values.JavaRef); values.SameLocal(local, ref) && d.privateTernaryResultPath(a, ref, branch.Target[side], merge) {
+					arm = v
+				}
+			}
+			if arm == nil || !d.soleTernaryResultUse(nodes, source, tern, merge, ref, a.JavaValue) {
+				continue
+			}
+			*arm = a.JavaValue
+			parent.ReplaceNextSliceKeepOrder(source, slices.Clone(source.Next))
+			source.RemoveAllNext()
+			break
+		}
+	}
+}
+
+func (d *Decompiler) privateTernaryResultPath(a *statements.AssignStatement, ref *values.JavaRef, entry, merge *OpCode) bool {
+	store := d.opcodeAtOffset(a.OriginPC)
+	if store == nil || merge == nil {
+		return false
+	}
+	handlers := d.handlersAt(store)
+	if !sameHandlerCoverage(handlers, d.handlersAt(merge)) {
+		return false
+	}
+	end := a.OriginPC
+	if arr, ok := values.UnpackSoltValue(a.JavaValue).(*values.NewExpression); ok && arr.HasEvaluationEndPC && arr.EvaluationEndPC > end {
+		end = arr.EvaluationEndPC
+	}
+	found := false
+	for op, steps := entry, 0; op != nil && op != merge && steps < 512; steps++ {
+		if len(op.Source) != 1 || len(op.Target) != 1 || !sameHandlerCoverage(handlers, d.handlersAt(op)) {
+			break
+		}
+		found = found || op == store
+		if found && int(op.CurrentOffset) > end && !isLocalLoadOpcode(op.Instr.OpCode) && op.Instr.OpCode != OP_NOP && op.Instr.OpCode != OP_GOTO && op.Instr.OpCode != OP_GOTO_W {
+			break
+		}
+		if op.Target[0] == merge && found && op.StackEntry != nil {
+			v, known := retainedJoinValue(op.StackEntry.value)
+			local, _ := v.(*values.JavaRef)
+			if known && values.SameLocal(local, ref) {
+				return true
+			}
+		}
+		op = op.Target[0]
+	}
+	return false
+}
+
+func isOrderInsensitiveTernaryArmValue(v values.JavaValue) bool {
+	v = values.UnpackSoltValue(v)
+	if arr, ok := v.(*values.NewExpression); ok && arr.IsArray() {
+		for _, n := range arr.Length {
+			a := values.InspectAccess(n)
+			if a.Effects != 0 || len(a.Writes) != 0 || len(a.Reads) != 0 {
+				return false
+			}
+		}
+		for _, elem := range arr.Initializer {
+			a := values.InspectAccess(elem)
+			if a.Effects != 0 || len(a.Writes) != 0 || len(a.Reads) != 0 {
+				return false
+			}
+		}
+		return len(arr.Length) == 0 || slices.ContainsFunc(arr.Length, func(n values.JavaValue) bool {
+			lit, ok := values.UnpackSoltValue(n).(*values.JavaLiteral)
+			if !ok {
+				return true
+			}
+			i, ok := lit.Data.(int)
+			return !ok || i < 0
+		}) == false
+	}
+	a := values.InspectAccess(v)
+	return a.Effects == 0 && len(a.Writes) == 0 && len(a.Reads) == 0
+}
+
+func (d *Decompiler) soleTernaryResultUse(nodes []*Node, def *Node, tern *values.TernaryExpression, merge *OpCode, ref *values.JavaRef, rhs values.JavaValue) bool {
+	if d.Work != nil && d.Work.Charge(workbudget.CounterGraphScans, int64(len(nodes))) != nil {
+		return false
+	}
+	found := false
+	var consumer *Node
+	for _, n := range nodes {
+		if n == def {
+			continue
+		}
+		roots, ok := statementValueRoots(n.Statement)
+		if !ok {
+			if statementReferencesLocal(n.Statement, ref) {
+				return false
+			}
+			continue
+		}
+		for _, root := range roots {
+			count, ok := countLocalUses(root, ref, map[values.JavaValue]bool{})
+			if !ok {
+				return false
+			}
+			if count != 0 {
+				if found || count != 1 || !containsTernary(root, tern) {
+					return false
+				}
+				found = true
+				consumer = n
+			}
+		}
+	}
+	if !found || consumer == nil {
+		return false
+	}
+	if isOrderInsensitiveTernaryArmValue(rhs) {
+		return true
+	}
+	return merge != nil && consumer.HasOriginPC && consumer.OriginPC == int(merge.CurrentOffset)
+}
+
+func containsTernary(v values.JavaValue, tern *values.TernaryExpression) bool {
+	pending := []values.JavaValue{v}
+	seen := map[values.JavaValue]bool{}
+	for len(pending) > 0 && len(seen) < 512 {
+		n := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if n == tern {
+			return true
+		}
+		if n == nil || seen[n] {
+			continue
+		}
+		seen[n] = true
+		children, ok := values.Children(n)
+		if !ok {
+			return false
+		}
+		pending = append(pending, children...)
+	}
+	return false
+}
+
+// Explicit local stores on an arm can require stack-phi edge copies before
+// the array initializer has been reconstructed. Once the arm consists solely
+// of its private initializer and edge copy, the terminal join can use ?:.
+func (d *Decompiler) InlineTerminalArrayPhi(body *[]statements.Statement) {
+	if d.ActiveSSA == nil {
+		return
+	}
+	for i := 1; i < len(*body); i++ {
+		st, ok := (*body)[i-1].(*statements.IfStatement)
+		if !ok {
+			continue
+		}
+		ret, ok := (*body)[i].(*statements.ReturnStatement)
+		if !ok || !ret.HasOriginPC {
+			continue
+		}
+		phi, _ := values.UnpackSoltValue(ret.JavaValue).(*values.JavaRef)
+		evidence, joined := d.ActiveSSA.StackPhiByPC[uint16(ret.OriginPC)]
+		if phi == nil || !joined || evidence.Kind != StackPhiReference {
+			continue
+		}
+		handlers := d.handlersAtPC(ret.OriginPC)
+		result := func(arm []statements.Statement) (values.JavaValue, bool) {
+			if len(arm) != 1 && len(arm) != 2 {
+				return nil, false
+			}
+			copy, ok := arm[len(arm)-1].(*statements.AssignStatement)
+			if !ok || copy.ArrayMember != nil || !copy.HasOriginPC || !sameHandlerCoverage(handlers, d.handlersAtPC(copy.OriginPC)) {
+				return nil, false
+			}
+			lhs, _ := values.UnpackSoltValue(copy.LeftValue).(*values.JavaRef)
+			if !values.SameLocal(lhs, phi) {
+				return nil, false
+			}
+			v := copy.JavaValue
+			if len(arm) == 2 {
+				def, ok := arm[0].(*statements.AssignStatement)
+				if !ok || !def.IsFirst || def.ArrayMember != nil || !def.HasOriginPC || !sameHandlerCoverage(handlers, d.handlersAtPC(def.OriginPC)) {
+					return nil, false
+				}
+				temp, _ := values.UnpackSoltValue(def.LeftValue).(*values.JavaRef)
+				read, _ := values.UnpackSoltValue(v).(*values.JavaRef)
+				if !values.SameLocal(temp, read) || values.SameLocal(temp, phi) || statementTreeReferencesLocal(*body, temp, def, copy) {
+					return nil, false
+				}
+				if n, known := countLocalUses(def.JavaValue, temp, map[values.JavaValue]bool{}); !known || n != 0 {
+					return nil, false
+				}
+				v = def.JavaValue
+			}
+			array, ok := values.UnpackSoltValue(v).(*values.NewExpression)
+			if !ok || !array.IsArray() || !array.HasOriginPC || !sameHandlerCoverage(handlers, d.handlersAtPC(array.OriginPC)) {
+				return nil, false
+			}
+			if n, known := countLocalUses(v, phi, map[values.JavaValue]bool{}); !known || n != 0 {
+				return nil, false
+			}
+			return v, true
+		}
+		if len(st.IfBody) != 2 && len(st.ElseBody) != 2 {
+			continue
+		}
+		yes, yok := result(st.IfBody)
+		no, nok := result(st.ElseBody)
+		if !yok || !nok || statementTreeReferencesLocal(*body, phi, ret, st.IfBody[len(st.IfBody)-1], st.ElseBody[len(st.ElseBody)-1]) {
+			continue
+		}
+		ret.JavaValue = values.NewTernaryExpression(st.Condition, yes, no)
+		*body = slices.Delete(*body, i-1, i)
+	}
+}
 
 func statementAccess(s statements.Statement) values.Access {
 	switch v := s.(type) {

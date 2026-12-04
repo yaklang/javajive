@@ -55,6 +55,7 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	decompiler.RegisterNestedBranchArrayCalls()
 	decompiler.InlinePrivateBranchArrayDefinitions()
 	statementManager.MergeIf()
+	decompiler.InlineTernaryArmTemps()
 	// Tail-duplicate `return cond ? A : B` whose arm computes its value through intermediate local
 	// stores (ECJ pre-sized StringBuilder, lazy field init, ...). Those stores cannot be inlined into a
 	// ternary arm and would dangle on a fork after the condition collapses ("multiple next"); splitting
@@ -138,8 +139,16 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 		}
 	}
 	decompiler.InlineDroppedBranchArrayCalls(&sts)
+	decompiler.InlineTerminalArrayPhi(&sts)
 	decompiler.JoinInitializerFinalStores(&sts)
+	entry := decompiler.ReceiverEntryCopy()
+	if entry != nil {
+		sts = append([]statements.Statement{entry}, sts...)
+	}
 	rewriter.RewriteVar(&sts, decompiler.BodyStartId, params, decompiler.FunctionContext)
+	if entry != nil {
+		entry.LeftValue.(*values.JavaRef).Id.SetName("var0")
+	}
 	// Restore lazy evaluation when CFG value merging left a single-use instance call
 	// in a local immediately before its null-guarded ternary. Run after RewriteVar so
 	// uses of the same JVM local have their final identities. The pass requires exact

@@ -92,8 +92,12 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	if err != nil {
 		return nil, err
 	}
+	phisByBlock, err := indexPhisByBlock(fn, counter)
+	if err != nil {
+		return nil, err
+	}
 	out := &Lowered{IR: ir, SSA: fn, Coverage: cov, Values: values}
-	plan, err := exceptionPlan(fn, values, cov, opt.MaxSpills, counter)
+	plan, err := exceptionPlanWithPhis(fn, values, cov, opt.MaxSpills, phisByBlock, counter)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +110,7 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 		if e.Kind != ssabuild.EntryEdgeKind {
 			continue
 		}
-		copies, err := phiCopiesCheckedWithCounter(fn, values, e, counter)
+		copies, err := phiCopiesIndexedWithCounter(fn, values, e, phisByBlock, counter)
 		if err != nil {
 			return nil, err
 		}
@@ -146,7 +150,7 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 			out.Assigns = append(out.Assigns, ea)
 			continue
 		}
-		copies, err := phiCopiesCheckedWithCounter(fn, values, e, counter)
+		copies, err := phiCopiesIndexedWithCounter(fn, values, e, phisByBlock, counter)
 		if err != nil {
 			return nil, err
 		}
@@ -209,20 +213,55 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	return out, nil
 }
 
+func indexPhisByBlock(fn *ssabuild.Function, counter ssabuild.WorkCounter) (map[methodir.BlockID][]ssabuild.Phi, error) {
+	out := make(map[methodir.BlockID][]ssabuild.Phi)
+	if fn == nil {
+		return out, nil
+	}
+	if err := chargeWork(counter, uint64(len(fn.Phis))); err != nil {
+		return nil, err
+	}
+	var blocks []methodir.BlockID
+	for _, p := range fn.Phis {
+		if _, seen := out[p.Block]; !seen {
+			blocks = append(blocks, p.Block)
+		}
+		out[p.Block] = append(out[p.Block], p)
+	}
+	for _, bid := range blocks {
+		ps := out[bid]
+		if err := chargeWork(counter, sortWork(len(ps))); err != nil {
+			return nil, err
+		}
+		sort.Slice(ps, func(i, j int) bool { return ps[i].ID < ps[j].ID })
+	}
+	return out, nil
+}
+
 // phiCopiesChecked resolves both ends in the same method registry.
 func phiCopiesChecked(fn *ssabuild.Function, values *ValueRegistry, e methodir.Edge) ([]Copy, error) {
 	return phiCopiesCheckedWithCounter(fn, values, e, nil)
 }
 
 func phiCopiesCheckedWithCounter(fn *ssabuild.Function, values *ValueRegistry, e methodir.Edge, counter ssabuild.WorkCounter) ([]Copy, error) {
+	return phiCopiesIndexedWithCounter(fn, values, e, nil, counter)
+}
+
+func phiCopiesIndexedWithCounter(fn *ssabuild.Function, values *ValueRegistry, e methodir.Edge, phisByBlock map[methodir.BlockID][]ssabuild.Phi, counter ssabuild.WorkCounter) ([]Copy, error) {
 	var copies []Copy
 	bl, ok := fn.IR.BlockOf(e.To)
 	if !ok {
 		return nil, fmt.Errorf("invalid_input: edge target missing")
 	}
-	phis, err := fn.PhisOfWithCounter(bl.ID, counter)
-	if err != nil {
-		return nil, err
+	var phis []ssabuild.Phi
+	if phisByBlock != nil {
+		phis = phisByBlock[bl.ID]
+	} else {
+		var err error
+		phis, err = fn.PhisOfWithCounter(bl.ID, counter)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, p := range phis {
 		if err := chargeWork(counter, 1); err != nil {
@@ -436,7 +475,16 @@ func coverageMapsEqualWithCounter(a, b map[uint16][]Range, counter ssabuild.Work
 	if len(a) != len(b) {
 		return false, nil
 	}
-	for pc, ranges := range a {
+	if err := chargeWork(counter, sortWork(len(a))); err != nil {
+		return false, err
+	}
+	pcs := make([]uint16, 0, len(a))
+	for pc := range a {
+		pcs = append(pcs, pc)
+	}
+	sort.Slice(pcs, func(i, j int) bool { return pcs[i] < pcs[j] })
+	for _, pc := range pcs {
+		ranges := a[pc]
 		if err := chargeWork(counter, uint64(len(ranges))+1); err != nil {
 			return false, err
 		}

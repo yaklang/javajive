@@ -47,9 +47,31 @@ func (d *Decompiler) InlineEnumLambdaArgumentTemps(root *[]statements.Statement,
 		if !ok || temp == nil || temp.IsThis {
 			continue
 		}
-		lambda, ok := values.UnpackSoltValue(producer.JavaValue).(*values.CustomValue)
-		if !ok || lambda == nil || lambda.Flag != "lambda" || !lambda.CapturesKnown || !lambda.NoOuterCapture ||
-			len(lambda.Captures) != 0 || !lambda.HasOriginPC {
+		rhs := values.UnpackSoltValue(producer.JavaValue)
+		array, _ := rhs.(*values.NewExpression)
+		first := i
+		if alias, copied := rhs.(*values.JavaRef); copied && d.RetainUnprovedSource && i > 0 {
+			def, ok := (*root)[i-1].(*statements.AssignStatement)
+			if ok && def.ArrayMember == nil && def.HasOriginPC && def.OriginPC <= producer.OriginPC {
+				lhs, _ := values.UnpackSoltValue(def.LeftValue).(*values.JavaRef)
+				if values.SameLocal(alias, lhs) && !values.SameLocal(alias, temp) &&
+					slices.Equal(d.handlersAtPC(def.OriginPC), d.handlersAtPC(producer.OriginPC)) &&
+					!statementTreeReferencesLocal(*root, alias, def, producer) {
+					if n, known := countLocalUses(def.JavaValue, alias, map[values.JavaValue]bool{}); known && n == 0 {
+						array, _ = values.UnpackSoltValue(def.JavaValue).(*values.NewExpression)
+						first = i - 1
+					}
+				}
+			}
+		}
+		lambda, _ := rhs.(*values.CustomValue)
+		var origin int
+		switch {
+		case d.RetainUnprovedSource && array != nil && array.IsArray() && array.HasOriginPC && len(array.Initializer) > 0:
+			origin = array.OriginPC
+		case lambda != nil && lambda.Flag == "lambda" && lambda.CapturesKnown && lambda.NoOuterCapture && len(lambda.Captures) == 0 && lambda.HasOriginPC:
+			origin = lambda.OriginPC
+		default:
 			continue
 		}
 		consumer, ok := (*root)[i+1].(*statements.AssignStatement)
@@ -74,15 +96,25 @@ func (d *Decompiler) InlineEnumLambdaArgumentTemps(root *[]statements.Statement,
 			continue
 		}
 		index, ok := values.UnpackSoltValue(call.Arguments[1]).(*values.JavaLiteral)
-		if !ok || index.Data != ordinal || !(allocation.OriginPC < lambda.OriginPC &&
-			lambda.OriginPC <= producer.OriginPC && producer.OriginPC < call.OriginPC && call.OriginPC <= consumer.OriginPC) {
+		if !ok || index.Data != ordinal || !(allocation.OriginPC < call.OriginPC && (array != nil || allocation.OriginPC < origin) &&
+			origin <= producer.OriginPC && producer.OriginPC < call.OriginPC && call.OriginPC <= consumer.OriginPC) {
 			continue
 		}
-		handlers := d.handlersAtPC(lambda.OriginPC)
+		handlers := d.handlersAtPC(origin)
 		if !slices.Equal(handlers, d.handlersAtPC(allocation.OriginPC)) ||
 			!slices.Equal(handlers, d.handlersAtPC(call.OriginPC)) ||
 			!slices.Equal(handlers, d.handlersAtPC(consumer.OriginPC)) ||
 			statementTreeReferencesLocal(*root, temp, producer, consumer) {
+			continue
+		}
+		if array != nil {
+			if array.HasEvaluationEndPC && !slices.Equal(handlers, d.handlersAtPC(array.EvaluationEndPC)) ||
+				!slices.Equal(handlers, d.handlersAtPC(producer.OriginPC)) || !inlineEnumArrayArgument(call, array, temp, owner, constants, ordinal, (*root)[:first]) {
+				continue
+			}
+			*root = slices.Delete(*root, first, i+1)
+			i = first
+			changed++
 			continue
 		}
 		position, valid := -1, true
@@ -127,6 +159,93 @@ func (d *Decompiler) InlineEnumLambdaArgumentTemps(root *[]statements.Statement,
 		changed++
 	}
 	return changed
+}
+
+func inlineEnumArrayArgument(call *values.FunctionCallExpression, array *values.NewExpression, temp *values.JavaRef, owner string, constants map[string]int, ordinal int, preceding []statements.Statement) bool {
+	initialized := make(map[string]bool)
+	for _, st := range preceding {
+		a, ok := st.(*statements.AssignStatement)
+		if !ok || a.ArrayMember != nil || !a.HasOriginPC || a.OriginPC >= array.OriginPC {
+			continue
+		}
+		field, ok := values.UnpackSoltValue(a.LeftValue).(*values.JavaClassMember)
+		if ok && strings.ReplaceAll(field.Name, "/", ".") == owner {
+			initialized[field.Member] = true
+		}
+	}
+	pure := func(v values.JavaValue) bool {
+		a := values.InspectAccess(v)
+		return a.Effects == 0 && len(a.Writes) == 0
+	}
+	safePrefix := func(v values.JavaValue) bool {
+		if field, ok := values.UnpackSoltValue(v).(*values.JavaClassMember); ok {
+			return strings.ReplaceAll(field.Name, "/", ".") == owner && initialized[field.Member]
+		}
+		return pure(v)
+	}
+	if n, known := countLocalUses(array, temp, map[values.JavaValue]bool{}); !known || n != 0 {
+		return false
+	}
+	for _, length := range array.Length {
+		if !pure(length) {
+			return false
+		}
+	}
+	for _, v := range array.Initializer {
+		if field, ok := values.UnpackSoltValue(v).(*values.JavaClassMember); ok {
+			i, exists := constants[field.Member]
+			if !exists || i >= ordinal || !initialized[field.Member] || strings.ReplaceAll(field.Name, "/", ".") != owner {
+				return false
+			}
+		} else if !pure(v) {
+			return false
+		}
+	}
+	var target *values.JavaValue
+	for i := 2; i < len(call.Arguments); i++ {
+		arg := &call.Arguments[i]
+		n, known := countLocalUses(*arg, temp, map[values.JavaValue]bool{})
+		if !known || n > 1 {
+			return false
+		}
+		if n == 0 {
+			if target == nil && !safePrefix(*arg) {
+				return false
+			}
+			continue
+		}
+		if target != nil {
+			return false
+		}
+		if r, _ := values.UnpackSoltValue(*arg).(*values.JavaRef); values.SameLocal(r, temp) {
+			target = arg
+			continue
+		}
+		helper, ok := values.UnpackSoltValue(*arg).(*values.FunctionCallExpression)
+		if !ok || !helper.IsStatic || helper.Kind != values.InvokeStatic {
+			return false
+		}
+		if _, qualifier := values.UnpackSoltValue(helper.Object).(*values.JavaClassValue); !qualifier {
+			return false
+		}
+		for j, v := range helper.Arguments {
+			if r, _ := values.UnpackSoltValue(v).(*values.JavaRef); values.SameLocal(r, temp) {
+				target = &helper.Arguments[j]
+				break
+			}
+			if !safePrefix(v) {
+				return false
+			}
+		}
+		if target == nil {
+			return false
+		}
+	}
+	if target == nil {
+		return false
+	}
+	*target = array
+	return true
 }
 
 func enumSyntheticName(value values.JavaValue, name string) bool {

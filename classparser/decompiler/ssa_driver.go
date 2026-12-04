@@ -1,0 +1,332 @@
+package decompiler
+
+import (
+	"math"
+	"strings"
+
+	"github.com/yaklang/javajive/classparser/decompiler/core"
+	"github.com/yaklang/javajive/classparser/decompiler/core/frametransfer"
+	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
+	"github.com/yaklang/javajive/classparser/decompiler/core/ssabuild"
+	"github.com/yaklang/javajive/classparser/decompiler/core/ssalower"
+	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
+	"github.com/yaklang/javajive/internal/workbudget"
+)
+
+func init() { core.DefaultActiveSSABuilder = buildActiveSSA }
+
+type activeCounter struct {
+	budget      *workbudget.Budget
+	used, limit int64
+}
+
+func (c *activeCounter) Charge(n uint64) error {
+	if c == nil || n == 0 {
+		return nil
+	}
+	if c.limit > 0 && (c.used > c.limit || n > uint64(c.limit-c.used)) {
+		used := int64(math.MaxInt64)
+		if n <= uint64(math.MaxInt64-c.used) {
+			used = c.used + int64(n)
+		}
+		return &workbudget.Error{Kind: workbudget.KindBudget, Counter: workbudget.CounterAnalysisUpdates, Used: used, Limit: c.limit}
+	}
+	if n > uint64(math.MaxInt64-c.used) {
+		c.used = math.MaxInt64
+	} else {
+		c.used += int64(n)
+	}
+	if c.budget != nil {
+		if n > math.MaxInt64 {
+			return c.budget.Charge(workbudget.CounterAnalysisUpdates, math.MaxInt64)
+		}
+		return c.budget.Charge(workbudget.CounterAnalysisUpdates, int64(n))
+	}
+	return nil
+}
+
+func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
+	ir, err := methodir.BuildFromCFG(req.CFG, methodir.MethodMeta{Limits: req.Limits, ClassName: req.ClassName, Name: req.MethodName, Descriptor: req.Descriptor, Bytecode: req.Bytecode, IsStatic: req.IsStatic}, req.D)
+	if err != nil {
+		return nil, err
+	}
+	explicitLimit := req.D.MaxAnalysisUpdates
+	ssaLimit := explicitLimit
+	if ssaLimit <= 0 {
+		ssaLimit = 10_000_000
+	}
+	counter := &activeCounter{budget: req.D.Work, limit: int64(explicitLimit)}
+	fn, err := ssabuild.Build(ir, ssabuild.Options{MaxUpdates: ssaLimit, Counter: counter})
+	if err != nil {
+		return nil, err
+	}
+	low, err := ssalower.DestroyWithWorkCounter(fn, ssalower.Options{MaxSpills: ssaLimit}, counter)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := low.ThrowsUnmovedWithCounter(counter)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, core.ErrSSALoweringCoverage
+	}
+	co, err := ssalower.CoalesceWithWorkCounter(low, ssalower.CoalesceOptions{PreserveImmutableThis: true}, counter)
+	if err != nil {
+		return nil, err
+	}
+	return projectActiveSSA(co, counter)
+}
+
+func activeMoves(in []ssalower.Move) []core.ActiveSSAMove {
+	var out []core.ActiveSSAMove
+	for _, m := range in {
+		out = append(out, core.ActiveSSAMove{Dst: int(m.Dst), Src: int(m.Src), Tmp: m.Tmp})
+	}
+	return out
+}
+func activeEdge(id methodir.EdgeID, split int, pc uint16, coverage []ssalower.Range, moves []ssalower.Move) core.ActiveSSASplit {
+	return core.ActiveSSASplit{ID: split, Edge: core.ActiveSSAEdgeKey{From: uint16(id.From), To: uint16(id.To), Kind: id.Kind, CaseValue: id.CaseValue, HandlerOrder: id.HandlerOrder}, OriginPC: pc, Coverage: activeCoverage(coverage), Moves: activeMoves(moves)}
+}
+func activeCoverage(in []ssalower.Range) []core.ActiveSSARange {
+	var out []core.ActiveSSARange
+	for _, r := range in {
+		out = append(out, core.ActiveSSARange(r))
+	}
+	return out
+}
+
+func projectActiveSSA(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) (*core.ActiveSSAPlan, error) {
+	low := co.Lowered
+	if err := counter.Charge(uint64(len(co.Webs) + len(low.SSA.Instructions) + len(low.SSA.Phis) + len(co.Assigns) + len(co.Splits) + len(co.EntryMoves) + len(co.Exception.Sites) + len(co.Exception.Catch))); err != nil {
+		return nil, err
+	}
+	p := &core.ActiveSSAPlan{
+		StackPhiByPC: map[uint16]core.StackPhiEvidence{},
+		Webs:         map[int]core.ActiveSSAWeb{}, LoadOriginByPC: map[uint16]core.ActiveSSAOrigin{},
+		LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}, DeadLocalStorePCs: map[uint16]bool{},
+		StoreFeedsPhi: map[uint16]bool{}, LoadReadsPhi: map[uint16]bool{}, IsThisRead: map[uint16]bool{},
+		IdentityThisStores: map[uint16]bool{}, ReceiverBindings: map[uint16]bool{}, EntryMoves: activeMoves(co.EntryMoves),
+	}
+	for _, w := range co.Webs {
+		if err := counter.Charge(uint64(len(w.Members))); err != nil {
+			return nil, err
+		}
+		web := core.ActiveSSAWeb{ID: int(w.ID), CanonicalVar: int(w.CanonicalVar), Type: w.Type.String(), Width: w.Width, IsThis: w.IsThis, ParamSlot: w.ParamSlot, PreferredSlot: w.PreferredSlot, Temporary: w.Temporary, UseCount: w.UseCount, DominatorBlock: uint32(w.DominatorBlock), HasDominator: w.HasDominator, VariableID: utils.NewRootVariableId()}
+		for _, id := range w.Members {
+			web.Members = append(web.Members, int(id))
+		}
+		p.Webs[web.ID] = web
+	}
+	// The entry edge can initialize other slots with receiver aliases. Only a
+	// local phi for slot zero denotes a writable receiver binding.
+	firstPC := map[methodir.BlockID]uint16{}
+	for _, b := range low.SSA.Blocks {
+		firstPC[b.ID] = b.First
+	}
+	isReceiverType := func(t frametransfer.Type) bool {
+		return t.Kind == frametransfer.Null || t.Kind == frametransfer.Ref && strings.ReplaceAll(t.Class, ".", "/") == strings.ReplaceAll(low.IR.ClassName, ".", "/")
+	}
+	thisOrigins := map[ssabuild.Origin]bool{}
+	if !low.IR.IsStatic {
+		thisOrigins[ssabuild.Origin{Kind: ssabuild.OriginParam, Slot: 0}] = true
+		for changed := true; changed; {
+			changed = false
+			for _, phi := range low.SSA.Phis {
+				if !phi.Slot.Local || phi.Slot.Index != 0 || !co.IsLivePhi(phi.ID) || !isReceiverType(phi.Type) {
+					continue
+				}
+				phiOrig := ssabuild.Origin{Kind: ssabuild.OriginPhi, PC: firstPC[phi.Block], Slot: 0, Aux: int(phi.Block)}
+				if thisOrigins[phiOrig] {
+					continue
+				}
+				for _, op := range phi.Operands {
+					if thisOrigins[op.Origin] {
+						thisOrigins[phiOrig] = true
+						changed = true
+						break
+					}
+				}
+			}
+		}
+	}
+	topSlot := map[uint16]int{}
+	for _, phi := range low.SSA.Phis {
+		if !phi.Slot.Local {
+			pc := firstPC[phi.Block]
+			if slot, ok := topSlot[pc]; ok && slot > phi.Slot.Index {
+				continue
+			}
+			topSlot[pc] = phi.Slot.Index
+			var evidence core.StackPhiEvidence
+			switch phi.Type.Kind {
+			case frametransfer.Int, frametransfer.Long, frametransfer.Float, frametransfer.Double:
+				evidence.Kind = core.StackPhiPrimitive
+			case frametransfer.Ref, frametransfer.UninitNew, frametransfer.UninitThis:
+				evidence.Kind = core.StackPhiReference
+				evidence.Class = strings.ReplaceAll(phi.Type.Class, "/", ".")
+			case frametransfer.Null:
+				evidence.Kind = core.StackPhiNull
+			}
+			p.StackPhiByPC[pc] = evidence
+			continue
+		}
+		if !co.IsLivePhi(phi.ID) || phi.Slot.Index != 0 || low.IR.IsStatic || !isReceiverType(phi.Type) {
+			continue
+		}
+		for _, op := range phi.Operands {
+			if thisOrigins[op.Origin] && (p.MutableThisWeb == 0 || op.Edge.Kind == ssabuild.EntryEdgeKind) {
+				id, err := low.Values.Phi(phi)
+				if err != nil {
+					return nil, err
+				}
+				p.MutableThisWeb = int(co.WebOf[id])
+			}
+		}
+	}
+	for _, rec := range low.SSA.Instructions {
+		ins, _ := low.IR.InstrByID(methodir.InstrID(rec.PC))
+		acc := core.LocalAccessOf(ins.Opcode)
+		if (!acc.Read && !acc.Write) || len(rec.Uses) == 0 {
+			continue
+		}
+		o := rec.Uses[0]
+		id, err := low.Values.Origin(o)
+		if err != nil {
+			return nil, err
+		}
+		web := int(co.WebOf[id])
+		pc := rec.PC
+		receiver := !low.IR.IsStatic && ins.Local == 0
+		isThis := receiver && o.Kind == ssabuild.OriginParam && o.Slot == 0
+		if acc.Read {
+			p.LoadOriginByPC[pc] = o
+			p.LoadWebByPC[pc] = web
+			if o.Kind == ssabuild.OriginPhi {
+				p.LoadReadsPhi[pc] = true
+			}
+			if isThis {
+				p.IsThisRead[pc] = true
+			}
+		}
+		if acc.Write && !acc.Read {
+			p.StoreWebByPC[pc] = web
+			if co.IsDeadLocalStore(pc) {
+				p.DeadLocalStorePCs[pc] = true
+			}
+			if isThis && p.MutableThisWeb == 0 {
+				p.IdentityThisStores[pc] = true
+			}
+		}
+		if receiver && (ins.Opcode == core.OP_ASTORE || ins.Opcode == core.OP_ASTORE_0 || ins.Opcode == core.OP_ALOAD || ins.Opcode == core.OP_ALOAD_0) {
+			if isReceiverType(low.Values.Info[id].Type) {
+				p.ReceiverBindings[pc] = true
+				if acc.Write && !isThis && !co.IsDeadLocalStore(pc) {
+					p.NeedsReceiverLocal = true
+				}
+			}
+		}
+	}
+	p.NeedsReceiverLocal = p.NeedsReceiverLocal || p.MutableThisWeb != 0
+	for _, a := range co.Assigns {
+		if err := counter.Charge(uint64(len(a.Coverage) + len(a.Moves))); err != nil {
+			return nil, err
+		}
+		p.Assigns = append(p.Assigns, core.ActiveSSAAssign{ActiveSSASplit: activeEdge(a.Edge, a.SplitID, a.OriginPC, a.Coverage, a.Moves), Split: a.Split})
+	}
+	for _, s := range co.Splits {
+		if err := counter.Charge(uint64(len(s.Coverage) + len(s.Moves))); err != nil {
+			return nil, err
+		}
+		p.Splits = append(p.Splits, activeEdge(s.Edge, s.ID, s.OriginPC, s.Coverage, s.Moves))
+	}
+	for _, s := range co.Exception.Sites {
+		if err := counter.Charge(uint64(len(s.Coverage) + len(s.Moves) + len(s.Spills))); err != nil {
+			return nil, err
+		}
+		site := core.ActiveSSASite{PC: s.PC, Coverage: activeCoverage(s.Coverage), Moves: activeMoves(s.Moves)}
+		for _, sp := range s.Spills {
+			site.Spills = append(site.Spills, core.ActiveSSASpill{Handler: uint32(sp.Handler), Destination: int(sp.Destination), Source: int(sp.Source), LocalSlot: sp.LocalSlot, Type: sp.Type.String()})
+		}
+		p.Exception.Sites = append(p.Exception.Sites, site)
+	}
+	for _, b := range co.Exception.Catch {
+		p.Exception.Catch = append(p.Exception.Catch, core.ActiveSSACatch{Handler: uint32(b.Handler), Destination: int(b.Destination), Type: b.Type.String()})
+	}
+	if err := indexPhiStores(low.SSA, co, p.StoreFeedsPhi, counter); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// Loads and stores preserve operand origins. Two stores of the same origin
+// can still be different local definitions. Trace original predecessors from
+// each phi input and stop at the first overlapping local write on each path.
+func indexPhiStores(fn *ssabuild.Function, co *ssalower.CoalescedPlan, out map[uint16]bool, counter ssabuild.WorkCounter) error {
+	type point struct {
+		pc     methodir.InstrID
+		before bool
+	}
+	type demand struct {
+		point
+		slot int
+	}
+	var pending []demand
+	for _, phi := range fn.Phis {
+		if !phi.Slot.Local || !co.IsLivePhi(phi.ID) {
+			continue
+		}
+		if err := counter.Charge(uint64(len(phi.Operands))); err != nil {
+			return err
+		}
+		if !co.IsLivePhi(phi.ID) {
+			continue
+		}
+		for _, op := range phi.Operands {
+			if op.Edge.Kind != ssabuild.EntryEdgeKind {
+				pending = append(pending, demand{point{op.Edge.From, op.Edge.Kind == core.EdgeException}, phi.Slot.Index})
+			}
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	preds := map[methodir.InstrID][]point{}
+	for _, b := range fn.IR.Blocks {
+		if err := counter.Charge(uint64(len(b.InstrIDs))); err != nil {
+			return err
+		}
+		for i := 1; i < len(b.InstrIDs); i++ {
+			preds[b.InstrIDs[i]] = []point{{pc: b.InstrIDs[i-1]}}
+		}
+	}
+	for _, e := range fn.IR.Edges {
+		if _, ok := fn.EdgeStates[e.ID]; ok && e.Kind != ssabuild.EntryEdgeKind {
+			preds[e.To] = append(preds[e.To], point{e.From, e.Kind == core.EdgeException})
+		}
+	}
+	seen := map[demand]bool{}
+	for len(pending) > 0 {
+		d := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		ins, _ := fn.IR.InstrByID(d.pc)
+		acc := core.LocalAccessOf(ins.Opcode)
+		if !d.before && acc.Write && ins.Local <= d.slot && d.slot < ins.Local+acc.Width {
+			if ins.Local == d.slot {
+				out[ins.PC] = true
+			}
+			continue
+		}
+		if err := counter.Charge(uint64(1 + len(preds[d.pc]))); err != nil {
+			return err
+		}
+		for _, prev := range preds[d.pc] {
+			pending = append(pending, demand{prev, d.slot})
+		}
+	}
+	return nil
+}

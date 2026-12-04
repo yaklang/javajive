@@ -74,6 +74,9 @@ type RecordComponent struct {
 }
 
 type Decompiler struct {
+	SSATier         SSATier
+	ActiveSSA       *ActiveSSAPlan
+	mutableReceiver *values.JavaRef
 	// OriginalOwnStaticFinalStore proves the exact original CP field identity
 	// and own blank-final declaration for a PUTSTATIC. Display names alone
 	// cannot certify a nonthrowing store (MUTF-8 names may share a source view).
@@ -129,6 +132,7 @@ type Decompiler struct {
 	reachWalk           reachWalkScratch
 	branchArrayCalls    []branchArrayCall
 	branchArrayLeaves   []branchArrayLeaf
+	ternaryArmResults   map[*OpCode][]ternaryArmResult
 	valueTernaryMerges  map[*values.TernaryExpression]*OpCode
 	factoredValueRoutes map[*values.TernaryExpression]factoredValueRoute
 	// refToCreatingStore records, per *JavaRef pointer, the FIRST local-store opcode whose simulation
@@ -289,6 +293,7 @@ func resetReturnValueTypeSafe(v values.JavaValue, funcCtx *class_context.ClassCo
 }
 
 type VarFoldRule struct {
+	loadView         *values.SlotValue
 	Replace          func(v values.JavaValue)
 	CurrentOpcode    *OpCode
 	UserIsNextOpcode bool
@@ -3627,7 +3632,11 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// not-yet-visited sibling branch can resolve to the wrong (later) version. Repair only the
 		// unambiguous corruption signal (load opcode category disagrees with the resolved ref) by
 		// walking back to the true reaching definition; correct reads are left untouched.
-		if parameter := d.originalParameterLoadBinding(opcode, slot); parameter != nil {
+		if slot == 0 && d.ActiveSSA != nil && d.ActiveSSA.IsThisRead[opcode.CurrentOffset] {
+			varRef = d.Params[0].(*values.JavaRef)
+		} else if slot == 0 && d.mutableReceiver != nil && d.ActiveSSA.ReceiverBindings[opcode.CurrentOffset] {
+			varRef = d.mutableReceiver
+		} else if parameter := d.originalParameterLoadBinding(opcode, slot); parameter != nil {
 			varRef = parameter
 		} else if better := d.reachingSlotVersionOnMismatch(opcode, slot, varRef); better != nil {
 			varRef = better
@@ -3645,6 +3654,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		slotvalue := values.NewSlotValue(varRef, varRef.Type())
 		users := d.varUserMap.GetMust(varRef)
 		d.varUserMap.Set(varRef, append(users, &VarFoldRule{
+			loadView: slotvalue,
 			Replace: func(v values.JavaValue) {
 				slotvalue.ResetValue(v)
 			},
@@ -3743,6 +3753,27 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		value := runtimeStackSimulation.Pop().(values.JavaValue)
 		d.slotStoreValue[opcode] = value
 		oldRef := runtimeStackSimulation.GetVar(slot)
+		if d.ActiveSSA != nil && slot == 0 && !d.FunctionContext.IsStatic {
+			var ref *values.JavaRef
+			fresh := false
+			switch {
+			case d.ActiveSSA.IsIdentityThisStore(opcode.CurrentOffset):
+				ref = d.Params[0].(*values.JavaRef)
+			case d.mutableReceiver != nil && d.ActiveSSA.ReceiverBindings[opcode.CurrentOffset]:
+				ref = d.mutableReceiver
+			case oldRef != nil && (oldRef.IsThis || oldRef == d.mutableReceiver):
+				ref, fresh = runtimeStackSimulation.NewVar(value), true
+			}
+			if ref != nil {
+				runtimeStackSimulation.SetVar(slot, ref)
+				d.opcodeIdToRef[opcode] = append(d.opcodeIdToRef[opcode], [2]any{ref, fresh})
+				if fresh {
+					d.refToCreatingStore[ref] = opcode
+				}
+				d.disFoldRef = append(d.disFoldRef, ref)
+				break
+			}
+		}
 		// Store-side reaching-definition repair (Bug AI store side): undo DFS-order corruption of
 		// the global slot table so a same-type continuation reuses the right variable instead of
 		// minting a phantom local (String-switch index slot, fastjson2 TypeUtils.loadClass).
@@ -4045,7 +4076,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			}
 			ref, isFirst = runtimeStackSimulation.AssignVarGuarded(slot, value, blockNullAdopt, funcCtx)
 		}
-		if slot == 0 && oldRef != nil && oldRef.IsThis && ref != nil && oldRef.VarUid == ref.VarUid {
+		if d.ActiveSSA == nil && slot == 0 && oldRef != nil && oldRef.IsThis && ref != nil && oldRef.VarUid == ref.VarUid {
 			ref.IsThis = false
 		}
 		d.markThisAliasStore(opcode, slot, value, oldRef, ref, isFirst)
@@ -5023,6 +5054,17 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		if !d.FunctionContext.IsStatic {
 			runtimeSim.GetVar(0).IsThis = true
 			runtimeSim.GetVar(0).MarkOriginalReceiver()
+			if p := d.ActiveSSA; p != nil && p.NeedsReceiverLocal {
+				ref := runtimeSim.NewVar(params[0])
+				ref.SolvedWebIdentity = p.Webs[p.MutableThisWeb].VariableID
+				if ref.SolvedWebIdentity == nil {
+					ref.SolvedWebIdentity = utils2.NewRootVariableId()
+				}
+				ref.WebDeclType = ref.Type()
+				ref.Id.SetName("var0")
+				d.mutableReceiver = ref
+				d.disFoldRef = append(d.disFoldRef, ref)
+			}
 		}
 		d.BodyStartId = len(params)
 	}
@@ -6087,6 +6129,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				// at the value level by TernaryExpression.String's short-circuit fold.
 				for ifNode, t := range built {
 					tt := t
+					d.recordTernaryArms(ifNode, code, t)
 					t.ConditionFromOp = ifNode.Id
 					ifNode.TernaryChainArm = true
 					ifNodeToConditionCallback[ifNode] = func(value values.JavaValue) {
@@ -6274,6 +6317,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				// deterministic; built's keys equal treeNodes for a committed tree.
 				for _, ifNode := range treeNodes {
 					t := built[ifNode]
+					d.recordTernaryArms(ifNode, code, t)
 					t.ConditionFromOp = ifNode.Id
 					ifNode.TernaryChainArm = true
 					ifNodeToConditionCallback[ifNode] = func(value values.JavaValue) {
@@ -6336,6 +6380,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				}
 				trueFalseValuePair = []values.JavaValue{falseRouteEnd.StackEntry.value, trueRouteEnd.StackEntry.value}
 				ternaryValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), trueRouteEnd.StackEntry.value, falseRouteEnd.StackEntry.value)
+				d.recordTernaryArms(opCode, code, ternaryValue)
 				code.conditionOpId = opCode.Id
 				d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], ternaryValue)
 				ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
@@ -6372,6 +6417,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					} else {
 						newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), ternaryExpMergeNodeSlot[code].GetValue(), target.StackEntry.value)
 						resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
+						d.recordTernaryArms(opCode, code, newValue)
 						newValue.ConditionFromOp = opCode.Id
 						opCode.TernaryChainArm = true
 						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
@@ -6408,6 +6454,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					} else {
 						newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), target.StackEntry.value, ternaryExpMergeNodeSlot[code].GetValue())
 						resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
+						d.recordTernaryArms(opCode, code, newValue)
 						newValue.ConditionFromOp = opCode.Id
 						opCode.TernaryChainArm = true
 						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
@@ -6617,6 +6664,9 @@ func (d *Decompiler) ParseStatement() error {
 	if err != nil {
 		return err
 	}
+	if err := d.buildActiveSSA(); err != nil {
+		return err
+	}
 	if d.EnableShadowIR {
 		d.captureShadowIR()
 	}
@@ -6682,6 +6732,7 @@ func (d *Decompiler) ParseStatement() error {
 			}
 		case *statements.ReturnStatement:
 			terminal.OriginPC, terminal.HasOriginPC = node.OriginPC, node.HasOriginPC
+			terminal.KeepEmptyBody = d.ActiveSSA != nil && (len(d.ActiveSSA.DeadLocalStorePCs) != 0 || len(d.ActiveSSA.IdentityThisStores) != 0)
 		}
 		if v, ok := statement.(*statements.AssignStatement); ok {
 			v.OriginPC = int(opcode.CurrentOffset)
@@ -6749,6 +6800,7 @@ func (d *Decompiler) ParseStatement() error {
 	d.restoreExceptionDeclarationSeeds()
 	d.restoreOptionalSupplierDefinitionViews()
 	d.restoreStandaloneIncrementBindings()
+	d.bindActiveLocalWebs()
 	protectedStores, protectedEdges, err := d.lowerProtectedStackStores()
 	if err != nil {
 		return err
@@ -6823,6 +6875,21 @@ func (d *Decompiler) ParseStatement() error {
 				value := opcode.stackConsumed[i]
 				ref := refInfo[0].(*values.JavaRef)
 				isFirst := refInfo[1].(bool)
+				if p := d.ActiveSSA; p != nil {
+					if p.IsIdentityThisStore(opcode.CurrentOffset) ||
+						p.DeadLocalStorePCs[opcode.CurrentOffset] && d.discardableDeadStore(value) && (!isFirst || len(d.varUserMap.GetMust(ref)) == 0) {
+						d.dropUnusedLoad(value)
+						continue
+					}
+					if p.DeadLocalStorePCs[opcode.CurrentOffset] && !isFirst {
+						ref = values.NewJavaRef(utils2.NewRootVariableId(), value, slotDeclType(value))
+						ref.SolvedWebIdentity, ref.WebDeclType = ref.Id, ref.Type()
+						isFirst = true
+					} else if first := d.refToCreatingStore[ref]; first != nil && p.DeadLocalStorePCs[first.CurrentOffset] &&
+						len(d.varUserMap.GetMust(ref)) == 0 && len(first.stackConsumed) == 1 && d.discardableDeadStore(first.stackConsumed[0]) {
+						isFirst = true
+					}
+				}
 				// Phase 2 (hierarchy.go) declaration LUB: a value materialized at a control-flow merge
 				// (rebuilt into a ternary by CalcOpcodeStackInfo above) had its slot ref minted during
 				// the DFS from the FIRST branch's type (e.g. ArrayList), but the verifier-merged type is
@@ -7828,6 +7895,15 @@ func (d *Decompiler) ParseStatement() error {
 					return true
 				}
 			}
+			soleLoad := pair.CurrentOpcode
+			if soleLoad != nil && soleLoad.Instr != nil && !isLocalLoadOpcode(soleLoad.Instr.OpCode) {
+				if found := d.findLoadByRef(ref); found != nil {
+					soleLoad = found
+				}
+			}
+			if d.ActiveSSA != nil && soleLoad != nil && d.ActiveSSA.LoadReadsPhi[soleLoad.CurrentOffset] {
+				return true
+			}
 			var sourceNode, node *Node
 			if pair.UserIsNextOpcode {
 				if len(pair.CurrentOpcode.Target) != 1 {
@@ -7875,12 +7951,6 @@ func (d *Decompiler) ParseStatement() error {
 					var arrayVal *values.NewExpression
 					if arr, ok := values.UnpackSoltValue(val).(*values.NewExpression); ok && arr.IsArray() {
 						arrayVal = arr
-					}
-					soleLoad := pair.CurrentOpcode
-					if soleLoad != nil && soleLoad.Instr != nil && !isLocalLoadOpcode(soleLoad.Instr.OpCode) {
-						if found := d.findLoadByRef(ref); found != nil {
-							soleLoad = found
-						}
 					}
 					if d.singleUseStoreReachesOtherLoad(storeOp, soleLoad, GetStoreIdx(storeOp), arrayVal) {
 						d.tracef("var-fold", "skip single-use-fold (live across branch) ref=%s storePC=%d usePC=%d",

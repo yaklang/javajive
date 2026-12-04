@@ -23,26 +23,17 @@ func (s SlotKey) String() string {
 	return fmt.Sprintf("s%d", s.Index)
 }
 
-type OriginKind uint8
+type OriginKind = core.SSAOriginKind
 
 const (
-	OriginTop OriginKind = iota
-	OriginParam
-	OriginInstr
-	OriginPhi
-	OriginConst
+	OriginTop = core.SSAOriginTop
+	OriginParam = core.SSAOriginParam
+	OriginInstr = core.SSAOriginInstr
+	OriginPhi = core.SSAOriginPhi
+	OriginConst = core.SSAOriginConst
 )
 
-type Origin struct {
-	Kind OriginKind
-	PC   uint16
-	Slot int
-	Aux  int
-}
-
-func (o Origin) Key() string {
-	return fmt.Sprintf("%d:%d:%d:%d", o.Kind, o.PC, o.Slot, o.Aux)
-}
+type Origin = core.ActiveSSAOrigin
 
 type PhiOperand struct {
 	Edge   methodir.EdgeID

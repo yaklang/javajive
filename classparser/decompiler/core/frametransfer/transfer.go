@@ -432,6 +432,11 @@ func arrayLoad(f *Frame, elem Kind) error {
 		return err
 	}
 	if elem == Ref {
+		if array.Kind == Null {
+			// JVMS 4.10.1.9: aaload on null pushes null, preserving lattice monotonicity
+			// (Null <= Ref("[LC;") => Null <= Ref("C")).
+			return f.push(T(Null))
+		}
 		if array.Kind == Ref && len(array.Class) > 0 && array.Class[0] == '[' {
 			component, used, err := parseField(array.Class[1:])
 			if err != nil || used != len(array.Class)-1 || component.Kind != Ref {
@@ -439,8 +444,7 @@ func arrayLoad(f *Frame, elem Kind) error {
 			}
 			return f.push(component)
 		}
-		// An imprecise merged reference (or null's unreachable normal
-		// edge) carries no component identity. Keep the conservative view.
+		// An imprecise merged reference carries no component identity.
 		return f.push(RefOf("java/lang/Object"))
 	}
 	return f.push(T(elem))

@@ -165,7 +165,7 @@ func (d *Decompiler) parameterWebRefs(webs *slotWeb) map[int]*values.JavaRef {
 		if !ok {
 			continue
 		}
-		if web, ok := webs.entryWeb[slot]; ok {
+		if web, ok := webs.entryWeb[slot]; ok && !(d.ActiveSSA != nil && ref.IsThis) {
 			result[web] = ref
 			d.tracef("var-fold", "parameter slot=%d web=%d type=%s", slot, web, ref.Type().String(d.FunctionContext))
 		}

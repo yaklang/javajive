@@ -4760,8 +4760,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			ctorFieldAssignCount := countConstructorFieldAssignments(statementList, funcCtx.ClassName)
 			instanceHoistCandidates := inertConstructorFieldPrefix(statementList, funcCtx.ClassName)
 			var staticHoistCandidates map[*statements.AssignStatement]bool
+			var leadingEnumAssertion *statements.AssignStatement
 			if funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist {
-				staticHoistCandidates = c.orderedStaticInitializerPrefix(codeAttr, statementList)
+				staticHoistCandidates, leadingEnumAssertion = c.orderedStaticInitializerPrefix(codeAttr, statementList)
 			}
 			initializerPrefix, initializerErr := c.nativeAnonymousOwnerInitializerPrefix(statementList)
 			if initializerErr != nil {
@@ -5235,7 +5236,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					}
 				}
 				if i == len(statementList)-1 && methodType.FunctionType().ReturnType.String(funcCtx) == "void" {
-					if _, ok := statement.(*statements.ReturnStatement); ok {
+					if ret, ok := statement.(*statements.ReturnStatement); ok && !(ret.KeepEmptyBody && len(statementCodes) == 0 && name != "<clinit>" && name != "<init>") {
 						continue
 					}
 				}
@@ -5319,7 +5320,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					default:
 						// A top-level <clinit> statement that produced no hoist event stays in the
 						// static block; from here on nothing may be lifted ahead of it.
-						if hoistEventCount == hoistBefore {
+						if hoistEventCount == hoistBefore && statement != leadingEnumAssertion {
 							staticHoistBarrierHit = true
 						}
 					}

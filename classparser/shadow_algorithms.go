@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	_ "github.com/yaklang/javajive/classparser/decompiler" // Register the production SSA builder.
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
 	"github.com/yaklang/javajive/classparser/decompiler/core/ssabuild"
@@ -15,9 +16,8 @@ import (
 const defaultShadowAnalysisUpdates = 1_000_000
 
 // Install the production shadow pipeline after methodir's snapshot-only hook.
-// It is only called when EnableShadowIR is explicitly set; source reconstruction
-// continues to use the existing printer until the new pipeline has separate
-// parity evidence.
+// The decompiler package also installs the active builder used by ParseBytesCode.
+// Shadow observations remain opt-in and independent of active tier selection.
 func init() { core.ShadowIRBuilder = buildShadowIRAlgorithms }
 
 type shadowAnalysisCounter struct {

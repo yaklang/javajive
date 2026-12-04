@@ -101,6 +101,25 @@ func TestAdversarialArrayLUBAndAALOAD(t *testing.T) {
 			t.Fatalf("idempotence failed for %v: got %v (%v)", x, id, ok)
 		}
 		for _, y := range lattice {
+			xy, okJoin := JoinTypes(x, y)
+			if !okJoin {
+				t.Fatalf("join failed on %v, %v", x, y)
+			}
+			// Monotonicity of AALOAD over valid reference-array operands: x <= y => AALOAD(x) <= AALOAD(y).
+			if xy.Equal(y.DropValue()) {
+				fx := NewFrame(0)
+				fx.Stack = []Type{x, IntConst(0)}
+				outX, _, errX := Transfer(fx, Instr{Op: core.OP_AALOAD})
+				fy := NewFrame(0)
+				fy.Stack = []Type{y, IntConst(0)}
+				outY, _, errY := Transfer(fy, Instr{Op: core.OP_AALOAD})
+				if errX == nil && errY == nil {
+					j, okElem := JoinTypes(outX.Stack[0], outY.Stack[0])
+					if !okElem || !j.Equal(outY.Stack[0].DropValue()) {
+						t.Fatalf("AALOAD non-monotone on %v <= %v: %v vs %v (join=%v)", x, y, outX.Stack[0], outY.Stack[0], j)
+					}
+				}
+			}
 			for _, z := range lattice {
 				xy, ok1 := JoinTypes(x, y)
 				yz, ok2 := JoinTypes(y, z)

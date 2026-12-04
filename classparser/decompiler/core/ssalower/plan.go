@@ -42,6 +42,10 @@ type Options struct {
 }
 
 func exceptionPlan(fn *ssabuild.Function, values *ValueRegistry, cov map[uint16][]Range, maxSpills int, counter ssabuild.WorkCounter) (ExceptionPlan, error) {
+	return exceptionPlanWithPhis(fn, values, cov, maxSpills, nil, counter)
+}
+
+func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map[uint16][]Range, maxSpills int, phisByBlock map[methodir.BlockID][]ssabuild.Phi, counter ssabuild.WorkCounter) (ExceptionPlan, error) {
 	fail := func(format string, args ...any) (ExceptionPlan, error) {
 		return ExceptionPlan{}, fmt.Errorf("unsupported: exception phi: "+format, args...)
 	}
@@ -122,9 +126,14 @@ func exceptionPlan(fn *ssabuild.Function, values *ValueRegistry, cov map[uint16]
 			return ExceptionPlan{}, err
 		}
 		out.Catch = append(out.Catch, CatchBinding{Handler: b.ID, Destination: catchID, Type: b.In.Stack[0].DropValue()})
-		phis, err := fn.PhisOfWithCounter(b.ID, counter)
-		if err != nil {
-			return ExceptionPlan{}, err
+		var phis []ssabuild.Phi
+		if phisByBlock != nil {
+			phis = phisByBlock[b.ID]
+		} else {
+			phis, err = fn.PhisOfWithCounter(b.ID, counter)
+			if err != nil {
+				return ExceptionPlan{}, err
+			}
 		}
 		for _, p := range phis {
 			if err := chargeWork(counter, 1); err != nil {

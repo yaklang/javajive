@@ -138,13 +138,13 @@ func (s *RewriteManager) MergeIf() {
 // the now-dead store node dangling on a fork (entry -> {dead store, consumer}); the dead branch then
 // makes the entry a non-condition node with two successors and ToStatementsFromNode aborts with
 // "multiple next". Removing the dead store collapses the fork into the straight-line consumer path.
-// Detaching is safe: nothing is reachable FROM the node, so its assigned ref cannot reach any use on
-// this path, and any genuine use elsewhere is fed by a different definition.
+// A collapsed expression may still read an arm-local on the surviving path.
 func (s *RewriteManager) RemoveDeadEndAssigns() {
+	kept := map[*core.Node]bool{}
 	for i := 0; i < (1 << 16); i++ {
 		var target *core.Node
 		core.WalkGraph[*core.Node](s.RootNode, func(n *core.Node) ([]*core.Node, error) {
-			if target == nil && n != s.RootNode && len(n.Next) == 0 && len(n.Source) > 0 {
+			if target == nil && n != s.RootNode && !kept[n] && len(n.Next) == 0 && len(n.Source) > 0 {
 				if _, ok := n.Statement.(*statements.AssignStatement); ok {
 					target = n
 				}
@@ -154,11 +154,58 @@ func (s *RewriteManager) RemoveDeadEndAssigns() {
 		if target == nil {
 			return
 		}
+		if s.deadEndHasUnboundRead(target) {
+			kept[target] = true
+			continue
+		}
 		for _, src := range slices.Clone(target.Source) {
 			src.RemoveNext(target)
 		}
 		target.RemoveAllSource()
 	}
+}
+
+// Search every path on which no other definition has executed. A definition
+// kills the path only after its own RHS has been evaluated.
+func (s *RewriteManager) deadEndHasUnboundRead(target *core.Node) bool {
+	a := target.Statement.(*statements.AssignStatement)
+	local, ok := values.UnpackSoltValue(a.LeftValue).(*values.JavaRef)
+	if !ok || local == nil || a.ArrayMember != nil || local.IsParam {
+		return false
+	}
+	same := func(r *values.JavaRef) bool {
+		return r != nil && (values.SameLocal(r, local) || local.Id != nil && r.Id == local.Id)
+	}
+	reads := func(v values.JavaValue) bool {
+		_, refs := values.InspectValue(v)
+		for r := range refs {
+			if same(r) {
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	core.WalkGraph(s.RootNode, func(n *core.Node) ([]*core.Node, error) {
+		if found || n == target {
+			return nil, nil
+		}
+		if other, ok := n.Statement.(*statements.AssignStatement); ok && other.ArrayMember == nil {
+			if r, _ := values.UnpackSoltValue(other.LeftValue).(*values.JavaRef); same(r) {
+				found = reads(other.JavaValue)
+				if other.JavaValue != nil || found {
+					return nil, nil
+				}
+				return n.Next, nil
+			}
+		}
+		walkStatementValues(n.Statement, func(v values.JavaValue) { found = found || reads(v) })
+		if !found && local.Id != nil {
+			found = blockHasUncoveredRef([]statements.Statement{n.Statement}, local.Id, false)
+		}
+		return n.Next, nil
+	})
+	return found
 }
 
 // renderValue renders a JavaValue to source text, swallowing any panic from a value type that needs ctx

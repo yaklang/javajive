@@ -20,6 +20,7 @@ func (d *Decompiler) retainedReferenceJoinRoot(merge *OpCode, candidates []*OpCo
 	if merge == nil || len(merge.Source) < 2 || len(merge.Source) > 512 {
 		return nil
 	}
+	resultKind := ""
 	for _, pred := range merge.Source {
 		if d.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
 			return nil
@@ -34,15 +35,26 @@ func (d *Decompiler) retainedReferenceJoinRoot(merge *OpCode, candidates []*OpCo
 		if typ := v.Type(); typ == nil {
 			return nil
 		} else {
+			kind := "reference"
 			switch raw := typ.RawType().(type) {
 			case *types.JavaClass, *types.JavaArrayType, *types.JavaParameterizedType:
 			case *types.JavaPrimer:
-				if raw.Name != types.JavaString {
+				switch raw.Name {
+				case types.JavaBoolean, types.JavaByte, types.JavaChar, types.JavaShort, types.JavaInteger:
+					kind = types.JavaInteger
+				case types.JavaDouble, types.JavaFloat, types.JavaLong:
+					kind = raw.Name
+				case types.JavaString:
+				default:
 					return nil
 				}
 			default:
 				return nil
 			}
+			if resultKind != "" && resultKind != kind {
+				return nil
+			}
+			resultKind = kind
 		}
 	}
 	return root

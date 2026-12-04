@@ -28,6 +28,10 @@ func ssaStackPhiEvidence(d *core.Decompiler, merge *core.OpCode) (core.StackPhiE
 	if d == nil || merge == nil {
 		return core.StackPhiEvidence{}, false
 	}
+	if p := d.ActiveSSA; p != nil {
+		e := p.StackPhiByPC[merge.CurrentOffset]
+		return e, e.Kind != core.StackPhiUnknown
+	}
 	cache, _ := d.StackPhiEvidenceCache.(*ssaJoinEvidenceCache)
 	if cache == nil {
 		cache = &ssaJoinEvidenceCache{}
