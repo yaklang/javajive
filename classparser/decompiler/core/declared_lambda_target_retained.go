@@ -94,12 +94,20 @@ func inferDeclaredSamInstantiationRetained(name, classSig, sig, erased, actual s
 			return nil
 		}
 	}
+	retTok := declared[len(declared)-1]
 	args := make([]types.JavaType, len(formals))
 	for i, f := range formals {
 		desc, bound := substitutions[f]
 		if !bound {
 			// Only a variable that occurs solely inside nested arguments may default.
+			// When it appears inside a parameterized return token (e.g. `Iterator<E> provide()`),
+			// defaulting to its erased bound (`Object`) makes the SAM return invariant
+			// (`Iterator<Object>`) and rejects any lambda returning `Iterator<Concrete>`;
+			// leave the target raw instead.
 			if !strings.Contains(body, "T"+f+";") || len(erasures[f]) == 0 {
+				return nil
+			}
+			if strings.Contains(retTok, "<") && strings.Contains(retTok, "T"+f+";") {
 				return nil
 			}
 			desc = "L" + strings.ReplaceAll(erasures[f], ".", "/") + ";"

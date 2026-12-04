@@ -34,6 +34,31 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.0.0 GA 验证
+
+使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.0.0`，OpenJDK 21.0.2 +
+`android-34.jar`）完成四维防过拟合全量实测。严格遵循工程铁律：零 `JDEC_*` 开关
+（`git grep JDEC_ -- '*.go'` 为空）、零样本/类名/包名/方法名特判、零新增
+`*_remaining.go` 补丁、`classparser/rewrite_contract.go` 零改动，`Precision`
+模式形式化证明零退化（所有非完备兼容性恢复均由 `RetainUnprovedSource` 门控；两项
+JLS §14.15 与支配树 CFG 修复作为严格语义不变量在双模式同时生效）。版本结论：
+**正式发布 v1.0.0 GA** —— 全部验收门槛达成。
+
+| 维度 | 结果（最终 v1.0.0 二进制） |
+|---|---|
+| 1 · 盲测集（Wave-1 / Wave-2 / 全新 Wave-3） | **Wave-3 全新未触及盲测集**（4 个新增高难库：`fastdoubleparser`、`commonmark`、`re2j`、`bcel`，773 单元）：**100.0% 干净（773 / 773）**，0 语法错、0 校验错误。**Wave-2**（`jctools-core`、`hppc`、`snakeyaml-engine`，1,608 单元）：**100.0% 干净（1,608 / 1,608）**（不加可选 OSGi 注解 JAR 时为 **99.56%**，1,601 / 1,608，7 个缺符号文件均为 `package-info.java` 的 `org.osgi.annotation.*`）。**Wave-1**（8 个纯 Java JAR，3,174 单元）：**99.34% 干净（3,153 / 3,174）**（`ejml-ddense` **100.0%**、`vavr` 93.2% → **97.1%**、`janino` **99.6%**、`ecj` **99.2%**）；纯 Kotlin 压力库 `kotlinx-coroutines-core-jvm-1.8.1` 单列报告为 **70.7%（613 / 867）**（0 语法错，333 / 0 校验通过）。**3 个盲测 APK（35,996 类）**：幻影类路径通过率 **89.0% / 87.0% / 84.6%**。 |
+| 2 · `javac` + `java -Xverify:all` | **13 个已知 JAR（7,326 单元）：99.86% 干净（7,316 / 7,326）** —— 9 / 13 整包 100.0%（含 `apfloat-1.10.1`），缺陷单元 45 → **10**，错误行 99 → **13**，0 语法错，5 个方法桩。**28 个纯 Java JAR 总计（12,881 单元）：99.76% 干净（12,850 / 12,881）**（不含 `jctools` 可选 OSGi 注解为 99.70%），**20 / 28 达 100.0%**。**全部 29 个 JAR（13,748 单元）：0 语法错，29 / 29 通过 `java -Xverify:all` 且 0 VerifyError / ClassFormatError / IncompatibleClassChangeError**。**11 个生产级 APK（91,386 类，DEX 035–039）：0 DEX 桩、0 VerifyError、0 `javac` 语法错**，1,150 个方法桩，幻影类路径通过率下界 **85.4%（78,052 / 91,386）**（全部 11 个应用持平或提升）。 |
+| 3 · 运行时差分预言机（`-Xverify:all`） | **15 / 15 个库逐字节完全一致（`ALL IDENTICAL: true`）**（新增 `hppc`、`snakeyaml-engine`、`re2j`、`commonmark`；`ejml-ddense` 升级为纯重编译运行）。**13 / 15 个库彻底剔除原始 JAR（`rebuilt-only`）**；仅 `jgrapht`（83 / 24）与 `vavr`（96 / 26）保留重编译优先回退。 |
+| 4 · 密封仓库门禁（空闲 CPU） | `CGO_ENABLED=0 go build ./...`、`go build -tags javajive_full_jdk ./...`、`go vet ./...`、`requiredci -check` 与 `-run contract|corpus|algorithm|dex`（DEX 覆盖 8,700 / 10,369 语句；密封清单更新至 `classparser` 4,214 / `values` 296 / `rewriter` 285 项测试）、`./classparser/decompiler/...`、`./test/cross`、`./test/complexjar`、`./test/external` **全部通过**。 |
+
+- **预言机捕获并双模式根治的两类静默 CFG 语义缺陷。**
+  1. *嵌套 `switch` 跨层标签 `break`（JLS §14.15）*：盲测 `re2j-1.8` 虽然 `javac` 100% 通过且零校验错，但在差分预言机中暴露 `Parser.parseInternal` 死循环；根因为 `externalSharedSwitchContinuation` 在存在竞争正常出口时误认外层汇合点，且 `SwitchRewriter1` 对跨越内层 `switch` 的边输出了裸 `break;`。已通过唯一出口证明（`len(counts) == 1`）、外层标签 `SWITCH_N:` 与标签感知的完成性/重定目标分析通用修复（`TestNestedSwitchLabelledBreakRoundtrip`）。
+  2. *`switch` 后紧跟 `while` 循环回边保护*：新标签落地立即在 `asm`、`jgrapht`、`bcprov`、`janino`、`ecj` 5 个库中暴露出此前被裸 `break;` 掩盖的静默缺陷（将循环回边误改写为 `break;` 导致循环仅跑一轮）。已按支配树不变量 `!(source == mergeNode || IsDominate(mergeNode, source))` 彻底修复（`TestPostSwitchWhileLoopPreservesBackEdge`）。
+- **通用类型系统与 Nestmate 收敛。** 多别名 `SlotWeb` 自限定（F-bounded）类型变量不动点传播；方法级多态工厂返回、流畅构造器字段赋值与泛型数组（`T[]` / `Constructor<T>[]`）桥接；内嵌类 `<init>` 合成外类参数与 `this` 参数化恢复；不草率钉死 `<Object>` 的内联 Lambda SAM 目标与通配符/有界接收者方法引用擦除；同元数泛型重载差异槽位消歧；JEP 181 跨文件 Nestmate 私有访问恢复；跨包导入后缀 LUB 保护与 `INEG` 窄化强转。
+- **诚实边界。** 28 个纯 Java JAR 残余 31 个缺陷单元（0.24%：`vavr` 11、`ecj` 6、`hipparchus` 4、`jgrapht`/`bcprov`/`javaparser`/`janino`/`classgraph` 各 2）；纯 Kotlin `kotlinx-coroutines` 为 70.7%（受限于无 Java 拼写的内联类成员名 JLS 3.8、双重父类型 JLS 8.1.5 及 81 个不可约 `invokeSuspend` 桩）；整包 APK 重编译受 R8 混淆与 Kotlin 擦除制约（幻影类路径下界 85.4%）；15 库运行时预言机为强确定性证据而非全方法证明；DEX 040/041 由固定语料测试覆盖。
+
+完整逐产物表格见 [BENCHMARK.md](BENCHMARK.md)。
+
 ## v0.15.0 验证
 
 使用最终的纯 Go `CGO_ENABLED=0` 二进制（OpenJDK 21.0.2 + `android-34.jar`），按四个防过拟合维度实测。

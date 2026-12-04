@@ -63,31 +63,55 @@ func isBreakStatement(st statements.Statement) bool {
 }
 
 // Unlike conservative loop-pruning queries, switch completion needs a break
-// owned by this exact lexical switch. Inner loops/switches capture bare breaks;
-// labelled transfers leave some other construct. Conditionals, monitors and
-// catch regions introduce no break owner of their own.
-func switchBodyHasOwnedBreak(body []statements.Statement) bool {
+// owned by this exact lexical switch: an unlabeled break not nested inside an
+// inner switch/loop, or a labelled break targeting this switch's own label.
+// Conditionals, monitors and catch regions introduce no break owner of their own.
+func switchBodyHasOwnedBreak(body []statements.Statement, switchLabel string, directlyInSwitch bool) bool {
 	for _, st := range body {
 		switch s := st.(type) {
 		case *statements.CustomStatement:
-			if isBreakStatement(s) {
+			if kind, label, known := s.SourceTransferProtocol(); known {
+				if kind == "break" && (label == "" && directlyInSwitch || switchLabel != "" && label == switchLabel) {
+					return true
+				}
+			} else if directlyInSwitch && isBreakStatement(s) {
 				return true
 			}
 		case *statements.IfStatement:
-			if switchBodyHasOwnedBreak(s.IfBody) || switchBodyHasOwnedBreak(s.ElseBody) {
+			if switchBodyHasOwnedBreak(s.IfBody, switchLabel, directlyInSwitch) || switchBodyHasOwnedBreak(s.ElseBody, switchLabel, directlyInSwitch) {
 				return true
 			}
 		case *statements.TryCatchStatement:
-			if switchBodyHasOwnedBreak(s.TryBody) {
+			if switchBodyHasOwnedBreak(s.TryBody, switchLabel, directlyInSwitch) {
 				return true
 			}
 			for _, branch := range s.CatchBodies {
-				if switchBodyHasOwnedBreak(branch) {
+				if switchBodyHasOwnedBreak(branch, switchLabel, directlyInSwitch) {
 					return true
 				}
 			}
 		case *statements.SynchronizedStatement:
-			if switchBodyHasOwnedBreak(s.Body) {
+			if switchBodyHasOwnedBreak(s.Body, switchLabel, directlyInSwitch) {
+				return true
+			}
+		case *statements.SwitchStatement:
+			if switchLabel != "" {
+				for _, arm := range s.Cases {
+					if arm != nil && switchBodyHasOwnedBreak(arm.Body, switchLabel, false) {
+						return true
+					}
+				}
+			}
+		case *statements.DoWhileStatement:
+			if switchLabel != "" && switchBodyHasOwnedBreak(s.Body, switchLabel, false) {
+				return true
+			}
+		case *statements.WhileStatement:
+			if switchLabel != "" && switchBodyHasOwnedBreak(s.Body, switchLabel, false) {
+				return true
+			}
+		case *statements.ForStatement:
+			if switchLabel != "" && switchBodyHasOwnedBreak(s.SubStatements, switchLabel, false) {
 				return true
 			}
 		}
@@ -131,8 +155,8 @@ func switchCompletesNormally(sw *statements.SwitchStatement) bool {
 		return true // an unmatched value falls through past the switch.
 	}
 	for i, c := range sw.Cases {
-		if switchBodyHasOwnedBreak(c.Body) {
-			// A nested conditional can break before the arm's final return.
+		if switchBodyHasOwnedBreak(c.Body, sw.Label, true) {
+			// A nested conditional or inner switch/loop can break to this switch before the arm's final return.
 			return true
 		}
 		if len(c.Body) == 0 {
@@ -401,12 +425,17 @@ func externalSharedSwitchContinuation(manager *RewriteManager, owner *core.Node,
 			counts[exit]++
 		}
 	}
+	// Require a UNIQUE non-dominated forward exit target across all case bodies.
+	// When another distinct forward exit exists (even with count == 1, such as a
+	// default arm continuing to an enclosing if's post-if join while other arms
+	// jump directly to an enclosing switch's merge), the higher-count target is
+	// not a proved continuation of this inner switch.
+	if len(counts) != 1 {
+		return nil
+	}
 	var candidate *core.Node
 	for target, count := range counts {
 		if count >= 2 {
-			if candidate != nil {
-				return nil
-			}
 			candidate = target
 		}
 	}
@@ -555,6 +584,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		mergeNode = shared
 	}
 	if mergeNode != nil {
+		node.SwitchHasProvedMerge = true
 		allSources := slices.Clone(mergeNode.Source)
 		for _, source := range allSources {
 			// The switch's own edge into the merge needs no `break` leaf and, crucially, must be left in
@@ -576,11 +606,27 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			// leaf emits `break` with no enclosing switch ("break outside switch or loop"). Only the
 			// switch's OWN case bodies (transitively dominated by the switch node) may break to the
 			// merge; leave external edges intact so control flows naturally into the merge.
-			//=1 restores the legacy (buggy) behavior.
 			if !utils.IsDominate(manager.DominatorMap, node, source) {
 				continue
 			}
-			breakNode := manager.NewNode(statements.NewSourceTransferStatement("break", ""))
+			// Any predecessor equal to or dominated by mergeNode is a back-edge
+			// of a loop headed at mergeNode (control has already left this
+			// switch), never a case body exiting the switch. Rewriting it into
+			// a break leaf would sever that post-switch loop's back-edge.
+			if source == mergeNode || utils.IsDominate(manager.DominatorMap, mergeNode, source) {
+				continue
+			}
+			breakLabel := ""
+			if switchBreakNeedsLabel(manager, node, source, mergeNode) {
+				if node.SwitchLabel == "" {
+					node.SwitchLabel = manager.NewSwitchLabel()
+				}
+				breakLabel = node.SwitchLabel
+			}
+			breakNode := manager.NewNode(statements.NewSourceTransferStatement("break", breakLabel))
+			if breakLabel != "" {
+				breakNode.IsJmp = true
+			}
 			// Keep the semantic destination after replacing the edge with a
 			// printable break leaf. Enclosing-loop analysis still needs it.
 			breakNode.HideNext = mergeNode
@@ -603,6 +649,46 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	node.MergeNode = mergeNode
 	node.SwitchPrepared = true
 	return nil
+}
+
+// JLS §14.15: an unlabeled break transfers control out of the innermost
+// enclosing switch or loop. When an edge targeting owner's merge originates
+// inside a nested switch (or inside a nested loop whose own normal exit differs
+// from mergeNode), the break must carry owner's label so inner constructs do
+// not capture it.
+func switchBreakNeedsLabel(manager *RewriteManager, owner, source, mergeNode *core.Node) bool {
+	if manager == nil || owner == nil || source == nil {
+		return false
+	}
+	for _, sw := range manager.SwitchNode {
+		if sw == nil || sw == owner {
+			continue
+		}
+		if utils.IsDominate(manager.DominatorMap, owner, sw) &&
+			(sw == source || utils.IsDominate(manager.DominatorMap, sw, source)) {
+			if sw.SwitchHasProvedMerge && sw.MergeNode != nil &&
+				(source == sw.MergeNode || utils.IsDominate(manager.DominatorMap, sw.MergeNode, source)) {
+				continue
+			}
+			return true
+		}
+	}
+	for _, loop := range manager.WhileNode {
+		if loop == nil || len(loop.Next) == 0 {
+			continue
+		}
+		if utils.IsDominate(manager.DominatorMap, owner, loop) &&
+			(loop == source || utils.IsDominate(manager.DominatorMap, loop, source)) {
+			if !manager.loopBody(loop, loop.Next[0], manager.LoopRegionReducible).Has(source) {
+				continue
+			}
+			loopEnd := manager.searchLoopEnd(loop, loop.Next[0], manager.LoopRegionReducible)
+			if loopEnd != nil && loopEnd != mergeNode {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func externalSharedSwitchDefaultContinuation(manager *RewriteManager, owner, target *core.Node) bool {
@@ -803,6 +889,7 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	}
 	caseItems := []*statements.CaseItem{}
 	switchStatement := statements.NewSwitchStatement(data, caseItems)
+	switchStatement.Label = node.SwitchLabel
 	caseStartNodesMap := map[*core.Node]struct{}{}
 	caseMap.ForEach(func(i switchLabel, v *core.Node) bool {
 		caseStartNodesMap[v] = struct{}{}
@@ -972,7 +1059,39 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		}
 		return !IsEndNode(node)
 	})
-	for _, node := range NodeDeduplication(endNodes) {
+	postTargets := NodeDeduplication(endNodes)
+	// When SwitchRewriter1 left this switch without a proved merge (e.g. only
+	// one arm exited normally after outer-switch labelled breaks were sealed),
+	// any non-last arm whose sole non-terminal CFG exit is the unique post-switch
+	// target must end with `break` rather than falling into the next physical case.
+	if !node.SwitchHasProvedMerge && len(postTargets) == 1 {
+		postTarget := postTargets[0]
+		if _, isCaseStart := caseStartNodesMap[postTarget]; !isCaseStart {
+			for idx, ci := range caseItems {
+				if idx == len(caseItems)-1 || len(ci.Body) == 0 || !bodyCompletesNormally(ci.Body) {
+					continue
+				}
+				exits := caseExitsMap[ci]
+				hasPost := false
+				allPost := true
+				for _, ex := range exits {
+					if IsEndNode(ex) {
+						continue
+					}
+					if ex == postTarget {
+						hasPost = true
+					} else {
+						allPost = false
+						break
+					}
+				}
+				if hasPost && allPost {
+					ci.Body = append(ci.Body, statements.NewSourceTransferStatement("break", ""))
+				}
+			}
+		}
+	}
+	for _, node := range postTargets {
 		switchNode.AddNext(node)
 	}
 	// Case-local transfers remain abrupt edges of the structured switch.

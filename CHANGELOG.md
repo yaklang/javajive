@@ -1,5 +1,32 @@
 # Changelog
 
+## v1.0.0 — 2026-12-04
+
+**v1.0.0 GA release** — pure-Go Java & Android decompilation and bytecode toolkit (`CGO_ENABLED=0`, zero assembly, zero `JDEC_*` switches, zero overfitting, zero `Precision`-mode degradation). All four anti-overfitting release gates passed with the single final binary (`javajive 1.0.0`, OpenJDK 21.0.2 + `android-34.jar`).
+
+- **Control flow (JLS §14.15 & dominator-tree semantic invariants — active in both `Precision` and `Compatibility` modes)**
+  - Caught by the expanded differential runtime oracle on unseen `re2j-1.8` (`Parser.parseInternal` compiled 100% and passed `-Xverify:all`, yet looped indefinitely at runtime): `externalSharedSwitchContinuation` now requires a unique non-dominated forward exit target (`len(counts) == 1`), `SwitchRewriter1` labels outer switches (`SWITCH_N:`) and emits labelled `break SWITCH_N;` across nested switches or non-matching inner loops, `switchCompletesNormally` / `blockTerminates` / `retargetSwitchExitBreaks` track labelled switch breaks, and unresolved inner switches re-check once outer switches seal escaping edges. Regression tests: `TestNestedSwitchLabelledBreakRoundtrip` (both modes), `TestSwitchCompletionTracksLabelledBreakAndRetarget`, `TestExternalSwitchContinuationRequiresUniqueForwardNonLabelJoin/competing_single_exit`.
+  - Caught immediately by the new `SWITCH_N:` label across `asm`, `jgrapht`, `bcprov`, `janino`, and `ecj`: `SwitchRewriter1` previously rewrote back-edges of `while` loops headed directly at a switch's `mergeNode` into bare `break;` leaves (compiling cleanly while silently truncating those loops to one iteration). Fixed by skipping predecessors where `source == mergeNode || IsDominate(mergeNode, source)` and restricting `switchBreakNeedsLabel` to edges truly inside a nested switch or loop body. Regression test: `TestPostSwitchWhileLoopPreservesBackEdge` (both modes).
+- **Method-scope generic type inference, lambdas & nestmates (all unproved recoveries gated on `RetainUnprovedSource`)**
+  - Multi-alias unified `SlotWeb` F-bounded type-variable fixed-point propagation (`scoped_reference_web.go`), preserving type-variable declarations through chained calls and synthetic `checkcast erasure(T)`.
+  - Method-scope generic factory return raw bridging (bounded method type variables, static generic factories fed `Object`/supertype arguments, wildcard-parameterized same-erasure receivers like `Predicate<? super T>.negate()`), zero-arg static fluent generic builder field-store bridging, and `T[]` / `Constructor<T>[]` generic array return casts (`java_statements.go`).
+  - Enclosing `<init>` synthetic outer parameter (`slot == 1`) and `this` parameterization recovery from lexical parents (`field_receiver.go`, `expression.go`).
+  - `LambdaMetafactory` primitive unboxing forwarding on raw receivers (JLS §5.1.8), non-erasing inline lambda SAM instantiation for unbound type params in invariant parameterized returns (`declared_lambda_target_retained.go`), and wildcard/parameterized-bound method-reference receiver erasure (`methodref_erased_receiver.go`).
+  - Differential-slot minimal disambiguation casts for same-arity generic overloads and ternary raw-vs-bounded-poly bridging.
+  - JEP 181 `NestHost` / `NestMembers` cross-file private member access recovery in archive decompilation (JVMS §4.7.28 / §5.4.4).
+  - Same-package guard on `importedSuffixLUB` (preventing cross-package camel-suffix guesses from clobbering IR-proved supertypes) and `INEG` short/byte unary numeric promotion narrowing casts.
+- **Validation (single final `v1.0.0` binary, `CGO_ENABLED=0`, OpenJDK 21.0.2 + `android-34.jar`)**
+  - **Known-13 JARs (7,326 units)**: **99.86% clean (7,316 / 7,326)** — 9 / 13 at 100.0% (including `apfloat-1.10.1`), failing units 45 → **10**, error lines 99 → **13**, 0 syntax errors, 5 method stubs, 13 / 13 verified with 0 VerifyError.
+  - **Wave-1 holdout (9 JARs, 4,041 units)**: 8 pure-Java JARs **99.34% clean (3,153 / 3,174)** (`ejml-ddense` **100.0%**, `vavr` 93.2% → **97.1%**, `janino` **99.6%**, `ecj` **99.2%**); pure-Kotlin stress JAR `kotlinx-coroutines-core-jvm-1.8.1` reported separately at **70.7% (613 / 867)** (0 syntax errors, 333 / 0 verified).
+  - **Wave-2 (3 JARs, 1,608 units)**: **100.0% clean (1,608 / 1,608)** with optional OSGi annotations for `jctools` (**99.56%**, 1,601 / 1,608 without OSGi — all 7 are `package-info.java` `org.osgi.annotation.*`); `hppc-0.10.0` 1,040 / 1,040 = 100.0%.
+  - **Wave-3 untouched blind holdout (4 new JARs: `fastdoubleparser-2.0.1`, `commonmark-0.24.0`, `re2j-1.8`, `bcel-6.10.0`; 773 units)**: **100.0% clean (773 / 773)**, 0 syntax errors, 0 VerifyError.
+  - **All 28 pure-Java JARs combined (12,881 units)**: **99.76% clean (12,850 / 12,881)** (99.70% without optional OSGi annotations), **20 / 28 at 100.0%**, 0 syntax errors; **all 29 JARs (13,748 units) 29 / 29 verified under `java -Xverify:all` with 0 VerifyError / ClassFormatError / IncompatibleClassChangeError**.
+  - **Differential runtime oracle (`java -Xverify:all`)**: **15 / 15 libraries byte-identical (`ALL IDENTICAL: true`)** — **13 / 15 in `rebuilt-only` mode (original library JAR excluded)** (adding `hppc`, `snakeyaml-engine`, `re2j`, `commonmark`, and upgrading `ejml-ddense` from fallback to rebuilt-only); only `jgrapht` (83 / 24) and `vavr` (96 / 26) use fallback.
+  - **11 production Android APKs (8 known + 3 unseen, 91,386 classes, DEX 035–039)**: **0 DEX stubs, 0 JVM VerifyError, 0 `javac` syntax errors**, 1,150 method stubs, **85.4% (78,052 / 91,386)** phantom-classpath clean lower bound (equal or higher on all 11 apps).
+  - **Sealed repository gates (100% idle CPU)**: `CGO_ENABLED=0 go build ./...`, `go build -tags javajive_full_jdk ./...`, `go vet ./...`, `requiredci -check`, `requiredci -run contract|corpus|algorithm|dex` (DEX coverage 8,700 / 10,369; sealed inventory updated to `classparser` 4,214 / `values` 296 / `rewriter` 285 tests), `./classparser/decompiler/...`, `./test/cross`, `./test/complexjar`, `./test/external` — all pass.
+  - Updated `javajive.go` (`Version = "1.0.0"`), `site/index.html` (1:1 EN/ZH parity), `README.md`, `README.zh-CN.md`, `BENCHMARK.md`.
+
+
 ## v0.15.0 — 2026-12-04
 
 Four-dimension, anti-overfitting convergence release. No `JDEC_*` switch, no class/package/method-keyed

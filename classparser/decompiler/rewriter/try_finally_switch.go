@@ -16,7 +16,7 @@ func (p *finallyProof) internalSwitchCovered(root *statements.SwitchStatement, c
 	var block func([]statements.Statement, int) bool
 	var selection func(*statements.SwitchStatement, int) bool
 	selection = func(sw *statements.SwitchStatement, depth int) bool {
-		if sw == nil || sw.Value == nil || sw.Value.Type() == nil || len(sw.Cases) > 64 || depth > 24 || !finallyCoveredValue(sw.Value, covered) {
+		if sw == nil || sw.Label != "" || sw.Value == nil || sw.Value.Type() == nil || len(sw.Cases) > 64 || depth > 24 || !finallyCoveredValue(sw.Value, covered) {
 			return false
 		}
 		typ, known := sw.Value.Type().RawType().(*types.JavaPrimer)

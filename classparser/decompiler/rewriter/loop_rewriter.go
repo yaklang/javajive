@@ -803,40 +803,67 @@ func (s *RewriteManager) searchLoopEnd(loop, start *core.Node, reducible bool) *
 	return end
 }
 
-// retargetSwitchExitBreaks labels unlabeled breaks in the direct case bodies of
-// a switch that forms the whole infinite loop body. A case break then leaves
-// both the switch and the loop, which is what the original CFG edge to the
-// post-loop continuation records. Nested loops and switches keep their own
-// break scope and are not traversed.
+// retargetSwitchExitBreaks labels breaks targeting sw (both unlabeled breaks
+// directly in sw's case bodies and labelled breaks targeting sw.Label inside
+// nested switches/loops) when sw forms the whole infinite loop body. A case
+// break then leaves both the switch and the loop, which is what the original
+// CFG edge to the post-loop continuation records. Unlabeled breaks in nested
+// loops and switches keep their own break scope.
 func retargetSwitchExitBreaks(sw *statements.SwitchStatement, label string) {
 	if sw == nil || label == "" {
 		return
 	}
-	var walk func([]statements.Statement)
-	walk = func(body []statements.Statement) {
+	oldLabel := sw.Label
+	var walk func([]statements.Statement, bool)
+	walk = func(body []statements.Statement, directlyInSwitch bool) {
 		for _, st := range body {
 			switch x := st.(type) {
 			case *statements.CustomStatement:
-				if kind, target, ok := x.SourceTransferProtocol(); ok && kind == "break" && target == "" {
-					x.RetargetSourceTransfer("break", label)
+				if kind, target, ok := x.SourceTransferProtocol(); ok && kind == "break" {
+					if (directlyInSwitch && target == "") || (oldLabel != "" && target == oldLabel) {
+						x.RetargetSourceTransfer("break", label)
+					}
 				}
 			case *statements.IfStatement:
-				walk(x.IfBody)
-				walk(x.ElseBody)
+				walk(x.IfBody, directlyInSwitch)
+				walk(x.ElseBody, directlyInSwitch)
 			case *statements.TryCatchStatement:
-				walk(x.TryBody)
+				walk(x.TryBody, directlyInSwitch)
 				for _, handler := range x.CatchBodies {
-					walk(handler)
+					walk(handler, directlyInSwitch)
 				}
 			case *statements.SynchronizedStatement:
-				walk(x.Body)
+				walk(x.Body, directlyInSwitch)
+			case *statements.SwitchStatement:
+				if oldLabel != "" {
+					for _, arm := range x.Cases {
+						if arm != nil {
+							walk(arm.Body, false)
+						}
+					}
+				}
+			case *statements.DoWhileStatement:
+				if oldLabel != "" {
+					walk(x.Body, false)
+				}
+			case *statements.WhileStatement:
+				if oldLabel != "" {
+					walk(x.Body, false)
+				}
+			case *statements.ForStatement:
+				if oldLabel != "" {
+					walk(x.SubStatements, false)
+				}
 			}
 		}
 	}
 	for _, item := range sw.Cases {
 		if item != nil {
-			walk(item.Body)
+			walk(item.Body, true)
 		}
+	}
+	if oldLabel != "" {
+		sw.Label = ""
 	}
 }
 

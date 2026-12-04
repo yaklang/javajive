@@ -110,6 +110,10 @@ func (s *RewriteManager) NewLoopLabel() string {
 	s.LabelId++
 	return fmt.Sprintf("LOOP_%d", s.LabelId)
 }
+func (s *RewriteManager) NewSwitchLabel() string {
+	s.LabelId++
+	return fmt.Sprintf("SWITCH_%d", s.LabelId)
+}
 
 func (s *RewriteManager) IrreducibleDispatchError() string {
 	if s == nil {
@@ -1073,7 +1077,23 @@ func (s *RewriteManager) Rewrite() error {
 			}
 		}
 	})
-	for _, node := range s.TopologicalSortReverse(s.SwitchNode) {
+	switchOrder := s.TopologicalSortReverse(s.SwitchNode)
+	for _, node := range switchOrder {
+		err := SwitchRewriter1(s, node)
+		if err != nil {
+			return err
+		}
+		s.refreshDominatorsShared()
+	}
+	// When an enclosing switch seals escaping edges from a nested switch into
+	// labelled breaks, an inner switch that previously observed competing
+	// forward boundaries may now have a unique continuation. Re-check only
+	// switches that did not yet prove a merge boundary.
+	for _, node := range switchOrder {
+		if node.SwitchHasProvedMerge {
+			continue
+		}
+		node.SwitchPrepared = false
 		err := SwitchRewriter1(s, node)
 		if err != nil {
 			return err

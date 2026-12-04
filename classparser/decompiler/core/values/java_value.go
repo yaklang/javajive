@@ -954,9 +954,102 @@ func (j *TernaryExpression) String(funcCtx *class_context.ClassContext) string {
 	}
 	if rt, ok := reduced.(*TernaryExpression); ok {
 		condition := branchConditionView(rt.Condition)
-		return fmt.Sprintf("(%s) ? (%s) : (%s)", condition.String(funcCtx), rt.TrueValue.String(funcCtx), rt.FalseValue.String(funcCtx))
+		tStr := rt.TrueValue.String(funcCtx)
+		fStr := rt.FalseValue.String(funcCtx)
+		if funcCtx != nil && funcCtx.RetainUnprovedSource {
+			tStr, fStr = retainedTernaryRawPolyBridge(rt.TrueValue, rt.FalseValue, tStr, fStr, funcCtx)
+		}
+		return fmt.Sprintf("(%s) ? (%s) : (%s)", condition.String(funcCtx), tStr, fStr)
 	}
 	return reduced.String(funcCtx)
+}
+
+// retainedTernaryRawPolyBridge resolves JLS 15.25.3 poly conditional inference
+// conflicts (in RetainUnprovedSource mode only) when one branch has a raw
+// unparameterized reference type `R` and the other branch is a 0-arg static
+// generic factory returning `R` whose method type parameter has a non-Object
+// upper bound (e.g. `Comparator.naturalOrder()` alongside raw `Comparator`).
+// Casting the bounded poly branch to raw `(R)` breaks target-type propagation
+// into the bounded method variable with identical runtime semantics.
+func retainedTernaryRawPolyBridge(trueVal, falseVal JavaValue, tStr, fStr string, funcCtx *class_context.ClassContext) (string, string) {
+	if trueVal == nil || falseVal == nil || funcCtx == nil {
+		return tStr, fStr
+	}
+	if cast := rawBridgeForBoundedPolyArm(trueVal, falseVal, funcCtx); cast != "" {
+		fStr = fmt.Sprintf("(%s)(%s)", cast, fStr)
+		return tStr, fStr
+	}
+	if cast := rawBridgeForBoundedPolyArm(falseVal, trueVal, funcCtx); cast != "" {
+		tStr = fmt.Sprintf("(%s)(%s)", cast, tStr)
+		return tStr, fStr
+	}
+	return tStr, fStr
+}
+
+func rawBridgeForBoundedPolyArm(rawArm, polyArm JavaValue, funcCtx *class_context.ClassContext) string {
+	ra := UnpackSoltValue(rawArm)
+	pa := UnpackSoltValue(polyArm)
+	if ra == nil || pa == nil || IsNullLiteral(ra) || IsNullLiteral(pa) {
+		return ""
+	}
+	rt := ra.Type()
+	if rt == nil || rt.IsArray() {
+		return ""
+	}
+	if _, isParam := types.AsParameterizedType(rt); isParam {
+		return ""
+	}
+	rawClass, ok := types.RawClassFQN(rt)
+	if !ok || rawClass == "" || rawClass == "java.lang.Object" || funcCtx.IsTypeParam(rawClass) {
+		return ""
+	}
+	call, isCall := pa.(*FunctionCallExpression)
+	if !isCall || call == nil || !call.IsStatic || len(call.Arguments) != 0 {
+		return ""
+	}
+	pt := call.Type()
+	if pt == nil {
+		return ""
+	}
+	polyRaw, ok := types.RawClassFQN(pt)
+	if !ok || polyRaw != rawClass {
+		return ""
+	}
+	if !isBoundedZeroArgStaticGenericCall(call, funcCtx) {
+		return ""
+	}
+	return types.NewJavaClass(rawClass).String(funcCtx)
+}
+
+func isBoundedZeroArgStaticGenericCall(call *FunctionCallExpression, funcCtx *class_context.ClassContext) bool {
+	if call == nil || !call.IsStatic || len(call.Arguments) != 0 {
+		return false
+	}
+	// Known JDK 0-arg static generic factories with non-Object type-parameter upper bounds.
+	if call.ClassName == "java.util.Comparator" && (call.FunctionName == "naturalOrder" || call.FunctionName == "reverseOrder") {
+		return true
+	}
+	if funcCtx == nil {
+		return false
+	}
+	sig := ""
+	if call.ClassName == funcCtx.ClassName {
+		sig = funcCtx.MethodSignatureByDesc(call.FunctionName, call.Descriptor)
+	}
+	if sig == "" && funcCtx.SiblingClassSig != nil {
+		if _, methods, ok := funcCtx.SiblingClassSig(strings.ReplaceAll(call.ClassName, ".", "/")); ok && methods != nil {
+			sig = methods[class_context.MethodDescKey(call.FunctionName, call.Descriptor)]
+		}
+	}
+	if sig == "" {
+		return false
+	}
+	for _, bound := range types.ClassFormalTypeParamErasures(sig) {
+		if bound != "" && bound != "java.lang.Object" {
+			return true
+		}
+	}
+	return false
 }
 
 func ternaryTooLarge(v JavaValue, limit int) bool {

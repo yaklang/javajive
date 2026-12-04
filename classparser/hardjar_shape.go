@@ -9211,11 +9211,41 @@ func fieldDeclaredSimpleType(body, field string) string {
 	return bestTyp
 }
 
+func importedTypePackage(body, simple string) string {
+	needle := "." + simple + ";"
+	from := 0
+	for {
+		rel := strings.Index(body[from:], "import ")
+		if rel < 0 {
+			break
+		}
+		i := from + rel
+		semi := strings.Index(body[i:], ";")
+		if semi < 0 || semi > 160 {
+			from = i + 7
+			continue
+		}
+		stmt := strings.TrimSpace(body[i+len("import ") : i+semi+1])
+		if strings.HasSuffix(stmt, needle) && !strings.HasPrefix(stmt, "static ") {
+			return strings.TrimSpace(stmt[:len(stmt)-len(needle)])
+		}
+		from = i + semi + 1
+	}
+	if idx := strings.Index(body, "package "); idx >= 0 {
+		if semi := strings.Index(body[idx:], ";"); semi > len("package ") && semi < 160 {
+			return strings.TrimSpace(body[idx+len("package ") : idx+semi])
+		}
+	}
+	return ""
+}
+
 func importedSuffixLUB(body, t1, t2 string) string {
 	suf := commonCamelSuffix(t1, t2)
 	if suf == "" {
 		return ""
 	}
+	pkg1 := importedTypePackage(body, t1)
+	pkg2 := importedTypePackage(body, t2)
 	best := ""
 	from := 0
 	for {
@@ -9234,6 +9264,16 @@ func importedSuffixLUB(body, t1, t2 string) string {
 		if simple == t1 || simple == t2 || !isSimpleClassIdent(simple) {
 			from = i + semi + 1
 			continue
+		}
+		if dot := strings.LastIndexByte(imp, '.'); dot <= 0 {
+			from = i + semi + 1
+			continue
+		} else {
+			candPkg := strings.TrimSpace(imp[:dot])
+			if (pkg1 != "" || pkg2 != "") && candPkg != pkg1 && candPkg != pkg2 {
+				from = i + semi + 1
+				continue
+			}
 		}
 		if !strings.HasSuffix(simple, suf) {
 			from = i + semi + 1

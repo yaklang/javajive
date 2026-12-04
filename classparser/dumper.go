@@ -4106,9 +4106,10 @@ func stmtTerminates(st statements.Statement, funcCtx *class_context.ClassContext
 			item := s.Cases[i]
 			hasDefault = hasDefault || item.IsDefault
 			if len(item.Body) > 0 {
-				// An unlabeled break completes the switch normally, while
-				// an empty grouped case inherits the following case's flow.
-				chainTerminal = blockTerminates(item.Body, funcCtx) && !loopBodyHasEscapingBreak(item.Body, "", true, funcCtx)
+				// An unlabeled break (or labelled break targeting this switch)
+				// completes the switch normally, while an empty grouped case
+				// inherits the following case's flow.
+				chainTerminal = blockTerminates(item.Body, funcCtx) && !loopBodyHasEscapingBreak(item.Body, s.Label, true, funcCtx)
 			}
 			if !chainTerminal {
 				return false
@@ -4406,7 +4407,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// separate access bridge rather than changing the original declaration.
 	// A proved lexical access family needs the original private constructors;
 	// widening them would prevent javac from regenerating its synthetic bridge.
-	if c.nestDemotePrivateMember(method) && !isSerializationHookMethod(name) && (name == "<init>" || method.AccessFlags&StaticFlag != 0) && !(name == "<init>" && c.nativeAnonymousRoot != nil && len(c.nativeAnonymousRoot.bridges) > 0) {
+	demotePrivateMethod := c.nestDemotePrivateMember(method) && !isSerializationHookMethod(name) && !(name == "<init>" && c.nativeAnonymousRoot != nil && len(c.nativeAnonymousRoot.bridges) > 0) &&
+		(name == "<init>" || method.AccessFlags&StaticFlag != 0 || (c.options.RetainUnprovedSource && c.options.Mode != Precision && c.nestPrivateInstanceMethodSafe(method)))
+	if demotePrivateMethod {
 		accessFlags = strings.TrimSpace(strings.ReplaceAll(accessFlags, "private", ""))
 	}
 	methodType, err := types.ParseMethodDescriptor(descriptor)
@@ -4507,15 +4510,30 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		}
 		params := methodType.FunctionType().ParamTypes
 		for paramIndex, captureIndex := 0, captureOffset; paramIndex < len(params) && captureIndex < len(captureTypes); paramIndex, captureIndex = paramIndex+1, captureIndex+1 {
-			captured, ok := types.AsParameterizedType(captureTypes[captureIndex])
-			if !ok || captured == nil || captured.RawClassName == "" || params[paramIndex] == nil || params[paramIndex].IsArray() {
+			if params[paramIndex] == nil || params[paramIndex].IsArray() || captureTypes[captureIndex] == nil {
 				continue
 			}
 			descriptorClass, ok := params[paramIndex].RawType().(*types.JavaClass)
-			if !ok || descriptorClass == nil || descriptorClass.Name != captured.RawClassName {
+			if !ok || descriptorClass == nil {
 				continue
 			}
-			params[paramIndex] = captureTypes[captureIndex].Copy()
+			if captured, ok := types.AsParameterizedType(captureTypes[captureIndex]); ok && captured != nil && captured.RawClassName != "" {
+				if descriptorClass.Name == captured.RawClassName {
+					params[paramIndex] = captureTypes[captureIndex].Copy()
+				}
+				continue
+			}
+			if c.options.RetainUnprovedSource && c.FuncCtx != nil {
+				if tvName, isTV := types.TypeVariableName(captureTypes[captureIndex]); isTV && c.FuncCtx.IsTypeParam(tvName) && !c.FuncCtx.RawEraseTypeVar(tvName) {
+					if erasure := values.TypeVarFirstBoundErasure(c.FuncCtx, tvName); erasure != "" && erasure == descriptorClass.Name {
+						params[paramIndex] = types.NewJavaTypeVariable(tvName)
+					}
+				} else if jc, isClass := captureTypes[captureIndex].RawType().(*types.JavaClass); isClass && jc != nil && c.FuncCtx.IsTypeParam(jc.Name) && !c.FuncCtx.RawEraseTypeVar(jc.Name) {
+					if erasure := values.TypeVarFirstBoundErasure(c.FuncCtx, jc.Name); erasure != "" && erasure == descriptorClass.Name {
+						params[paramIndex] = types.NewJavaTypeVariable(jc.Name)
+					}
+				}
+			}
 		}
 	}
 	// A synthetic access-bridge constructor carries NO Signature attribute, so its parameters stay
@@ -4552,7 +4570,17 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// members. (the consumer that reads it).
 	if c.FuncCtx != nil {
 		savedMethodSig := c.FuncCtx.CurrentMethodSig
-		c.FuncCtx.CurrentMethodSig = methodSigStr
+		nextMethodSig := methodSigStr
+		if isLambda && nextMethodSig == "" && c.options.RetainUnprovedSource && strings.HasPrefix(savedMethodSig, "<") {
+			if header := leadingTypeParamHeader(savedMethodSig); header != "" {
+				// Preserve only the enclosing method's formal type-parameter bounds
+				// (`<T:Bound;...>`) so captured `T` receivers inside the lambda body
+				// keep their parameterized bounds (e.g. `<T extends Proc<? super K>>`)
+				// without leaking the enclosing method's parameters or return type.
+				nextMethodSig = header + "()V"
+			}
+		}
+		c.FuncCtx.CurrentMethodSig = nextMethodSig
 		defer func() { c.FuncCtx.CurrentMethodSig = savedMethodSig }()
 	}
 	c.MethodType = methodType.FunctionType()
@@ -5452,6 +5480,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					statementStr = fmt.Sprintf(c.GetTabString()+"switch (%s){\n"+
 						"%s\n"+
 						c.GetTabString()+"}", selector, getBody(ret.Cases))
+					if ret.Label != "" {
+						statementStr = fmt.Sprintf("%s%s:\n%s", c.GetTabString(), ret.Label, statementStr)
+					}
 				case *statements.IfStatement:
 					if stmt := buildReturnFromEmptyGuardTernary(ret, funcCtx); stmt != "" {
 						statementStr = c.GetTabString() + stmt + ";"
@@ -13077,6 +13108,25 @@ func splitTopLevelArgs(s string) []string {
 // ACC_SYNTHETIC `<init>` whose LAST parameter is a synthetic anonymous marker class (binary name
 // Outer$N, N all digits). A source-declared constructor can never have an anonymous-class parameter
 // type, so this shape is unambiguous.
+func leadingTypeParamHeader(sig string) string {
+	if !strings.HasPrefix(sig, "<") {
+		return ""
+	}
+	depth := 0
+	for i := 0; i < len(sig); i++ {
+		switch sig[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return sig[:i+1]
+			}
+		}
+	}
+	return ""
+}
+
 func (c *ClassObjectDumper) isSyntheticAccessBridgeCtor(descriptor string, accessFlags uint16) bool {
 	if !isSyntheticMethod(accessFlags) {
 		return false

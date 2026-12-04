@@ -1126,7 +1126,26 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	if funcCtx == nil {
 		return "", nil
 	}
+	if funcCtx.RetainUnprovedSource {
+		if cast, isCast := UnpackSoltValue(f.Object).(*CastExpression); isCast && cast != nil && !cast.Binding && cast.OriginalCheckCast {
+			if cast.typeVarView == nil {
+				if tv := syntheticBoundErasureTypeVarQuery(funcCtx, cast.Value, cast.TargetType, query); tv != nil {
+					cast.ViewAsTypeVar(tv)
+				}
+			}
+			if cast.typeVarView != nil {
+				if raw, args := expandReceiverReturnType(funcCtx, cast.typeVarView); raw != "" {
+					return raw, args
+				}
+			}
+		}
+	}
 	if ref, isRef := UnpackSoltValue(f.Object).(*JavaRef); isRef {
+		if funcCtx.RetainUnprovedSource && ref.WebDeclType != nil {
+			if raw, args := expandReceiverReturnType(funcCtx, ref.WebDeclType); raw != "" {
+				return raw, args
+			}
+		}
 		// An original parameter keeps its Signature type (`Foo<T> p`, `T p`) only in the method
 		// Signature; recover it so calls on the parameter see their receiver type arguments.
 		if declared := recoverParameterGenericType(funcCtx, ref); declared != nil {
@@ -1187,8 +1206,8 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	// use the same substitution proof; the legacy THIS paths remain below.
 	if inner, ok := UnpackSoltValue(f.Object).(*FunctionCallExpression); ok {
 		if ret := inner.inferredGenericMethodReturnQuery(funcCtx, query); ret != nil {
-			if pt, ok := types.AsParameterizedType(ret); ok {
-				return pt.RawClassName, pt.TypeArgs
+			if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+				return raw, args
 			}
 		}
 	}
@@ -1196,8 +1215,8 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 		if iref, ok := UnpackSoltValue(inner.Object).(*JavaRef); ok && iref.IsThis {
 			if sig := funcCtx.MethodSignatureByDesc(inner.FunctionName, inner.Descriptor); sig != "" {
 				if _, _, ret := types.ParseMethodSignatureFull(sig, funcCtx); ret != nil {
-					if pt, ok := types.AsParameterizedType(ret); ok {
-						return pt.RawClassName, pt.TypeArgs
+					if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+						return raw, args
 					}
 				}
 			}
@@ -1211,8 +1230,8 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 					recvArgs[i] = types.NewJavaTypeVariable(p)
 				}
 				_, ret, _ := types.ResolveInstantiatedSignatureExact(funcCtx, funcCtx.SiblingClassSig, funcCtx.ClassName, recvArgs, inner.FunctionName, inner.Descriptor, len(inner.Arguments))
-				if pt, ok := types.AsParameterizedType(ret); ok {
-					return pt.RawClassName, pt.TypeArgs
+				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+					return raw, args
 				}
 			}
 		}
@@ -1226,15 +1245,15 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 		if recvRaw, recvArgs := inner.receiverParamTypeArgsQuery(funcCtx, query); recvRaw != "" && len(recvArgs) > 0 {
 
 			if ret := types.InstantiateJDKMethodReturn(recvRaw, inner.FunctionName, len(inner.Arguments), recvArgs); ret != nil {
-				if pt, ok := types.AsParameterizedType(ret); ok {
-					return pt.RawClassName, pt.TypeArgs
+				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+					return raw, args
 				}
 			}
 
 			if funcCtx.SiblingClassSig != nil {
 				_, ret, _ := types.ResolveInstantiatedSignatureExact(funcCtx, funcCtx.SiblingClassSig, recvRaw, recvArgs, inner.FunctionName, inner.Descriptor, len(inner.Arguments))
-				if pt, ok := types.AsParameterizedType(ret); ok {
-					return pt.RawClassName, pt.TypeArgs
+				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+					return raw, args
 				}
 			}
 		}
@@ -1289,6 +1308,96 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 		return pt.RawClassName, pt.TypeArgs
 	}
 	return "", nil
+}
+
+// expandReceiverReturnType extracts a parameterized receiver head and type
+// arguments from a recovered return/receiver type. In RetainUnprovedSource mode
+// it also expands a bare in-scope type variable (`T`) to its nearest declared
+// parameterized upper bound (e.g. `<T extends Bound<T>>`), preserving F-bounded
+// chaining across receiver calls without mutating precision-mode behavior.
+func expandReceiverReturnType(funcCtx *class_context.ClassContext, typ types.JavaType) (string, []types.JavaType) {
+	if typ == nil {
+		return "", nil
+	}
+	if pt, ok := types.AsParameterizedType(typ); ok {
+		return pt.RawClassName, pt.TypeArgs
+	}
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource {
+		return "", nil
+	}
+	name, ok := bareInScopeTypeVarName(funcCtx, typ)
+	if !ok {
+		return "", nil
+	}
+	for _, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
+		if sig == "" {
+			continue
+		}
+		declaredHere := false
+		for _, formal := range types.ClassFormalTypeParamNames(sig) {
+			if formal == name {
+				declaredHere = true
+				break
+			}
+		}
+		if !declaredHere {
+			continue
+		}
+		if bound := types.FormalTypeParamBounds(sig)[name]; bound != nil {
+			if pt, ok := types.AsParameterizedType(bound); ok {
+				return pt.RawClassName, pt.TypeArgs
+			}
+		}
+		break
+	}
+	return "", nil
+}
+
+// retainedSourceValueType recovers the declared/inferred source type of an
+// argument expression in RetainUnprovedSource mode (without mutating its
+// computational JVM type), allowing method-scope type-variable inference and
+// witness argument matching to see `T`-typed locals, fields, and bound-erasure
+// views.
+func retainedSourceValueType(funcCtx *class_context.ClassContext, val JavaValue) types.JavaType {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || val == nil {
+		return nil
+	}
+	u := UnpackSoltValue(val)
+	if u == nil {
+		return nil
+	}
+	switch x := u.(type) {
+	case *JavaRef:
+		if x == nil || x.IsThis {
+			return nil
+		}
+		if x.WebDeclType != nil {
+			return x.WebDeclType
+		}
+		if declared := recoverParameterGenericType(funcCtx, x); declared != nil {
+			return declared
+		}
+	case *RefMember:
+		if sf := SourceFieldType(funcCtx, x); sf != nil {
+			return sf
+		}
+		if rf := recoverParameterizedFieldReceiver(funcCtx, x); rf != nil {
+			return rf
+		}
+	case *CastExpression:
+		if x != nil && !x.Binding {
+			if x.typeVarView != nil {
+				return x.typeVarView
+			}
+			if x.OriginalCheckCast {
+				if tv := SyntheticBoundErasureTypeVar(funcCtx, x.Value, x.TargetType); tv != nil {
+					x.ViewAsTypeVar(tv)
+					return tv
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // RecoverThisFieldInstantiatedType recovers the real, instantiated generic type of a `this.field` read
@@ -2288,16 +2397,26 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 		} else if wjc, ok := params[j].RawType().(*types.JavaClass); ok && wjc != nil && wjc.Name == tvName && !params[j].IsArray() {
 			// A bare type-variable witness (`N nodeU`): the argument's whole static type binds tvName.
 			bound = UnpackSoltValue(f.Arguments[j]).Type()
+			if funcCtx.RetainUnprovedSource {
+				if src := retainedSourceValueType(funcCtx, f.Arguments[j]); src != nil {
+					bound = src
+				}
+			}
 		} else if wp, ok := types.AsParameterizedType(params[j]); ok {
 			pos := -1
+			wildVariant := ""
 			for k, ta := range wp.TypeArgs {
 				if ta == nil {
 					continue
 				}
-				// A wildcard type arg (`? extends X` / `? super X` / `?`) is not a bare type
-				// variable and its embedded JavaType is nil, so RawType() would panic. Skip it:
-				// this witness shape only pins tvName when the type arg IS the bare variable.
-				if _, isWild := ta.(*types.JavaWildcardType); isWild {
+				if w, isWild := ta.(*types.JavaWildcardType); isWild {
+					if funcCtx.RetainUnprovedSource && w != nil && w.Bound != nil && (w.Variant == "super" || w.Variant == "extends") {
+						if bjc, okB := w.Bound.RawType().(*types.JavaClass); okB && bjc != nil && bjc.Name == tvName {
+							pos = k
+							wildVariant = w.Variant
+							break
+						}
+					}
 					continue
 				}
 				if jc, ok := ta.RawType().(*types.JavaClass); ok && jc != nil && jc.Name == tvName {
@@ -2312,6 +2431,16 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 			if _, isParam := types.AsParameterizedType(at); !isParam {
 				if sf := SourceFieldType(funcCtx, f.Arguments[j]); sf != nil {
 					at = sf
+				} else if funcCtx.RetainUnprovedSource {
+					if refArg, isRef := UnpackSoltValue(f.Arguments[j]).(*JavaRef); isRef && refArg != nil && refArg.IsThis && funcCtx.ClassName != "" && len(funcCtx.ClassTypeParams) > 0 {
+						cArgs := make([]types.JavaType, len(funcCtx.ClassTypeParams))
+						for idx, p := range funcCtx.ClassTypeParams {
+							cArgs[idx] = types.NewJavaTypeVariable(p)
+						}
+						at = types.NewParameterizedType(funcCtx.ClassName, cArgs)
+					} else if src := retainedSourceValueType(funcCtx, f.Arguments[j]); src != nil {
+						at = src
+					}
 				}
 			}
 			if at == nil {
@@ -2338,7 +2467,13 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 			if pos >= len(ap.TypeArgs) || ap.TypeArgs[pos] == nil {
 				continue
 			}
-			bound = ap.TypeArgs[pos]
+			if wildVariant != "" {
+				if aw, isWild := ap.TypeArgs[pos].(*types.JavaWildcardType); isWild && aw != nil && aw.Variant == wildVariant && aw.Bound != nil {
+					bound = aw.Bound
+				}
+			} else {
+				bound = ap.TypeArgs[pos]
+			}
 		}
 		if bound == nil {
 			continue
@@ -2848,10 +2983,95 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 	if sig == "" {
 		sig = methodSigs[class_context.MethodSigKey(f.FunctionName, len(f.Arguments))]
 	}
-	if sig == "" {
+	if sig != "" {
+		return f.methodParamIsTypeVar(sig, classSig, i, funcCtx)
+	}
+	if !funcCtx.RetainUnprovedSource || f.IsStatic || f.FunctionName == "<init>" {
 		return false
 	}
-	return f.methodParamIsTypeVar(sig, classSig, i, funcCtx)
+	// If the class itself declares this exact descriptor without a generic Signature,
+	// do not borrow an ancestor's type-variable parameter.
+	if _, declared := methodSigs[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]; declared {
+		return false
+	}
+	return f.inheritedCalleeParamIsErasedTypeVar(internal, classSig, i, funcCtx)
+}
+
+// inheritedCalleeParamIsErasedTypeVar walks superclasses and superinterfaces of
+// a jar-internal callee (in RetainUnprovedSource mode) to find the declaring
+// generic ancestor of an inherited method whose i-th formal parameter is a type
+// variable (e.g. `Sub extends Base<Concrete, E>` calling inherited `Base.m(R)`
+// or `CalculusFieldElement<T>` calling inherited `FieldElement<T>.add(T)`).
+func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startInternal, startClassSig string, i int, funcCtx *class_context.ClassContext) bool {
+	if funcCtx == nil || funcCtx.SiblingClassSig == nil {
+		return false
+	}
+	type node struct {
+		internal string
+		classSig string
+	}
+	enqueueParents := func(curInternal, curSig string, visited map[string]bool, queue *[]string) {
+		add := func(parent string) {
+			parent = strings.ReplaceAll(parent, ".", "/")
+			if parent == "" || parent == "java/lang/Object" || visited[parent] {
+				return
+			}
+			visited[parent] = true
+			*queue = append(*queue, parent)
+		}
+		if curSig != "" {
+			sup, ifaces := types.ParseClassSignatureSupers(curSig)
+			if sup != nil {
+				if raw, ok := types.RawClassFQN(sup); ok {
+					add(raw)
+				}
+			}
+			for _, iface := range ifaces {
+				if raw, ok := types.RawClassFQN(iface); ok {
+					add(raw)
+				}
+			}
+		}
+		if funcCtx.InvocationMetadata != nil {
+			if meta, known := funcCtx.InvocationMetadata(curInternal); known {
+				for _, parent := range meta.Parents {
+					add(parent)
+				}
+			}
+		}
+	}
+	visited := map[string]bool{startInternal: true}
+	var queue []string
+	enqueueParents(startInternal, startClassSig, visited, &queue)
+	descKey := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
+	arityKey := class_context.MethodSigKey(f.FunctionName, len(f.Arguments))
+	for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+		cur := queue[0]
+		queue = queue[1:]
+		ancClassSig, ancMethods, ok := funcCtx.SiblingClassSig(cur)
+		if !ok {
+			if funcCtx.InvocationMetadata != nil {
+				enqueueParents(cur, "", visited, &queue)
+			}
+			continue
+		}
+		if ancMethods != nil {
+			if ancSig, declared := ancMethods[descKey]; declared {
+				if ancSig != "" && f.methodParamIsTypeVar(ancSig, ancClassSig, i, funcCtx) {
+					return true
+				}
+				continue
+			}
+			if ancSig := ancMethods[arityKey]; ancSig != "" {
+				if f.methodParamIsTypeVar(ancSig, ancClassSig, i, funcCtx) {
+					return true
+				}
+				continue
+			}
+		}
+		enqueueParents(cur, ancClassSig, visited, &queue)
+	}
+	return false
 }
 
 // methodParamIsTypeVar parses a method Signature and reports whether the i-th formal parameter is a
@@ -4284,7 +4504,19 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if at := arg.Type(); at != nil {
 		atcClassType, ok2 = at.RawType().(*types.JavaClass)
 	}
+	if funcCtx != nil && funcCtx.RetainUnprovedSource {
+		if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+			if wjc, isClass := ref.WebDeclType.RawType().(*types.JavaClass); isClass && wjc != nil {
+				atcClassType, ok2 = wjc, true
+			}
+		}
+	}
 	if ok1 && ok2 && expectClassType.Name != atcClassType.Name {
+		if !resolvedGeneric && funcCtx != nil && funcCtx.RetainUnprovedSource {
+			if tvName, innerVal := f.retainedReceiverBoundCastArg(arg, expectClassType, funcCtx); tvName != "" {
+				return f.renderProvenArgumentCast(i, tvName, innerVal, funcCtx)
+			}
+		}
 		if expectClassType.Name != "java.lang.Object" && !suppressTypeVarArgCast(funcCtx, atcClassType, expectClassType) &&
 			!(!resolvedGeneric && f.unprovenWideningArgCast(arg.Type(), argType, funcCtx)) &&
 			!(!resolvedGeneric && f.unprovenInheritedFormalUpcast(arg, atcClassType, expectClassType, funcCtx)) &&
@@ -4696,6 +4928,22 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 		if jc, ok := argType.RawType().(*types.JavaClass); ok && jc != nil && funcCtx.IsTypeParam(jc.Name) {
 			return ""
 		}
+		// In RetainUnprovedSource mode, a type-variable array `T[]` (such as a
+		// `@SafeVarargs` parameter `T...`) passed to an erased `Object[]` formal
+		// already selects the array/varargs overload; casting to `(Object[])`
+		// erases `T` and creates ambiguity with a scalar `T` overload.
+		if funcCtx.RetainUnprovedSource && argType.IsArray() && param != nil && param.IsArray() &&
+			argType.ArrayDim() == param.ArrayDim() {
+			elem := argType.ElementType()
+			pElem := param.ElementType()
+			if elem != nil && pElem != nil {
+				if ejc, okE := elem.RawType().(*types.JavaClass); okE && ejc != nil && funcCtx.IsTypeParam(ejc.Name) {
+					if pjc, okP := pElem.RawType().(*types.JavaClass); okP && pjc != nil && pjc.Name == "java.lang.Object" {
+						return ""
+					}
+				}
+			}
+		}
 	}
 	if recovered := f.recoverableGenericParamType(i, funcCtx); recovered != nil && !sameConcreteDescriptorFormal(recovered, param) {
 		return ""
@@ -4705,7 +4953,14 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 	case overloadUnique:
 		return ""
 	case overloadCompete:
-		// pin below
+		// In RetainUnprovedSource mode, only pin parameter slots whose erased
+		// descriptor actually differentiates competing same-arity overloads.
+		// Pinning a shared slot (e.g. `removeAll(C, Iterable)` vs `removeAll(C, T)`
+		// where slot 0 is `Traversable` in every overload) erases the receiver's
+		// type arguments and induces overload ambiguity on the differing slot.
+		if funcCtx != nil && funcCtx.RetainUnprovedSource && !f.overloadSlotDiffers(i, funcCtx) {
+			return ""
+		}
 	case overloadUnknown:
 		// The exact descriptor permits a safe String-to-Object upcast. Record
 		// the unresolved family because that cast does not prove metadata
@@ -4731,6 +4986,54 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 		return ""
 	}
 	return renderWitnessParamType(param, funcCtx)
+}
+
+// overloadSlotDiffers reports whether parameter slot `i` actually differs across
+// the complete set of same-arity overloads of `(f.ClassName, f.FunctionName)`.
+// Fails closed (returns true) whenever metadata is incomplete so no necessary
+// overload pin is ever omitted.
+func (f *FunctionCallExpression) overloadSlotDiffers(i int, funcCtx *class_context.ClassContext) bool {
+	if f == nil || funcCtx == nil || funcCtx.InvocationMetadata == nil || f.Descriptor == "" || f.ClassName == "" {
+		return true
+	}
+	myParams, _, err := callbinding.Descriptor(f.Descriptor)
+	if err != nil || i < 0 || i >= len(myParams) {
+		return true
+	}
+	start := strings.ReplaceAll(f.ClassName, ".", "/")
+	visited := map[string]bool{start: true}
+	queue := []string{start}
+	for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+		cur := queue[0]
+		queue = queue[1:]
+		meta, known := funcCtx.InvocationMetadata(cur)
+		if !known || !meta.MembersComplete {
+			return true
+		}
+		for _, m := range meta.Methods {
+			if m.Name != f.FunctionName || m.Static != f.IsStatic {
+				continue
+			}
+			candParams, _, cerr := callbinding.Descriptor(m.Desc)
+			if cerr != nil || len(candParams) != len(myParams) {
+				continue
+			}
+			if candParams[i] != myParams[i] {
+				return true
+			}
+		}
+		if !meta.ParentsComplete {
+			return true
+		}
+		for _, parent := range meta.Parents {
+			if parent == "" || parent == "java/lang/Object" || visited[parent] {
+				continue
+			}
+			visited[parent] = true
+			queue = append(queue, parent)
+		}
+	}
+	return false
 }
 
 func witnessStealShaped(f *FunctionCallExpression, argType, param types.JavaType) bool {
@@ -5519,6 +5822,11 @@ func CoerceIntAssignRHS(leftType types.JavaType, rhs JavaValue, funcCtx *class_c
 	eligible := OriginalBooleanStackWord(rhs) || IntrinsicBooleanValue(rhs)
 	if !eligible {
 		eligible = structurallyBooleanForIntCoerce(rhs, funcCtx)
+	}
+	if !eligible && funcCtx != nil && funcCtx.RetainUnprovedSource && rhs.Type() != nil {
+		if rp, isPrim := rhs.Type().RawType().(*types.JavaPrimer); isPrim && rp != nil && rp.Name == types.JavaBoolean {
+			eligible = true
+		}
 	}
 	if !eligible {
 		return rhs

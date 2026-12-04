@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/workbudget"
@@ -59,11 +60,46 @@ func (role *originalInstanceOfSource) write(ctx *class_context.ClassContext, out
 	if ctx == nil {
 		ctx = &class_context.ClassContext{}
 	}
-	if err := out.WriteString(AssignmentOperand(role.operand, ctx)); err != nil {
+	operandStr := AssignmentOperand(role.operand, ctx)
+	if ctx.RetainUnprovedSource && instanceofNeedsObjectBridge(role.operand, role.target, ctx) {
+		operandStr = "((java.lang.Object)(" + operandStr + "))"
+	}
+	if err := out.WriteString(operandStr); err != nil {
 		return err
 	}
 	if err := out.WriteString(" instanceof "); err != nil {
 		return err
 	}
 	return out.WriteString(role.target.String(ctx))
+}
+
+// instanceofNeedsObjectBridge enforces JLS 15.20.2 in RetainUnprovedSource mode:
+// when the operand's static class and the instanceof target are both proven
+// non-interface classes with no subtyping edge between them, javac rejects
+// `operand instanceof Target` as inconvertible even though JVM `instanceof`
+// accepts any reference. Widening through `((java.lang.Object)(operand))`
+// preserves exact JVM runtime semantics.
+func instanceofNeedsObjectBridge(operand JavaValue, target types.JavaType, ctx *class_context.ClassContext) bool {
+	if ctx == nil || !ctx.RetainUnprovedSource || ctx.InvocationMetadata == nil || operand == nil || target == nil || target.IsArray() {
+		return false
+	}
+	opType := operand.Type()
+	if opType == nil || opType.IsArray() {
+		return false
+	}
+	opRaw, ok1 := types.RawClassFQN(opType)
+	tgtRaw, ok2 := types.RawClassFQN(target)
+	if !ok1 || !ok2 || opRaw == "" || tgtRaw == "" || opRaw == "java.lang.Object" || tgtRaw == "java.lang.Object" || sameErasureClassName(opRaw, tgtRaw) {
+		return false
+	}
+	opInt := strings.ReplaceAll(opRaw, ".", "/")
+	tgtInt := strings.ReplaceAll(tgtRaw, ".", "/")
+	opMeta, opKnown := ctx.InvocationMetadata(opInt)
+	tgtMeta, tgtKnown := ctx.InvocationMetadata(tgtInt)
+	if !opKnown || !tgtKnown || opMeta.IsInterface || tgtMeta.IsInterface || !opMeta.ParentsComplete || !tgtMeta.ParentsComplete {
+		return false
+	}
+	opDesc := "L" + opInt + ";"
+	tgtDesc := "L" + tgtInt + ";"
+	return !callbinding.Assignable(opDesc, tgtDesc, ctx.InvocationMetadata) && !callbinding.Assignable(tgtDesc, opDesc, ctx.InvocationMetadata)
 }

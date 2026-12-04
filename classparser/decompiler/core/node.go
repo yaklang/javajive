@@ -9,9 +9,11 @@ import (
 )
 
 type Node struct {
-	SwitchCases    *omap.OrderedMap[int, *Node]
-	SwitchDefault  *Node
-	SwitchPrepared bool
+	SwitchCases          *omap.OrderedMap[int, *Node]
+	SwitchDefault        *Node
+	SwitchPrepared       bool
+	SwitchHasProvedMerge bool
+	SwitchLabel          string
 	// A raw case entry containing only GOTO is an empty transfer, rather than
 	// an ordinary label sharing the body reached after goto removal. Keep this
 	// witness by label while the target node changes during CFG rewrites.

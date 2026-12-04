@@ -4920,7 +4920,13 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// Negation has an ordinary value dependency. An opaque rendering
 		// closure hid local uses from renaming and blocked array initializer
 		// folding even when the operand was a pure local read.
-		runtimeStackSimulation.Push(values.NewUnaryExpression(v, values.SUB, v.Type()))
+		// Per JLS 5.6.1 / JVMS 6.5 ineg, integer unary negation always promotes
+		// byte/short/char operands to computational int.
+		negType := v.Type()
+		if opcode.Instr.OpCode == OP_INEG {
+			negType = types.NewJavaPrimer(types.JavaInteger)
+		}
+		runtimeStackSimulation.Push(values.NewUnaryExpression(v, values.SUB, negType))
 	case OP_END:
 	case OP_START:
 	default:

@@ -119,3 +119,67 @@ func (c *ClassObjectDumper) originalNestPrivateUseIndex() map[nestPrivateUseKey]
 	}
 	return uses
 }
+
+// nestPrivateInstanceMethodSafe checks that demoting a private instance method
+// referenced by a JEP 181 nest peer to package-private (in RetainUnprovedSource
+// mode) does not introduce a virtual override conflict with any peer in the
+// same nest.
+func (c *ClassObjectDumper) nestPrivateInstanceMethodSafe(method *MemberInfo) bool {
+	if c == nil || c.obj == nil || method == nil || method.AccessFlags&2 == 0 || method.AccessFlags&8 != 0 {
+		return false
+	}
+	if !c.options.RetainUnprovedSource || c.options.Mode == Precision || !nativeModernSourceNestVersion(c.obj, c.Work) {
+		return false
+	}
+	mName, named := sourceParameterUTF8Key(c.obj, method.NameIndex)
+	mDesc, typed := sourceParameterUTF8Key(c.obj, method.DescriptorIndex)
+	if !named || !typed || mName == "<init>" || mName == "<clinit>" {
+		return false
+	}
+	resolve := c.nativeAnnotationDeclarationResolver()
+	host := c.obj
+	if hasOriginalNestAttribute(host, "NestHost") {
+		names, valid := originalNestAttribute(host, "NestHost")
+		if !valid || len(names) != 1 {
+			return false
+		}
+		var known bool
+		host, known = resolve(names[0])
+		if !known || host == nil || host.GetClassName() != names[0] {
+			return false
+		}
+	}
+	names, valid := originalNestAttribute(host, "NestMembers")
+	if !valid || len(names) == 0 || len(names) > 128 {
+		return false
+	}
+	peers := make([]*ClassObject, 0, len(names)+1)
+	if host != c.obj {
+		peers = append(peers, host)
+	}
+	for _, name := range names {
+		if name == c.obj.GetClassName() {
+			continue
+		}
+		peer, known := resolve(name)
+		if !known || peer == nil {
+			return false
+		}
+		peers = append(peers, peer)
+	}
+	// Reject if any nest peer declares a method with the same name and descriptor
+	// (preventing accidental override if a peer subclasses this class).
+	for _, peer := range peers {
+		for _, pm := range peer.Methods {
+			if pm == nil {
+				continue
+			}
+			pn, ok1 := sourceParameterUTF8Key(peer, pm.NameIndex)
+			pd, ok2 := sourceParameterUTF8Key(peer, pm.DescriptorIndex)
+			if ok1 && ok2 && pn == mName && pd == mDesc {
+				return false
+			}
+		}
+	}
+	return true
+}

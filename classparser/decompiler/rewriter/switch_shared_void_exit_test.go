@@ -78,7 +78,7 @@ func TestSharedSwitchVoidReturnSplitKeepsExitOwnership(t *testing.T) {
 }
 
 func TestExternalSwitchContinuationRequiresUniqueForwardNonLabelJoin(t *testing.T) {
-	for _, scenario := range []string{"shared", "fallthrough", "grouped only", "owned", "label", "backward", "missing PC", "multiple boundaries"} {
+	for _, scenario := range []string{"shared", "fallthrough", "grouped only", "owned", "label", "backward", "missing PC", "multiple boundaries", "competing single exit"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, external := jumpTestNode("root"), jumpTestNode("external")
 			owner := core.NewNode(&statements.MiddleStatement{Flag: "switch"})
@@ -120,6 +120,13 @@ func TestExternalSwitchContinuationRequiresUniqueForwardNonLabelJoin(t *testing.
 				external.AddNext(other)
 				first.AddNext(other)
 				second.AddNext(other)
+			case "competing single exit":
+				other := jumpTestNode("other")
+				other.OriginPC = 25
+				other.HasOriginPC = true
+				external.AddNext(other)
+				third.RemoveNext(target)
+				third.AddNext(other)
 			}
 			manager := NewRootStatementManager(root)
 			manager.DominatorMap = GenerateDominatorTree(root)

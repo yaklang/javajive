@@ -40,3 +40,44 @@ func TestSwitchCompletionRequiresItsOwnBreak(t *testing.T) {
 		})
 	}
 }
+
+func TestSwitchCompletionTracksLabelledBreakAndRetarget(t *testing.T) {
+	ret := statements.NewReturnStatement(nil)
+	brOuter := statements.NewSourceTransferStatement("break", "SWITCH_1")
+	brOther := statements.NewSourceTransferStatement("break", "SWITCH_2")
+	innerHit := statements.NewSwitchStatement(values.JavaNull, []*statements.CaseItem{
+		{IntValue: 1, Body: []statements.Statement{brOuter}},
+		{IsDefault: true, Body: []statements.Statement{ret}},
+	})
+	outer := statements.NewSwitchStatement(values.JavaNull, []*statements.CaseItem{
+		{IsDefault: true, Body: []statements.Statement{innerHit, ret}},
+	})
+	outer.Label = "SWITCH_1"
+	if !switchCompletesNormally(outer) {
+		t.Fatal("labelled break targeting outer switch from nested switch must complete outer switch normally")
+	}
+
+	innerMiss := statements.NewSwitchStatement(values.JavaNull, []*statements.CaseItem{
+		{IntValue: 1, Body: []statements.Statement{brOther}},
+		{IsDefault: true, Body: []statements.Statement{ret}},
+	})
+	outerMiss := statements.NewSwitchStatement(values.JavaNull, []*statements.CaseItem{
+		{IsDefault: true, Body: []statements.Statement{innerMiss, ret}},
+	})
+	outerMiss.Label = "SWITCH_1"
+	if switchCompletesNormally(outerMiss) {
+		t.Fatal("labelled break targeting a different switch must not complete outer switch normally")
+	}
+
+	// Retargeting a labelled switch that forms the entire body of an infinite
+	// loop must retarget nested `break SWITCH_1` leaves to the loop label and
+	// clear the now-unreferenced switch label.
+	retargetSwitchExitBreaks(outer, "LOOP_9")
+	if outer.Label != "" {
+		t.Fatalf("expected retargeted switch label cleared, got %q", outer.Label)
+	}
+	kind, target, ok := brOuter.SourceTransferProtocol()
+	if !ok || kind != "break" || target != "LOOP_9" {
+		t.Fatalf("expected nested break retargeted to LOOP_9, got (%q, %q, %v)", kind, target, ok)
+	}
+}

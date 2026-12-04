@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -147,7 +148,7 @@ func t19LambdaAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 		}
 		return unsupportedDispatch(req, FamilyLambda, DiagBootstrapUnknown, "ordinary implementation partial application has no proven source representation", resultType)
 	}
-	if declaration == LambdaDeclarationOrdinary {
+	if declaration != LambdaDeclarationSyntheticBody {
 		if forwarded := t19PrimitiveUnboxingForwardingLambda(d, static, impl, capturedEval, resultType); forwarded != nil {
 			return okDispatch(req, FamilyLambda, t19PreserveMarkersWithDecompiler(d, req, forwarded, resultType), values.EffectCall|values.EffectAllocate)
 		}
@@ -423,7 +424,28 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 	kind := impl.RefKind
 	member := impl.Member
 	owner := impl.Name
-	refVal := values.NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+	implDesc := impl.Description
+	var refVal *values.CustomValue
+	refVal = values.NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+		if refVal != nil && refVal.LambdaReturnTarget != nil && funcCtx != nil && funcCtx.RetainUnprovedSource &&
+			(kind == RefInvokeVirtual || kind == RefInvokeInterface) && len(capturedArgs) == 1 && capturedArgs[0] != nil {
+			if implParams, _, err := callbinding.Descriptor(implDesc); err == nil {
+				names := make([]string, len(implParams))
+				args := make([]string, len(implParams))
+				for i, desc := range implParams {
+					names[i] = fmt.Sprintf("fl%d", i)
+					arg := names[i]
+					if callbinding.Reference(desc) {
+						if typ, perr := types.ParseDescriptor(desc); perr == nil && typ != nil {
+							arg = "(" + typ.String(funcCtx) + ")(" + arg + ")"
+						}
+					}
+					args[i] = arg
+				}
+				call := "(" + refVal.LambdaReturnTarget.String(funcCtx) + ")(" + capturedArgs[0].String(funcCtx) + "." + class_context.SafeIdentifier(member) + "(" + strings.Join(args, ",") + "))"
+				return out.WriteString("(" + strings.Join(names, ", ") + ") -> " + call)
+			}
+		}
 		return t19WriteMethodRef(funcCtx, out, kind, owner, member, capturedArgs)
 	}, func() types.JavaType {
 		return refType
