@@ -72,7 +72,13 @@ func inferDeclaredLambdaTarget(d *Decompiler, raw types.JavaType, erased, instan
 	if !declared {
 		sig = inheritedDeclaredSamSignature(d.FunctionContext, declarations, strings.ReplaceAll(name, ".", "/"), d.InvokeDynamicName, erasedDesc)
 	}
-	return inferDeclaredSamInstantiation(name, classSig, sig, erasedDesc, actualDesc, d.FunctionContext.InvocationMetadata)
+	if strict := inferDeclaredSamInstantiation(name, classSig, sig, erasedDesc, actualDesc, d.FunctionContext.InvocationMetadata); strict != nil {
+		return strict
+	}
+	if d.FunctionContext.RetainUnprovedSource {
+		return inferDeclaredSamInstantiationRetained(name, classSig, sig, erasedDesc, actualDesc, d.FunctionContext.InvocationMetadata, declarations)
+	}
+	return nil
 }
 
 // Bind declaration variables by their Signature identity, not SAM parameter order.

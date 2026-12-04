@@ -89,6 +89,9 @@ func nativeEnumValuesFactoryBackingWithParameterNames(obj *ClassObject, method *
 	cloneOwner := false
 	if len(ops) == 4 {
 		cloneOwner = nativeEnumMemberOperand(obj, ops[1], core.OP_INVOKEVIRTUAL, array, "clone", "()Ljava/lang/Object;") ||
+			// JVMS 4.9.2: every one-dimensional reference array is a subtype of
+			// Object[]; Kotlin 1.9+ encodes the clone owner as Object[].
+			nativeEnumMemberOperand(obj, ops[1], core.OP_INVOKEVIRTUAL, "[Ljava/lang/Object;", "clone", "()Ljava/lang/Object;") ||
 			// Kotlin (and some other emitters) encode array clone with the
 			// java/lang/Object owner; the following CHECKCAST to the enum array
 			// proves the same value flow.

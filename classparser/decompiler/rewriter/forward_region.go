@@ -1469,7 +1469,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 			var normal []*core.Node
 			for _, next := range n.Next {
 				if encodedJumpTo(n, next) {
-					if pendingByExit[next] != nil || otherOwnerExits[next] {
+					if pendingByExit[next] != nil || otherOwnerExits[next] || whileSet[next] {
 						if !outerSeen[next] {
 							outerSeen[next] = true
 							outerTargets = append(outerTargets, next)

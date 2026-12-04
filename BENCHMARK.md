@@ -24,6 +24,144 @@ Java 源码后，能否被 `javac` 重新编译回去、重新打包、并且**�
 
 ---
 
+## v0.15.0 · 四维防过拟合验证（盲测集 · javac+Xverify · 运行时差分 · 门禁）
+
+本节全部数字来自最终 `v0.15.0` 纯 Go 二进制（`CGO_ENABLED=0`，OpenJDK 21.0.2 + `android-34.jar`）的真实运行输出，
+原始报告：`rel_known13_report.txt`、`rel_holdout9_report.txt`、`rel_wave2_report.txt`、`rel_apks_*_report.txt`、`rel_diffrun11_report.txt`、`rel_gates.log`。
+修复遵循零过拟合原则：不引用任何类/包/方法名，不新增 `*_remaining.go` 式补丁或源码文本替换，不新增任何环境变量开关，所有新增恢复由
+`RetainUnprovedSource` 门控，`Precision` 模式形式化证明能力不变。**结论：定版 v0.15.0，不是 v1.0.0 GA**（通过率 ≥ 99.8% 的门槛未达成）。
+
+### v0.15.0 维度 1+2 · 表 A · 13 个已知开源 JAR（7,326 单元）
+
+| JAR | 干净 / 总数 | 干净率 | 错误行 | 语法错 | 方法 stub | JVM `-Xverify:all`（ok / err） |
+|---|---:|---:|---:|---:|---:|---:|
+| `xz-1.9` | 116 / 116 | 100.0% | 0 | 0 | 0 | 116 / 0 |
+| `jheaps-0.14` | 88 / 88 | 100.0% | 0 | 0 | 0 | 88 / 0 |
+| `asm-9.7` | 38 / 38 | 100.0% | 0 | 0 | 0 | 38 / 0 |
+| `asm-tree-9.7` | 38 / 38 | 100.0% | 0 | 0 | 0 | 38 / 0 |
+| `asm-analysis-9.7` | 14 / 14 | 100.0% | 0 | 0 | 0 | 14 / 0 |
+| `asm-commons-9.7` | 27 / 27 | 100.0% | 0 | 0 | 0 | 27 / 0 |
+| `antlr4-runtime-4.13.1` | 215 / 215 | 100.0% | 0 | 0 | 0 | 215 / 0 |
+| `RoaringBitmap-1.0.6` | 174 / 174 | 100.0% | 0 | 0 | 0 | 174 / 0 |
+| `apfloat-1.10.1` | 339 / 340 | 99.7% | 12 | 0 | 0 | 334 / 0 |
+| `jgrapht-core-1.5.2` | 674 / 689 | 97.8% | 25 | 0 | 0 | 507 / 0 |
+| `hipparchus-core-3.1` | 660 / 676 | 97.6% | 43 | 0 | 2 | 623 / 0 |
+| `bcprov-jdk18on-1.78.1` | 4,240 / 4,245 | 99.9% | 5 | 0 | 0 | 4,232 / 0 |
+| `javaparser-core-3.25.10` | 658 / 666 | 98.8% | 14 | 0 | 3 | 649 / 0 |
+| **合计** | **7,281 / 7,326** | **99.4%** | **99** | **0** | **5** | 13 / 13 个 JAR 的可编译子集 **0 校验错误** |
+
+> v0.14.0 同口径：99.2%（7,271 / 7,326）、189 错误行、5 个方法 stub。校验方式：对每个 JAR 的可编译子集用原始 JAR 仅提供签名重编译，校验类路径中不含原始库。
+
+### v0.15.0 维度 1 · 表 B · 9 个盲测开源 JAR（4,041 单元，从未出现在测试或调优中）
+
+v0.14.0 与 v0.15.0 使用**完全相同的依赖与编译参数**（唯一的评测类路径变化：aircompressor 增加其可选依赖 `hadoop-client-api-3.3.6`）：
+
+| JAR | 干净 / 总数 | v0.14.0 干净率 | v0.15.0 干净率 | 方法 stub（v0.14 → v0.15） | 错误行 | JVM `-Xverify:all`（ok / err） |
+|---|---:|---:|---:|---:|---:|---:|
+| `ejml-ddense-0.43.1 (Java 11)` | 146 / 148 | 81.8% | **98.6%** | 0 → 0 | 2 | 146 / 0 |
+| `jts-core-1.19.0 (Java 8)` | 662 / 662 | 100.0% | **100.0%** | 0 → 0 | 0 | 662 / 0 |
+| `janino-3.1.12 (Java 7)` | 515 / 519 | 99.2% | **99.2%** | 0 → 0 | 9 | 24 / 0 |
+| `vavr-0.10.4 (Java 8)` | 358 / 384 | 88.3% | **93.2%** | 0 → 0 | 35 | 75 / 0 |
+| `sat4j-core-2.3.6 (Java 7)` | 277 / 277 | 100.0% | **100.0%** | 0 → 0 | 0 | 277 / 0 |
+| `classgraph-4.8.174 (Java 7)` | 263 / 266 | 98.9% | **98.9%** | 0 → 0 | 4 | 251 / 0 |
+| `aircompressor-2.0.2 (Java 8)` | 125 / 125 | 92.0% | **100.0%**（不加 hadoop 依赖为 92.8%） | 0 → 0 | 0 | 125 / 0 |
+| `kotlinx-coroutines-core-jvm-1.8.1 (Kotlin)` | 610 / 867 | 99.9%† | **70.4%** | 84 → 81 | 507 | 332 / 0 |
+| `ecj-3.38.0 (Java 17)` | 785 / 793 | 99.0% | **99.0%** | 2 → 2 | 17 | 439 / 0 |
+| **合计** | **3,741 / 4,041** | 97.6%† | **92.6%** | **86 → 83** | 574 | 9 / 9 个 JAR 已校验，0 错误 |
+
+> **† 测量口径修正。** v0.14.0 把 `kotlinx-coroutines` 报告为 866 / 867：`LimitedDispatcher.java:38` 的 Kotlin elvis 汇合产生无法解析的语句，
+> `javac` 因此停在解析阶段，其余 866 个单元从未做类型归属检查，99.9% 不可与归属后的数字比较。v0.15.0 对该文件输出 0 个语法错误，
+> `javac` 首次对全部 867 个单元做类型归属，真实通过率为 70.4%。剔除这个纯 Kotlin 压力 JAR，其余 8 个盲测 JAR 为 98.6%（3,131 / 3,174）。
+> 其余 257 个失败文件的主因：Kotlin 内联类带连字符的成员名（`Result.constructor-impl`，JLS 3.8，Java 无法拼写）、
+> `FunctionReferenceImpl` 的原始类型 + 泛型双重父类型（JLS 8.1.5）、`Nothing` 返回的协变覆盖，以及 81 个不可约 `invokeSuspend` 状态机方法桩。
+> `janino` 与 `kotlinx-coroutines` 此前因部分重编译子集未收敛而没有校验数字，现在分别为 24 与 332 个类、0 错误。
+
+### v0.15.0 维度 1 · 表 B2 · 3 个全新盲测波次 JAR（1,608 单元，下载后在最终二进制之前从未反编译）
+
+| JAR | 干净 / 总数 | 干净率 | 错误行 | 语法错 | 方法 stub | JVM `-Xverify:all`（ok / err） |
+|---|---:|---:|---:|---:|---:|---:|
+| `jctools-core-4.0.5 (Java 6)` | 342 / 351 | 97.4% | 16 | 0 | 0 | 342 / 0 |
+| `hppc-0.10.0 (Java 11)` | 1,019 / 1,040 | 98.0% | 42 | 0 | 0 | 438 / 0 |
+| `snakeyaml-engine-2.8 (Java 8)` | 217 / 217 | 100.0% | 0 | 0 | 0 | 217 / 0 |
+| **合计** | **1,578 / 1,608** | **98.1%** | **58** | **0** | **0** | 3 / 3 个 JAR 已校验，0 错误 |
+
+> 该集合只做测量，从未针对它调优。`jctools-core` 的 9 个失败文件中 7 个是 `package-info.java`，需要评测类路径中没有的可选 OSGi 注解 JAR；
+> 另外 2 个是 XADD 数组队列中的泛型 chunk 类型桥接。`hppc` 的 21 个失败属同一模式：`Keys/Values` 容器中泛型容器返回的类型变量值被用在 javac 推断为捕获通配符（`Object` → `CAP#1`）的位置。
+
+**25 个 JAR 合计（12,975 单元）：12,600 干净 = 97.1%；其中 24 个纯 Java JAR 为 11,990 / 12,108 = 99.0%；全部 0 语法错、0 校验错误。**
+
+### v0.15.0 维度 3 · 表 C · 运行时差分等价预言机（11 个库）
+
+同一份确定性负载（含异常边界）分别在**原始官方 JAR** 与 **JavaJive 反编译→重编译后的类**上运行，stdout/stderr 作为同一字节流比对，退出码同样比对（全部 0/0）。
+
+| 库 | 集合 | 负载 | 输出 行 / 字节 | 加载类（重编译 / 原始） | 运行模式 | 结果 |
+|---|---|---|---:|---:|---|---|
+| `xz-1.9` | 已知 | XZ/LZMA2 filter chains, round trips, corrupt/truncated streams, memory-limit errors | 57 / 6,697 | 88 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `jheaps-0.14` | 已知 | seeded heap families: insert / decrease-key / extract order | 41 / 2,592 | 41 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `RoaringBitmap-1.0.6` | 已知 | and / or / xor / andNot / flip / rank / select, serialization round trip | 82 / 6,518 | 27 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `asm-9.7 (+tree, analysis)` | 已知 | class generation, tree round trip, frame computation, verifier failure | 25 / 1,482 | 66 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `apfloat-1.10.1` | 已知 | Apint/Aprational/Apcomplex arithmetic, division-by-zero and domain errors | 26 / 2,542 | 87 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `jgrapht-core-1.5.2` | 已知 | Dijkstra / Bellman-Ford, max flow, SCC, PageRank, bipartite partitioning, MST | 31 / 1,501 | 80 / 27 | 原 JAR 回退 | ✅ 逐字节一致 |
+| `jts-core-1.19.0` | 盲测 | double-double, polygon overlay, buffer, convex hull, Delaunay, Voronoi, STRtree | 19 / 920 | 169 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `sat4j-core-2.3.6` | 盲测 | random 3-SAT, pigeonhole UNSAT, assumptions | 46 / 1,809 | 93 / 0 | 仅重编译 | ✅ 逐字节一致 |
+| `ejml-ddense-0.43.1` | 盲测 | dense multiply, LU/QR/Cholesky, tall/wide SVD, inverse/solve, dimension and index errors | 75 / 2,607 | 25 / 1 | 原 JAR 回退 | ✅ 逐字节一致 |
+| `vavr-0.10.4` | 盲测 | persistent List/Vector/HashMap/TreeMap/PriorityQueue/BitSet, Try/Option/Either/Validation, curried and memoized functions | 54 / 2,210 | 92 / 30 | 原 JAR 回退 | ✅ 逐字节一致 |
+| `aircompressor-2.0.2` | 盲测 | LZ4/Snappy/LZO/Zstd round trips, corrupted/truncated streams, junk input | 376 / 27,884 | 56 / 0 | 仅重编译 | ✅ 逐字节一致 |
+
+**11 / 11 逐字节一致（`ALL IDENTICAL: true`）。** 8 个库的运行把原始库 JAR 从类路径中移除（`仅重编译`）；`jgrapht`、`ejml-ddense`、`vavr` 因部分类未能重编译，采用“重编译优先、原始 JAR 回退”。
+确定性负载是证据，不是对每个方法行为等价的证明。v0.14.0 中该预言机抓到的 `RoaringBitmap` `RunContainer.xor` 缺陷（并列内层循环丢失 `break`）已在 CFG 层修复并有回归测试。
+
+### v0.15.0 维度 2 · 表 D · 11 个真实生产 Android APK（8 已知 + 3 盲测，91,386 类）
+
+链路：`dex2jar --best-effort` → `VerifyJar`（`-Xverify:all`）→ `javajive decompile --best-effort` → `javac`（先对照 `android-34.jar`，再加入由常量池生成的**幻影类路径**）。
+
+| APK | 集合 | DEX（版本） | 总类数 | DEX stub（类/方法） | JVM `VerifyError` | 反编译方法 stub | `javac` 语法错 | 幻影类路径 `javac` 通过率 ≥ |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `Camera-94.apk` | 已知 | 1 (039) | 2,622 | 0 / 0 | **0** | 36 | 0 | 80.7% |
+| `Magisk-v31.1.apk` | 已知 | 2 (037) | 4,803 | 0 / 0 | **0** | 91 | 0 | 95.9% |
+| `PdfViewer-33.apk` | 已知 | 1 (038) | 3,092 | 0 / 0 | **0** | 52 | 0 | 90.3% |
+| `Seal-1.13.1-arm64-v8a-release.apk` | 已知 | 1 (035) | 6,124 | 0 / 0 | **0** | 102 | 0 | 83.2% |
+| `mihon-v0.21.3-foss.apk` | 已知 | 3 (038) | 18,505 | 0 / 0 | **0** | 280 | 0 | 88.8% |
+| `aegis-v3.4.3.apk` | 已知 | 2 (035) | 4,405 | 0 / 0 | **0** | 32 | 0 | 82.3% |
+| `breezy-weather-v6.2.2.apk` | 已知 | 1 (035) | 8,602 | 0 / 0 | **0** | 125 | 0 | 73.4% |
+| `gallery-foss-1.14.3.apk` | 已知 | 1 (038) | 7,237 | 0 / 0 | **0** | 97 | 0 | 75.8% |
+| `KeePassDX-4.5.9-libre.apk` | 盲测 | 3 (035) | 18,278 | 0 / 0 | **0** | 122 | 0 | 89.0% |
+| `NewPipe_v0.29.3.apk` | 盲测 | 3 (035) | 11,501 | 0 / 0 | **0** | 124 | 0 | 86.9% |
+| `florisboard-0.5.2-stable.apk` | 盲测 | 1 (038) | 6,217 | 0 / 0 | **0** | 89 | 0 | 84.5% |
+| **合计** | — | **19 个 DEX（035–039）** | **91,386** | **0 / 0** | **0** | **1,150** | **0** | **85.3%（77,982 / 91,386）** |
+
+> 与 v0.14.0 相比：8 个已知 APK 的方法 stub 由 818 降为 815；幻影类路径通过率在 11 个应用中 10 个持平或更高（`breezy-weather` 73.5% → 73.4%）。
+> 幻影类路径方法学同 v0.14.0：`phantom.jar` 只由翻译后 JAR 自身的常量池、`Signature`、`InnerClasses`、注解与调用/字段指令生成，不引用任何样本名称；
+> 它无法得知两个缺失外部类型之间的继承边，所以该通过率是**保守下界**。语料中真实 APK 为 DEX 035–039；DEX 040/041 由固定语料测试覆盖，并非实测应用。
+
+### v0.15.0 维度 4 · 仓库门禁
+
+在空闲 CPU 上依次执行并全部退出码 0：`seal_requiredci`（封存清单更新：`classparser` 4,206 → 4,209 项测试、`values` 288 → 292 项）、
+`CGO_ENABLED=0 go build ./...`、`go build -tags javajive_full_jdk ./...`、`go vet ./...`、`go run ./tools/requiredci -check`、`-run contract|corpus|algorithm|dex`（DEX 覆盖 8,700 / 10,369 语句）、
+`go test ./classparser/decompiler/... ./test/cross/... ./test/complexjar/... ./test/external/...`。`git grep JDEC_ -- '*.go'` 为空。
+
+### v0.15.0 通用修复摘要（均无样本名称、均由 `RetainUnprovedSource` 门控）
+
+1. javac 合成的 `checkcast erasure(T)` 识别为类型变量记账（JLS 4.6）：此前因擦除上界以描述符形式（`Lpkg/Name;`）与点分类名比较而从未生效；现覆盖 `Class<T>.cast`、`Optional.get`、`List.get`、`Queue.poll` 等 JDK 生产者。
+2. 通配符实参传给外部 `super(...)` 时保留非受检原始类型转换（JLS 8.8.7.1）：`kotlinx-coroutines` 中 175 个 `Continuation<CAP#1>` 错误清零。
+3. Kotlin 1.9+ 枚举 `values()` 以 `Object[]` 为克隆所有者（JVMS 4.9.2）：6 个 `classes cannot directly extend java.lang.Enum` 清零。
+4. 仅返回类型不同的合成二进制兼容重载不再写入源码（JLS 8.4.2）。
+5. 参数泛型类型取自方法 Signature；擦除形参不对继承的泛型实例调用补上转型（JVMS 4.10.1.9）；`((Owner)null).m()` 空接收者保护。
+6. 参数化函数式目标求解、转发 lambda、原始接收者上的装箱方法引用（JLS 5.1.8）。
+7. 声明/TYPE_USE 混合注解只输出一次；`RetainUnprovedSource` 传播到嵌套成员读取器，使带内部类的类获得与独立类相同的恢复。
+8. 构造器委托之后的丢弃值物化（消除 `LimitedDispatcher` 的“not a statement”语法错误，`SyntaxError` 1 → 0）；前向区域收尾时包含 while 集合。
+
+### 为何是 v0.15.0 而不是 v1.0.0 —— 精确的剩余边界
+
+1. 通过率 ≥ 99.8% 的 GA 门槛未达成：已知 13 个 JAR 99.4%，8 个非 Kotlin 盲测 JAR 98.6%，全新盲测波次 98.1%（24 个纯 Java JAR 合计 99.0%）。
+2. Kotlin：`kotlinx-coroutines` 70.4%，含 81 个不可约 `invokeSuspend` 状态机方法 stub，以及没有 Java 写法的构造（带连字符的内联类成员 JLS 3.8；`FunctionReferenceImpl` 双重父类型 JLS 8.1.5）。
+3. 方法级泛型推断：多态方法引用与自限定泛型（`vavr` 93.2%、`hipparchus-core` 97.6%、`jgrapht-core` 97.8%、`hppc` 容器捕获模式）。
+4. 整包 APK 源码重编译受 R8 混淆与 Kotlin 擦除限制（幻影类路径通过率 73.4%–95.9%，整体 85.3%）。
+5. 运行时预言机覆盖 11 个库的确定性负载，而非全部方法；DEX 040/041 由固定语料测试覆盖，不是实测应用。
+
+---
+
+
 ## v0.14.0 · 四维防过拟合验证（盲测集 · javac+Xverify · 运行时差分 · 门禁）
 
 本节全部数字来自最终 `v0.14.0` 纯 Go 二进制（`CGO_ENABLED=0`，OpenJDK 21.0.2 + `android-34.jar`）的真实运行输出。

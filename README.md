@@ -43,6 +43,55 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v0.15.0
+
+Measured with the final pure-Go `CGO_ENABLED=0` binary (OpenJDK 21.0.2 +
+`android-34.jar`), under four anti-overfitting dimensions. No fix names a class,
+package, method or sample, adds a `JDEC_*` switch or a source-text rewrite; every
+change is an invariant of the JVM/DEX specification, the CFG or the JLS type
+system, and `Precision` mode proofs are unchanged (each new recovery is gated on
+`RetainUnprovedSource`). Release decision: **v0.15.0, not v1.0.0 GA** — the
+≥ 99.8% clean gate is not met.
+
+| Dimension | Result (final v0.15.0 binary) |
+|---|---|
+| 1 · Unseen holdout (never used in tests or tuning) | **9 JARs, 4,041 units: 92.6% clean (3,741)**, 98.6% (3,131 / 3,174) without the pure-Kotlin kotlinx-coroutines stress JAR; ejml-ddense 81.8% → 98.6%, vavr 88.3% → 93.2%, aircompressor 92.0% → 100.0% (with its optional Hadoop dependency on the harness classpath; 92.8% without). **Untouched blind wave of 3 new JARs** (jctools-core, hppc, snakeyaml-engine; never decompiled during tuning): **1,608 units, 98.1% clean (1,578)**, 0 syntax errors, 0 verify errors. **3 unseen APKs (35,996 classes)**: 89.0% / 86.9% / 84.5% phantom-classpath clean. |
+| 2 · `javac` + `java -Xverify:all` | Known **13 JARs, 7,326 units: 99.4% clean (7,281)**, 0 syntax errors, 5 method stubs. **All 25 JARs (12,975 units): 0 syntax errors and 0 VerifyError / ClassFormatError / IncompatibleClassChangeError** on every clean subset (25 / 25 verified). **11 APKs (91,386 classes, DEX 035–039): 0 VerifyError, 0 DEX stubs, 0 `javac` syntax errors**; Stage B method stubs 1,150 (known 8: 815, was 818). |
+| 3 · Differential runtime oracle | **11 / 11 libraries byte-identical** between the original JAR and the decompile → recompile classes (new: ejml-ddense, vavr, aircompressor); 8 of 11 with the original library JAR removed from the classpath; jgrapht, ejml-ddense and vavr with the original JAR as a fallback (80 / 27, 25 / 1, 92 / 30 rebuilt / original classes). |
+| 4 · Repository gates | `go build ./...`, `go build -tags javajive_full_jdk ./...`, `go vet ./...`, `requiredci -check` and `-run contract|corpus|algorithm|dex`, `./test/cross`, `./test/complexjar`, `./test/external`: all pass. |
+
+- **Measurement correction.** v0.14.0 published kotlinx-coroutines as 866 / 867
+  clean. One unparsable Kotlin elvis join (`LimitedDispatcher.java:38`) made
+  `javac` stop in the parse phase, so the other 866 units were never
+  type-attributed. v0.15.0 emits that file with 0 syntax errors, `javac` attributes
+  all 867 units for the first time and the true rate is **70.4% (610 / 867)**. That
+  is why the holdout total reads 92.6% instead of the published 97.6%; it is not a
+  regression.
+- **General fixes.** javac's synthetic `checkcast erasure(T)` is recognised as
+  type-variable bookkeeping instead of a visible raw cast (JLS 4.6; it was dead
+  code before because the erased bound was compared in descriptor form), including
+  JDK producers such as `Class<T>.cast`; a wildcard-typed argument passed to an
+  external `super(...)` keeps its unchecked conversion (JLS 8.8.7.1); Kotlin 1.9+
+  enum `values()` clones through `Object[]` (JVMS 4.9.2); synthetic return-type-only
+  overloads are not spelled in source (JLS 8.4.2); parameter generic types come from
+  the method Signature; erased formals no longer up-cast inherited generic calls
+  (JVMS 4.10.1.9); parameterized functional targets, forwarding lambdas and boxed
+  method references on raw receivers (JLS 5.1.8); hybrid declaration / TYPE_USE
+  annotations are emitted once; nested-member classes now receive the same retained
+  recoveries as standalone classes.
+- **Honest remaining boundaries.** The GA gate is not met (99.4% known, 98.6%
+  non-Kotlin holdout, 98.1% blind wave; 99.0% over all 24 pure-Java JARs).
+  kotlinx-coroutines is 70.4% with 81 irreducible `invokeSuspend` method stubs and
+  constructs with no Java spelling (hyphenated inline-class members, JLS 3.8; raw
+  and generic dual supertypes, JLS 8.1.5). Method-scope generic inference remains
+  open for vavr (93.2%), hipparchus (97.6%), jgrapht (97.8%) and the hppc container
+  capture pattern. Whole-APK recompilation is bounded by R8 minification and Kotlin
+  erasure (phantom-classpath clean 73.4%–95.9% per app, 85.3% overall, a
+  conservative lower bound). The runtime oracle is a deterministic workload, not a
+  proof for every method.
+
+See [BENCHMARK.md](BENCHMARK.md) for all per-artifact tables.
+
 ## Validation of v0.14.0
 
 Measured with the final pure-Go `CGO_ENABLED=0` binary (OpenJDK 21.0.2 +

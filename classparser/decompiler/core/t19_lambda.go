@@ -142,7 +142,15 @@ func t19LambdaAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 	samN := t19SAMParamCount(static)
 	declaration := d.originalLambdaDeclaration(impl)
 	if declaration == LambdaDeclarationOrdinary && !t19OrdinaryMethodReferenceShape(impl, len(capturedEval), samN) {
+		if forwarded := t19ForwardingLambda(d, static, impl, capturedEval, resultType); forwarded != nil {
+			return okDispatch(req, FamilyLambda, t19PreserveMarkersWithDecompiler(d, req, forwarded, resultType), values.EffectCall|values.EffectAllocate)
+		}
 		return unsupportedDispatch(req, FamilyLambda, DiagBootstrapUnknown, "ordinary implementation partial application has no proven source representation", resultType)
+	}
+	if declaration == LambdaDeclarationOrdinary {
+		if forwarded := t19PrimitiveUnboxingForwardingLambda(d, static, impl, capturedEval, resultType); forwarded != nil {
+			return okDispatch(req, FamilyLambda, t19PreserveMarkersWithDecompiler(d, req, forwarded, resultType), values.EffectCall|values.EffectAllocate)
+		}
 	}
 	inline := t19ShouldInline(d, impl, len(capturedEval), samN)
 	if inline && declaration != LambdaDeclarationSyntheticBody {
@@ -337,6 +345,9 @@ func t19InlineLambda(req CallSiteRequest, d *Decompiler, static []values.JavaVal
 	}
 	fiRawName := lambdaReturnPositionTypevar(resultType, instantiatedMT)
 	retTypevarCast = resolveLambdaReturnTypevar(d.FunctionContext, fiRawName)
+	if retTypevarCast == "" {
+		retTypevarCast = resolveLambdaReturnTypevarRetained(d, resultType, req.CallSiteName, static)
+	}
 
 	typ := resultType
 	var cv *values.CustomValue

@@ -1,5 +1,53 @@
 # Changelog
 
+## v0.15.0 — 2026-12-04
+
+Four-dimension, anti-overfitting convergence release. No `JDEC_*` switch, no class/package/method-keyed
+rule and no source-text rewrite was added; every fix is an invariant of the JVM/DEX specification, the
+CFG or the JLS type system, each new recovery is gated on `RetainUnprovedSource`, and `Precision` mode proofs
+are unchanged. **Released as v0.15.0, not v1.0.0 GA**: the ≥ 99.8% clean gate is not met.
+
+- **Types and generics**
+  - javac's synthetic `checkcast erasure(T)` is recognised as type-variable bookkeeping (JLS 4.6) instead of a
+    visible raw cast. It was dead code before: the erased bound was compared in descriptor form
+    (`Lpkg/Name;`) against a dotted class name. JDK producers (`Class<T>.cast`, `Optional`, `List`, `Queue`) are covered.
+  - A wildcard-typed argument passed to an external `super(...)` keeps its unchecked conversion
+    (JLS 8.8.7.1).
+  - Parameter generic types come from the method Signature; erased formals no longer up-cast inherited generic calls
+    (JVMS 4.10.1.9); null receivers are not re-cast.
+  - Parameterized functional targets are solved with nested type arguments and non-recursive bounds; forwarding
+    lambdas and boxed method references on raw receivers (JLS 5.1.8).
+  - Hybrid declaration / TYPE_USE annotations are emitted once.
+- **Kotlin / R8**
+  - Kotlin 1.9+ enum `values()` clones through `Object[]` (JVMS 4.9.2).
+  - Synthetic return-type-only overloads are not spelled in source (JLS 8.4.2).
+  - `RetainUnprovedSource` now reaches the nested-member reader, so classes with inner classes get the same retained
+    recoveries as standalone classes.
+- **Control flow / constructors**
+  - Discarded values after `super(...)`/`this(...)` are materialised, which removes the only `javac` syntax error
+    in the corpus (`LimitedDispatcher.java:38`, 1 → 0); forward-region finishing honours the while set.
+- **Measurement correction.** v0.14.0 published `kotlinx-coroutines` as 866 / 867 clean. That one syntax error made
+  `javac` stop in the parse phase, so the other 866 units were never type-attributed. v0.15.0 attributes all 867
+  units for the first time: the true rate is 70.4% (610 / 867), which is why the holdout total reads 92.6% instead
+  of the published 97.6%.
+- **Validation (final v0.15.0 binary, pure Go, OpenJDK 21.0.2)**
+  - Known 13 JARs (7,326 units): **99.4%** (7,281), 0 syntax errors, 5 method stubs.
+  - Unseen 9 JARs (4,041 units): **92.6%** (3,741); 98.6% (3,131 / 3,174) without `kotlinx-coroutines`; ejml-ddense
+    81.8% → 98.6%, vavr 88.3% → 93.2%, aircompressor 92.0% → 100.0% (harness now supplies its optional
+    `hadoop-client-api`; 92.8% without).
+  - **New untouched blind wave** (jctools-core, hppc, snakeyaml-engine; 1,608 units): **98.1%** (1,578), 0 syntax errors.
+  - All 25 JARs (12,975 units): 12,600 clean = 97.1%; 24 pure-Java JARs 11,990 / 12,108 = 99.0%; **25 / 25 verified with
+    `java -Xverify:all`, 0 VerifyError / ClassFormatError / IncompatibleClassChangeError**.
+  - 11 APKs (91,386 classes, DEX 035–039): 0 VerifyError, 0 DEX stubs, 0 `javac` syntax errors; 1,150 method stubs
+    (known 8: 815, was 818); phantom-classpath clean 85.3%.
+  - Differential runtime oracle: **11 / 11 libraries byte-identical** (new: ejml-ddense, vavr, aircompressor).
+  - Repository gates (build, full-JDK build, vet, `requiredci -check` and `-run contract|corpus|algorithm|dex`,
+    `./test/cross`, `./test/complexjar`, `./test/external`): all pass; the sealed manifest was refreshed.
+- **Remaining boundaries.** Clean rate is below the 99.8% GA gate; Kotlin (`kotlinx-coroutines` 70.4%, 81 method stubs,
+  constructs with no Java spelling); method-scope generic inference (vavr, hipparchus, jgrapht, hppc); R8 minification
+  and Kotlin erasure bound whole-APK recompilation; the runtime oracle is a deterministic workload, not a proof.
+
+
 ## v0.14.0 — 2026-12-04
 
 Four-dimension, anti-overfitting convergence release. No `JDEC_*` switch, no

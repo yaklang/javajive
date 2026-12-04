@@ -13181,6 +13181,25 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 	genuineEnum := c.isGenuineEnum()
 	enumConstructors := c.syntheticEnumConstructorBridges()
 	var result []*dumpedMethods
+	// JLS 8.4.2: two methods of one class may not share a name and erased parameter
+	// types. The JVM allows them to differ by return type alone, so compilers emit
+	// ACC_SYNTHETIC binary-compatibility overloads next to the source method. Source
+	// cannot spell the pair; a retained rendering keeps the source-level declaration.
+	nonSyntheticParamSigs := map[string]bool{}
+	emittedSyntheticParamSigs := map[string]bool{}
+	if c.options.RetainUnprovedSource {
+		for _, m := range c.obj.Methods {
+			if m == nil || isSyntheticMethod(m.AccessFlags) || isBridgeMethod(m.AccessFlags) {
+				continue
+			}
+			mn, e1 := c.obj.getUtf8(m.NameIndex)
+			md, e2 := c.obj.getUtf8(m.DescriptorIndex)
+			if e1 != nil || e2 != nil || mn == "<init>" || mn == "<clinit>" {
+				continue
+			}
+			nonSyntheticParamSigs[methodParamSigKey(mn, md)] = true
+		}
+	}
 	for _, method := range c.obj.Methods {
 		if err := c.checkWork(); err != nil {
 			return nil, err
@@ -13300,6 +13319,14 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			name != "<init>" && name != "<clinit>" &&
 			c.isStrippedCovariantBridge(method, name, descriptor) {
 			continue
+		}
+		if c.options.RetainUnprovedSource && isSyntheticMethod(method.AccessFlags) &&
+			name != "<init>" && name != "<clinit>" {
+			sigKey := methodParamSigKey(name, descriptor)
+			if nonSyntheticParamSigs[sigKey] || emittedSyntheticParamSigs[sigKey] {
+				continue
+			}
+			emittedSyntheticParamSigs[sigKey] = true
 		}
 		// if name != "isSymlink" {
 		// 	continue

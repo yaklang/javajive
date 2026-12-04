@@ -27,7 +27,12 @@ func (d *Decompiler) materializeDiscardedValue(opcode *OpCode, value values.Java
 	// super()/this() delegation. Keep the established constructor path; this
 	// also avoids turning a legal prefix expression into an escaping local.
 	if d.FunctionContext != nil && d.FunctionContext.FunctionName == "<init>" {
-		return nil
+		// Retained source: a value discarded AFTER the super()/this() delegation can declare a
+		// local like any ordinary method body; only the delegation prefix is restricted.
+		delegation := d.constructorDelegationOffset()
+		if !d.RetainUnprovedSource || delegation < 0 || int(opcode.CurrentOffset) <= delegation {
+			return nil
+		}
 	}
 	if caught, ok := values.UnpackSoltValue(value).(*values.CustomValue); ok && caught.IsSourceCaught() {
 		// A handler-entry exception binding has no evaluation effect. Keep the

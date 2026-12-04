@@ -833,6 +833,19 @@ func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaV
 	// The initializer must be an instance call on a jar-internal receiver; a wrapping cast (which would
 	// change the static type) unpacks to a non-call and bails.
 	call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression)
+	if !ok && funcCtx.RetainUnprovedSource {
+		// javac's synthetic erasure-bridge CHECKCAST of a type-variable-typed call is not a
+		// source cast: the local keeps the variable type (see SyntheticBoundErasureTypeVar).
+		if cast, isCast := values.UnpackSoltValue(value).(*values.CastExpression); isCast && cast != nil && !cast.Binding && cast.OriginalCheckCast {
+			if tv := values.SyntheticBoundErasureTypeVar(funcCtx, cast.Value, cast.TargetType); tv != nil {
+				cast.ViewAsTypeVar(tv)
+				if name, named := types.TypeVariableName(tv); named && name != declStr {
+					return name
+				}
+				return ""
+			}
+		}
+	}
 	if !ok || call.IsStatic || call.Object == nil {
 		return ""
 	}
@@ -3644,7 +3657,23 @@ func parameterizedLocalReassignRawCast(funcCtx *class_context.ClassContext, left
 	// needs no cast; a call is where a hidden covariant/wildcard return hides).
 	call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression)
 	if !ok || call == nil || call.Object == nil {
-		return ""
+		// Retained source: a conditional / class literal of the same erasure is a poly or
+		// standalone expression whose element types (`Class<Boolean>`, `Class<Byte>`) never
+		// satisfy the invariant `Class<T>`; the source carried an unchecked raw cast.
+		retained := false
+		if funcCtx.RetainUnprovedSource {
+			switch values.UnpackSoltValue(value).(type) {
+			case *values.TernaryExpression, *values.JavaClassValue:
+				retained = true
+			}
+		}
+		if !retained {
+			return ""
+		}
+		if erasureName(ltStr) != "Class" && erasureName(ltStr) != "java.lang.Class" {
+			return ""
+		}
+		return erasureName(ltStr)
 	}
 	vt := value.Type()
 	if vt == nil {

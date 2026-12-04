@@ -379,11 +379,54 @@ func (c *ClassObjectDumper) applyFieldTypeAnnotations(field *MemberInfo, fieldTy
 	if field == nil {
 		return rendered
 	}
-	annos := filterTypeAnnos(typeAnnosFrom(field.Attributes), 0x13, 0, false)
+	annos := dropDeclarationCarriedTypeAnnotations(field.Attributes, fieldType, filterTypeAnnos(typeAnnosFrom(field.Attributes), 0x13, 0, false))
 	if len(annos) == 0 {
 		return rendered
 	}
 	return c.renderTypeWithAnnos(fieldType, annos)
+}
+
+// dropDeclarationCarriedTypeAnnotations removes type annotations that are the
+// second class-file projection of an annotation already emitted on the member
+// declaration. An annotation whose @Target admits both a declaration context
+// and TYPE_USE is recorded by javac in BOTH the member's Runtime*Annotations
+// and its Runtime*TypeAnnotations table. A declaration prefix annotates the
+// outermost element type, so re-emitting it inside the type would apply the
+// same non-repeatable annotation twice. Matching is by parsed annotation value
+// and retention table, exactly like the parameter case.
+func dropDeclarationCarriedTypeAnnotations(attrs []AttributeInfo, declared types.JavaType, annos []*TypeAnnotation) []*TypeAnnotation {
+	if len(annos) == 0 {
+		return annos
+	}
+	retention := make(map[*TypeAnnotation]bool, len(annos))
+	for _, attribute := range attrs {
+		if table, ok := attribute.(*TypeAnnotationsAttribute); ok {
+			for _, annotation := range table.Annotations {
+				retention[annotation] = table.IsInvisible
+			}
+		}
+	}
+	var kept []*TypeAnnotation
+	for _, ta := range annos {
+		carried := false
+		if ta != nil && ta.Annotation != nil {
+			for _, attribute := range attrs {
+				decls, ok := attribute.(*RuntimeVisibleAnnotationsAttribute)
+				if !ok || decls == nil || decls.IsInvisible != retention[ta] {
+					continue
+				}
+				for _, declaration := range decls.Annotations {
+					if parameterDeclarationCarriesTypeAnnotation(declared, ta, declaration) {
+						carried = true
+					}
+				}
+			}
+		}
+		if !carried {
+			kept = append(kept, ta)
+		}
+	}
+	return kept
 }
 
 func (c *ClassObjectDumper) applyReturnTypeAnnotations(method *MemberInfo, ret types.JavaType, rendered string) string {
@@ -396,7 +439,7 @@ func (c *ClassObjectDumper) applyReturnTypeAnnotations(method *MemberInfo, ret t
 			c.noteTypeAnnoCapability(ta, fmt.Sprintf("code-offset type annotation target 0x%02x preserved, not rendered", ta.TargetType))
 		}
 	}
-	annos := filterTypeAnnos(all, 0x14, 0, false)
+	annos := dropDeclarationCarriedTypeAnnotations(method.Attributes, ret, filterTypeAnnos(all, 0x14, 0, false))
 	if len(annos) == 0 {
 		return rendered
 	}
