@@ -142,7 +142,9 @@ type handlerLayerProof struct {
 	// Ordinary exception-domain queries do not admit control transfers.
 	// A caller with a separate CFG target certificate may validate one exact
 	// sealed leaf; no string spelling or public Name grants this permission.
-	transfer func(*statements.CustomStatement) bool
+	transfer   func(*statements.CustomStatement) bool
+	loopDepth  int
+	loopLabels map[string]int
 }
 
 func (p *handlerLayerProof) block(body []statements.Statement, covered func(int) bool, depth int) bool {
@@ -183,6 +185,45 @@ func (p *handlerLayerProof) statement(statement statements.Statement, covered fu
 		return x != nil && finallyCoveredValue(x.Expression, covered)
 	case *statements.IfStatement:
 		return x != nil && finallyCoveredValue(x.Condition, covered) && p.block(x.IfBody, covered, depth+1) && p.block(x.ElseBody, covered, depth+1)
+	case *statements.WhileStatement:
+		if p.strictRanges == nil || x == nil || !finallyCoveredValue(x.ConditionValue, covered) {
+			return false
+		}
+		p.loopDepth++
+		ok := p.block(x.Body, covered, depth+1)
+		p.loopDepth--
+		return ok
+	case *statements.DoWhileStatement:
+		if p.strictRanges == nil || x == nil || !finallyCoveredValue(x.ConditionValue, covered) {
+			return false
+		}
+		p.loopDepth++
+		if x.Label != "" {
+			if p.loopLabels == nil {
+				p.loopLabels = map[string]int{}
+			}
+			p.loopLabels[x.Label]++
+		}
+		ok := p.block(x.Body, covered, depth+1)
+		if x.Label != "" {
+			p.loopLabels[x.Label]--
+		}
+		p.loopDepth--
+		return ok
+	case *statements.ForStatement:
+		if p.strictRanges == nil || x == nil || x.Condition == nil || !finallyCoveredValue(x.Condition.Condition, covered) {
+			return false
+		}
+		if x.InitVar != nil && !p.block([]statements.Statement{x.InitVar}, covered, depth+1) {
+			return false
+		}
+		if x.EndExp != nil && !p.block([]statements.Statement{x.EndExp}, covered, depth+1) {
+			return false
+		}
+		p.loopDepth++
+		ok := p.block(x.SubStatements, covered, depth+1)
+		p.loopDepth--
+		return ok
 	case *statements.TryCatchStatement:
 		if x == nil || len(x.Exception) == 0 || len(x.Exception) != len(x.CatchBodies) || len(x.Exception) != len(x.Handlers) {
 			return false
@@ -225,8 +266,20 @@ func (p *handlerLayerProof) statement(statement statements.Statement, covered fu
 		if x == nil {
 			return false
 		}
+		if p.strictRanges != nil {
+			if assign, ok := x.SourceAssignmentForward(); ok {
+				return p.statement(assign, covered, depth+1)
+			}
+		}
 		if x.HasSourceTransfer() {
-			return p.transfer != nil && x.SourceTransferOnly() && p.transfer(x)
+			if p.transfer != nil && x.SourceTransferOnly() && p.transfer(x) {
+				return true
+			}
+			if p.strictRanges != nil {
+				_, label, known := x.SourceTransferProtocol()
+				return known && ((label == "" && p.loopDepth > 0) || (label != "" && p.loopLabels[label] > 0))
+			}
+			return false
 		}
 		if x.Name == "end" && x.ThrownValue == nil {
 			return true

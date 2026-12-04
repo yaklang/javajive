@@ -58,8 +58,14 @@ func typedTryNormalBoundary(region, start *core.Node, successors []*core.Node, d
 	// can be retained outside this try only with its exact original node/PC;
 	// the complete operand effect-domain proof below remains necessary.
 	conditional := false
+	rawCondition := false
 	switch candidate.Statement.(type) {
-	case *statements.AssignStatement, *statements.ExpressionStatement:
+	case *statements.AssignStatement, *statements.ExpressionStatement,
+		*statements.WhileStatement, *statements.DoWhileStatement, *statements.ForStatement:
+		conditional = true
+	case *statements.ConditionStatement:
+		conditional = true
+		rawCondition = true
 	case *statements.IfStatement:
 		// The original exclusive-end reference can survive IF structuring.
 		// Its normal continuation is still outside this handler, including
@@ -71,6 +77,7 @@ func typedTryNormalBoundary(region, start *core.Node, successors []*core.Node, d
 		// An adjacent protected region can already have been structured. Its
 		// whole body, handlers and original ranges must remain outside this
 		// region; source nesting is not exception-table ownership.
+		conditional = true
 	case *statements.ReturnStatement:
 		ret := candidate.Statement.(*statements.ReturnStatement)
 		if ret == nil || !ret.HasOriginPC || !candidate.HasOriginPC || ret.OriginPC != candidate.OriginPC ||
@@ -89,11 +96,13 @@ func typedTryNormalBoundary(region, start *core.Node, successors []*core.Node, d
 		return nil
 	}
 	outside := func(pc int) bool { return pc >= 0 && !finallyContains(ranges, pc) }
-	proof := outsideHandlerDomainProof(ranges)
-	if !proof.block([]statements.Statement{candidate.Statement}, outside, 0) {
-		return nil
+	if !rawCondition {
+		proof := outsideHandlerDomainProof(ranges)
+		if !proof.block([]statements.Statement{candidate.Statement}, outside, 0) {
+			return nil
+		}
 	}
-	if conditional && !typedOutsideFrontierClosed(candidate, outside) {
+	if conditional && !typedOutsideFrontierClosed(candidate, ranges, outside) {
 		return nil
 	}
 	if len(ranges) > 1 && !typedSplitNormalBoundaryClosed(start, candidate, ranges) {

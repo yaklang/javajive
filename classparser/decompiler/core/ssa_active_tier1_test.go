@@ -64,10 +64,35 @@ func TestActiveSSATierOneProductionBridge(t *testing.T) {
 	})
 	t.Run("exception handler", func(t *testing.T) {
 		d := makeMethod([]byte{core.OP_ACONST_NULL, core.OP_ATHROW, core.OP_POP, core.OP_RETURN}, "()V")
+		d.SSATier = core.SSATier1ExceptionFreeReducible
 		d.ExceptionTable = []*core.ExceptionTableEntry{{StartPc: 0, EndPc: 2, HandlerPc: 2}}
 		_, _ = decompiler.ParseBytesCode(d)
 		if d.ActiveSSA != nil {
 			t.Fatal("exception handler was admitted to tier one")
+		}
+	})
+	t.Run("tier two exception lowering", func(t *testing.T) {
+		code := []byte{
+			core.OP_BIPUSH, 7, core.OP_ISTORE_1,
+			core.OP_ICONST_1, core.OP_ILOAD_0, core.OP_IDIV, core.OP_POP,
+			core.OP_BIPUSH, 11, core.OP_ISTORE_1,
+			core.OP_ICONST_1, core.OP_ILOAD_0, core.OP_IDIV, core.OP_IRETURN,
+			core.OP_ASTORE_2, core.OP_ILOAD_1, core.OP_IRETURN,
+		}
+		d := makeMethod(code, "(I)I")
+		d.ExceptionTable = []*core.ExceptionTableEntry{{StartPc: 3, EndPc: 14, HandlerPc: 14}}
+		_, err := decompiler.ParseBytesCode(d)
+		if err != nil || d.ActiveSSA == nil {
+			t.Fatalf("tier two plan missing: %v", err)
+		}
+		if _, ok := d.ActiveSSA.CatchAtHandlerPC(14); !ok {
+			t.Fatalf("missing handler catch binding at 14: %+v", d.ActiveSSA.Exception)
+		}
+		if _, ok := d.ActiveSSA.SiteAtPC(5); !ok {
+			t.Fatalf("missing pre-throw spill site at 5: %+v", d.ActiveSSA.Exception)
+		}
+		if !d.ActiveSSA.LoadReadsPhi[15] {
+			t.Fatalf("handler load at 15 must observe live local phi")
 		}
 	})
 	// Both the initial constant and the backedge value reach the read at PC 6.

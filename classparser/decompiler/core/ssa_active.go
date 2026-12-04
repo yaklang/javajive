@@ -19,7 +19,7 @@ const (
 	SSATier2ReducibleWithExceptions
 	SSATier3ConstructorsLambdasAnon
 	SSATier4AllMethods
-	DefaultSSATier = SSATier1ExceptionFreeReducible
+	DefaultSSATier = SSATier2ReducibleWithExceptions
 )
 
 func (d *Decompiler) effectiveSSATier() SSATier {
@@ -142,6 +142,24 @@ type ActiveSSAPlan struct {
 	Assigns                                        []ActiveSSAAssign
 	Splits                                         []ActiveSSASplit
 	Exception                                      ActiveSSAException
+	SitesByPC                                      map[uint16]ActiveSSASite
+	CatchByHandlerPC                               map[uint16]ActiveSSACatch
+}
+
+func (p *ActiveSSAPlan) SiteAtPC(pc uint16) (ActiveSSASite, bool) {
+	if p == nil {
+		return ActiveSSASite{}, false
+	}
+	s, ok := p.SitesByPC[pc]
+	return s, ok
+}
+
+func (p *ActiveSSAPlan) CatchAtHandlerPC(pc uint16) (ActiveSSACatch, bool) {
+	if p == nil {
+		return ActiveSSACatch{}, false
+	}
+	c, ok := p.CatchByHandlerPC[pc]
+	return c, ok
 }
 
 func (p *ActiveSSAPlan) IsIdentityThisStore(pc uint16) bool {
@@ -179,6 +197,30 @@ func (d *Decompiler) discardableDeadStore(v values.JavaValue) bool {
 	}
 	access := values.InspectAccess(v)
 	return access.Effects == 0 && len(access.Writes) == 0
+}
+
+func (d *Decompiler) valueMatchesHandlerCoverage(root values.JavaValue, want []int) bool {
+	pending := []values.JavaValue{root}
+	seen := map[values.JavaValue]bool{}
+	for len(pending) > 0 && len(seen) < 512 {
+		n := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		n = values.UnpackSoltValue(n)
+		if n == nil || seen[n] {
+			continue
+		}
+		seen[n] = true
+		if op := d.stackValueProducers[n]; op != nil && values.InspectAccess(n).Effects != 0 &&
+			!sameHandlerCoverage(d.handlersAt(op), want) {
+			return false
+		}
+		children, ok := values.Children(n)
+		if !ok {
+			return false
+		}
+		pending = append(pending, children...)
+	}
+	return len(pending) == 0
 }
 
 func (d *Decompiler) dropUnusedLoad(v values.JavaValue) {

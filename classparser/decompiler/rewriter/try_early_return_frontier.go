@@ -70,7 +70,7 @@ func typedEarlyReturnNormalFrontier(region, start *core.Node, successors []*core
 			in = true
 		}
 		if !in {
-			outProof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+			outProof := outsideHandlerDomainProof(ranges)
 			if !outProof.block([]statements.Statement{n.Statement}, outside, 0) {
 				return nil
 			}
@@ -96,7 +96,7 @@ func typedEarlyReturnNormalFrontier(region, start *core.Node, successors []*core
 		}
 		queue = append(queue, n.Next...)
 	}
-	if frontier == nil || !typedOutsideFrontierClosed(frontier, outside) {
+	if frontier == nil || !typedOutsideFrontierClosed(frontier, ranges, outside) {
 		return nil
 	}
 	return frontier
@@ -105,7 +105,7 @@ func typedEarlyReturnNormalFrontier(region, start *core.Node, successors []*core
 // Cutting a normal edge must not move a later re-entry into the protected
 // domain outside its handler. Prove every reachable continuation effect, not
 // just the first outside statement. Unknown transfers/trees fail closed.
-func typedOutsideFrontierClosed(start *core.Node, outside func(int) bool) bool {
+func typedOutsideFrontierClosed(start *core.Node, ranges [][2]int, outside func(int) bool) bool {
 	queue := []*core.Node{start}
 	seen := map[*core.Node]bool{}
 	for len(queue) > 0 {
@@ -134,7 +134,7 @@ func typedOutsideFrontierClosed(start *core.Node, outside func(int) bool) bool {
 				return false
 			}
 		default:
-			proof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+			proof := outsideHandlerDomainProof(ranges)
 			if !proof.block([]statements.Statement{n.Statement}, outside, 0) {
 				return false
 			}

@@ -16,10 +16,10 @@ func retargetProtectedIfBoundary(regions []*core.Node, original, replacement *co
 	if original == nil || replacement == nil {
 		return
 	}
-	if _, ok := replacement.Statement.(*statements.IfStatement); !ok {
-		return
+	switch replacement.Statement.(type) {
+	case *statements.IfStatement, *statements.WhileStatement, *statements.DoWhileStatement, *statements.ForStatement:
+		retargetProtectedSourceBoundary(regions, original, replacement)
 	}
-	retargetProtectedSourceBoundary(regions, original, replacement)
 }
 
 // A detached exclusive-end jump is not a normal predecessor, so Node.Replace

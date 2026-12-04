@@ -107,6 +107,7 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) 
 		LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}, DeadLocalStorePCs: map[uint16]bool{},
 		StoreFeedsPhi: map[uint16]bool{}, LoadReadsPhi: map[uint16]bool{}, IsThisRead: map[uint16]bool{},
 		IdentityThisStores: map[uint16]bool{}, ReceiverBindings: map[uint16]bool{}, EntryMoves: activeMoves(co.EntryMoves),
+		SitesByPC: map[uint16]core.ActiveSSASite{}, CatchByHandlerPC: map[uint16]core.ActiveSSACatch{},
 	}
 	for _, w := range co.Webs {
 		if err := counter.Charge(uint64(len(w.Members))); err != nil {
@@ -249,9 +250,14 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) 
 			site.Spills = append(site.Spills, core.ActiveSSASpill{Handler: uint32(sp.Handler), Destination: int(sp.Destination), Source: int(sp.Source), LocalSlot: sp.LocalSlot, Type: sp.Type.String()})
 		}
 		p.Exception.Sites = append(p.Exception.Sites, site)
+		p.SitesByPC[s.PC] = site
 	}
 	for _, b := range co.Exception.Catch {
-		p.Exception.Catch = append(p.Exception.Catch, core.ActiveSSACatch{Handler: uint32(b.Handler), Destination: int(b.Destination), Type: b.Type.String()})
+		cb := core.ActiveSSACatch{Handler: uint32(b.Handler), Destination: int(b.Destination), Type: b.Type.String()}
+		p.Exception.Catch = append(p.Exception.Catch, cb)
+		if hpc, ok := firstPC[b.Handler]; ok {
+			p.CatchByHandlerPC[hpc] = cb
+		}
 	}
 	if err := indexPhiStores(low.SSA, co, p.StoreFeedsPhi, counter); err != nil {
 		return nil, err

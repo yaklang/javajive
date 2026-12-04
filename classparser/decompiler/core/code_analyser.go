@@ -7901,8 +7901,16 @@ func (d *Decompiler) ParseStatement() error {
 					soleLoad = found
 				}
 			}
-			if d.ActiveSSA != nil && soleLoad != nil && d.ActiveSSA.LoadReadsPhi[soleLoad.CurrentOffset] {
-				return true
+			if d.ActiveSSA != nil && soleLoad != nil {
+				if d.ActiveSSA.LoadReadsPhi[soleLoad.CurrentOffset] {
+					return true
+				}
+				if storeOp := d.refToCreatingStore[ref]; storeOp != nil && values.InspectAccess(val).Effects != 0 {
+					loadCov := d.handlersAt(soleLoad)
+					if !sameHandlerCoverage(d.handlersAt(storeOp), loadCov) || !d.valueMatchesHandlerCoverage(val, loadCov) {
+						return true
+					}
+				}
 			}
 			var sourceNode, node *Node
 			if pair.UserIsNextOpcode {

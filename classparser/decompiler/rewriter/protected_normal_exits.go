@@ -104,7 +104,7 @@ func materializeProtectedNormalExit(manager *RewriteManager, condition *core.Nod
 				allowed[edge.from] = true
 			}
 		}
-		if !valid || !sawEnd || alternate == nil || !typedOutsideFrontierClosed(alternate, outside) ||
+		if !valid || !sawEnd || alternate == nil || !typedOutsideFrontierClosed(alternate, ranges, outside) ||
 			!protectedPrefixClosed(manager, owner, start, end, alternate, inside, allowed) || protectedReaches(alternate, end) {
 			continue
 		}
