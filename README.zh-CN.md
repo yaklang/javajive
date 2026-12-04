@@ -34,6 +34,25 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.1.0 GA 验证（单核科学 SSA 架构与零文本补丁整流版）
+
+使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.1.0`，OpenJDK 21.0.2 +
+`android-34.jar`），同时在**保留生产模式（`precision-retained`）**与**零未证明保留纯
+`Precision` 模式（`RetainUnprovedSource=false`）**下完成全量实测。`v1.1.0 GA`
+彻底退役新旧双轨局部变量启发式并**清零 100% 事后源码文本/正则补丁**
+（`len(RegisteredSourceRewriteOrder()) == 0`、0 个 `*_remaining.go`、0 `hardjar_shape.go`、
+0 `JDEC_*` 哨兵、非测试 `.go` 文件 0 第三方库/方法名；**全仓 301 个文件净删 `-30,941` 行**：
+`+16,862 / -47,803`），统一收敛至单核科学 SSA 管线（`MethodIR → frametransfer → ssabuild →
+Boissinot ssalower → Bellamy/JLS §18 typesolve → Janssen–Corporaal CNS`）。完整双模式终验账本见
+[docs/convergence/phase4-final-verification.md](docs/convergence/phase4-final-verification.md)。
+
+| 维度 | 结果（`javajive 1.1.0` —— 0 条 `sourceRewrite` 文本补丁） |
+|---|---|
+| 1 · 多波次 JAR（保留模式 / 纯 `Precision` 双模式） | **28 个纯 Java JAR（12,881 单元）**：保留模式下 **99.43% 干净（`12,807 / 12,881`，18 / 28 达 100.0%）**，零保留纯 `Precision` 下 **94.76% 干净（`13,263 / 13,997`）** —— **双模式全集 0 `javac` 语法错、0 `VerifyError`**。**Wave-3 全新盲测集**（`fastdoubleparser`、`commonmark`、`re2j`、`bcel`，773 单元）：**双模式均 100.0%（`773 / 773`）**。**Wave-1 纯 Java 盲测集**（8 库，3,174 单元）：**99.37%（`3,154 / 3,174`）**，反超 106 补丁版 `v1.0.0` 的 99.34%（`classgraph` 与 `aircompressor` 100.0%、`janino` 99.81%、`ecj` 99.24%）。**已知 13 库**：**99.62%（`7,298 / 7,326`）**。**Wave-2**：保留 98.38% / 纯 `Precision` **99.56%**。纯 Kotlin `kotlinx-coroutines-1.8.1`：**70.24%（`609 / 867`）**，双模式均 0 语法错。 |
+| 2 · `javac` + `java -Xverify:all` 与 11 个生产 APK | **29 / 29 个 JAR 通过 `java -Xverify:all` 且 0 `VerifyError` / `ClassFormatError` / `IncompatibleClassChangeError`**。**11 个生产级 Android APK（91,386 类，DEX 035–039）**：双模式均 **0 DEX 桩、0 `VerifyError`、0 `javac` 语法错、0 OOM（`<4 GiB` 软内存上限）**；零补丁幻影类路径下界 **84.5%（`77,231 / 91,386`）**（`Magisk` **96.1%**，3 个盲测应用 **88.3% / 85.6% / 83.6%**；纯 `Precision` 为 **72.0%**）。 |
+| 3 · 15 库运行时预言机 + 200 生成式 Fuzzers | **15 / 15 个库逐字节完全一致（`ALL IDENTICAL: true`）**，其中 **12 / 15 为 `rebuilt-only`**（`aircompressor` 升级为 100% `rebuilt-only`；纯 `Precision` 下 7 / 15 `rebuilt-only`）。**生成式语义差分 Fuzzers（`FuzzFlesh` 100 个可约/不可约/异常 CFG 程序 + `Hephaestus` 100 个泛型/F-bound/`CAP#1`/SAM 程序）**：在纯 `Precision` 隔离类路径 + `-Xverify:all` 下 **200 / 200 程序（`3,600` 次执行）100% 逐字节一致**。 |
+| 4 · 单核减债证据、并发竞态与密封门禁 | `core/code_analyser.go` `-3,179` 行（`8,637 → 5,458`），`rewriter/rewrite_var.go` `-91.3%`（`3,209 → 278`），`dumper.go` `-6,443` 行（`13,804 → 7,361`）。`CGO_ENABLED=0 go build ./...`、`-tags javajive_full_jdk`、`go vet ./...`、`requiredci -check` 与 `-run contract|corpus|algorithm|dex`、22 包 `go test -race`（0 竞态）**全部通过**。 |
+
 ## v1.0.0 GA 验证
 
 使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.0.0`，OpenJDK 21.0.2 +

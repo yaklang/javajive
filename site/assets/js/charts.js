@@ -1,48 +1,48 @@
 /* =============================================================================
    charts.js — Nature-Publication-Grade Vector SVG Figures & Booktabs Tables
-   Single source of truth for all verified JavaJive v1.0.0 GA & historical data.
+   Single source of truth for all verified JavaJive v1.1.0 GA & historical data.
    Zero external dependencies; theme-aware (CSS variables) & bilingual (EN/ZH).
    ============================================================================= */
 (function () {
   "use strict";
 
   // ---------------------------------------------------------------------------
-  // 1. Verified Benchmark Datasets (verbatim from BENCHMARK.md & v1.0.0 GA runs)
+  // 1. Verified Benchmark Datasets (verbatim from BENCHMARK.md & v1.1.0 GA runs)
   // ---------------------------------------------------------------------------
   const JARS_V1 = [
-    // Known-13 (7,316 / 7,326 = 99.86%)
-    { name: "xz-1.9", java: "Java 8", wave: "known", clean: 116, total: 116, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 116, verErr: 0 },
-    { name: "jheaps-0.14", java: "Java 8", wave: "known", clean: 88, total: 88, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 88, verErr: 0 },
-    { name: "asm-9.7", java: "Java 8", wave: "known", clean: 38, total: 38, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 38, verErr: 0 },
-    { name: "asm-tree-9.7", java: "Java 8", wave: "known", clean: 38, total: 38, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 38, verErr: 0 },
-    { name: "asm-analysis-9.7", java: "Java 8", wave: "known", clean: 14, total: 14, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 14, verErr: 0 },
-    { name: "asm-commons-9.7", java: "Java 8", wave: "known", clean: 27, total: 27, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 27, verErr: 0 },
-    { name: "antlr4-runtime-4.13.1", java: "Java 8", wave: "known", clean: 215, total: 215, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 215, verErr: 0 },
-    { name: "RoaringBitmap-1.0.6", java: "Java 8", wave: "known", clean: 174, total: 174, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 174, verErr: 0 },
-    { name: "apfloat-1.10.1", java: "Java 8", wave: "known", clean: 340, total: 340, v015: 99.7, v100: 100.0, errLines: 0, stubs: 0, verOk: 340, verErr: 0 },
-    { name: "bcprov-jdk18on-1.78.1", java: "Java 8", wave: "known", clean: 4243, total: 4245, v015: 99.9, v100: 99.95, errLines: 2, stubs: 0, verOk: 4241, verErr: 0 },
-    { name: "jgrapht-core-1.5.2", java: "Java 11", wave: "known", clean: 687, total: 689, v015: 97.8, v100: 99.71, errLines: 2, stubs: 0, verOk: 542, verErr: 0 },
-    { name: "javaparser-core-3.25.10", java: "Java 8", wave: "known", clean: 664, total: 666, v015: 98.8, v100: 99.70, errLines: 2, stubs: 3, verOk: 659, verErr: 0 },
-    { name: "hipparchus-core-3.1", java: "Java 8", wave: "known", clean: 672, total: 676, v015: 97.6, v100: 99.41, errLines: 7, stubs: 2, verOk: 644, verErr: 0 },
-    // Wave-1 Holdout (8 pure Java + 1 pure Kotlin)
-    { name: "ejml-ddense-0.43.1", java: "Java 11", wave: "w1", clean: 148, total: 148, v015: 98.6, v100: 100.0, errLines: 0, stubs: 0, verOk: 148, verErr: 0 },
-    { name: "jts-core-1.19.0", java: "Java 8", wave: "w1", clean: 662, total: 662, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 662, verErr: 0 },
-    { name: "sat4j-core-2.3.6", java: "Java 7", wave: "w1", clean: 277, total: 277, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 277, verErr: 0 },
-    { name: "aircompressor-2.0.2", java: "Java 8", wave: "w1", clean: 125, total: 125, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 125, verErr: 0 },
-    { name: "janino-3.1.12", java: "Java 7", wave: "w1", clean: 517, total: 519, v015: 99.2, v100: 99.61, errLines: 4, stubs: 0, verOk: 108, verErr: 0 },
-    { name: "classgraph-4.8.174", java: "Java 7", wave: "w1", clean: 264, total: 266, v015: 98.9, v100: 99.25, errLines: 2, stubs: 0, verOk: 255, verErr: 0 },
-    { name: "ecj-3.38.0", java: "Java 17", wave: "w1", clean: 787, total: 793, v015: 99.0, v100: 99.24, errLines: 11, stubs: 2, verOk: 621, verErr: 0 },
-    { name: "vavr-0.10.4", java: "Java 8", wave: "w1", clean: 373, total: 384, v015: 93.2, v100: 97.14, errLines: 14, stubs: 0, verOk: 96, verErr: 0 },
-    { name: "kotlinx-coroutines-1.8.1", java: "Kotlin", wave: "kotlin", clean: 613, total: 867, v015: 70.4, v100: 70.70, errLines: 498, stubs: 81, verOk: 333, verErr: 0 },
-    // Wave-2 (3 JARs, 1,608 units)
-    { name: "jctools-core-4.0.5", java: "Java 6", wave: "w2", clean: 351, total: 351, v015: 97.4, v100: 100.0, errLines: 0, stubs: 0, verOk: 351, verErr: 0, note: "344/351 (98.0%) without optional OSGi annotations" },
-    { name: "hppc-0.10.0", java: "Java 11", wave: "w2", clean: 1040, total: 1040, v015: 98.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 1040, verErr: 0 },
-    { name: "snakeyaml-engine-2.8", java: "Java 8", wave: "w2", clean: 217, total: 217, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 217, verErr: 0 },
-    // Wave-3 Untouched Blind Holdout (4 JARs, 773 units)
-    { name: "fastdoubleparser-2.0.1", java: "Java 8/MR", wave: "w3", clean: 89, total: 89, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 86, verErr: 0 },
-    { name: "commonmark-0.24.0", java: "Java 11", wave: "w3", clean: 185, total: 185, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 176, verErr: 0 },
-    { name: "re2j-1.8", java: "Java 6", wave: "w3", clean: 47, total: 47, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 47, verErr: 0 },
-    { name: "bcel-6.10.0", java: "Java 8", wave: "w3", clean: 452, total: 452, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 444, verErr: 0 }
+    // Known-13 (7,298 / 7,326 = 99.62% in v1.1.0 GA zero-patch; 95.23% in pure precision)
+    { name: "jheaps-0.14", java: "Java 8", wave: "known", clean: 88, total: 88, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 88, verErr: 0 },
+    { name: "asm-9.7", java: "Java 8", wave: "known", clean: 38, total: 38, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 38, verErr: 0 },
+    { name: "asm-tree-9.7", java: "Java 8", wave: "known", clean: 38, total: 38, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 38, verErr: 0 },
+    { name: "asm-analysis-9.7", java: "Java 8", wave: "known", clean: 14, total: 14, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 14, verErr: 0 },
+    { name: "asm-commons-9.7", java: "Java 8", wave: "known", clean: 27, total: 27, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 27, verErr: 0 },
+    { name: "antlr4-runtime-4.13.1", java: "Java 8", wave: "known", clean: 215, total: 215, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 215, verErr: 0 },
+    { name: "RoaringBitmap-1.0.6", java: "Java 8", wave: "known", clean: 174, total: 174, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 174, verErr: 0 },
+    { name: "bcprov-jdk18on-1.78.1", java: "Java 8", wave: "known", clean: 4242, total: 4245, p0: 99.93, prec: 99.42, v100: 99.93, errLines: 29, stubs: 4, verOk: 4220, verErr: 0 },
+    { name: "apfloat-1.10.1", java: "Java 8", wave: "known", clean: 339, total: 340, p0: 99.41, prec: 98.54, v100: 99.71, errLines: 1, stubs: 0, verOk: 336, verErr: 0 },
+    { name: "hipparchus-core-3.1", java: "Java 8", wave: "known", clean: 672, total: 676, p0: 99.56, prec: 97.34, v100: 99.41, errLines: 4, stubs: 1, verOk: 644, verErr: 0 },
+    { name: "javaparser-core-3.25.10", java: "Java 8", wave: "known", clean: 662, total: 666, p0: 52.25, prec: 52.55, v100: 99.40, errLines: 20, stubs: 2, verOk: 655, verErr: 0 },
+    { name: "xz-1.9", java: "Java 8", wave: "known", clean: 115, total: 116, p0: 100.0, prec: 99.14, v100: 99.14, errLines: 1, stubs: 0, verOk: 115, verErr: 0 },
+    { name: "jgrapht-core-1.5.2", java: "Java 11", wave: "known", clean: 674, total: 689, p0: 98.40, prec: 95.36, v100: 97.82, errLines: 43, stubs: 4, verOk: 498, verErr: 0 },
+    // Wave-1 Holdout (8 pure Java = 3,154 / 3,174 = 99.37% + 1 pure Kotlin)
+    { name: "ejml-ddense-0.43.1", java: "Java 11", wave: "w1", clean: 148, total: 148, p0: 100.0, prec: 84.46, v100: 100.0, errLines: 0, stubs: 0, verOk: 148, verErr: 0 },
+    { name: "jts-core-1.19.0", java: "Java 8", wave: "w1", clean: 662, total: 662, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 662, verErr: 0 },
+    { name: "sat4j-core-2.3.6", java: "Java 7", wave: "w1", clean: 277, total: 277, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 277, verErr: 0 },
+    { name: "aircompressor-2.0.2", java: "Java 8", wave: "w1", clean: 125, total: 125, p0: 91.20, prec: 90.40, v100: 100.0, errLines: 0, stubs: 0, verOk: 125, verErr: 0 },
+    { name: "classgraph-4.8.174", java: "Java 7", wave: "w1", clean: 266, total: 266, p0: 99.62, prec: 98.87, v100: 100.0, errLines: 0, stubs: 0, verOk: 266, verErr: 0 },
+    { name: "janino-3.1.12", java: "Java 7", wave: "w1", clean: 518, total: 519, p0: 99.81, prec: 96.92, v100: 99.81, errLines: 2, stubs: 2, verOk: 108, verErr: 0 },
+    { name: "ecj-3.38.0", java: "Java 17", wave: "w1", clean: 787, total: 793, p0: 70.11, prec: 69.10, v100: 99.24, errLines: 19, stubs: 6, verOk: 631, verErr: 0 },
+    { name: "vavr-0.10.4", java: "Java 8", wave: "w1", clean: 371, total: 384, p0: 95.05, prec: 93.49, v100: 96.61, errLines: 17, stubs: 0, verOk: 117, verErr: 0 },
+    { name: "kotlinx-coroutines-1.8.1", java: "Kotlin", wave: "kotlin", clean: 609, total: 867, p0: 67.47, prec: 43.37, v100: 70.24, errLines: 542, stubs: 131, verOk: 320, verErr: 0 },
+    // Wave-2 (3 JARs, 1,582 / 1,608 = 98.38% retained; 99.56% in pure precision)
+    { name: "jctools-core-4.0.5", java: "Java 6", wave: "w2", clean: 351, total: 351, p0: 100.0, prec: 99.43, v100: 100.0, errLines: 0, stubs: 0, verOk: 351, verErr: 0 },
+    { name: "snakeyaml-engine-2.8", java: "Java 8", wave: "w2", clean: 217, total: 217, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 217, verErr: 0 },
+    { name: "hppc-0.10.0", java: "Java 11", wave: "w2", clean: 1014, total: 1040, p0: 100.0, prec: 99.52, v100: 97.50, errLines: 52, stubs: 0, verOk: 160, verErr: 0 },
+    // Wave-3 Untouched Blind Holdout (4 JARs, 773 / 773 = 100.0% in BOTH modes)
+    { name: "fastdoubleparser-2.0.1", java: "Java 8/MR", wave: "w3", clean: 89, total: 89, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 86, verErr: 0 },
+    { name: "commonmark-0.24.0", java: "Java 11", wave: "w3", clean: 185, total: 185, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 176, verErr: 0 },
+    { name: "re2j-1.8", java: "Java 6", wave: "w3", clean: 47, total: 47, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 47, verErr: 0 },
+    { name: "bcel-6.10.0", java: "Java 8", wave: "w3", clean: 452, total: 452, p0: 100.0, prec: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 444, verErr: 0 }
   ];
 
   // Three-way comparison (8 JARs, outer-class unmasked metric)
@@ -63,33 +63,33 @@
     { name: "snakeyaml-engine-2.8", wave: "w2", lines: 13, bytes: 1370, rebuilt: 178, orig: 0, work: "YAML 1.2 load/dump, anchors/aliases, error boundaries" },
     { name: "jts-core-1.19.0", wave: "w1", lines: 19, bytes: 920, rebuilt: 169, orig: 0, work: "Double-double, polygon overlay, buffer, Delaunay/Voronoi, STRtree" },
     { name: "commonmark-0.24.0", wave: "w3", lines: 65, bytes: 1298, rebuilt: 149, orig: 0, work: "CommonMark AST parser + HTML renderer, inline escapes" },
-    { name: "vavr-0.10.4", wave: "w1", lines: 54, bytes: 2210, rebuilt: 96, orig: 26, work: "Persistent collections, Try/Option/Either, curried & memoized fns" },
+    { name: "vavr-0.10.4", wave: "w1", lines: 54, bytes: 2210, rebuilt: 95, orig: 27, work: "Persistent collections, Try/Option/Either, curried & memoized fns" },
     { name: "sat4j-core-2.3.6", wave: "w1", lines: 46, bytes: 1809, rebuilt: 93, orig: 0, work: "Random 3-SAT, pigeonhole UNSAT, assumptions" },
     { name: "xz-1.9", wave: "known", lines: 57, bytes: 6697, rebuilt: 88, orig: 0, work: "XZ/LZMA2 filter chains, corrupt streams, memory limits" },
     { name: "apfloat-1.10.1", wave: "known", lines: 26, bytes: 2542, rebuilt: 87, orig: 0, work: "Arbitrary-precision int/rational/complex, domain errors" },
-    { name: "jgrapht-core-1.5.2", wave: "known", lines: 31, bytes: 1501, rebuilt: 83, orig: 24, work: "Dijkstra/Bellman-Ford, max-flow, SCC, PageRank, MST" },
+    { name: "jgrapht-core-1.5.2", wave: "known", lines: 31, bytes: 1501, rebuilt: 81, orig: 26, work: "Dijkstra/Bellman-Ford, max-flow, SCC, PageRank, MST" },
     { name: "asm-9.7 (+tree, analysis)", wave: "known", lines: 25, bytes: 1482, rebuilt: 66, orig: 0, work: "Class generation, tree round-trip, frame computation, verify failure" },
     { name: "aircompressor-2.0.2", wave: "w1", lines: 376, bytes: 27884, rebuilt: 56, orig: 0, work: "LZ4/Snappy/LZO/Zstd round-trips, corrupt/truncated streams" },
     { name: "jheaps-0.14", wave: "known", lines: 41, bytes: 2592, rebuilt: 41, orig: 0, work: "Seeded heap families: insert, decrease-key, extract order" },
-    { name: "hppc-0.10.0", wave: "w2", lines: 9, bytes: 493, rebuilt: 36, orig: 0, work: "IntArrayList, IntObjectHashMap, LongHashSet, ScatterMap" },
     { name: "re2j-1.8", wave: "w3", lines: 18, bytes: 666, rebuilt: 36, orig: 0, work: "Regex compilation, Perl escapes, capture groups, replaceAll", bugCaught: true },
     { name: "RoaringBitmap-1.0.6", wave: "known", lines: 82, bytes: 6518, rebuilt: 27, orig: 0, work: "Bitmap and/or/xor/andNot/flip/rank/select, serialization", bugCaught: true },
-    { name: "ejml-ddense-0.43.1", wave: "w1", lines: 75, bytes: 2607, rebuilt: 26, orig: 0, work: "Dense multiply, LU/QR/Cholesky, SVD, solve, index bounds" }
+    { name: "ejml-ddense-0.43.1", wave: "w1", lines: 75, bytes: 2607, rebuilt: 26, orig: 0, work: "Dense multiply, LU/QR/Cholesky, SVD, solve, index bounds" },
+    { name: "hppc-0.10.0", wave: "w2", lines: 9, bytes: 493, rebuilt: 22, orig: 14, work: "IntArrayList, IntObjectHashMap, LongHashSet, ScatterMap (CAP#1 isolated)" }
   ];
 
   // 11 Production Android APKs (91,386 classes)
   const APKS = [
-    { name: "Magisk-v31.1.apk", dex: "2 (037)", classes: 4803, stubs: 91, pct: 95.9, unseen: false },
-    { name: "PdfViewer-33.apk", dex: "1 (038)", classes: 3092, stubs: 52, pct: 90.3, unseen: false },
-    { name: "KeePassDX-4.5.9-libre.apk", dex: "3 (035)", classes: 18278, stubs: 122, pct: 89.0, unseen: true },
-    { name: "mihon-v0.21.3-foss.apk", dex: "3 (038)", classes: 18505, stubs: 280, pct: 88.9, unseen: false },
-    { name: "NewPipe_v0.29.3.apk", dex: "3 (035)", classes: 11501, stubs: 124, pct: 87.0, unseen: true },
-    { name: "florisboard-0.5.2-stable.apk", dex: "1 (038)", classes: 6217, stubs: 89, pct: 84.6, unseen: true },
-    { name: "Seal-1.13.1-arm64.apk", dex: "1 (035)", classes: 6124, stubs: 102, pct: 83.2, unseen: false },
-    { name: "aegis-v3.4.3.apk", dex: "2 (035)", classes: 4405, stubs: 32, pct: 82.3, unseen: false },
-    { name: "Camera-94.apk", dex: "1 (039)", classes: 2622, stubs: 36, pct: 80.9, unseen: false },
-    { name: "gallery-foss-1.14.3.apk", dex: "1 (038)", classes: 7237, stubs: 97, pct: 75.9, unseen: false },
-    { name: "breezy-weather-v6.2.2.apk", dex: "1 (035)", classes: 8602, stubs: 125, pct: 73.5, unseen: false }
+    { name: "Magisk-v31.1.apk", dex: "2 (037)", classes: 4803, stubs: 115, pct: 96.1, unseen: false },
+    { name: "PdfViewer-33.apk", dex: "1 (038)", classes: 3092, stubs: 53, pct: 89.4, unseen: false },
+    { name: "KeePassDX-4.5.9-libre.apk", dex: "3 (035)", classes: 18278, stubs: 142, pct: 88.3, unseen: true },
+    { name: "mihon-v0.21.3-foss.apk", dex: "3 (038)", classes: 18505, stubs: 364, pct: 87.8, unseen: false },
+    { name: "NewPipe_v0.29.3.apk", dex: "3 (035)", classes: 11501, stubs: 202, pct: 85.6, unseen: true },
+    { name: "florisboard-0.5.2-stable.apk", dex: "1 (038)", classes: 6217, stubs: 124, pct: 83.6, unseen: true },
+    { name: "Seal-1.13.1-arm64.apk", dex: "1 (035)", classes: 6124, stubs: 149, pct: 82.3, unseen: false },
+    { name: "aegis-v3.4.3.apk", dex: "2 (035)", classes: 4405, stubs: 73, pct: 81.5, unseen: false },
+    { name: "Camera-94.apk", dex: "1 (039)", classes: 2622, stubs: 77, pct: 79.7, unseen: false },
+    { name: "gallery-foss-1.14.3.apk", dex: "1 (038)", classes: 7237, stubs: 131, pct: 75.3, unseen: false },
+    { name: "breezy-weather-v6.2.2.apk", dex: "1 (035)", classes: 8602, stubs: 175, pct: 72.5, unseen: false }
   ];
 
   // Single-thread throughput (darwin/arm64, 8 JARs)
@@ -130,20 +130,20 @@
       unseenTag: "unseen", bugTag: "oracle bug caught",
       identical: "IDENTICAL", rebuiltOnly: "rebuilt-only", fallback: "fallback",
       stageA: "Stage A · DEX → JVM", stageB: "Stage B · Decompile", stageC: "Stage C · Phantom javac",
-      p1TitleA: "Pure-Go Single-Binary Pipeline (CGO_ENABLED=0)",
-      p1TitleB: "Four-Dimension Anti-Overfitting Verification Harness",
-      fig2PanelA: "Per-JAR unit-clean rate (v1.0.0 GA, 0 syntax errors)",
-      fig2PanelB: "v0.15.0 → v1.0.0 convergence (zero regressions)",
+      p1TitleA: "Pure-Go Single-Core SSA Pipeline (CGO_ENABLED=0 · 0 Text Patches)",
+      p1TitleB: "Four-Dimension Anti-Overfitting & Generative Fuzzer Harness",
+      fig2PanelA: "Per-JAR unit-clean rate (v1.1.0 GA, 0 sourceRewrite, 0 syntax errors)",
+      fig2PanelB: "Phase 0 bare core → v1.1.0 pure SSA gains (0 patches)",
       fig2PanelC: "Cohort summary (29 JARs · 13,748 units · 29/29 -Xverify:all)",
       fig3PanelA: "Clean outer-class rate (%, higher is better)",
       fig3PanelB: "Defective outer classes (count, lower is better)",
       fig4PanelA: "Classes executed under java -Xverify:all (15/15 byte-identical)",
       fig5PanelA: "Per-APK phantom-classpath javac lower bound (11 apps · 91,386 classes)",
-      fig5PanelB: "Three-stage pipeline integrity across 91,386 classes",
+      fig5PanelB: "Three-stage pipeline integrity across 91,386 classes (<4 GiB heap)",
       fig6PanelA: "End-to-end throughput: unzip + decompile + dump (darwin/arm64)",
       outlierNote: "1 oversized tail method (ObjectReaderBaseModule)",
-      kotlinSep: "Pure-Kotlin stress JAR (no Java syntax for JLS 3.8 / 8.1.5 + 81 invokeSuspend stubs)",
-      tipClean: "Clean / Total", tipDelta: "v0.15 → v1.0", tipVerify: "-Xverify:all", tipStubs: "Method stubs", tipErr: "Error lines",
+      kotlinSep: "Pure-Kotlin stress JAR (JLS 3.8 / 8.1.5 + 131 invokeSuspend stubs; 0 syntax err)",
+      tipClean: "Clean / Total", tipDelta: "Pure Precision / P0 → v1.1", tipVerify: "-Xverify:all", tipStubs: "Method stubs", tipErr: "Error lines",
       tipOuter: "Outer classes", tipJJ: "JavaJive", tipVF: "Vineflower 1.10.1", tipCFR: "CFR 0.152",
       tipRebuilt: "Rebuilt classes", tipOrig: "Original fallback", tipBytes: "Verified byte stream", tipMode: "Mode",
       tipDex: "DEX entries", tipCls: "Total classes", tipLower: "Phantom javac ≥", tipSplit: "Cohort",
@@ -160,20 +160,20 @@
       unseenTag: "盲测", bugTag: "预言机捕获缺陷",
       identical: "逐字节一致", rebuiltOnly: "仅重编译", fallback: "原库回退",
       stageA: "Stage A · DEX → JVM", stageB: "Stage B · 反编译", stageC: "Stage C · 幻影重编译",
-      p1TitleA: "纯 Go 单二进制处理管线（CGO_ENABLED=0）",
-      p1TitleB: "四维防过拟合验证体系（Harness）",
-      fig2PanelA: "逐 JAR 单元级干净率（v1.0.0 GA，全集 0 语法错）",
-      fig2PanelB: "v0.15.0 → v1.0.0 收敛跃升（全集零回退）",
+      p1TitleA: "纯 Go 单核科学 SSA 管线（CGO_ENABLED=0 · 0 文本补丁）",
+      p1TitleB: "四维防过拟合与 200 程序生成式差分测试体系",
+      fig2PanelA: "逐 JAR 单元级干净率（v1.1.0 GA，0 sourceRewrite，0 语法错）",
+      fig2PanelB: "Phase 0 裸核 → v1.1.0 纯 SSA 算法跃升（0 补丁）",
       fig2PanelC: "各波次汇总（29 JAR · 13,748 单元 · 29/29 通过 -Xverify:all）",
       fig3PanelA: "外层类干净率对比（%，越高越好）",
       fig3PanelB: "缺陷外层类数量对比（越低越好）",
       fig4PanelA: "java -Xverify:all 下实际执行类数（15/15 逐字节一致）",
       fig5PanelA: "逐 APK 幻影类路径重编译保守下界（11 应用 · 91,386 类）",
-      fig5PanelB: "91,386 个类三阶段管线完整性漏斗",
+      fig5PanelB: "91,386 个类三阶段管线完整性漏斗（<4 GiB 有界内存）",
       fig6PanelA: "端到端吞吐：解包 + 反编译 + 落盘（darwin/arm64）",
       outlierNote: "单个超大方法体尾类（ObjectReaderBaseModule）",
-      kotlinSep: "纯 Kotlin 压力库（受限于无 Java 语法的 JLS 3.8 / 8.1.5 及 81 个 invokeSuspend 桩）",
-      tipClean: "干净 / 总数", tipDelta: "v0.15 → v1.0", tipVerify: "-Xverify:all", tipStubs: "方法桩", tipErr: "错误行数",
+      kotlinSep: "纯 Kotlin 压力库（受限于无 Java 语法的 JLS 3.8 / 8.1.5 及 131 个桩；0 语法错）",
+      tipClean: "干净 / 总数", tipDelta: "纯 Precision / P0 → v1.1", tipVerify: "-Xverify:all", tipStubs: "方法桩", tipErr: "错误行数",
       tipOuter: "外层类数", tipJJ: "JavaJive", tipVF: "Vineflower 1.10.1", tipCFR: "CFR 0.152",
       tipRebuilt: "重编译运行类", tipOrig: "原 JAR 回退类", tipBytes: "比对字节流", tipMode: "运行模式",
       tipDex: "DEX 条目", tipCls: "总类数", tipLower: "幻影 javac ≥", tipSplit: "数据集分组",
@@ -329,20 +329,20 @@
   <line x1="454" y1="59" x2="744" y2="59" stroke="${C.crimson}" stroke-opacity="0.28" stroke-width="1"/>
 
   <rect x="454" y="68" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
-  <text x="462" y="83" class="svg-val">MethodIR + SSA</text>
-  <text x="462" y="96" class="svg-sub">frametransfer · callbinding</text>
+  <text x="462" y="83" class="svg-val">ActiveSSA + Lower</text>
+  <text x="462" y="96" class="svg-sub">Boissinot Out-of-SSA</text>
 
   <rect x="604" y="68" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
-  <text x="612" y="83" class="svg-val">${isZh ? "CFG 与不可约图" : "CFG & Irreducible"}</text>
-  <text x="612" y="96" class="svg-sub">stack-carrier certs · dispatch</text>
+  <text x="612" y="83" class="svg-val">${isZh ? "CNS 不可约控制流" : "Janssen-Corporaal CNS"}</text>
+  <text x="612" y="96" class="svg-sub">exception-aware dispatch</text>
 
   <rect x="454" y="112" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
-  <text x="462" y="127" class="svg-val">${isZh ? "类型 / 泛型推导" : "Types & Generics"}</text>
-  <text x="462" y="140" class="svg-sub">LUB · erasure · JLS §4–18</text>
+  <text x="462" y="127" class="svg-val">${isZh ? "typesolve 泛型求解" : "Bellamy / JLS §18"}</text>
+  <text x="462" y="140" class="svg-sub">multi-LUB · CAP#1 isolation</text>
 
   <rect x="604" y="112" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
-  <text x="612" y="127" class="svg-val">${isZh ? "双策略输出契约" : "Dual-Mode Policy"}</text>
-  <text x="612" y="140" class="svg-sub">Precision / Compatibility</text>
+  <text x="612" y="127" class="svg-val">${isZh ? "零源码补丁双策略" : "0 Text-Patch Policy"}</text>
+  <text x="612" y="140" class="svg-sub">Precision / Retained</text>
 
   <!-- Outputs -->
   <rect x="792" y="32" width="200" height="58" rx="3" fill="${C.tSoft}" stroke="${C.teal}" stroke-width="1.2"/>
@@ -379,26 +379,26 @@
   <rect x="8" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.crimson}" stroke-width="1.1"/>
   <text x="18" y="294" class="svg-val" style="fill:${C.crimson}">D1 · ${isZh ? "多波次盲测 JAR" : "Multi-Wave Blind JARs"}</text>
   <text x="18" y="312" class="svg-tick">13 Known + 9 W1 + 3 W2 + 4 W3</text>
-  <text x="18" y="328" class="svg-tick">28 pure-Java = 99.76% clean</text>
-  <text x="18" y="346" class="svg-sub">${isZh ? "硬断言 javac 语法错 = 0 防遮蔽" : "Hard syntax=0 avoids phase masking"}</text>
+  <text x="18" y="328" class="svg-tick">28 pure-Java = 99.43% (0 patches)</text>
+  <text x="18" y="346" class="svg-sub">${isZh ? "纯 Precision = 94.76% · 语法错 = 0" : "Pure Precision = 94.76% · syntax=0"}</text>
 
   <rect x="258" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.blue}" stroke-width="1.1"/>
   <text x="268" y="294" class="svg-val" style="fill:${C.blue}">D2 · ${isZh ? "JDK 21 + 幻影类路径" : "JDK 21 Verify & Phantom CP"}</text>
   <text x="268" y="312" class="svg-tick">29/29 JARs · 0 VerifyError</text>
-  <text x="268" y="328" class="svg-tick">11 APKs (91,386 cls) · ≥85.4%</text>
-  <text x="268" y="346" class="svg-sub">${isZh ? "常量池自动合成保守下界存根" : "Constant-pool synthesized lower bound"}</text>
+  <text x="268" y="328" class="svg-tick">11 APKs (91,386 cls) · ≥84.5%</text>
+  <text x="268" y="346" class="svg-sub">${isZh ? "峰值内存 <4 GiB · 0 OOM / 0 语法错" : "Bounded <4 GiB heap · 0 OOM / 0 syn"}</text>
 
   <rect x="508" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.teal}" stroke-width="1.1"/>
-  <text x="518" y="294" class="svg-val" style="fill:${C.teal}">D3 · ${isZh ? "运行时差分预言机" : "Differential Runtime Oracle"}</text>
-  <text x="518" y="312" class="svg-tick">15 / 15 libs byte-identical</text>
-  <text x="518" y="328" class="svg-tick">13 / 15 rebuilt-only (0 orig)</text>
-  <text x="518" y="346" class="svg-sub">${isZh ? "捕获过编译校验均通过的静默缺陷" : "Caught silent CFG bugs past verify"}</text>
+  <text x="518" y="294" class="svg-val" style="fill:${C.teal}">D3 · ${isZh ? "差分预言机 + 200 Fuzzers" : "Runtime Oracle + 200 Fuzzers"}</text>
+  <text x="518" y="312" class="svg-tick">15/15 libs · 12/15 rebuilt-only</text>
+  <text x="518" y="328" class="svg-tick">FuzzFlesh + Hephaestus: 3,600/3,600</text>
+  <text x="518" y="346" class="svg-sub">${isZh ? "纯 Precision 隔离类路径语义一致" : "Pure Precision isolated-CP oracle"}</text>
 
   <rect x="758" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.ochre}" stroke-width="1.1"/>
-  <text x="768" y="294" class="svg-val" style="fill:${C.ochre}">D4 · ${isZh ? "封闭纯 Go CI 门禁" : "Sealed Pure-Go CI Gates"}</text>
-  <text x="768" y="312" class="svg-tick">SHA-256 pinned corpus & hashes</text>
-  <text x="768" y="328" class="svg-tick">4,200+ classparser + race + fuzz</text>
-  <text x="768" y="346" class="svg-sub">${isZh ? "零 JDEC_* · 全平台交叉编译" : "Zero JDEC_* · linux/mac/win"}</text>
+  <text x="768" y="294" class="svg-val" style="fill:${C.ochre}">D4 · ${isZh ? "单核净减债与密封门禁" : "Zero-Debt Sealed CI Gates"}</text>
+  <text x="768" y="312" class="svg-tick">-30,941 net LOC · 0 sourceRewrite</text>
+  <text x="768" y="328" class="svg-tick">SHA-256 CI + 22-pkg go test -race</text>
+  <text x="768" y="346" class="svg-sub">${isZh ? "零 JDEC_* · 零第三方库名硬编码" : "Zero JDEC_* · zero library hardcoding"}</text>
 </svg>`;
     el.innerHTML = svg;
   }
@@ -478,7 +478,7 @@
         rows: [
           [t("tipSplit"), waveLabel(d.wave)],
           [t("tipClean"), fmtInt(d.clean) + " / " + fmtInt(d.total) + " (" + d.v100.toFixed(2) + "%)"],
-          [t("tipDelta"), d.v015 == null ? "Wave-3 new → " + d.v100.toFixed(1) + "%" : d.v015.toFixed(1) + "% → " + d.v100.toFixed(1) + "%"],
+          [t("tipDelta"), "Prec " + d.prec.toFixed(2) + "% | P0 " + d.p0.toFixed(1) + "% → " + d.v100.toFixed(2) + "%"],
           [t("tipVerify"), fmtInt(d.verOk) + " ok / " + d.verErr + " err"],
           [t("tipStubs"), String(d.stubs)],
           [t("tipErr"), String(d.errLines)]
@@ -507,8 +507,8 @@
         title: d.name + " (Kotlin)",
         rows: [
           [t("tipSplit"), waveLabel("kotlin")],
-          [t("tipClean"), fmtInt(d.clean) + " / " + fmtInt(d.total) + " (" + d.v100.toFixed(1) + "%)"],
-          [t("tipDelta"), d.v015.toFixed(1) + "% → " + d.v100.toFixed(1) + "%"],
+          [t("tipClean"), fmtInt(d.clean) + " / " + fmtInt(d.total) + " (" + d.v100.toFixed(2) + "%)"],
+          [t("tipDelta"), "P0 " + d.p0.toFixed(1) + "% → " + d.v100.toFixed(2) + "%"],
           [t("tipVerify"), fmtInt(d.verOk) + " ok / 0 err"],
           [t("tipStubs"), String(d.stubs) + " (invokeSuspend)"]
         ]
@@ -518,25 +518,25 @@
       sA += `<text x="${pALeft - 8}" y="${ry + 3.5}" text-anchor="end" class="svg-row-label">${d.name}</text>`;
       sA += `<rect x="${pALeft}" y="${ry - 4}" width="${pAWidth}" height="8" rx="1" fill="${C.faint}"/>`;
       sA += `<rect x="${pALeft}" y="${ry - 4}" width="${(xk - pALeft).toFixed(1)}" height="8" rx="1" fill="${C.ochre}" fill-opacity="0.78"/>`;
-      sA += `<text x="${(pALeft + pAWidth + 8).toFixed(1)}" y="${ry + 3.5}" class="svg-tick" style="fill:${C.ochre};font-weight:600">70.7% 613/867</text>`;
+      sA += `<text x="${(pALeft + pAWidth + 8).toFixed(1)}" y="${ry + 3.5}" class="svg-tick" style="fill:${C.ochre};font-weight:600">70.2% 609/867</text>`;
       sA += `</g>`;
     }
 
-    // Panel b: v0.15.0 -> v1.0.0 Convergence Dumbbell (right column)
+    // Panel b: Phase 0 Bare Core -> v1.1.0 Pure SSA GA Convergence Dumbbell (right column)
     const improved = JARS_V1.filter(function (d) {
-      return d.v015 !== null && d.v100 > d.v015 && d.wave !== "kotlin";
+      return d.p0 !== null && d.v100 > d.p0;
     }).sort(function (a, b) {
-      return (b.v100 - b.v015) - (a.v100 - a.v015);
+      return (b.v100 - b.p0) - (a.v100 - a.p0);
     });
 
-    const pBLeft = 716, pBWidth = 216, pBTop = 38, bRowH = 24;
+    const pBLeft = 716, pBWidth = 216, pBTop = 38, bRowH = 26;
     const scaleB = function (v) {
-      return pBLeft + ((Math.max(92, Math.min(100, v)) - 92) / 8) * pBWidth;
+      return pBLeft + ((Math.max(50, Math.min(100, v)) - 50) / 50) * pBWidth;
     };
     const pBHeight = improved.length * bRowH;
     let sB = `<text x="600" y="16" class="svg-panel-label">b</text>`;
     sB += `<text x="618" y="16" class="svg-title">${t("fig2PanelB")}</text>`;
-    for (const tk of [92, 94, 96, 98, 100]) {
+    for (const tk of [50, 60, 70, 80, 90, 100]) {
       const x = scaleB(tk);
       sB += `<line x1="${x.toFixed(1)}" y1="${pBTop - 4}" x2="${x.toFixed(1)}" y2="${pBTop + pBHeight + 4}" stroke="${tk === 100 ? C.rule : C.faint}" stroke-width="0.9"/>`;
       sB += `<text x="${x.toFixed(1)}" y="${pBTop + pBHeight + 17}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
@@ -545,16 +545,17 @@
 
     improved.forEach(function (d, i) {
       const y = pBTop + i * bRowH + bRowH / 2;
-      const x0 = scaleB(d.v015);
+      const x0 = scaleB(d.p0);
       const x1 = scaleB(d.v100);
-      const delta = (d.v100 - d.v015).toFixed(1);
+      const delta = (d.v100 - d.p0).toFixed(1);
       const col = waveColor(d.wave);
       const tipId = "f2b_" + i;
       tips[tipId] = {
         title: d.name,
         rows: [
-          ["v0.15.0", d.v015.toFixed(1) + "%"],
-          ["v1.0.0 GA", d.v100.toFixed(2) + "% (" + d.clean + "/" + d.total + ")"],
+          ["Phase 0 (0 patches)", d.p0.toFixed(2) + "%"],
+          ["v1.1.0 GA (0 patches)", d.v100.toFixed(2) + "% (" + d.clean + "/" + d.total + ")"],
+          ["Pure Precision", d.prec.toFixed(2) + "%"],
           ["Δ gain", "+" + delta + " pp"]
         ]
       };
@@ -572,11 +573,11 @@
     // Panel c: Cohort Summary Strip (right column below Panel b)
     const pCTop = pBTop + pBHeight + 52;
     const cohorts = [
-      { label: t("waveKnown") + " (13)", pct: 99.86, sub: "7,316 / 7,326", col: C.crimson },
-      { label: t("waveW1") + " (8 Java)", pct: 99.34, sub: "3,153 / 3,174", col: C.blue },
-      { label: t("waveW2") + " (3)", pct: 100.0, sub: "1,608 / 1,608 (99.56%†)", col: C.indigo },
-      { label: t("waveW3") + " (4)", pct: 100.0, sub: "773 / 773", col: C.teal },
-      { label: (lang() === "zh" ? "全部纯 Java" : "All Pure-Java") + " (28)", pct: 99.76, sub: "12,850 / 12,881", col: C.ink }
+      { label: t("waveKnown") + " (13)", pct: 99.62, sub: "7,298 / 7,326", col: C.crimson },
+      { label: t("waveW1") + " (8 Java)", pct: 99.37, sub: "3,154 / 3,174", col: C.blue },
+      { label: t("waveW2") + " (3)", pct: 98.38, sub: "1,582 / 1,608 (99.56% Prec)", col: C.indigo },
+      { label: t("waveW3") + " (4)", pct: 100.0, sub: "773 / 773 (both modes)", col: C.teal },
+      { label: (lang() === "zh" ? "全部纯 Java" : "All Pure-Java") + " (28)", pct: 99.43, sub: "12,807 / 12,881 (0 patches)", col: C.ink }
     ];
     let sC = `<text x="600" y="${pCTop - 14}" class="svg-panel-label">c</text>`;
     sC += `<text x="618" y="${pCTop - 14}" class="svg-title">${t("fig2PanelC")}</text>`;
@@ -780,10 +781,10 @@
       out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${h - 28}" stroke="${C.faint}" stroke-width="0.9"/>`;
       out += `<text x="${x.toFixed(1)}" y="${h - 12}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
     }
-    // Overall mean vertical dashed line (85.4%)
-    const xMean = scaleX(85.4);
+    // Overall mean vertical dashed line (84.5%)
+    const xMean = scaleX(84.5);
     out += `<line x1="${xMean.toFixed(1)}" y1="${topM - 6}" x2="${xMean.toFixed(1)}" y2="${h - 28}" stroke="${C.crimson}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
-    out += `<text x="${(xMean + 4).toFixed(1)}" y="${topM - 8}" class="svg-tick" style="fill:${C.crimson};font-weight:700">${t("overall")} 85.4%</text>`;
+    out += `<text x="${(xMean + 4).toFixed(1)}" y="${topM - 8}" class="svg-tick" style="fill:${C.crimson};font-weight:700">${t("overall")} 84.5%</text>`;
     out += `<line x1="${leftM}" y1="${h - 28}" x2="${leftM + plotW}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
     out += `<line x1="${leftM}" y1="${topM - 4}" x2="${leftM}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
 
@@ -826,13 +827,13 @@
       },
       {
         title: t("stageB"), pct: 100, col: C.blue, bg: cssVar("--cerulean-soft"),
-        m1: "91,386 .java · 0 syntax errors",
-        m2: lang() === "zh" ? "0 整类桩 · 99.6%+ 实体方法结构化（1,150 桩）" : "0 whole-class stubs · 99.6%+ methods structured (1,150 stubs)"
+        m1: "91,386 .java · 0 syntax errors · 0 OOM",
+        m2: lang() === "zh" ? "0 整类桩 · 单核 SSA（1,605 桩 · <4 GiB 软上限）" : "0 whole-class stubs · single-core SSA (1,605 stubs · <4 GiB)"
       },
       {
-        title: t("stageC"), pct: 85.4, col: C.crimson, bg: cssVar("--crimson-soft"),
-        m1: "78,052 / 91,386 (≥ 85.4%)",
-        m2: lang() === "zh" ? "纯常量池幻影类路径保守下界（盲测 89.0 / 87.0 / 84.6%）" : "Constant-pool phantom lower bound (unseen: 89.0 / 87.0 / 84.6%)"
+        title: t("stageC"), pct: 84.5, col: C.crimson, bg: cssVar("--crimson-soft"),
+        m1: "77,231 / 91,386 (≥ 84.5% · 0 patches)",
+        m2: lang() === "zh" ? "0 文本补丁幻影下界（Magisk 96.1% · 盲测 88.3/85.6/83.6%）" : "Zero-patch phantom lower bound (Magisk 96.1% · unseen 88.3/85.6/83.6%)"
       }
     ];
     stages.forEach(function (st, i) {
@@ -915,7 +916,7 @@
   function renderTables() {
     const isZh = lang() === "zh";
 
-    // Table 1: All 29 JARs (v1.0.0 GA)
+    // Table 1: All 29 JARs (v1.1.0 GA Dual-Mode)
     const tJars = document.getElementById("tbl-jars-body");
     if (tJars) {
       let html = "";
@@ -925,7 +926,7 @@
           <td><code>${d.name}</code> <span class="wave-badge ${cls}">${waveLabel(d.wave)}</span></td>
           <td>${d.java}</td>
           <td class="num-col col-hi">${fmtInt(d.clean)} / ${fmtInt(d.total)}</td>
-          <td class="num-col">${d.v015 == null ? "—" : d.v015.toFixed(1) + "%"}</td>
+          <td class="num-col">${d.prec.toFixed(2)}%</td>
           <td class="num-col ${d.v100 === 100 ? "col-ok" : ""}">${d.v100.toFixed(2)}%</td>
           <td class="num-col">${d.errLines}</td>
           <td class="num-col">0</td>
@@ -935,22 +936,22 @@
       });
       html += `<tr class="row-subtotal">
         <td colspan="2">${isZh ? "28 个纯 Java JAR 合计" : "All 28 Pure-Java JARs"}</td>
-        <td class="num-col col-hi">12,850 / 12,881</td>
-        <td class="num-col">—</td>
-        <td class="num-col col-ok">99.76%</td>
-        <td class="num-col">44</td>
+        <td class="num-col col-hi">12,807 / 12,881</td>
+        <td class="num-col">94.76%</td>
+        <td class="num-col col-ok">99.43%</td>
+        <td class="num-col">188</td>
         <td class="num-col">0</td>
-        <td class="num-col">7</td>
+        <td class="num-col">19</td>
         <td class="num-col col-ok">28 / 28 (0 err)</td>
       </tr>
       <tr class="row-total">
         <td colspan="2">${isZh ? "全部 29 个 JAR 合计（含纯 Kotlin）" : "All 29 JARs Total (incl. Kotlin)"}</td>
-        <td class="num-col col-hi">13,463 / 13,748</td>
-        <td class="num-col">—</td>
-        <td class="num-col">97.93%</td>
-        <td class="num-col">542</td>
+        <td class="num-col col-hi">13,416 / 13,748</td>
+        <td class="num-col">91.76%</td>
+        <td class="num-col">97.59%</td>
+        <td class="num-col">730</td>
         <td class="num-col">0</td>
-        <td class="num-col">88</td>
+        <td class="num-col">150</td>
         <td class="num-col col-ok">29 / 29 (0 err)</td>
       </tr>`;
       tJars.innerHTML = html;
@@ -1006,9 +1007,9 @@
         <td class="num-col">91,386</td>
         <td class="num-col col-ok">0 / 0</td>
         <td class="num-col col-ok">0</td>
-        <td class="num-col">1,150</td>
+        <td class="num-col">1,605</td>
         <td class="num-col">0</td>
-        <td class="num-col col-hi">85.4%</td>
+        <td class="num-col col-hi">84.5%</td>
       </tr>`;
       tApk.innerHTML = html;
     }

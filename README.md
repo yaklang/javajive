@@ -43,6 +43,27 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v1.1.0 GA (Single-Core Scientific SSA & Zero Text Patches)
+
+Measured with the single final pure-Go `CGO_ENABLED=0` binary (`javajive 1.1.0`,
+OpenJDK 21.0.2 + `android-34.jar`) across **both** retained production mode and
+strict zero-retention `Precision` mode (`RetainUnprovedSource=false`). `v1.1.0 GA`
+retires legacy dual-track local/slot heuristics and purges **100% of post-hoc
+source-text/regex patches** (`len(RegisteredSourceRewriteOrder()) == 0`, `0`
+`*_remaining.go` files, `0` `hardjar_shape.go`, `0` `JDEC_*` tokens, `0`
+third-party library/method names in non-test `.go` files; **`-30,941` net LOC
+deleted**: `+16,862 / -47,803` across 301 files) in favor of a single-core
+scientific SSA pipeline (`MethodIR → frametransfer → ssabuild → Boissinot
+ssalower → Bellamy/JLS §18 typesolve → Janssen–Corporaal CNS`). Full dual-mode
+ledger: [docs/convergence/phase4-final-verification.md](docs/convergence/phase4-final-verification.md).
+
+| Dimension | Result (`javajive 1.1.0` — 0 `sourceRewrite` Text Patches) |
+|---|---|
+| 1 · Multi-wave JARs (Dual-Mode: Retained / Strict `Precision`) | **All 28 pure-Java JARs (12,881 units)**: **99.43% clean (`12,807 / 12,881`)** in retained mode (**18 / 28 at 100.0%**) and **94.76% clean (`13,263 / 13,997`)** in strict zero-retention `Precision` — **0 `javac` syntax errors and 0 `VerifyError` in both modes**. **Wave-3 untouched blind holdout** (`fastdoubleparser`, `commonmark`, `re2j`, `bcel`; 773 units): **100.0% (`773 / 773`) in both modes**. **Wave-1 pure-Java holdout** (8 JARs, 3,174 units): **99.37% (`3,154 / 3,174`)**, surpassing 106-patch `v1.0.0`'s 99.34% (`classgraph` & `aircompressor` 100.0%, `janino` 99.81%, `ecj` 99.24%). **Known-13**: **99.62% (`7,298 / 7,326`)**. **Wave-2**: **98.38%** retained / **99.56%** strict `Precision`. Pure-Kotlin `kotlinx-coroutines-1.8.1`: **70.24% (`609 / 867`)**, 0 syntax errors in both modes. |
+| 2 · `javac` + `java -Xverify:all` & 11 Production APKs | **29 / 29 JARs verified under `java -Xverify:all` with 0 `VerifyError` / `ClassFormatError` / `IncompatibleClassChangeError`**. **11 production Android APKs (91,386 classes, DEX 035–039)**: **0 DEX stubs, 0 `VerifyError`, 0 `javac` syntax errors, 0 OOMs (`<4 GiB` soft heap cap)** in both modes; **84.5% (`77,231 / 91,386`)** zero-patch phantom-classpath lower bound (`Magisk` **96.1%**, unseen holdouts **88.3% / 85.6% / 83.6%**; **72.0%** in strict `Precision`). |
+| 3 · 15-Lib Runtime Oracle + 200 Generative Fuzzers | **15 / 15 libraries byte-identical (`ALL IDENTICAL: true`)** under `-Xverify:all`, with **12 / 15 in `rebuilt-only` mode** (`aircompressor` upgraded to 100% `rebuilt-only`; 7 / 15 `rebuilt-only` in strict `Precision`). **Generative differential fuzzers (`FuzzFlesh` 100 reducible/irreducible/exception CFG programs + `Hephaestus` 100 generic/F-bound/`CAP#1`/SAM programs)**: **200 / 200 programs (`3,600` JVM executions) byte-identical in strict `Precision`** on an isolated classpath. |
+| 4 · Single-core LOC proof, race & sealed CI gates | `core/code_analyser.go` `-3,179` LOC (`8,637 → 5,458`), `rewriter/rewrite_var.go` `-91.3%` (`3,209 → 278`), `dumper.go` `-6,443` LOC (`13,804 → 7,361`). `CGO_ENABLED=0 go build ./...`, `-tags javajive_full_jdk`, `go vet ./...`, `requiredci -check` & `-run contract|corpus|algorithm|dex`, and 22-package `go test -race` (`0` races): **all pass**. |
+
 ## Validation of v1.0.0 GA
 
 Measured with the single final pure-Go `CGO_ENABLED=0` binary (`javajive 1.0.0`,

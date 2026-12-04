@@ -14,9 +14,14 @@ Java 源码后，能否被 `javac` 重新编译回去、重新打包、并且**�
 3. **§7 · 三方同口径横向对照**：把 JavaJive 放到与 CFR 0.152、Vineflower 1.10.1 的同机、同 jar、
    同 `javac --release 8` 对照下，用「缺陷外层类数 / 总数」这一可跨工具比较的口径直接 PK。
 
-> ## 一句话结论（v1.0.0 GA + 历史演进基线）
+> ## 一句话结论（v1.1.0 GA 单核科学 SSA 零补丁版 + 历史演进基线）
 >
-> - **v1.0.0 GA（全 Java & Android 生态收敛版，四维防过拟合全量验收通过）**：
+> - **v1.1.0 GA（单核科学 SSA 架构与零源码文本补丁整流版，全仓净删 `-30,941` 行，双模式 + 200 生成式差分 Fuzzers 全量验收通过）**：
+>   - **架构清债与单核统一**：物理删除全部 11 个 `*_remaining.go`、`9,580` 行 `hardjar_shape.go`、`leaked_exception_sentinel.go` 及全部 106 处 `sourceRewrite` 注册（`len(RegisteredSourceRewriteOrder()) == 0`），`core/code_analyser.go` 削减 `-3,179` 行（`8,637 → 5,458`），`rewriter/rewrite_var.go` 削减 `91.3%`（`3,209 → 278`），由 `MethodIR → frametransfer → ssabuild → Boissinot ssalower → Bellamy/JLS §18 typesolve → Janssen–Corporaal CNS` 单核唯一驱动。完整双模式原始账本见 [docs/convergence/phase4-final-verification.md](docs/convergence/phase4-final-verification.md)。
+>   - **全部 28 个纯 Java 开源 JAR（12,881 单元，0 文本补丁）**：保留模式下无修改 `javac` 干净率 **`99.43%`（12,807 / 12,881，18 / 28 满分）**，零未证明保留纯 `Precision` 模式下达 **`94.76%`（13,263 / 13,997）**，双模式全集 **`0` 语法错、`0` `VerifyError`**。其中 Wave-3 盲测 4 库双模式均 **`100.0%`（773 / 773）**，Wave-1 8 个纯 Java 盲测库达 **`99.37%`（3,154 / 3,174）** 反超 106 补丁版 `v1.0.0`（`99.34%`），已知 13 库达 **`99.62%`（7,298 / 7,326）**。
+>   - **运行时差分等价预言机 + 生成式差分 Fuzzers（`java -Xverify:all`）**：**15 / 15 个开源库逐字节一致**（`12 / 15` `rebuilt-only`，`aircompressor` 升级为 `100%` `rebuilt-only`；纯 `Precision` 下 `7 / 15` `rebuilt-only`）；新增 **`FuzzFlesh`（100 个可约/不可约/异常 CFG 程序）+ `Hephaestus`（100 个泛型/F-bound/`CAP#1`/SAM 程序）= 200 / 200 程序（`3,600` 次隔离类路径运行）在纯 `Precision` 下 100% 逐字节一致**。
+>   - **11 个真实生产 Android APK（91,386 类，DEX 035–039）**：双模式均 **`0` DEX stub、`0` `VerifyError`、`0` `javac` 语法错、`0` OOM（`<4 GiB` 软上限）**，零补丁幻影类路径下界 **`84.5%`（77,231 / 91,386，`Magisk` 达 `96.1%`）**（纯 `Precision` 为 `72.0%`）。
+> - **v1.0.0 GA（历史 106 规则兼容收敛基线）**：
 >   - **全部 28 个纯 Java 开源 JAR（12,881 单元）**：无修改 `javac` 干净率 **`99.76%`（12,850 / 12,881）**（不含 `jctools` 可选 OSGi 注解依赖为 `99.70%`，12,843 / 12,881），**`20 / 28` 个库 `100.0%` 满分**，全集 **`0` 语法错、`0` `VerifyError`**。其中：
 >     - **13 个已知算法/编译器/数值/密码 JAR（7,326 单元）**：**`99.86%`（7,316 / 7,326）**（`9 / 13` 满分，缺陷单元由 v0.15.0 的 45 降至 10，跨过 `≥ 99.80%` GA 门槛）；
 >     - **8 个非 Kotlin 盲测 JAR（Wave-1，3,174 单元）**：**`99.34%`（3,153 / 3,174）**（`ejml-ddense` `100.0%`，`vavr` `93.2% → 97.1%`，`janino` `99.6%`，`ecj` `99.2%`）；另行单列纯 Kotlin 压力库 `kotlinx-coroutines-core-jvm-1.8.1`（`70.7%`，613 / 867，0 语法错，333 / 0 校验通过）；

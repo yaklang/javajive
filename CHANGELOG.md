@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.1.0 — 2026-12-05
+
+**v1.1.0 GA release (Single-Core Scientific SSA Architecture & Zero-Patch Streamlining)** — pure-Go Java & Android decompilation and bytecode toolkit (`CGO_ENABLED=0`, zero assembly, zero `JDEC_*` tokens, zero `sourceRewrite` text/regex patches, zero third-party library/package/method special cases, `-30,941` net LOC deleted across 301 files: `+16,862 / -47,803`). All public Go APIs (`package javajive`) and CLI subcommands remain 100% backward-compatible with `v1.0.0`.
+
+- **Single-core SSA takeover & legacy dual-track demolition**
+  - Promoted `MethodIR → frametransfer → ssabuild → Boissinot ssalower → Bellamy/JLS §18 typesolve` (`DefaultSSATier = SSATier4AllMethods`) to the sole decompilation backbone (`core/ssa_active.go`), binding authoritative local storage identities and declaration types prior to opcode simulation with fail-closed convergence verification and narrowed single-catch exception parameter preservation.
+  - Replaced legacy ad-hoc local prebind/hoist passes with a unified lexical LCA & metered JLS §16 unassigned-path definite-assignment placer (`rewriter/multidef_local_decl.go`, `rewriter/local_definite_assignment.go`).
+  - Deleted all `reachingBool*Merge/SlotSplit` and `reachingRefSlot*Merge` functions from `core/code_analyser.go` (`8,637 → 5,458` LOC, `-3,179`), cut `rewriter/rewrite_var.go` by **91.3%** (`3,209 → 278` LOC), and deleted `core/reference_web_identity.go`, `rewriter/ref_type_rebuild.go`, `rewriter/missing_local_declaration.go`, `rewriter/stack_merge_phi_hoist.go`, `rewriter/widen_instanceof.go`, and `rewriter/declaration_barriers.go`.
+- **Scientific type system (`core/typesolve`) & irreducible CFG structuring**
+  - Implemented Bellamy/JLS §18 bidirectional constraint solver with monotone primitive lattices, multi-bound reference Least Upper Bound (`lub.go`, `hierarchy.go`), F-bound type-parameter expansion in pure `Precision`, JLS §5.1.10 fresh wildcard capture (`CAP#1`, `capture.go`) isolation, and pure JLS §18.2.3/§18.2.4 invariant formal generic return/checkcast witnesses (`values/generic_return_conflict.go`, `values/generic_checkcast.go`).
+  - Implemented Janssen–Corporaal bounded Controlled Node Splitting (`rewriter/controlled_node_splitting.go`) and transactional exception-preserving scoped dispatchers (`rewriter/dispatch_projection.go`, `rewriter/irreducible_dispatch.go`) with `LabeledBlockStatement` forward exits; retired `PruneCyclicContainerReferences`.
+- **100% purge of post-hoc source-patch & third-party special-case debt**
+  - Deleted all 11 `classparser/*_remaining.go` files, `classparser/hardjar_shape.go` (`9,580` LOC), `classparser/leaked_exception_sentinel.go`, explicit package gates, and all 106 `sourceRewrite` registrations (`len(RegisteredSourceRewriteOrder()) == 0`; `dumper.go` reduced `13,804 → 7,361` LOC).
+  - Enabled `--mode precision` directly on Java archives and DEX/APK containers in CLI and `javajive` facade APIs.
+  - Eliminated large-APK memory spikes via deduplicated `ssalower` `ValueRegistry`, allocation-lean `ssabuild` fixpoint iteration, post-DEX `debug.FreeOSMemory()`, and a default 4 GiB soft `GOMEMLIMIT` (`0` OOMs across all 91,386 APK classes).
+- **Dual-mode (`precision` + `precision-retained`) & generative differential fuzzer verification (OpenJDK 21.0.2 + `android-34.jar`)**
+  - **28 Pure-Java JARs (12,881 base units, `0` text patches)**: **`99.43%` clean (`12,807 / 12,881`)** in retained mode (`Known-13` `99.62%`; `Wave-1` blind **`99.37%` beating v1.0.0's `99.34%`**; `Wave-2` `98.38%`; `Wave-3` blind **`100.0%` (`773 / 773`)**), `18 / 28` at `100.0%`, **`0` syntax errors**, **`0` `VerifyError`s**; **strict zero-retention `--mode precision` achieves `94.76%` (`13,263 / 13,997`)** (`100.0%` on Wave-3, `99.56%` on Wave-2) with **`0` syntax errors** and **`0` `VerifyError`s**. Pure-Kotlin `kotlinx-coroutines-1.8.1`: `70.24%` (`609 / 867`, `0` syntax errors).
+  - **15-library differential runtime oracle (`java -Xverify:all`)**: **15 / 15 byte-identical (`ALL IDENTICAL: true`)** — **12 / 15 in `rebuilt-only` mode** (`9 / 11` on the 11-lib suite, upgrading `aircompressor-2.0.2` to `rebuilt-only`; `7 / 15` `rebuilt-only` in strict `--mode precision`).
+  - **Generative differential fuzzers (`FuzzFlesh` + `Hephaestus`)**: **200 / 200 generated Java programs (`3,600` JVM runs)** across reducible/irreducible/protected-loop/multi-catch CFGs and F-bound/`CAP#1`/covariant-array/SAM generics pass 100% byte-identically in pure `Precision` on an isolated classpath (`-Xverify:all`).
+  - **11 production Android APKs (91,386 classes, DEX 035–039)**: **0 DEX stubs, 0 JVM `VerifyError`, 0 `javac` syntax errors, 0 OOMs (`<4 GiB` heap)** in both modes; phantom-classpath lower bound **`84.5%` (`77,231 / 91,386`)** (`Magisk` `96.1%`, unseen `88.3% / 85.6% / 83.6%`; `72.0%` in strict `Precision`).
+  - **Sealed CI & race gates**: `CGO_ENABLED=0 go build ./...`, `-tags javajive_full_jdk` build & catalog proofs, `go vet ./...`, `requiredci -check` and all 4 groups (`contract|corpus|algorithm|dex`), and 22-package `go test -race` (`0` races) — all green. Full report: [docs/convergence/phase4-final-verification.md](docs/convergence/phase4-final-verification.md).
+
+
 ## v1.0.0 — 2026-12-04
 
 **v1.0.0 GA release** — pure-Go Java & Android decompilation and bytecode toolkit (`CGO_ENABLED=0`, zero assembly, zero `JDEC_*` switches, zero overfitting, zero `Precision`-mode degradation). All four anti-overfitting release gates passed with the single final binary (`javajive 1.0.0`, OpenJDK 21.0.2 + `android-34.jar`).
