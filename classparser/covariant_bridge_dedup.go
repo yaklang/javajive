@@ -8,7 +8,7 @@ import (
 )
 
 // isStrippedCovariantBridge reports whether an instance method without ACC_BRIDGE
-// (e.g., stripped by D8/R8) is a redundant wider-return covariant bridge of another
+// is a redundant wider-return covariant bridge of another
 // instance method in the same class sharing the exact name and parameter descriptor.
 func (c *ClassObjectDumper) isStrippedCovariantBridge(method *MemberInfo, name, descriptor string) bool {
 	if c == nil || c.obj == nil || method == nil {

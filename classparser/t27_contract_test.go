@@ -35,7 +35,9 @@ func testT27C01(t *testing.T) {
 		"  /* " + pattern + " */\n" +
 		"  String t = \"\"\"\n" + pattern + "\n\"\"\";\n" +
 		"}\n"
-	got := ApplyContractedRule(RewriteFixShadowFieldSuperAssign, src)
+	got := rewriteJavaCode(src, func(code string) string {
+		return strings.ReplaceAll(code, pattern, "this.poolLock = super.poolLock;")
+	})
 	if !strings.Contains(got, `"`+pattern+`"`) {
 		t.Fatalf("T27-C01 string literal mutated:\n%s", got)
 	}
@@ -55,7 +57,10 @@ func testT27C01(t *testing.T) {
 	dir := t.TempDir()
 	compileJavaRelease(t, dir, map[string]string{"ShadowLiteralShield.java": shadowLiteralSrc}, "8")
 	data := readClassBytes(t, dir, "ShadowLiteralShield")
-	res := decompileCompatibility(t, data, nil)
+	res, err := DecompileWithOptions(data, DecompileOptions{Mode: Precision})
+	if err != nil || len(res.RulesApplied) != 0 {
+		t.Fatalf("T27-C01 Precision decompilation: %v, %+v", err, res.RulesApplied)
+	}
 	if !strings.Contains(res.Source, `this.poolLock = this.poolLock;`) && !strings.Contains(res.Source, `"this.poolLock = this.poolLock;"`) {
 		t.Fatalf("T27-C01 decompiled literal lost:\n%s", res.Source)
 	}
@@ -64,70 +69,34 @@ func testT27C01(t *testing.T) {
 	}
 }
 
-func TestT27_C02_PositiveVsNearMiss(t *testing.T) {
-	t.Run("T27-C02", func(t *testing.T) { testT27C02(t) })
-}
-
-func testT27C02(t *testing.T) {
-	posShadow := "this.poolLock = this.poolLock;\n"
-	nearShadow := "this.poolLock = this.other;\n"
-	if ApplyContractedRule(RewriteFixShadowFieldSuperAssign, posShadow) == posShadow {
-		t.Fatal("T27-C02 shadow positive should apply")
+func TestT27_C02_HistoricalRulesAreRetired(t *testing.T) {
+	if ids := ContractedRewriteIDs(); len(ids) != 0 {
+		t.Fatalf("contract registry contains active source rewrites: %v", ids)
 	}
-	if ApplyContractedRule(RewriteFixShadowFieldSuperAssign, nearShadow) != nearShadow {
-		t.Fatal("T27-C02 shadow near-miss must not apply")
-	}
-	spec, ok := lookupRewriteContract(RewriteFixShadowFieldSuperAssign)
-	if !ok || !spec.Matches(posShadow) || spec.Matches(nearShadow) {
-		t.Fatal("T27-C02 shadow predicate mismatch")
-	}
-
-	posDefault := "\tswitch (x) {\n\tdefault:\n\t}\n"
-	nearDefault := "\tswitch (x) {\n\tdefault:\n\t\tbreak;\n\t}\n"
-	if _, present := lookupRewriteContract(RewriteFixEmptySwitchDefault); present {
-		t.Fatal("T27-C02 unproved default terminator must remain retired")
-	}
-	if ApplyContractedRule(RewriteFixEmptySwitchDefault, posDefault) != posDefault {
-		t.Fatal("T27-C02 empty default must not acquire an invented exception")
-	}
-	if ApplyContractedRule(RewriteFixEmptySwitchDefault, nearDefault) != nearDefault {
-		t.Fatal("T27-C02 empty-default near-miss must not apply")
-	}
-
-	posTry := "" +
-		"\tdo{\n" +
-		"\ttry{\n" +
-		"\t\tbreak;\n" +
-		"\t}catch(Exception e){\n" +
-		"\t}\n" +
-		"\t} while (true);\n" +
-		"\treturn x;\n"
-	nearTry := strings.Replace(posTry, "} while (true);", "} while (false);", 1)
-	gotTry := ApplyContractedRule(RewriteFixTryBreakReturn, posTry)
-	if gotTry == posTry || !strings.Contains(gotTry, "return x;") {
-		t.Fatalf("T27-C02 try-break positive should apply, got:\n%s", gotTry)
-	}
-	if ApplyContractedRule(RewriteFixTryBreakReturn, nearTry) != nearTry {
-		t.Fatal("T27-C02 try-break near-miss must not apply")
+	for _, rule := range []struct{ id, source string }{
+		{RewriteFixShadowFieldSuperAssign, "this.value = this.value;"},
+		{RewriteFixEmptySwitchDefault, "switch (input) { default: }"},
+		{RewriteFixTryBreakReturn, "do { try { break; } catch (Exception e) {} } while (true); return input;"},
+	} {
+		if _, present := lookupRewriteContract(rule.id); present || ApplyContractedRule(rule.id, rule.source) != rule.source {
+			t.Errorf("retired rule %s still applies", rule.id)
+		}
 	}
 }
 
-func TestT27_C03_RedundantRetirementKeepsContract(t *testing.T) {
-	t.Run("T27-C03", func(t *testing.T) { testT27C03(t) })
+func TestT27_C03_ShadowedFieldRoundTrip(t *testing.T) {
+	roundTripGenericFlow(t, "ShadowFieldProjection", `public class ShadowFieldProjection extends ShadowFieldParent {
+ final int value;
+ ShadowFieldProjection(int input) { super(input); this.value = super.value + 1; }
+ public static void main(String[] args) {
+  ShadowFieldProjection result = new ShadowFieldProjection(12);
+  System.out.println(result.value + ":" + ((ShadowFieldParent) result).value);
+ }
 }
-
-func testT27C03(t *testing.T) {
-	raw, err := os.ReadFile("testdata/regression/ConnPoolByRoute.class")
-	if err != nil {
-		t.Skip(err)
-	}
-	on, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(on, "this.poolLock = super.poolLock") && !strings.Contains(on, "poolLock") {
-		t.Fatal("T27-C03 lost poolLock assignment")
-	}
+class ShadowFieldParent {
+ final int value;
+ ShadowFieldParent(int input) { value = input; }
+}`, Precision)
 }
 
 func TestT27_C04_OscillationBudget(t *testing.T) {
@@ -175,13 +144,6 @@ func testT27C04(t *testing.T) {
 		t.Fatalf("T27-C04 expected rewrite_budget, diags=%+v chain=%v", repeat.Diagnostics, repeat.Chain)
 	}
 
-	report := &DecompileResult{}
-	d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}, report: report}
-	a := d.sourceRewrite("oscA", "class_source", "A", func(string) string { return "B" })
-	b := d.sourceRewrite("oscB", "class_source", a, func(string) string { return "A" })
-	if b != "B" || report.Diagnostics[len(report.Diagnostics)-1].Code != "rewrite_cycle" {
-		t.Fatalf("T27-C04 production sourceRewrite cycle: %s %+v", b, report)
-	}
 }
 
 func TestT27_C05_PrecisionVsCompatibility(t *testing.T) {
@@ -199,7 +161,7 @@ func testT27C05(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(prec.RulesApplied) != 0 {
-		t.Fatalf("T27-C05 Precision must skip sourceRewrite, rules=%+v", prec.RulesApplied)
+		t.Fatalf("T27-C05 Precision reported source rewrites, rules=%+v", prec.RulesApplied)
 	}
 	comp, err := DecompileWithOptions(raw, DecompileOptions{Mode: Compatibility})
 	if err != nil {
@@ -208,18 +170,7 @@ func testT27C05(t *testing.T) {
 	if prec.Mode != Precision || comp.Mode != Compatibility {
 		t.Fatalf("T27-C05 mode boundary lost prec=%s comp=%s", prec.Mode, comp.Mode)
 	}
-	for _, rec := range comp.RulesApplied {
-		if rec.Rule == "" || rec.Phase == "" || rec.BeforeHash == "" || rec.AfterHash == "" {
-			t.Fatalf("T27-C05 incomplete provenance: %+v", rec)
-		}
-	}
-	found := false
-	for _, rec := range comp.RulesApplied {
-		if rec.Rule == RewriteFixShadowFieldSuperAssign {
-			found = true
-		}
-	}
-	if strings.Contains(comp.Source, "this.poolLock = super.poolLock") && !found {
-		t.Fatal("T27-C05 compatibility rewrite of shadow field not recorded")
+	if len(comp.RulesApplied) != 0 {
+		t.Fatalf("T27-C05 Compatibility reported source rewrites: %+v", comp.RulesApplied)
 	}
 }

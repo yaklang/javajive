@@ -28,6 +28,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 
 	classparser "github.com/yaklang/javajive/classparser"
@@ -354,6 +356,8 @@ func DecompileDEXFileWithArchiveOptions(src, dst string, options DexConvertOptio
 	if err != nil {
 		return detailed, err
 	}
+	runtime.GC()
+	debug.FreeOSMemory()
 	if _, err := DecompileArchiveWithOptions(jarPath, dst, archiveOptions); err != nil {
 		return detailed, err
 	}

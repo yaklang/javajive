@@ -89,6 +89,37 @@ type TryCatchStatement struct {
 	// resource-finally proof needs a real null initialization, not a printed name
 	// or an assumption about an arbitrary local's value on entry.
 	EntryInitializers []*AssignStatement
+	// PreserveExactDispatch marks exception-preserving dispatcher catches whose
+	// ordered catch clauses must be emitted verbatim without finally/catch-merge
+	// or empty-catch throw synthesis.
+	PreserveExactDispatch bool
+}
+
+type LabeledBlockStatement struct {
+	Label string
+	Body  []Statement
+}
+
+// ReplaceVar implements Statement.
+func (b *LabeledBlockStatement) ReplaceVar(oldId *utils.VariableId, newId *utils.VariableId) {
+	for _, st := range b.Body {
+		st.ReplaceVar(oldId, newId)
+	}
+}
+
+func NewLabeledBlockStatement(label string, body []Statement) *LabeledBlockStatement {
+	return &LabeledBlockStatement{
+		Label: label,
+		Body:  body,
+	}
+}
+
+func (b *LabeledBlockStatement) String(funcCtx *class_context.ClassContext) string {
+	body := StatementsString(b.Body, funcCtx)
+	if b.Label != "" {
+		return fmt.Sprintf("%s: {\n%s\n}", b.Label, body)
+	}
+	return fmt.Sprintf("{\n%s\n}", body)
 }
 
 type CatchHandler struct {

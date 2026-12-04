@@ -120,25 +120,6 @@ func TestRetainLambdaParameterMetadataJava8Fallback(t *testing.T) {
 	}
 }
 
-func TestEnumPureLiteralExtendedForms(t *testing.T) {
-	extCases := []string{
-		"java.lang.String.class",
-		"int[].class",
-		"Boolean.TRUE",
-		"Boolean.FALSE",
-		"Integer.valueOf(42)",
-		"(Long) (42L)",
-		"42",
-		"null",
-		`"ok"`,
-	}
-	for _, s := range extCases {
-		if !isEnumPureLiteral(s) {
-			t.Fatalf("expected isEnumPureLiteral(%q) = true", s)
-		}
-	}
-}
-
 func TestRetainedConstructorEscapedScalarPackAndDeclaredThrows(t *testing.T) {
 	t.Run("escaped_scalar_local_pack", func(t *testing.T) {
 		c := classfilebuilder.NewClass("adv/EscapedScalarPack", "adv/BaseInt", 0x0021)

@@ -196,10 +196,16 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	if err := chargeWork(counter, sortWork(len(out.Assigns))); err != nil {
 		return nil, err
 	}
+	edgeStr := make(map[methodir.EdgeID]string, len(out.Assigns))
+	for _, a := range out.Assigns {
+		if _, ok := edgeStr[a.Edge]; !ok {
+			edgeStr[a.Edge] = a.Edge.String()
+		}
+	}
 	sort.Slice(out.Assigns, func(i, j int) bool {
 		a, b := out.Assigns[i], out.Assigns[j]
-		if a.Edge.String() != b.Edge.String() {
-			return a.Edge.String() < b.Edge.String()
+		if sa, sb := edgeStr[a.Edge], edgeStr[b.Edge]; sa != sb {
+			return sa < sb
 		}
 		if a.SplitID != b.SplitID {
 			return a.SplitID < b.SplitID

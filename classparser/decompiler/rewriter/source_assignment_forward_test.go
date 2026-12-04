@@ -105,21 +105,6 @@ func TestSourceAssignmentForwardDeclarationPasses(t *testing.T) {
 			t.Fatal("expected SourceAssignmentForward wrapper preserved")
 		}
 	})
-
-	t.Run("declaration_insertion_barriers_records_forwarded_decl", func(t *testing.T) {
-		id := utils.NewRootVariableId().Next()
-		id.SetName("var4")
-		ref := values.NewJavaRef(id, nil, intType)
-		fwd := statements.NewSourceAssignmentForward(statements.NewAssignStatement(ref, values.NewJavaLiteral(1, intType), true))
-		root := []statements.Statement{statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{fwd}, nil)}
-		names, err := DeclarationInsertionBarriers(root, &class_context.ClassContext{}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !names["var4"] {
-			t.Fatalf("expected var4 barrier from forwarded decl, got %v", names)
-		}
-	})
 }
 
 func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {

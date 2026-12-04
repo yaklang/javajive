@@ -77,7 +77,7 @@ func TestForwardRegionAllowsOriginalAbruptPathsWithoutInteriorReentry(t *testing
 				t.Fatal(err)
 			}
 			wrapper := n[0].Next[0]
-			block, ok := wrapper.Statement.(*statements.DoWhileStatement)
+			block, ok := wrapper.Statement.(*statements.LabeledBlockStatement)
 			if !ok || block.Label != region.label || len(wrapper.Next) != 1 || wrapper.Next[0] != exit {
 				t.Fatal("normal continuation was changed")
 			}
@@ -131,7 +131,7 @@ func TestForwardRegionFinalAbruptBoundaryNeedsNoNormalFallthrough(t *testing.T) 
 				t.Fatalf("finish: %v", err)
 			}
 			if err == nil {
-				block, ok := m.RootNode.Statement.(*statements.DoWhileStatement)
+				block, ok := m.RootNode.Statement.(*statements.LabeledBlockStatement)
 				if !ok || len(block.Body) != 1 || block.Body[0] != branch || len(m.RootNode.Next) != 1 || m.RootNode.Next[0] != exit || len(m.forwardRegions) != 0 {
 					t.Fatal("lost abrupt body or exact continuation")
 				}
@@ -170,7 +170,7 @@ func TestForwardRegionStopsAtOriginalMethodExitBeforeSentinel(t *testing.T) {
 				t.Fatalf("finish: %v", err)
 			}
 			if want {
-				block := m.RootNode.Statement.(*statements.DoWhileStatement)
+				block := m.RootNode.Statement.(*statements.LabeledBlockStatement)
 				if len(block.Body) != 1 || block.Body[0] != terminal.Statement {
 					t.Fatal("original method exit changed or END became a source statement")
 				}

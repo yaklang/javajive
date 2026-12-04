@@ -140,7 +140,7 @@ var EnableDecompileSyntaxValidation = false
 
 // DecompileSyntaxValidationBudget bounds how long the post-decompile syntax safety net spends
 // parsing a single compilation unit (or member) before giving up. The SLL fast path returns in
-// milliseconds, but ANTLR's LL fallback can blow up super-linearly on pathological decompiler
+// milliseconds, but the full parser can blow up super-linearly on pathological decompiler
 // output (e.g. a method carrying dozens of switch statements), which would otherwise make a
 // single class take tens of seconds to validate and effectively hang batch scans. When the
 // budget is exceeded we conservatively treat the input as invalid so the offending member is
@@ -152,8 +152,7 @@ var EnableDecompileSyntaxValidation = false
 // while still bounding genuinely pathological members. Raised from 4s to 8s because borderline
 // methods were intermittently timing out on busy machines, turning a valid+deterministic decompile
 // into a spurious stub (false positive). Raised from 8s to 30s because deeply-nested parser
-// dispatch methods (e.g. druid MySqlStatementParser.parseShow with 85 levels of if-else-if nesting
-// and 248 if-statements) legitimately take >8s for the ANTLR recursive-descent parse but produce
+// dispatch methods with dozens of nested conditional branches legitimately take >8s for the recursive-descent parse but produce
 // fully valid Java. 30s only matters for the rare member that exceeds it; valid methods return as
 // soon as the parse finishes, well under the cap.
 var DecompileSyntaxValidationBudget = 20 * time.Second
@@ -187,7 +186,7 @@ func validateJavaSyntaxWithBudget(src string, budget time.Duration) error {
 
 // validateJavaSyntaxOnce runs javasyntax.Validate but abandons the parse once budget
 // elapses, returning a sentinel error. A budget <= 0 means "no limit" (validate inline). The
-// abandoned goroutine still finishes on its own (ANTLR has no cancellation hook), but its result
+// abandoned goroutine still finishes on its own, but its result
 // is dropped via the buffered channel so nothing blocks or leaks permanently.
 func validateJavaSyntaxOnce(src string, budget time.Duration) error {
 	// No bundled parser is installed. Absence must never be reported as valid.
@@ -350,8 +349,8 @@ func (c *ClassObjectDumper) degradeInvalidMethods(header string, methods []*dump
 		if m == nil {
 			continue
 		}
-		// For very large methods (>20KB), skip ANTLR validation entirely: these are deeply-nested
-		// parser dispatch methods that produce valid Java but take 20-30s for ANTLR LL fallback.
+		// For very large methods (>20KB), skip syntax validation entirely: these are deeply-nested
+		// parser dispatch methods that produce valid Java but take 20-30s in the full parser.
 		// Running the 20s timeout on every such method would make batch scans impractically slow.
 		// The decompiler has multiple safety nets (empty-slot, try-without-catch) that catch real
 		// corruption; trusting large methods is a pragmatic trade-off for batch scan throughput.

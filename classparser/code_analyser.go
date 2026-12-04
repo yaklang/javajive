@@ -266,8 +266,7 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 		// `return false/true` that sits AFTER the invokedynamic (javac: `iconst_0/1; ireturn`) —
 		// would then reset their return type against the lambda's `void` context instead of the
 		// enclosing method's `boolean`, so resetReturnValueTypeSafe no-ops and the literal renders
-		// as `return 1`/`return 0` instead of `return true`/`return false` (fastjson2
-		// BeanUtils.isWriteEnumAsJavaBean, JSONPathTypedMultiIndexes, etc.). Save the enclosing
+		// as a numeric literal instead of a boolean literal. Save the enclosing
 		// method's per-method identity and restore it after the re-entrant dump so the enclosing
 		// parse resumes with its own context. (TypeParams is also restored by DumpMethod's own
 		// defer; we save/restore it defensively in case that path is skipped.)

@@ -82,7 +82,7 @@ func nativeEnumValuesFactoryBackingWithParameterNames(obj *ClassObject, method *
 	if !known {
 		return nil
 	}
-	// Eclipse ECJ copies ENUM$VALUES with System.arraycopy instead of clone().
+	// Another generated values factory uses System.arraycopy instead of clone().
 	if backing := nativeEnumArrayCopyValuesBacking(obj, ops, work); backing != nil {
 		return backing
 	}
@@ -90,9 +90,9 @@ func nativeEnumValuesFactoryBackingWithParameterNames(obj *ClassObject, method *
 	if len(ops) == 4 {
 		cloneOwner = nativeEnumMemberOperand(obj, ops[1], core.OP_INVOKEVIRTUAL, array, "clone", "()Ljava/lang/Object;") ||
 			// JVMS 4.9.2: every one-dimensional reference array is a subtype of
-			// Object[]; Kotlin 1.9+ encodes the clone owner as Object[].
+			// Object[].
 			nativeEnumMemberOperand(obj, ops[1], core.OP_INVOKEVIRTUAL, "[Ljava/lang/Object;", "clone", "()Ljava/lang/Object;") ||
-			// Kotlin (and some other emitters) encode array clone with the
+			// The array clone may also use the
 			// java/lang/Object owner; the following CHECKCAST to the enum array
 			// proves the same value flow.
 			nativeEnumMemberOperand(obj, ops[1], core.OP_INVOKEVIRTUAL, "java/lang/Object", "clone", "()Ljava/lang/Object;")
@@ -124,7 +124,7 @@ func nativeEnumValuesFactoryBackingWithParameterNames(obj *ClassObject, method *
 	return backing
 }
 
-// nativeEnumArrayCopyValuesBacking accepts ECJ's values() body:
+// nativeEnumArrayCopyValuesBacking accepts the array-copy values() body:
 // getstatic, dup, astore_0, iconst_0, aload_0, arraylength, dup, istore_1,
 // anewarray, dup, astore_2, iconst_0, iload_1, System.arraycopy, aload_2, areturn.
 // The copy is a fresh array. The shared ENUM$VALUES reference is not returned.
@@ -220,9 +220,9 @@ func nativeEnumRegeneratedMethod(obj *ClassObject, method *MemberInfo, name, des
 			}
 		}
 		ops, known := nativeEnumMethodOps(obj, method, work)
-		// Kotlin emits the helper as `anewarray; astore_0; aload_0; ... aastore`
+		// The local-backed helper uses `anewarray; astore_0; aload_0; ... aastore`
 		// and marks it final; javac uses `anewarray; dup; ... aastore`.
-		kotlinShape := len(ops) == 5+4*len(constants) && len(ops) >= 5 &&
+		localBackedArrayShape := len(ops) == 5+4*len(constants) && len(ops) >= 5 &&
 			nativeEnumOpcode(ops[2], core.OP_ASTORE_0) &&
 			nativeEnumOpcode(ops[len(ops)-2], core.OP_ALOAD_0) &&
 			nativeEnumOpcode(ops[len(ops)-1], core.OP_ARETURN)
@@ -230,7 +230,7 @@ func nativeEnumRegeneratedMethod(obj *ClassObject, method *MemberInfo, name, des
 		if len(constants) > 0 {
 			stack = 4
 		}
-		if kotlinShape {
+		if localBackedArrayShape {
 			stack = 3
 		}
 		closed = known && len(ops) > 0 && nativeEnumOriginalFrameCapacity(method, stack, 0) && nativeEnumOpcode(ops[len(ops)-1], core.OP_ARETURN) && nativeEnumValuesArrayPacket(obj, ops[:len(ops)-1], constants, work)
@@ -438,10 +438,10 @@ func nativeEnumValuesArrayPacket(obj *ClassObject, ops []*core.OpCode, constants
 	if !nativeProofWork(work, int64(len(ops))) {
 		return false
 	}
-	kotlinShape := len(ops) == 4+4*len(constants) && len(ops) >= 4 &&
+	localBackedArrayShape := len(ops) == 4+4*len(constants) && len(ops) >= 4 &&
 		nativeEnumOpcode(ops[2], core.OP_ASTORE_0) &&
 		nativeEnumOpcode(ops[len(ops)-1], core.OP_ALOAD_0)
-	if !kotlinShape && len(ops) != 2+4*len(constants) {
+	if !localBackedArrayShape && len(ops) != 2+4*len(constants) {
 		return false
 	}
 	size, known := nativeEnumOriginalInt(obj, ops[0])
@@ -449,14 +449,14 @@ func nativeEnumValuesArrayPacket(obj *ClassObject, ops []*core.OpCode, constants
 		return false
 	}
 	start := 2
-	if kotlinShape {
+	if localBackedArrayShape {
 		start = 3
 	}
 	for i, constant := range constants {
 		at := start + 4*i
 		index, known := nativeEnumOriginalInt(obj, ops[at+1])
 		prefix := core.OP_DUP
-		if kotlinShape {
+		if localBackedArrayShape {
 			prefix = core.OP_ALOAD_0
 		}
 		if !nativeEnumOpcode(ops[at], prefix) || !known || index != i || !nativeEnumMemberOperand(obj, ops[at+2], core.OP_GETSTATIC, name, constant, descriptor) || !nativeEnumOpcode(ops[at+3], core.OP_AASTORE) {

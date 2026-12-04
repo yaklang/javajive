@@ -3615,6 +3615,23 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		}
 	}
 	loadVarBySlot := func(slot int) values.JavaValue {
+		if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
+			if web := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]; web > 0 {
+				fallback := loadOpcodeFallbackType(opcode.Instr.OpCode, d.ActiveSSA, opcode.CurrentOffset)
+				if varRef, _ := d.perSiteWebRef(runtimeStackSimulation, web, fallback); varRef != nil {
+					slotvalue := values.NewSlotValue(varRef, varRef.Type())
+					users := d.varUserMap.GetMust(varRef)
+					d.varUserMap.Set(varRef, append(users, &VarFoldRule{
+						loadView: slotvalue,
+						Replace: func(v values.JavaValue) {
+							slotvalue.ResetValue(v)
+						},
+						CurrentOpcode: opcode,
+					}))
+					return slotvalue
+				}
+			}
+		}
 		varRef := runtimeStackSimulation.GetVar(slot)
 		// The forward simulation keeps a single global slot->ref table mutated in DFS traversal
 		// order. When a slot is reused for a different-category value on a branch DFS visits first
@@ -3753,6 +3770,34 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		value := runtimeStackSimulation.Pop().(values.JavaValue)
 		d.slotStoreValue[opcode] = value
 		oldRef := runtimeStackSimulation.GetVar(slot)
+		if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
+			if web := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]; web > 0 {
+				var fallback types.JavaType
+				if value != nil {
+					fallback = value.Type()
+				}
+				if ref, fresh := d.perSiteWebRef(runtimeStackSimulation, web, fallback); ref != nil {
+					runtimeStackSimulation.SetVar(slot, ref)
+					d.opcodeIdToRef[opcode] = append(d.opcodeIdToRef[opcode], [2]any{ref, fresh})
+					if fresh {
+						if _, exists := d.refToCreatingStore[ref]; !exists {
+							d.refToCreatingStore[ref] = opcode
+						}
+					}
+					attr := d.delRefUserAttr[ref.VarUid]
+					attr[1]++
+					d.delRefUserAttr[ref.VarUid] = attr
+					if v, ok := value.(*values.CustomValue); ok && v.Flag == "exception" {
+						d.disFoldRef = append(d.disFoldRef, ref)
+						loadVarBySlot(slot)
+					}
+					if !fresh || in.MoveWebs[web] {
+						d.disFoldRef = append(d.disFoldRef, ref)
+					}
+					break
+				}
+			}
+		}
 		if d.ActiveSSA != nil && slot == 0 && !d.FunctionContext.IsStatic {
 			var ref *values.JavaRef
 			fresh := false
@@ -4833,6 +4878,25 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			inc = int(int8(opcode.Data[1]))
 		}
 		ref := runtimeStackSimulation.GetVar(index)
+		if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
+			intType := types.NewJavaPrimer(types.JavaInteger)
+			inWeb := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]
+			outWeb := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]
+			inRef, _ := d.perSiteWebRef(runtimeStackSimulation, inWeb, intType)
+			outRef := inRef
+			if outWeb > 0 && outWeb != inWeb {
+				outRef, _ = d.perSiteWebRef(runtimeStackSimulation, outWeb, intType)
+			}
+			if inRef != nil && outRef != nil {
+				opcode.Ref = inRef
+				runtimeStackSimulation.SetVar(index, outRef)
+				d.disFoldRef = append(d.disFoldRef, inRef)
+				if outRef != inRef {
+					d.disFoldRef = append(d.disFoldRef, outRef)
+				}
+				break
+			}
+		}
 		// An iinc reads-and-writes a single int-category local (byte/char/short/int); the verifier
 		// guarantees the slot holds an int-category value at this point, so the resolved ref can
 		// never legitimately be a reference NOR a long/float/double. When the global slot table was
@@ -5357,6 +5421,11 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			return val
 		})
 		if code.IsCatch {
+			if input := d.StructuringInput(); input != nil && input.PerSite {
+				// A handler receives only the newly thrown object, independent of
+				// the operand stack on the normal path into the protected range.
+				runtimeStackSimulation.stackEntry = NewEmptyStackEntry()
+			}
 			var typ types.JavaType
 			// Reconstruct a multi-catch clause when several catch types share this handler.
 			multiTypes := make([]types.JavaType, 0, len(code.ExceptionTypeIndexes))
@@ -5376,7 +5445,32 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				typ = types.NewJavaClass("java.lang.Throwable")
 			}
 			handlerPC := int(code.CurrentOffset)
-			exceptionValue := values.NewCaughtExceptionValue(handlerPC, typ)
+			var exceptionValue values.JavaValue = values.NewCaughtExceptionValue(handlerPC, typ)
+			if input := d.StructuringInput(); input != nil && input.PerSite {
+				binding, ok := d.ActiveSSA.CatchAtHandlerPC(code.CurrentOffset)
+				if !ok {
+					return nil, fmt.Errorf("%w: handler stack at PC %d", ErrSSALoweringCoverage, handlerPC)
+				}
+				if len(code.ExceptionTypeIndexes) > 1 {
+					// A shared ingress requires one denotable local type across all adapters.
+					web := d.ActiveSSA.Webs[binding.Destination]
+					if web.RefClass == "" || web.RefClass == "java/lang/Object" {
+						typ = types.NewJavaClass("java.lang.Throwable")
+					} else {
+						typ = types.NewJavaClass(strings.ReplaceAll(web.RefClass, "/", "."))
+					}
+					exceptionValue = values.NewCaughtExceptionValue(handlerPC, typ)
+				}
+				if !isReferenceStoreOpcodeForDispatch(code) && code.Instr.OpCode != OP_POP {
+					local, _ := d.perSiteWebRef(runtimeStackSimulation, binding.Destination, typ)
+					if local == nil {
+						local = runtimeStackSimulation.NewVar(exceptionValue)
+					}
+					input.Bindings[code.CurrentOffset] = local
+					d.disFoldRef = append(d.disFoldRef, local)
+					exceptionValue = local
+				}
+			}
 			runtimeStackSimulation.Push(exceptionValue)
 		}
 		if d.traceEnabled("var-table") {
@@ -5388,6 +5482,11 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		err := d.calcOpcodeStackInfo(sim, code)
 		if err != nil {
 			return nil, err
+		}
+		if input := d.StructuringInput(); input != nil && input.PerSite {
+			if err := d.materializeDispatchResult(code, runtimeStackSimulation); err != nil {
+				return nil, err
+			}
 		}
 		if lifetimeUseErr != nil {
 			return nil, lifetimeUseErr
@@ -6628,6 +6727,42 @@ func ternaryDeclLUBCrossClass(ref *values.JavaRef, value values.JavaValue, funcC
 }
 
 func (d *Decompiler) ParseStatement() error {
+	err := d.parseStatement(nil)
+	var missing *missingTryBody
+	if !errors.As(err, &missing) || d.ActiveSSA == nil {
+		return err
+	}
+	if err := d.Work.Check(); err != nil {
+		return err
+	}
+	// Re-enter from original instruction bytes. Only inputs and the shared
+	// request budget cross attempts. No partially rewritten node is reused.
+	retry := d.newStructuringAttempt()
+	if err = retry.parseStatement(missing); err != nil {
+		return err
+	}
+	*d = *retry
+	return nil
+}
+
+// PreparePerSiteStructuringAttempt re-enters from pristine instruction bytes
+// under the shared request budget to certify per-site exception dispatch when
+// legacy container structuring leaves multiple normal continuations.
+func (d *Decompiler) PreparePerSiteStructuringAttempt() (*Decompiler, error) {
+	if d == nil || len(d.ExceptionTable) == 0 || d.ActiveSSA == nil {
+		return nil, errors.New("per-site structuring unavailable")
+	}
+	if err := d.Work.Check(); err != nil {
+		return nil, err
+	}
+	retry := d.newStructuringAttempt()
+	if err := retry.parseStatement(&missingTryBody{PC: d.ExceptionTable[0].StartPc}); err != nil {
+		return nil, err
+	}
+	return retry, nil
+}
+
+func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 	funcCtx := d.FunctionContext
 	err := d.ParseOpcode()
 	if err != nil {
@@ -6660,7 +6795,17 @@ func (d *Decompiler) ParseStatement() error {
 	if err != nil {
 		return err
 	}
+	if layout != nil {
+		if d.semanticCFG.structuring == nil {
+			d.semanticCFG.structuring = &StructuringEvidence{}
+		}
+		d.semanticCFG.structuring.MissingTryBody = &layout.PC
+		d.semanticCFG.IrreducibleError = layout
+	}
 	if err := d.buildActiveSSA(); err != nil {
+		return err
+	}
+	if err := d.certifyStructuring(); err != nil {
 		return err
 	}
 	if d.EnableShadowIR {
@@ -6690,7 +6835,10 @@ func (d *Decompiler) ParseStatement() error {
 		return fmt.Errorf("%s", d.unsupportedStackJoin)
 	}
 	if d.semanticCFG != nil && d.semanticCFG.IrreducibleError != nil && !d.irreducibleBoundaryStackSupported() {
-		return d.semanticCFG.IrreducibleError
+		return fmt.Errorf("%w: unsupported normal boundary stack", d.semanticCFG.IrreducibleError)
+	}
+	if input := d.StructuringInput(); input != nil {
+		input.DelegationPC = d.ConstructorDelegationPC()
 	}
 	// convert opcode to statement
 	var nodes []*Node
@@ -6775,28 +6923,32 @@ func (d *Decompiler) ParseStatement() error {
 	// opcodeIdToRef fully populated, checkcastInnerArg populated by the phase-1 OP_CHECKCAST handler).
 	// Rebind the inner SlotValue of each incompatible cast to the branch ref whose type matches the
 	// cast target, BEFORE phase-2 statement building consumes the cast value. fastjson2 JDKUtils:318.
-	d.partitionSharedReferenceWebs()
-	d.rebindCheckcastInnerArgs()
-	// Two-pass load rebinding for value-returning invoke receivers/arguments whose local-load bound a
-	// DFS-stale wrong-type ref at phase-1 time. Runs here (opcodeIdToRef complete) BEFORE phase-2
-	// statement building. fastjson2 ObjectReaderBaseModule:793 (var7.getParameters receiver).
-	d.rebindIncompatibleInvokeArgs()
-	d.unifyReferenceWebs()
-	d.restoreScopedReferenceWebs()
-	d.refineNullLambdaCaptureOperands()
-	d.propagateNullOnlyLocalLoads()
-	d.refreshReferenceOperandSnapshotTypes()
-	d.partitionSharedDynamicCaptureWebs()
-	d.partitionSharedPrimitiveCopies()
-	d.unifyDescriptorIntJoins()
-	d.unifyNumericExitWebs()
-	d.restoreNumericConditionalWebs()
-	d.restoreNormalizedBooleanWebs()
-	d.unifySplitIntCategoryWebs()
-	d.restoreExceptionDeclarationSeeds()
-	d.restoreOptionalSupplierDefinitionViews()
-	d.restoreStandaloneIncrementBindings()
-	d.bindActiveLocalWebs()
+	if in := d.StructuringInput(); in == nil || !in.PerSite {
+		d.partitionSharedReferenceWebs()
+		d.rebindCheckcastInnerArgs()
+		// Two-pass load rebinding for value-returning invoke receivers/arguments whose local-load bound a
+		// DFS-stale wrong-type ref at phase-1 time. Runs here (opcodeIdToRef complete) BEFORE phase-2
+		// statement building. fastjson2 ObjectReaderBaseModule:793 (var7.getParameters receiver).
+		d.rebindIncompatibleInvokeArgs()
+		d.unifyReferenceWebs()
+		d.restoreScopedReferenceWebs()
+		d.refineNullLambdaCaptureOperands()
+		d.propagateNullOnlyLocalLoads()
+		d.refreshReferenceOperandSnapshotTypes()
+		d.partitionSharedDynamicCaptureWebs()
+		d.partitionSharedPrimitiveCopies()
+		d.unifyDescriptorIntJoins()
+		d.unifyNumericExitWebs()
+		d.restoreNumericConditionalWebs()
+		d.restoreNormalizedBooleanWebs()
+		d.unifySplitIntCategoryWebs()
+		d.restoreExceptionDeclarationSeeds()
+		d.restoreOptionalSupplierDefinitionViews()
+		d.restoreStandaloneIncrementBindings()
+		d.bindActiveLocalWebs()
+	} else {
+		d.refreshReferenceOperandSnapshotTypes()
+	}
 	protectedStores, protectedEdges, err := d.lowerProtectedStackStores()
 	if err != nil {
 		return err
@@ -7376,6 +7528,21 @@ func (d *Decompiler) ParseStatement() error {
 			}
 			ref := opcode.Ref
 			intType := types.NewJavaPrimer(types.JavaInteger)
+			if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
+				inWeb := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]
+				outWeb := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]
+				if outWeb > 0 && outWeb != inWeb && in.WebRefs[outWeb] != nil && in.WebRefs[outWeb] != ref {
+					opSym := "+"
+					mag := inc
+					if inc < 0 {
+						opSym = "-"
+						mag = -inc
+					}
+					rhs := values.NewBinaryExpression(ref, values.NewJavaLiteral(mag, intType), opSym, intType)
+					appendNode(statements.NewAssignStatement(in.WebRefs[outWeb], rhs, false))
+					return nil
+				}
+			}
 			switch {
 			case inc == 1:
 				appendNode(values.NewBinaryExpression(ref, values.NewJavaLiteral(1, intType), INC, ref.Type()))
@@ -7426,6 +7593,14 @@ func (d *Decompiler) ParseStatement() error {
 	err = runCode(d.opCodes[0])
 	if err != nil {
 		return err
+	}
+	if input := d.StructuringInput(); input != nil {
+		if input.PerSite {
+			return d.projectDispatchOperations(nodes)
+		}
+		if err := d.verifyDispatchAllocations(nil); err != nil {
+			return err
+		}
 	}
 	// generate to statement
 	sort.SliceStable(nodes, func(i, j int) bool {
@@ -8151,7 +8326,7 @@ func (d *Decompiler) ParseStatement() error {
 					return n.Id == tryNodeId
 				})
 				if len(tryNodes) == 0 {
-					return nil, errors.New("not found try body")
+					return nil, &missingTryBody{PC: start}
 				}
 				tryStartNode := tryNodes[0]
 				catchInfos := slices.Clone(groups[start])

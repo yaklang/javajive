@@ -1,7 +1,6 @@
 package javaclassparser
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -47,16 +46,4 @@ public class BooleanQueueSlot {
     }
   }
 }`, Precision, Compatibility, "legacy")
-}
-
-// The same numeric local may share a name prefix with an unrelated monitor.
-// Retyping the former changes valid arithmetic even after IR has split the slots.
-func TestAdversarialMonitorLocalNamePrefixes(t *testing.T) {
-	for _, monitor := range []string{"var2_1", "var20", "var21_2"} {
-		source := "class C { void f(Object " + monitor + ") {\nint var2 = 0;\nsynchronized(" + monitor + "){var2++;}\nSystem.out.print(var2);\n} }"
-		result := fixHardjarShapes(source)
-		if !strings.Contains(result, "int var2 = 0;") || strings.Contains(result, "Object var2 = null;") {
-			t.Fatalf("monitor %s changed the independent integer declaration:\n%s", monitor, result)
-		}
-	}
 }

@@ -16,7 +16,7 @@ func isSyntheticMethod(accessFlags uint16) bool {
 // erasure (e.g. a class implementing Builder<String> gets a synthetic `Object build()`
 // that delegates to `String build()`). They are not source-level methods: dumping them
 // produces illegal Java source (two methods differing only by return type), so they
-// must be suppressed during decompilation. CFR/Vineflower suppress them too.
+// are suppressed during decompilation.
 func isBridgeMethod(accessFlags uint16) bool {
 	return accessFlags&BridgeFlag == BridgeFlag
 }

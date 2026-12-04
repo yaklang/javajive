@@ -13,26 +13,13 @@ type ordinaryConstructorMethodSourceSpan struct {
 }
 
 type ordinaryConstructorClassSourceReceipt struct {
-	c        *ClassObjectDumper
-	current  string
-	segments []string
-	bodies   []string
-	bound    []*dumpedMethods
-	opaque   bool
+	c       *ClassObjectDumper
+	current string
+	bound   []*dumpedMethods
 }
 
-type ordinaryConstructorClassSourceDraft struct {
-	before, after string
-	bodies        []string
-}
-
-// Class-level recovery gets body-only ports for unsealed ordinary methods.
-// Imports, type/field declarations, method headers, constructors, initializers,
-// and the entire sealed method stay in immutable segments. A constructor
-// awaiting executable lowering or enclosing Signature projection is also
-// sealed: its typed SUPER operands and
-// capture schedule cannot be reinterpreted by a later source-text rule. An
-// added field/type cannot capture a name in a previously proved NEW expression.
+// Bind the completed declarations to the actual class publisher and retain
+// their receipts for the final publication check.
 func (c *ClassObjectDumper) newOrdinaryConstructorClassSource(source string, methods []*dumpedMethods, spans []ordinaryConstructorMethodSourceSpan) (*ordinaryConstructorClassSourceReceipt, error) {
 	s := &ordinaryConstructorClassSourceReceipt{c: c, current: source}
 	if !nativeProofWork(c.Work, int64(len(methods))+1) {
@@ -52,41 +39,28 @@ func (c *ClassObjectDumper) newOrdinaryConstructorClassSource(source string, met
 	if !s.closed() {
 		return nil, fmt.Errorf("stale ordinary constructor source publication")
 	}
-	if len(source) > 1<<20 || c.Work != nil && c.Work.CheckAlloc(int64(len(source))*2+int64(len(spans))*128) != nil {
-		s.opaque = true
-		return s, nil
-	}
-	from, methodEnd := 0, 0
+	methodEnd := 0
 	for i, span := range spans {
 		m := span.method
 		if m == nil || m != methods[i] || span.start < methodEnd || span.start > len(source) || len(m.code) > len(source)-span.start || source[span.start:span.start+len(m.code)] != m.code || !nativeProofWork(c.Work, int64(len(m.code))+1) {
 			return nil, fmt.Errorf("unproved actual class-source method extent")
 		}
 		methodEnd = span.start + len(m.code)
-		if m.ordinaryConstructorSource != nil || m.genericFunctionalSource != nil || m.constructorLowering != nil || m.constructorBindingSignature != "" || !m.hasSourceBodyRange || strings.HasPrefix(m.methodName, "<") || m.sourceRequest.role != methodSourceDeclaration {
+		if m.ordinaryConstructorSource != nil || m.genericFunctionalSource != nil || m.constructorLowering != nil ||
+			m.constructorBindingSignature != "" || !m.hasSourceBodyRange || strings.HasPrefix(m.methodName, "<") ||
+			m.sourceRequest.role != methodSourceDeclaration {
 			continue
 		}
-		if m.sourceBodyStart < 0 || m.sourceBodyEnd < m.sourceBodyStart || m.sourceBodyEnd > len(m.code) || m.code[m.sourceBodyStart:m.sourceBodyEnd] != m.bodyCode {
+		if m.sourceBodyStart < 0 || m.sourceBodyEnd < m.sourceBodyStart ||
+			m.sourceBodyEnd > len(m.code) || m.code[m.sourceBodyStart:m.sourceBodyEnd] != m.bodyCode {
 			return nil, fmt.Errorf("stale declaration-writer body extent")
 		}
-		start, end := span.start+m.sourceBodyStart, span.start+m.sourceBodyEnd
-		s.segments = append(s.segments, source[from:start])
-		s.bodies = append(s.bodies, source[start:end])
-		from = end
-		// Unknown Java preprocessing grants no editable body port. The original
-		// writer output remains intact; no text-based binding is manufactured.
-		if !ordinaryConstructorBodyScopeClosed(source[start:end]) {
-			s.opaque = true
-		}
 	}
-	s.segments = append(s.segments, source[from:])
 	return s, nil
 }
 
-// Recheck the original method/cache/SSA facts at the class phase boundaries,
-// not once per legacy rule. Each retained context belongs to its own actual
-// publisher. A private copy selects that context without mutating the dumper's
-// current method or borrowing a sibling's parameters.
+// Reopen the original method, cache and SSA evidence in the publisher's own
+// context. A private copy selects that context without mutating the dumper.
 func (s *ordinaryConstructorClassSourceReceipt) closed() bool {
 	if s == nil || s.c == nil {
 		return false
@@ -172,57 +146,6 @@ func (s *ordinaryConstructorClassSourceReceipt) closed() bool {
 			}
 		}
 	}
-	return true
-}
-
-func (s *ordinaryConstructorClassSourceReceipt) rewrite(source string, rule func(string) string) (string, *ordinaryConstructorClassSourceDraft) {
-	if s == nil || source != s.current || s.opaque || len(s.bodies) == 0 {
-		return source, nil
-	}
-	var next []string
-	total, changed := int64(len(source)), false
-	for i, body := range s.bodies {
-		if !nativeProofWork(s.c.Work, int64(len(body))+1) {
-			return source, nil
-		}
-		after := rule(body)
-		if after == body {
-			continue
-		}
-		if len(after) > 1<<20 || !nativeProofWork(s.c.Work, int64(len(after))+1) || !ordinaryConstructorBodyScopeClosed(after) {
-			return source, nil
-		}
-		total += int64(len(after)) - int64(len(body))
-		if total > 1<<20 {
-			return source, nil
-		}
-		if next == nil {
-			if s.c.Work != nil && s.c.Work.CheckAlloc(int64(len(s.bodies))*16+int64(len(after))) != nil {
-				return source, nil
-			}
-			next = append([]string(nil), s.bodies...)
-		}
-		next[i], changed = after, true
-	}
-	if !changed || s.c.Work != nil && s.c.Work.CheckAlloc(total+int64(len(next))*16) != nil {
-		return source, nil
-	}
-	var out strings.Builder
-	out.Grow(int(total))
-	for i, body := range next {
-		out.WriteString(s.segments[i])
-		out.WriteString(body)
-	}
-	out.WriteString(s.segments[len(next)])
-	result := out.String()
-	return result, &ordinaryConstructorClassSourceDraft{before: source, after: result, bodies: next}
-}
-
-func (s *ordinaryConstructorClassSourceReceipt) commit(d *ordinaryConstructorClassSourceDraft) bool {
-	if s == nil || d == nil || d.before != s.current || len(d.bodies) != len(s.bodies) {
-		return false
-	}
-	s.current, s.bodies = d.after, d.bodies
 	return true
 }
 

@@ -95,7 +95,7 @@ func (d *Decompiler) referenceStoreStartsDisjointSSAWeb(store *OpCode, current *
 	}
 	storeWeb := d.ActiveSSA.StoreWebByPC[store.CurrentOffset]
 	lower := d.ActiveSSA.Webs[storeWeb].LowerClasses
-	if storeWeb <= 0 || len(lower) <= 1 {
+	if storeWeb <= 0 || len(lower) == 0 {
 		return false
 	}
 	webs := d.slotWebs()

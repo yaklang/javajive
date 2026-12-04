@@ -28,18 +28,6 @@ func BenchmarkJoinRuleChainBuilder(b *testing.B) {
 	}
 }
 
-func TestSourceRewritePrecisionOuterGateSemantics(t *testing.T) {
-	called := false
-	d := &ClassObjectDumper{options: DecompileOptions{Mode: Precision}}
-	got := d.sourceRewrite("test", "class_source", "source", func(string) string {
-		called = true
-		return "changed"
-	})
-	if got != "source" || called {
-		t.Fatalf("Precision sourceRewrite = %q, rule called=%v", got, called)
-	}
-}
-
 func TestDumpMethodsPointerFastPathKeepsDescriptor(t *testing.T) {
 	raw, err := os.ReadFile("../test/cross/testdata/irreducible/original/DeadSecondaryEntry.class")
 	if err != nil {

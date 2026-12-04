@@ -48,29 +48,10 @@ func TestAdversarialConstructorLoweringClassRecoveryKeepsProofBoundaries(t *test
 		if err != nil || receipt == nil || !receipt.finish(source) {
 			t.Fatal("missing constructor lowering frame", err)
 		}
-		d.ordinaryConstructorClassSource = receipt
-		var ctor *dumpedMethods
-		for _, m := range methods {
-			if m.constructorLowering != nil {
-				ctor = m
-			}
+		if receipt.finish(strings.ReplaceAll(source, "super(", "this(")) || receipt.finish(source+"\nclass Shadow {}") {
+			t.Fatal("accepted changed constructor publication")
 		}
-		rule := func(s string) string {
-			s = strings.ReplaceAll(s, "super(", "this(")
-			s = strings.ReplaceAll(s, "final Object capturedToken", "final String capturedToken")
-			s = strings.ReplaceAll(s, "extends LoweringParent", "extends ChangedParent")
-			return strings.ReplaceAll(s, "31L", "29L")
-		}
-		if rule(source) == source || rule(ctor.code) == ctor.code {
-			t.Fatal("inactive independent mutation")
-		}
-		result := d.sourceRewrite("lowering-proof-test", "class_source", source, rule)
-		if strings.Count(result, ctor.code) != 1 || result != strings.ReplaceAll(source, "31L", "29L") || !receipt.finish(result) {
-			t.Fatal("frame changed constructor or froze independent body", result)
-		}
-		if receipt.finish(result + "\nclass ChangedParent {}") {
-			t.Fatal("accepted untracked binding environment")
-		}
+
 	})
 	for _, variant := range []string{"missing span", "changed packet", "changed cached receipt", "changed cached code", "changed descriptor", "lost plan", "foreign publisher"} {
 		t.Run(variant, func(t *testing.T) {

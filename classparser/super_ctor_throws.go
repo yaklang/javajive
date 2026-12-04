@@ -9,11 +9,8 @@ import (
 
 // superCtorCheckedThrows returns the checked exceptions declared by the
 // superclass constructor this `<init>` invokes, when this constructor itself
-// has no Exceptions attribute. javac (classfile 49, junit MaxCore$1$1) omits
-// Exceptions on the synthetic anonymous-class constructor even though
-// `super(...)` throws a checked exception, so the decompiled ctor fails
-// "unreported exception InitializationError". Kill-switch:
-// legacy option.
+// has no Exceptions attribute. A synthetic anonymous-class constructor can
+// omit the attribute even when its superclass delegation throws a checked exception.
 func (c *ClassObjectDumper) superCtorCheckedThrows(plans ...*constructorSourceBoundary) (string, error) {
 
 	if c == nil || c.obj == nil {

@@ -100,7 +100,16 @@ type ActiveSSAWeb struct {
 	ID, CanonicalVar                          int
 	Members                                   []int
 	Type, RefClass                            string
-	IntDescriptor                             string
+	IntDescriptor, InferredDescriptor         string
+	ResolvedClass                             string
+	IntersectionClasses                       []string
+	AmbiguousIntersection                     bool
+	SatisfiesUpperBounds, RefConflict         bool
+	CaptureTokenID                            int
+	CaptureUpperDescriptor                    string
+	CaptureUpperSignature                     string
+	CaptureLowerSignature                     string
+	CaptureConflict                           bool
 	MustBeNonBoolean, ProvenBoolean           bool
 	LowerClasses, UpperClasses                []string
 	Width, ParamSlot, PreferredSlot, UseCount int
@@ -161,6 +170,7 @@ type ActiveSSAPlan struct {
 	LoadOriginByPC                                 map[uint16]ActiveSSAOrigin
 	LoadWebByPC                                    map[uint16]int
 	StoreWebByPC                                   map[uint16]int
+	ResultWebByPC                                  map[uint16]int
 	DeadLocalStorePCs, StoreFeedsPhi, LoadReadsPhi map[uint16]bool
 	IsThisRead, IdentityThisStores                 map[uint16]bool
 	MutableThisWeb                                 int
@@ -341,6 +351,18 @@ func (d *Decompiler) bindActiveLocalWebs() {
 func loadOpcodeFallbackType(op int, p *ActiveSSAPlan, pc uint16) types.JavaType {
 	switch op {
 	case OP_ILOAD, OP_ILOAD_0, OP_ILOAD_1, OP_ILOAD_2, OP_ILOAD_3:
+		if p != nil {
+			switch p.Webs[p.LoadWebByPC[pc]].IntDescriptor {
+			case "Z":
+				return types.NewJavaPrimer(types.JavaBoolean)
+			case "B":
+				return types.NewJavaPrimer(types.JavaByte)
+			case "C":
+				return types.NewJavaPrimer(types.JavaChar)
+			case "S":
+				return types.NewJavaPrimer(types.JavaShort)
+			}
+		}
 		return types.NewJavaPrimer(types.JavaInteger)
 	case OP_LLOAD, OP_LLOAD_0, OP_LLOAD_1, OP_LLOAD_2, OP_LLOAD_3:
 		return types.NewJavaPrimer(types.JavaLong)
@@ -350,11 +372,17 @@ func loadOpcodeFallbackType(op int, p *ActiveSSAPlan, pc uint16) types.JavaType 
 		return types.NewJavaPrimer(types.JavaDouble)
 	default:
 		if p != nil {
-			if cls := p.Webs[p.LoadWebByPC[pc]].RefClass; cls != "" {
-				desc := cls
+			w := p.Webs[p.LoadWebByPC[pc]]
+			desc := ""
+			if !w.RefConflict && (w.SatisfiesUpperBounds || len(w.UpperClasses) == 0) && w.InferredDescriptor != "" {
+				desc = w.InferredDescriptor
+			} else if w.RefClass != "" {
+				desc = w.RefClass
 				if !strings.HasPrefix(desc, "[") {
 					desc = "L" + strings.ReplaceAll(desc, ".", "/") + ";"
 				}
+			}
+			if desc != "" {
 				if parsed, err := types.ParseDescriptor(desc); err == nil && parsed != nil {
 					return parsed
 				}

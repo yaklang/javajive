@@ -16,6 +16,7 @@ import (
 	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
 	"github.com/yaklang/javajive/internal/funk"
 	"github.com/yaklang/javajive/internal/utils"
+	"github.com/yaklang/javajive/internal/workbudget"
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
 )
@@ -25,6 +26,16 @@ import (
 // that order into CFG structuring (loop out-points, merge-node selection, rewrite ordering) makes the
 // same class decompile to different output - and occasionally stub with "multiple next" - depending on
 // map randomization. Sorting by node id restores determinism without changing which nodes are present.
+type MultipleNormalSuccessorsError struct {
+	NodeID   int
+	FirstID  int
+	SecondID int
+}
+
+func (e *MultipleNormalSuccessorsError) Error() string {
+	return fmt.Sprintf("multiple normal successors at node %d: %d and %d", e.NodeID, e.FirstID, e.SecondID)
+}
+
 func sortNodesByID(nodes []*core.Node) []*core.Node {
 	sort.SliceStable(nodes, func(i, j int) bool {
 		return nodes[i].Id < nodes[j].Id
@@ -33,6 +44,12 @@ func sortNodesByID(nodes []*core.Node) []*core.Node {
 }
 
 type RewriteManager struct {
+	Work                  *workbudget.Budget
+	hasForwardBlock       bool
+	splitNormalGraph      bool
+	dispatchStates        int
+	dispatchTransfers     int
+	switchBreaks          map[*statements.CustomStatement]switchBreakEdge
 	originalHandlers      []core.HandlerRange
 	originalHandlersKnown bool
 	loopTransfers         map[*core.Node]loopTransfer
@@ -677,35 +694,28 @@ func (s *RewriteManager) ToStatementsFromNode(node *core.Node, stopCheck func(no
 		if visited.Has(current) {
 			return nil, ErrHasCircle
 		}
-		err := s.CheckVisitedNode(current)
-		if err != nil {
-			// Node was already visited (shared merge point in a DAG). Instead of
-			// failing the entire method, just stop collecting statements here.
-			// The visited node will appear once (from whichever path reached it first).
-			break
-		}
 		if stopCheck != nil && !stopCheck(current) {
 			break
+		}
+		err := s.CheckVisitedNode(current)
+		if err != nil {
+			return nil, err
 		}
 		visited.Add(current)
 		if _, ok := current.Statement.(*statements.MiddleStatement); !ok {
 			result = append(result, current)
 		}
-		if len(current.Next) == 0 {
-			break
+		var successor *core.Node
+		for _, next := range current.Next {
+			if encodedJumpTo(current, next) || IsEndNode(next) {
+				continue
+			}
+			if successor != nil && successor != next {
+				return nil, &MultipleNormalSuccessorsError{NodeID: current.Id, FirstID: successor.Id, SecondID: next.Id}
+			}
+			successor = next
 		}
-		if len(current.Next) > 1 {
-			// A non-condition node with multiple Next edges after structuring means some control
-			// transfer (break/continue exit, or a fork the if/loop rewriter didn't fully consolidate)
-			// is still wired as an edge. Instead of failing the ENTIRE method, follow the first
-			// (fall-through) edge. The other edges are typically jump targets whose bodies were
-			// already structured (break/continue nodes) or stale exits. The syntax-validation safety
-			// net catches any corruption. This clears the "multiple next" family (fastjson2 skipString's
-			// do-while with multiple exits, readBoolValue's if with unconsolidated exits).
-			current = current.Next[0]
-			continue
-		}
-		current = current.Next[0]
+		current = successor
 	}
 	return result, nil
 }

@@ -1,6 +1,7 @@
 package rewriter
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
 	"github.com/yaklang/javajive/internal/graph"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 type irreducibleDispatchRegion struct {
@@ -18,9 +20,153 @@ type irreducibleDispatchRegion struct {
 	exits     []*core.Node
 }
 
+func (m *RewriteManager) reserveDispatch(nodes []*core.Node, adapters, exits int) error {
+	states := len(nodes) + adapters + exits
+	transfers := adapters + exits
+	for _, n := range nodes {
+		roles := len(n.Next)
+		if n.SwitchCases != nil {
+			roles = max(roles, n.SwitchCases.Len()+1)
+		}
+		transfers += roles
+	}
+	if m.dispatchStates+states > maxDispatchStates || m.dispatchTransfers+transfers > maxDispatchEdges {
+		return fmt.Errorf("dispatch bounds at PC %d: %d states, %d transfers", nodes[0].OriginPC, m.dispatchStates+states, m.dispatchTransfers+transfers)
+	}
+	if err := m.Work.CheckAlloc(int64(states+transfers) * 192); err != nil {
+		return err
+	}
+	if err := m.Work.Charge(workbudget.CounterGraphEdges, int64(transfers)); err != nil {
+		return err
+	}
+	if err := m.Work.CheckDepth(workbudget.CounterASTDepth, 4); err != nil {
+		return err
+	}
+	m.dispatchStates += states
+	m.dispatchTransfers += transfers
+	return nil
+}
+
+// StructureControlFlow publishes a complete private plan. The parser adopts
+// the same root before any subsequent expression or callback traversal.
+func (m *RewriteManager) StructureControlFlow(input *core.StructuringEvidence, constructor bool) error {
+	if err := m.Work.Check(); err != nil {
+		return err
+	}
+	if input == nil {
+		if m.LowerIrreducibleDispatch(false, constructor) {
+			return nil
+		}
+		return errors.New(m.IrreducibleDispatchError())
+	}
+	plan := *NewRootStatementManager(m.RootNode)
+	plan.Work, plan.currentNodeId, plan.LabelId = m.Work, m.currentNodeId, m.LabelId
+	plan.originalHandlers, plan.originalHandlersKnown = m.originalHandlers, m.originalHandlersKnown
+	plan.Aggressive = m.Aggressive
+	if input.PerSite {
+		if err := plan.lowerProjection(input, constructor); err != nil {
+			return err
+		}
+	} else {
+		plan.refreshDominatorsShared()
+		if isReducibleCFG(plan.RootNode, plan.DominatorMap) {
+			return nil
+		}
+		if constructor {
+			region, ok := plan.nextIrreducibleDispatchRegion()
+			anchor, valid := plan.postDelegationConstructorAnchor(region)
+			if !ok || !valid || !anchor.HasOriginPC || anchor.OriginPC != input.DelegationPC {
+				return errors.New("missing post-delegation dominance proof")
+			}
+		}
+		split, err := plan.ControlledNodeSplitting()
+		if err != nil {
+			return err
+		}
+		if !split {
+			// The executable projection for dispatch has its own state bound.
+			g, err := projectDispatchGraph(plan.RootNode, plan.Work)
+			if err != nil {
+				return err
+			}
+			for _, b := range g.blocks {
+				plan.currentNodeId = max(plan.currentNodeId, b.origin.Id)
+			}
+			root, _, err := g.realize(plan.currentNodeId)
+			if err != nil {
+				return err
+			}
+			plan.RootNode = root
+			originalPlan := plan
+			if !plan.lowerDispatchRegions(true, constructor) {
+				if err := plan.Work.Check(); err != nil {
+					return err
+				}
+				plan = originalPlan
+				root, _, err = g.realize(plan.currentNodeId)
+				if err != nil {
+					return err
+				}
+				plan.RootNode = root
+				plan.dominance = nil
+				plan.refreshDominatorsShared()
+				if err := plan.lowerDispatchSuffix(constructor); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := m.Work.Check(); err != nil {
+		return err
+	}
+	*m = plan
+	return nil
+}
+
 // LowerIrreducibleDispatch converts supported normal-flow irreducible kernels
 // before ordinary if/loop/switch structuring consumes their edge identity.
 func (m *RewriteManager) LowerIrreducibleDispatch(admitted, constructor bool) bool {
+	if m == nil || m.RootNode == nil {
+		return true
+	}
+	m.refreshDominatorsShared()
+	if isReducibleCFG(m.RootNode, m.DominatorMap) {
+		return true
+	}
+	if !admitted {
+		m.irreducibleDispatchError = "statement CFG lacks semantic irreducibility witness"
+		return false
+	}
+	g, err := projectDispatchGraph(m.RootNode, m.Work)
+	if err != nil {
+		m.irreducibleDispatchError = err.Error()
+		return false
+	}
+	id := m.currentNodeId
+	for _, b := range g.blocks {
+		id = max(id, b.origin.Id)
+	}
+	root, id, err := g.realize(id)
+	if err != nil {
+		m.irreducibleDispatchError = err.Error()
+		return false
+	}
+	plan := *m
+	plan.RootNode, plan.currentNodeId = root, id
+	plan.dominance = nil
+	if !plan.lowerDispatchRegions(admitted, constructor) {
+		m.irreducibleDispatchError = plan.irreducibleDispatchError
+		return false
+	}
+	if err := m.Work.Check(); err != nil {
+		m.irreducibleDispatchError = err.Error()
+		return false
+	}
+	*m = plan
+	return true
+}
+
+func (m *RewriteManager) lowerDispatchRegions(admitted, constructor bool) bool {
 	if m == nil || m.RootNode == nil {
 		return true
 	}
@@ -133,11 +279,20 @@ func reachableGraphNodes(root *core.Node) []*core.Node {
 
 func (m *RewriteManager) nextIrreducibleDispatchRegion() (irreducibleDispatchRegion, bool) {
 	nodes := reachableGraphNodes(m.RootNode)
+	if m.Work != nil {
+		if m.Work.Charge(workbudget.CounterGraphScans, int64(len(nodes)+1)) != nil {
+			return irreducibleDispatchRegion{}, false
+		}
+	}
 	m.refreshDominatorsShared()
+	domIndex := utils2.NewDominateIndex(m.DominatorMap)
 	forward := func(node *core.Node) []*core.Node {
 		out := make([]*core.Node, 0, len(node.Next))
 		for _, next := range node.Next {
-			if !m.Dominates(next, node) {
+			if m.Work != nil && m.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+				return nil
+			}
+			if !domIndex.IsDominate(next, node) {
 				out = append(out, next)
 			}
 		}
@@ -145,6 +300,9 @@ func (m *RewriteManager) nextIrreducibleDispatchRegion() (irreducibleDispatchReg
 	}
 	fullAnalysis := graph.Analyze(nodes, []*core.Node{m.RootNode}, func(node *core.Node) []*core.Node { return node.Next })
 	analysis := graph.Analyze(nodes, []*core.Node{m.RootNode}, forward)
+	if m.Work != nil && m.Work.Err() != nil {
+		return irreducibleDispatchRegion{}, false
+	}
 	regions := make([]irreducibleDispatchRegion, 0, len(analysis.CyclicSCCs))
 	selected := map[*core.Node]bool{}
 	for _, component := range analysis.CyclicSCCs {
@@ -173,21 +331,15 @@ func (m *RewriteManager) nextIrreducibleDispatchRegion() (irreducibleDispatchReg
 		for _, node := range component.Nodes {
 			componentSet[node] = true
 		}
-		exitSet := map[*core.Node]bool{}
+		exitSeen := map[*core.Node]bool{}
+		exits := []*core.Node{}
 		for _, node := range component.Nodes {
 			for _, next := range node.Next {
-				if !componentSet[next] {
-					exitSet[next] = true
+				if !componentSet[next] && !exitSeen[next] {
+					exitSeen[next] = true
+					exits = append(exits, next)
 				}
 			}
-		}
-		if len(exitSet) == 0 {
-			m.irreducibleDispatchError = "residual region has no exit"
-			return irreducibleDispatchRegion{}, false
-		}
-		exits := make([]*core.Node, 0, len(exitSet))
-		for node := range exitSet {
-			exits = append(exits, node)
 		}
 		sort.SliceStable(exits, func(i, j int) bool { return exits[i].Id < exits[j].Id })
 		regions = append(regions, irreducibleDispatchRegion{component: component, exits: exits})
@@ -231,6 +383,66 @@ func (m *RewriteManager) lowerIrreducibleRegion(region irreducibleDispatchRegion
 	return m.lowerIrreducibleRegionWithAnchor(region, nil)
 }
 
+// Absorb branching or shared continuations once when no single lexical
+// continuation owns all exit ports. A constructor keeps its dominating prefix.
+func (m *RewriteManager) lowerDispatchSuffix(constructor bool) error {
+	start := m.RootNode
+	var anchor *core.Node
+	if constructor {
+		region, ok := m.nextIrreducibleDispatchRegion()
+		if !ok {
+			return errors.New("missing constructor region")
+		}
+		anchor, ok = m.postDelegationConstructorAnchor(region)
+		if !ok {
+			return errors.New("missing post-delegation suffix")
+		}
+		start = anchor.Next[0]
+	}
+	nodes := reachableGraphNodes(start)
+	if err := m.reserveDispatch(nodes, 1, 0); err != nil {
+		return err
+	}
+	members := map[*core.Node]bool{}
+	ids := map[*core.Node]int{}
+	for _, n := range nodes {
+		if IsEndNode(n) {
+			continue
+		}
+		if n == anchor {
+			return errors.New("dispatch crosses constructor delegation")
+		}
+		members[n] = true
+		ids[n] = len(ids)
+	}
+	state := dispatchRef(m.irreducibleDispatchCounter)
+	label := m.NewLoopLabel()
+	var cases []*statements.CaseItem
+	for _, n := range nodes {
+		if !members[n] {
+			continue
+		}
+		body, ok := dispatchCaseBody(n, members, ids, state, nil, nil, label, nil)
+		if !ok {
+			return fmt.Errorf("unsupported suffix state at node %d", n.Id)
+		}
+		cases = append(cases, statements.NewCaseItem(ids[n], body))
+	}
+	sw := statements.NewSwitchStatement(state, cases)
+	loop := statements.NewDoWhileStatement(values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), []statements.Statement{sw})
+	loop.IrreducibleDispatch = true
+	loop.Label = label
+	decl := m.NewNode(statements.NewAssignStatement(state, values.NewJavaLiteral(ids[start], state.Type()), true))
+	decl.AddNext(m.NewNode(loop))
+	if anchor != nil {
+		replaceNextInPlace(anchor, start, decl)
+	} else {
+		m.RootNode = decl
+	}
+	m.irreducibleDispatchCounter++
+	return nil
+}
+
 func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDispatchRegion, anchorAfter *core.Node) bool {
 	members := map[*core.Node]bool{}
 	for _, node := range region.component.Nodes {
@@ -256,16 +468,30 @@ func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDisp
 
 	exits := region.exits
 	var exitPrefixes map[*core.Node][]statements.Statement
-	if plan := planSharedExit(region.exits); plan != nil {
+	plan := planSharedExit(region.exits)
+	if plan != nil {
+		for _, exit := range region.exits {
+			for _, src := range exit.Source {
+				if !members[src] {
+					plan = nil
+					break
+				}
+			}
+			if plan == nil {
+				break
+			}
+		}
+	}
+	if plan != nil {
 		exitPrefixes = plan.prefixes
 		exitPrefixes[plan.exit] = nil
-		for _, exit := range region.exits {
-			detachExitChainTo(exit, plan.exit)
-		}
 		exits = []*core.Node{plan.exit}
 	}
 	for _, exit := range exits {
 		for _, source := range exit.Source {
+			if plan != nil && plan.ownsPrefixPredecessor(source) {
+				continue
+			}
 			if members[source] {
 				continue
 			}
@@ -276,6 +502,18 @@ func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDisp
 		}
 	}
 	entries := append([]*core.Node(nil), region.component.EntryTargets...)
+	adapters := len(region.component.EntryEdges)
+	for _, ex := range exits {
+		for _, p := range ex.Source {
+			if !members[p] {
+				adapters++
+			}
+		}
+	}
+	if err := m.reserveDispatch(region.component.Nodes, adapters, len(exits)); err != nil {
+		m.irreducibleDispatchError = err.Error()
+		return false
+	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Id < entries[j].Id })
 	stateOf := map[*core.Node]int{}
 	for index, entry := range entries {
@@ -323,6 +561,9 @@ func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDisp
 	externalExitSources := make(map[*core.Node][]*core.Node, len(exits))
 	for _, exit := range exits {
 		for _, source := range append([]*core.Node(nil), exit.Source...) {
+			if plan != nil && plan.ownsPrefixPredecessor(source) {
+				continue
+			}
 			if members[source] {
 				continue
 			}
@@ -392,15 +633,25 @@ func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDisp
 		gateNode.AddNext(loopNode)
 	}
 
-	dispatchRoot := buildExitDispatch(m, exitState, exits, exitOf)
-	if dispatchRoot == nil {
+	var dispatchRoot *core.Node
+	if len(exits) > 0 {
+		dispatchRoot = buildExitDispatch(m, exitState, exits, exitOf)
+	}
+	if len(exits) > 0 && dispatchRoot == nil {
 		if m.irreducibleDispatchError == "" {
 			m.irreducibleDispatchError = "cannot build exit dispatch"
 		}
 		return false
 	}
 
-	loopNode.AddNext(dispatchRoot)
+	if plan != nil {
+		for _, exit := range region.exits {
+			detachExitChainTo(exit, plan.exit)
+		}
+	}
+	if dispatchRoot != nil {
+		loopNode.AddNext(dispatchRoot)
+	}
 	if !needsSkipGuard && len(exits) == 1 {
 		// Preserve the legacy wiring for single-exit regions: the newly created
 		// loop is itself a predecessor of that exit and receives the exit-state
@@ -442,7 +693,13 @@ func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDisp
 			continue
 		}
 		assign := m.NewNode(statements.NewAssignStatement(state, values.NewJavaLiteral(stateOf[edge.To], integer), false))
-		assign.AddNext(entryTarget)
+		if skip != nil {
+			reset := m.NewNode(statements.NewAssignStatement(skip, values.NewJavaLiteral(false, boolean), false))
+			assign.AddNext(reset)
+			reset.AddNext(entryTarget)
+		} else {
+			assign.AddNext(entryTarget)
+		}
 		replaceNextInPlace(edge.From, edge.To, assign)
 	}
 	originalRoot := m.RootNode
@@ -478,9 +735,12 @@ func (m *RewriteManager) lowerIrreducibleRegionWithAnchor(region irreducibleDisp
 }
 
 type sharedExitPlan struct {
-	exit     *core.Node
-	prefixes map[*core.Node][]statements.Statement
+	exit      *core.Node
+	prefixes  map[*core.Node][]statements.Statement
+	interiors map[*core.Node]bool
 }
+
+func (p *sharedExitPlan) ownsPrefixPredecessor(n *core.Node) bool { return p.interiors[n] }
 
 // planSharedExit recognizes exit targets that all converge on one shared
 // continuation. Such exits are not independent terminal handlers: the
@@ -527,7 +787,13 @@ func planSharedExit(exits []*core.Node) *sharedExitPlan {
 		}
 		prefixes[exit] = body
 	}
-	return &sharedExitPlan{exit: shared, prefixes: prefixes}
+	interiors := map[*core.Node]bool{}
+	for _, start := range exits {
+		for n := start; n != shared; n = n.Next[0] {
+			interiors[n] = true
+		}
+	}
+	return &sharedExitPlan{exit: shared, prefixes: prefixes, interiors: interiors}
 }
 
 // detachExitChainTo removes the forward links of an exit prefix while keeping
@@ -645,6 +911,12 @@ func linearTerminalExit(start *core.Node, owned map[*core.Node]bool) ([]statemen
 }
 
 func dispatchCaseBody(node *core.Node, members map[*core.Node]bool, stateOf map[*core.Node]int, state *values.JavaRef, exitOf map[*core.Node]int, exitState *values.JavaRef, label string, exitPrefixes map[*core.Node][]statements.Statement) ([]statements.Statement, bool) {
+	if isTerminalExitStatement(node.Statement) {
+		return []statements.Statement{node.Statement}, true
+	}
+	if middle, ok := node.Statement.(*statements.MiddleStatement); ok && middle.Flag != statements.MiddleSwitch && middle.Flag != "" && middle.Flag != "start" {
+		return nil, false
+	}
 	prefix := []statements.Statement{}
 	if _, middle := node.Statement.(*statements.MiddleStatement); !middle {
 		prefix = append(prefix, node.Statement)

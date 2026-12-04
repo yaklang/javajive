@@ -17,7 +17,6 @@ func (c *ClassObjectDumper) snapshotRetryState() func() {
 		originalRenderState = originalContext.SourceRendering
 	}
 	saved.FuncCtx = c.FuncCtx.CloneForRetry()
-	saved.rewriteSeen = maps.Clone(c.rewriteSeen)
 	saved.overloadUnknownSeen = maps.Clone(c.overloadUnknownSeen)
 	saved.fieldDefaultValue = maps.Clone(c.fieldDefaultValue)
 	saved.lambdaMethods = maps.Clone(c.lambdaMethods)
@@ -31,7 +30,6 @@ func (c *ClassObjectDumper) snapshotRetryState() func() {
 		saved.lambdaCaptureTypes[k] = slices.Clone(v)
 	}
 	saved.fieldStoreTotals = maps.Clone(c.fieldStoreTotals)
-	saved.methodReturnTypes = maps.Clone(c.methodReturnTypes)
 	saved.recordSkipMethods = maps.Clone(c.recordSkipMethods)
 	saved.recordSkipFields = maps.Clone(c.recordSkipFields)
 	saved.aggressiveRetried = maps.Clone(c.aggressiveRetried)

@@ -19,9 +19,296 @@ import (
 	"time"
 
 	classparser "github.com/yaklang/javajive/classparser"
+	cf "github.com/yaklang/javajive/classparser/classfilebuilder"
 )
 
 const irreducibleCorpusDir = "testdata/irreducible"
+
+func TestIrreducibleProtectedResume(t *testing.T) {
+	const name = "ResumeKernel"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	code := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	a, b, done := code.NewLabel(), code.NewLabel(), code.NewLabel()
+	start, end, handler := code.NewLabel(), code.NewLabel(), code.NewLabel()
+	code.Emit(cf.ICONST_2).Store(cf.IntLocal, 2)
+	code.Load(cf.IntLocal, 0).TableSwitch(0, b, a, b)
+	code.Mark(a).Load(cf.IntLocal, 1).Branch(cf.IFLE, done)
+	code.IInc(1, -1).Emit(cf.ICONST_4).Load(cf.IntLocal, 0)
+	code.Mark(start).Emit(cf.IDIV).Mark(end).Store(cf.IntLocal, 2)
+	code.Mark(b).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1).Branch(cf.GOTO, a)
+	code.Mark(handler).Emit(cf.POP).IInc(2, 3).Branch(cf.GOTO, b)
+	code.Mark(done).Load(cf.IntLocal, 2).Emit(cf.IRETURN)
+	code.Catch(start, end, handler, "java/lang/ArithmeticException")
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIrreducibleExecution(t, name, raw)
+}
+
+func TestIrreducibleSplitKernels(t *testing.T) {
+	for _, name := range []string{"IrreducibleTwoEntry", "IrreducibleSwitchThreeEntry", "IrreducibleMidBodyPhi", "IrreducibleMultiExitEffects", "RegionalIrreducibility"} {
+		t.Run(name, func(t *testing.T) {
+			testIrreducibleExecution(t, name, mustReadIrreducibleFile(t, "original/"+name+".class"))
+		})
+	}
+}
+
+func TestIrreducibleCheckedInvocation(t *testing.T) {
+	const name = "CheckedInvocation"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	ex, err := c.Pool().Class("java/io/IOException")
+	if err != nil {
+		t.Fatal(err)
+	}
+	init, err := c.Pool().Methodref("java/io/IOException", "<init>", "()V")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := c.Pool().Methodref(name, "read", "(I)I")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "read", "(I)I")
+	c.SetMethodExceptions(read, []string{"Ljava/io/IOException;"})
+	h := read.Code()
+	normal := h.NewLabel()
+	h.Load(cf.IntLocal, 0).Branch(cf.IFNE, normal).CP(cf.NEW, ex).Emit(cf.DUP).CP(cf.INVOKESPECIAL, init).Emit(cf.ATHROW)
+	h.Mark(normal).Load(cf.IntLocal, 0).Emit(cf.IRETURN)
+	f := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	a, b, start, end, handler, done := f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel()
+	f.Load(cf.IntLocal, 0).Branch(cf.IFEQ, a).Branch(cf.GOTO, b)
+	f.Mark(a).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1)
+	f.Load(cf.IntLocal, 0).Mark(start).CP(cf.INVOKESTATIC, call).Mark(end).Store(cf.IntLocal, 0)
+	f.Mark(b).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1).Branch(cf.GOTO, a)
+	f.Mark(handler).Emit(cf.POP).IInc(0, 3).Branch(cf.GOTO, b)
+	f.Mark(done).Load(cf.IntLocal, 0).Emit(cf.IRETURN).Catch(start, end, handler, "java/io/IOException")
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIrreducibleExecution(t, name, raw)
+}
+
+func TestIrreduciblePreThrowLocals(t *testing.T) {
+	const name = "PreThrowLocals"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	f := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	a, b, start, end, h, done := f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel()
+	f.Emit(cf.ICONST_2).Store(cf.IntLocal, 2).Load(cf.IntLocal, 0).TableSwitch(0, b, a, b)
+	f.Mark(a).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1)
+	f.Mark(start).Emit(cf.ICONST_4).Load(cf.IntLocal, 0).Emit(cf.IDIV).Store(cf.IntLocal, 2)
+	f.Load(cf.IntLocal, 2).Load(cf.IntLocal, 0).Emit(cf.ICONST_1).Emit(cf.ISUB).Emit(cf.IDIV).Store(cf.IntLocal, 2).Mark(end)
+	f.Mark(b).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1).Branch(cf.GOTO, a)
+	f.Mark(h).Emit(cf.POP).IInc(2, 7).Branch(cf.GOTO, b)
+	f.Mark(done).Load(cf.IntLocal, 2).Emit(cf.IRETURN).Catch(start, end, h, "java/lang/ArithmeticException")
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIrreducibleExecution(t, name, raw)
+}
+
+func TestIrreducibleProtectedCompletedAllocation(t *testing.T) {
+	testAllocatedKernel(t, false)
+}
+
+func TestIrreducibleProtectedSynchronizedPrefix(t *testing.T) {
+	testAllocatedKernel(t, true)
+}
+
+func testAllocatedKernel(t *testing.T, synchronized bool) {
+	t.Helper()
+	const name = "AllocatedKernel"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	object, err := c.Pool().Class("java/lang/Object")
+	if err != nil {
+		t.Fatal(err)
+	}
+	init, err := c.Pool().Methodref("java/lang/Object", "<init>", "()V")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	a, b, done, start, end, handler := code.NewLabel(), code.NewLabel(), code.NewLabel(), code.NewLabel(), code.NewLabel(), code.NewLabel()
+	code.CP(cf.NEW, object).Emit(cf.DUP).CP(cf.INVOKESPECIAL, init).Store(cf.RefLocal, 2)
+	if synchronized {
+		held, released, cleanup, resumed := code.NewLabel(), code.NewLabel(), code.NewLabel(), code.NewLabel()
+		code.Load(cf.RefLocal, 2).Emit(cf.DUP).Store(cf.RefLocal, 4).Emit(cf.MONITORENTER)
+		code.Mark(held).IInc(0, 1).Load(cf.RefLocal, 4).Emit(cf.MONITOREXIT).Mark(released).Branch(cf.GOTO, resumed)
+		rethrow := code.NewLabel()
+		code.Mark(cleanup).Store(cf.RefLocal, 3).Load(cf.RefLocal, 4).Emit(cf.MONITOREXIT).Mark(rethrow).Load(cf.RefLocal, 3).Emit(cf.ATHROW)
+		code.Mark(resumed).Catch(held, released, cleanup, "").Catch(cleanup, rethrow, cleanup, "")
+	}
+	code.Load(cf.IntLocal, 0).Branch(cf.IFEQ, a).Branch(cf.GOTO, b)
+	code.Mark(a).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1)
+	code.Emit(cf.ICONST_4).Load(cf.IntLocal, 0).Mark(start).Emit(cf.IDIV).Mark(end).Store(cf.IntLocal, 0)
+	code.Mark(b).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1).Branch(cf.GOTO, a)
+	code.Mark(handler).Emit(cf.POP).IInc(0, 1).Branch(cf.GOTO, b)
+	nilObject := code.NewLabel()
+	code.Mark(done).Load(cf.RefLocal, 2).Branch(cf.IFNULL, nilObject).Load(cf.IntLocal, 0).Emit(cf.IRETURN).Mark(nilObject).Emit(cf.ICONST_M1).Emit(cf.IRETURN)
+	code.Catch(start, end, handler, "java/lang/ArithmeticException")
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := testIrreducibleExecution(t, name, raw)
+	if synchronized && !strings.Contains(source, "synchronized") {
+		t.Fatal("missing synchronized owner")
+	}
+}
+
+func TestIrreducibleCrossingCatchRows(t *testing.T) {
+	const name = "CrossingRows"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	fn := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	a, b, endA, endB := fn.NewLabel(), fn.NewLabel(), fn.NewLabel(), fn.NewLabel()
+	first, second := fn.NewLabel(), fn.NewLabel()
+	fn.Mark(a).Emit(cf.ICONST_4).Load(cf.IntLocal, 0).Emit(cf.IDIV).Store(cf.IntLocal, 2)
+	fn.Mark(b).Load(cf.IntLocal, 2).Load(cf.IntLocal, 1).Emit(cf.IDIV).Store(cf.IntLocal, 2)
+	fn.Mark(endA).Load(cf.IntLocal, 2).Load(cf.IntLocal, 0).Emit(cf.ICONST_1).Emit(cf.ISUB).Emit(cf.IDIV)
+	fn.Mark(endB).Emit(cf.IRETURN)
+	for i, h := range []*cf.Label{first, second} {
+		nilObject := fn.NewLabel()
+		fn.Mark(h)
+		if i == 0 {
+			fn.Store(cf.RefLocal, 3).Load(cf.RefLocal, 3)
+		}
+		fn.Branch(cf.IFNULL, nilObject)
+		fn.Byte(cf.BIPUSH, 11+i).Emit(cf.IRETURN).Mark(nilObject).Emit(cf.ICONST_M1).Emit(cf.IRETURN)
+	}
+	fn.Catch(a, endA, first, "java/lang/ArithmeticException").Catch(b, endB, second, "")
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIrreducibleExecution(t, name, raw)
+}
+
+func TestIrreducibleConstructorSuffix(t *testing.T) {
+	const name = "ConstructorSuffix"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	c.AddField(cf.ACC_PUBLIC, "value", "I")
+	field, err := c.Pool().Fieldref(name, "value", "I")
+	if err != nil {
+		t.Fatal(err)
+	}
+	super, err := c.Pool().Methodref("java/lang/Object", "<init>", "()V")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := c.AddMethod(cf.ACC_PUBLIC, "<init>", "(II)V").Code()
+	a, b, done, start, end, h := fn.NewLabel(), fn.NewLabel(), fn.NewLabel(), fn.NewLabel(), fn.NewLabel(), fn.NewLabel()
+	fn.Load(cf.RefLocal, 0).CP(cf.INVOKESPECIAL, super)
+	fn.Load(cf.IntLocal, 1).Branch(cf.IFEQ, a).Branch(cf.GOTO, b)
+	fn.Mark(a).Load(cf.IntLocal, 2).Branch(cf.IFLE, done).IInc(2, -1)
+	fn.Load(cf.RefLocal, 0).Emit(cf.ICONST_4).Load(cf.IntLocal, 1).Mark(start).Emit(cf.IDIV).Mark(end).CP(cf.PUTFIELD, field)
+	fn.Mark(b).Load(cf.IntLocal, 2).Branch(cf.IFLE, done).IInc(2, -1).Branch(cf.GOTO, a)
+	fn.Mark(h).Emit(cf.POP).Load(cf.RefLocal, 0).Emit(cf.ICONST_5).CP(cf.PUTFIELD, field).Branch(cf.GOTO, b)
+	fn.Mark(done).Emit(cf.RETURN).Catch(start, end, h, "java/lang/ArithmeticException")
+	init, err := c.Pool().Methodref(name, "<init>", "(II)V")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cls, err := c.Pool().Class(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code().CP(cf.NEW, cls).Emit(cf.DUP).Load(cf.IntLocal, 0).Load(cf.IntLocal, 1).CP(cf.INVOKESPECIAL, init).CP(cf.GETFIELD, field).Emit(cf.IRETURN)
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIrreducibleExecution(t, name, raw)
+}
+
+func TestIrreducibleSplitEdgeSwap(t *testing.T) {
+	const name = "SplitEdgeSwap"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	f := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	a, b, end := f.NewLabel(), f.NewLabel(), f.NewLabel()
+	f.Emit(cf.ICONST_5).Store(cf.IntLocal, 2).Load(cf.IntLocal, 0).Store(cf.IntLocal, 3)
+	f.Load(cf.IntLocal, 0).Branch(cf.IFEQ, a).Branch(cf.GOTO, b)
+	f.Mark(a).Load(cf.IntLocal, 1).Branch(cf.IFLE, end).IInc(1, -1)
+	f.Load(cf.IntLocal, 2).Load(cf.IntLocal, 3).Store(cf.IntLocal, 2).Store(cf.IntLocal, 3)
+	f.Mark(b).IInc(3, 2).Load(cf.IntLocal, 1).Branch(cf.IFGT, a)
+	f.Mark(end).Load(cf.IntLocal, 2).Byte(cf.BIPUSH, 17).Emit(cf.IMUL).Load(cf.IntLocal, 3).Emit(cf.IADD).Emit(cf.IRETURN)
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testIrreducibleExecution(t, name, raw)
+}
+
+func TestIrreducibleForwardExitsInLoop(t *testing.T) {
+	testForwardExits(t, false)
+}
+
+func TestIrreducibleForwardExitsInSwitch(t *testing.T) {
+	testForwardExits(t, true)
+}
+
+func testForwardExits(t *testing.T, inSwitch bool) {
+	t.Helper()
+	const name = "ForwardExits"
+	c := cf.NewClass(name, "java/lang/Object", cf.ACC_PUBLIC|cf.ACC_SUPER)
+	f := c.AddMethod(cf.ACC_PUBLIC|cf.ACC_STATIC, "run", "(II)I").Code()
+	header, left, shared, tail, latch, done := f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel(), f.NewLabel()
+	f.Emit(cf.ICONST_0).Store(cf.IntLocal, 2)
+	afterSwitch := f.NewLabel()
+	if inSwitch {
+		other := f.NewLabel()
+		f.Load(cf.IntLocal, 0).TableSwitch(0, header, other, header)
+		f.Mark(other).IInc(2, 13).Branch(cf.GOTO, afterSwitch)
+		f.Mark(header)
+	} else {
+		f.Mark(header).Load(cf.IntLocal, 1).Branch(cf.IFLE, done).IInc(1, -1)
+	}
+	f.Load(cf.IntLocal, 0).Branch(cf.IFLE, left)
+	f.Load(cf.IntLocal, 1).Emit(cf.ICONST_1).Emit(cf.IAND).Branch(cf.IFEQ, latch).IInc(2, 2).Branch(cf.GOTO, shared)
+	f.Mark(left).Load(cf.IntLocal, 1).Emit(cf.ICONST_1).Emit(cf.IAND).Branch(cf.IFEQ, tail).IInc(2, 3)
+	f.Mark(shared).IInc(2, 5).Mark(tail).IInc(2, 7).Mark(latch).IInc(2, 11)
+	if inSwitch {
+		f.Mark(afterSwitch).IInc(2, 17)
+	} else {
+		f.Branch(cf.GOTO, header)
+	}
+	f.Mark(done).Load(cf.IntLocal, 2).Emit(cf.IRETURN)
+	raw, err := c.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := testIrreducibleExecution(t, name, raw)
+	if !strings.Contains(source, ": {") || !strings.Contains(source, "break LOOP_") {
+		t.Fatalf("missing labelled block transfer\n%s", source)
+	}
+}
+
+func testIrreducibleExecution(t *testing.T, name string, raw []byte) string {
+	t.Helper()
+	java, javac := auditTool(t, "java"), auditTool(t, "javac")
+	driver := compileIrreducibleMatrixDriver(t, javac)
+	original, rebuilt := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(original, name+".class"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := classparser.Decompile(raw)
+	if err != nil || strings.Contains(source, "yak-decompiler") {
+		t.Fatalf("decompile %s: %v\n%s", name, err, source)
+	}
+	t.Logf("rebuilt %s\n%s", name, source)
+	if err = os.WriteFile(filepath.Join(rebuilt, name+".java"), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auditCommand(t, rebuilt, javac, "-encoding", "UTF-8", "-proc:none", "-d", rebuilt, name+".java")
+	run := func(root string) string {
+		return auditCommand(t, driver, java, "-Xverify:all", "-cp", driver+string(os.PathListSeparator)+root, "IrreducibleMatrixDriver", name)
+	}
+	if want, got := run(original), run(rebuilt); want != got {
+		t.Fatalf("execution differs\n%s\noriginal\n%s\nrebuilt\n%s", source, want, got)
+	}
+	return source
+}
 
 const irreducibleMatrixDriver = `import java.lang.reflect.*;
 public final class IrreducibleMatrixDriver {
@@ -52,11 +339,11 @@ var irreducibleSourceBaselines = map[classparser.DecompileMode]map[string]irredu
 		"NaturalSingleEntry":          {SHA256: "f3ccd6f8dcbcbe15b99ca4641829cfa28de49b801128df8d3c9286cae693ac24", Bytes: 440, Lines: 18},
 		"NaturalMultipleLatch":        {SHA256: "b92302247190fbc629d5210ddec27ed6f9a2828b87eefdfde5fd9b829c9e2fd6", Bytes: 552, Lines: 25},
 		"DeadSecondaryEntry":          {SHA256: "49928c9f7fb1e59e1dceeb5b40d69ae08ece056eae3ea47e130949c2adce02dd", Bytes: 604, Lines: 29},
-		"IrreducibleTwoEntry":         {SHA256: "687821ad001b5bd5edc69a85eef2cd29137668e95e4789a89a65f47b39343baf", Bytes: 1009, Lines: 55},
-		"IrreducibleMidBodyPhi":       {SHA256: "5473c20877149d28e21d47fea9d7da71d05bdef7b0960f552fa0ebf0a45a4673", Bytes: 901, Lines: 48},
-		"IrreducibleSwitchThreeEntry": {SHA256: "7f9073787d427f02cd8ae4ebe8e42cdfb684b70d9fc2beb3e6e74e359842c5a6", Bytes: 1307, Lines: 75},
+		"IrreducibleTwoEntry":         {SHA256: "58ff601841756ca8ee62d570f7352fd58dd2a216ebb01b10021114583bc73547", Bytes: 730, Lines: 39},
+		"IrreducibleMidBodyPhi":       {SHA256: "9b60a7e9bf1ee68994127b57d7927e4eab03bc8322ce0f3d6e4c848aa5ae4e8d", Bytes: 634, Lines: 31},
+		"IrreducibleSwitchThreeEntry": {SHA256: "6da2e8462d7f3221a37c53ba5738c6b2abf8b2d8e1a94c65a4eaac4c017311a9", Bytes: 967, Lines: 54},
 		"IrreducibleMultiExitEffects": {SHA256: "ea6cbde2329f9bc99d2253e5716081939f5f3903cd1b99c4b9bb665cb07f3ac8", Bytes: 1674, Lines: 91},
-		"RegionalIrreducibility":      {SHA256: "51a8759311cd7660d7cf1b04245f5cc20d043c08535a3d5afd1099ce21113016", Bytes: 1385, Lines: 75},
+		"RegionalIrreducibility":      {SHA256: "f0ab5e28792eeaada465929e71737410a0f197c06d256f8284cfd9f21a58b0c8", Bytes: 1052, Lines: 54},
 	},
 }
 

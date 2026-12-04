@@ -17,6 +17,8 @@ import (
 	utils2 "github.com/yaklang/javajive/internal/utils"
 )
 
+type switchBreakEdge struct{ owner, source, destination *core.Node }
+
 // renderHead returns the first rendered token of a statement (best effort, no context), used to
 // classify control-flow leaves (break/continue/return/throw/goto) emitted as CustomStatements.
 func renderHead(st statements.Statement) string {
@@ -586,6 +588,15 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	if mergeNode != nil {
 		node.SwitchHasProvedMerge = true
 		allSources := slices.Clone(mergeNode.Source)
+		owned := map[*core.Node]bool{}
+		pending := slices.Clone(startNodes)
+		for len(pending)>0 {
+			n:=pending[len(pending)-1]
+			pending=pending[:len(pending)-1]
+			if n==nil || n==node || n==mergeNode || owned[n] || !manager.Dominates(node,n){continue}
+			owned[n]=true
+			for _,next:=range n.Next{if !encodedJumpTo(n,next){pending=append(pending,next)}}
+		}
 		for _, source := range allSources {
 			// The switch's own edge into the merge needs no `break` leaf and, crucially, must be left in
 			// place: when the merge IS an empty non-default case target (Base64 EOF `case 0: goto merge`)
@@ -606,7 +617,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			// leaf emits `break` with no enclosing switch ("break outside switch or loop"). Only the
 			// switch's OWN case bodies (transitively dominated by the switch node) may break to the
 			// merge; leave external edges intact so control flows naturally into the merge.
-			if !utils.IsDominate(manager.DominatorMap, node, source) {
+			if !owned[source] || !utils.IsDominate(manager.DominatorMap, node, source) {
 				continue
 			}
 			// Any predecessor equal to or dominated by mergeNode is a back-edge
@@ -623,7 +634,12 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 				}
 				breakLabel = node.SwitchLabel
 			}
-			breakNode := manager.NewNode(statements.NewSourceTransferStatement("break", breakLabel))
+			transfer := statements.NewSourceTransferStatement("break", breakLabel)
+			breakNode := manager.NewNode(transfer)
+			if manager.switchBreaks == nil {
+				manager.switchBreaks = map[*statements.CustomStatement]switchBreakEdge{}
+			}
+			manager.switchBreaks[transfer] = switchBreakEdge{owner: node, source: source, destination: mergeNode}
 			if breakLabel != "" {
 				breakNode.IsJmp = true
 			}

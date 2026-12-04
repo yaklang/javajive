@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -55,6 +56,7 @@ type SemanticCFG struct {
 	// IrreducibleError records a normal-flow reducibility failure that is safe to
 	// defer until the statement CFG can lower the region to source dispatch.
 	IrreducibleError error
+	structuring      *StructuringEvidence
 	// analysis holds the T26 graph-analysis cache. SemanticCFG is immutable after
 	// construction; epoch stays 0. Lazy-initialized on first GetOrCompute.
 	analysis *graphAnalysisState
@@ -167,11 +169,25 @@ func (d *Decompiler) buildSemanticCFGUnchecked() (*SemanticCFG, error) {
 	if g.Err != nil {
 		return g, g.Err
 	}
-	if err := g.ValidateReducible(); err != nil {
-		if !g.canDeferIrreducible() {
-			return nil, err
+	normal, layout := g.validateNormalRegions(), g.ValidateExceptionRegions()
+	if g.Err != nil {
+		return g, g.Err
+	}
+	if normal != nil || layout != nil {
+		if layout != nil && (d.constantPoolGetter == nil || DefaultActiveSSABuilder == nil || d.effectiveSSATier() < SSATier4AllMethods) {
+			return nil, layout
 		}
-		g.IrreducibleError = err
+		g.structuring = &StructuringEvidence{}
+		if normal != nil && !errors.As(normal, &g.structuring.Normal) {
+			return g, normal
+		}
+		if layout != nil && !errors.As(layout, &g.structuring.Layout) {
+			return g, layout
+		}
+		g.IrreducibleError = normal
+		if normal == nil {
+			g.IrreducibleError = layout
+		}
 	}
 	return g, nil
 }
@@ -201,13 +217,19 @@ func (d *Decompiler) irreducibleBoundaryStackSupported() bool {
 	normalIncoming := make(map[*OpCode]int)
 	for _, edge := range d.semanticCFG.Edges {
 		if edge.Kind == EdgeException {
-			return false
+			if d.semanticCFG.structuring == nil || !d.semanticCFG.structuring.certified {
+				return false
+			}
+			continue
 		}
 		if edge.To != nil {
 			normalIncoming[edge.To]++
 		}
 	}
 	for _, edge := range d.semanticCFG.Edges {
+		if edge.Kind == EdgeException {
+			continue
+		}
 		if edge.From == nil || edge.From.Instr == nil {
 			return false
 		}
@@ -235,7 +257,7 @@ func (d *Decompiler) irreducibleBoundaryStackMergesSupported() bool {
 	incoming := map[*OpCode][]*OpCode{}
 	for _, edge := range d.semanticCFG.Edges {
 		if edge.Kind == EdgeException {
-			return false
+			continue
 		}
 		if edge.To == nil || edge.From == nil {
 			continue
@@ -477,15 +499,23 @@ func (d *Decompiler) boundaryLocalRefSupported(ref *values.JavaRef, source *OpCo
 		// local, or a value already materialized by another proof.
 		return true
 	}
-	return !d.sameSlotStoreOnCarrierPath(producer, source, slot)
+	return d.sameSlotStoreOnCarrierPath(producer, source, slot) == carrierStable
 }
 
-func (d *Decompiler) sameSlotStoreOnCarrierPath(producer, source *OpCode, slot int) bool {
+type carrierStability uint8
+
+const (
+	carrierUnknown carrierStability = iota
+	carrierStable
+	carrierOverwritten
+)
+
+func (d *Decompiler) sameSlotStoreOnCarrierPath(producer, source *OpCode, slot int) carrierStability {
 	if producer == nil || source == nil || slot < 0 {
-		return false
+		return carrierUnknown
 	}
 	found := false
-	d.walkBoundaryCarrierPath(producer, source, func(node *OpCode) bool {
+	complete := d.walkBoundaryCarrierPath(producer, source, func(node *OpCode) bool {
 		if node == nil || node.Instr == nil {
 			return false
 		}
@@ -495,7 +525,13 @@ func (d *Decompiler) sameSlotStoreOnCarrierPath(producer, source *OpCode, slot i
 		}
 		return true
 	})
-	return found
+	if found {
+		return carrierOverwritten
+	}
+	if complete {
+		return carrierStable
+	}
+	return carrierUnknown
 }
 
 // boundaryStackValueIsReference treats unknown types as references so that
@@ -620,6 +656,9 @@ func boundaryCarrierBarrier(instr *Instruction, reference bool) bool {
 }
 
 func (g *SemanticCFG) canDeferIrreducible() bool {
+	// A production witness is finalized after frame analysis. Raw graphs
+	// without the certificate can establish only simple normal flow.
+	if g.structuring!=nil && g.structuring.certified{return true}
 	for _, edge := range g.Edges {
 		if edge.Kind == EdgeException {
 			return false

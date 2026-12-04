@@ -42,6 +42,8 @@ func PruneUnreachableStatements(sts []statements.Statement) []statements.Stateme
 // construct is judged on its already-pruned body.
 func pruneInsideStatement(st statements.Statement) {
 	switch s := st.(type) {
+	case *statements.LabeledBlockStatement:
+		s.Body = PruneUnreachableStatements(s.Body)
 	case *statements.IfStatement:
 		s.IfBody = PruneUnreachableStatements(s.IfBody)
 		s.ElseBody = PruneUnreachableStatements(s.ElseBody)
@@ -103,9 +105,47 @@ func statementIsTerminal(st statements.Statement) bool {
 		}
 		return true
 	case *statements.DoWhileStatement:
-		return isLiteralTrue(s.ConditionValue) && !subtreeHasBreak(s.Body)
+		return isLiteralTrue(s.ConditionValue) && !breakReachesOwner(s.Body, s.Label, true)
 	case *statements.WhileStatement:
-		return isLiteralTrue(s.ConditionValue) && !subtreeHasBreak(s.Body)
+		return isLiteralTrue(s.ConditionValue) && !breakReachesOwner(s.Body, "", true)
+	case *statements.LabeledBlockStatement:
+		return blockIsTerminal(s.Body) && !breakReachesOwner(s.Body, s.Label, false)
+	case *statements.SynchronizedStatement:
+		return blockIsTerminal(s.Body)
+	}
+	return false
+}
+
+// A nested loop or switch owns bare breaks. A named transfer can still leave
+// the outer owner from any nested container. Preserve a continuation if an
+// opaque compatibility leaf could transfer there.
+func breakReachesOwner(body []statements.Statement, label string, bare bool) bool {
+	for _, st := range body {
+		switch s := st.(type) {
+		case *statements.CustomStatement:
+			if kind, target, ok := s.SourceTransferProtocol(); ok {
+				if kind == "break" && (target == "" && bare || target != "" && target == label) {
+					return true
+				}
+			} else if statementSubtreeHasBreak(st) {
+				return true
+			}
+		case *statements.LabeledBlockStatement:
+			if breakReachesOwner(s.Body, label, bare) {
+				return true
+			}
+		default:
+			innerBare := bare
+			switch st.(type) {
+			case *statements.DoWhileStatement, *statements.WhileStatement, *statements.ForStatement, *statements.SwitchStatement:
+				innerBare = false
+			}
+			for _, child := range childStatementLists(st) {
+				if breakReachesOwner(*child, label, innerBare) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -143,6 +183,8 @@ func subtreeHasBreak(sts []statements.Statement) bool {
 
 func statementSubtreeHasBreak(st statements.Statement) bool {
 	switch s := st.(type) {
+	case *statements.LabeledBlockStatement:
+		return subtreeHasBreak(s.Body)
 	case *statements.CustomStatement:
 		if _, known := s.SourceAssignmentForward(); known {
 			return false

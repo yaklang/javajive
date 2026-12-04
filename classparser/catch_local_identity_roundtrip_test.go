@@ -1,29 +1,8 @@
 package javaclassparser
 
 import (
-	"strings"
 	"testing"
 )
-
-func TestAdversarialLegacyShapesPreserveCatchAndLaterLocalScopes(t *testing.T) {
-	in := `class C {
-	Handle install(Handle result) {
-		try {
-			try { call(); }
-			catch (Throwable var6) {
-				var6 = reconcile(var6);
-				if (var6 != null) throw new IllegalStateException(var6);
-			}
-			Handle var6 = result;
-			return var6;
-		} catch (Throwable var4) { throw var4; }
-	}
-}`
-	out := fixHardjarShapes(in)
-	if strings.Contains(out, "Handle var6 = null;") || strings.Contains(out, "\n\t\tvar6 = null;") || !strings.Contains(out, "Handle var6 = result;") {
-		t.Fatalf("a bound catch parameter must not hoist a different local with the same name:\n%s", out)
-	}
-}
 
 func TestAdversarialCatchThenLocalIdentityRoundTrip(t *testing.T) {
 	t.Parallel()

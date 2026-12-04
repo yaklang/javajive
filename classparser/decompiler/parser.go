@@ -14,14 +14,34 @@ import (
 )
 
 func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, err error) {
+	res, err = parseBytesCodeAttempt(decompiler)
+	var multiSucc *rewriter.MultipleNormalSuccessorsError
+	if err != nil && errors.As(err, &multiSucc) && decompiler != nil && decompiler.StructuringInput() == nil && len(decompiler.ExceptionTable) > 0 && decompiler.ActiveSSA != nil && decompiler.Work.Err() == nil {
+		if retry, prepErr := decompiler.PreparePerSiteStructuringAttempt(); prepErr == nil {
+			if retrySts, retryErr := parseBytesCodeAttempt(retry); retryErr == nil {
+				*decompiler = *retry
+				return retrySts, nil
+			} else if decompiler.Work.Err() != nil {
+				return nil, decompiler.Work.Err()
+			}
+		} else if decompiler.Work.Err() != nil {
+			return nil, decompiler.Work.Err()
+		}
+	}
+	return res, err
+}
+
+func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statement, err error) {
 	defer func() {
 		if e := recover(); e != nil {
 			err = utils.ErrorStack(e)
 		}
 	}()
-	err = decompiler.ParseSourceCode()
-	if err != nil {
-		return nil, err
+	if in := decompiler.StructuringInput(); in == nil || !in.PerSite {
+		err = decompiler.ParseSourceCode()
+		if err != nil {
+			return nil, err
+		}
 	}
 	err = rewriter.CheckNodesIsValid(decompiler.RootNode)
 	if err != nil {
@@ -32,16 +52,17 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	statementManager.SetOriginalExceptionTable(decompiler.ExceptionTable)
 	statementManager.SetId(decompiler.CurrentId)
 	statementManager.Aggressive = decompiler.Aggressive
-	if !statementManager.LowerIrreducibleDispatch(
-		decompiler.HasDeferredIrreducibleControlFlow(),
+	statementManager.Work = decompiler.Work
+	if err := statementManager.StructureControlFlow(
+		decompiler.StructuringInput(),
 		decompiler.FunctionContext != nil && decompiler.FunctionContext.FunctionName == "<init>",
-	) {
-		reason := statementManager.IrreducibleDispatchError()
-		if reason != "" {
-			return nil, errors.New("unsupported_irreducible_control_flow: " + reason)
+	); err != nil {
+		if decompiler.Work.Err() != nil {
+			return nil, decompiler.Work.Err()
 		}
-		return nil, errors.New("unsupported_irreducible_control_flow: statement CFG cannot be lowered safely")
+		return nil, fmt.Errorf("unsupported_irreducible_control_flow: %w", err)
 	}
+	decompiler.RootNode = statementManager.RootNode
 	decompiler.InlineAdjacentLiteralGuardArrays()
 	decompiler.InlineLiteralArrayGuardChains()
 	decompiler.RegisterNestedBranchArrayCalls()
@@ -100,6 +121,7 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	// then inlined into its consumer (`local = a||b ? X : Y; use(local)`): the dangling store forks
 	// the entry into {dead store, consumer} and would otherwise abort ToStatements with "multiple next".
 	statementManager.RemoveDeadEndAssigns()
+	decompiler.RootNode = statementManager.RootNode
 	nodes, err := statementManager.ToStatements(func(node *core.Node) bool {
 		return true
 	})
@@ -115,7 +137,6 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	// recursive tree walkers (RewriteVar, Statement.ReplaceVar/String, ...) descend it. A cyclic tree
 	// would otherwise drive them into Go's unrecoverable `fatal error: stack overflow`, crashing the
 	// whole process; raising an ordinary panic instead lets the recover above degrade the method to a stub.
-	sts = rewriter.PruneCyclicContainerReferences(sts)
 	rewriter.AssertStatementsAcyclic(sts)
 	// Fold the javac `assert` guard corruption: when several asserts share/overlap throw targets,
 	// the value-merge structuring can leave an orphaned `ConditionStatement(mentions
@@ -160,25 +181,28 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 		}
 		sts = slices.Insert(sts, insert, statements.Statement(entry))
 	}
-	rewriter.RewriteVar(&sts, decompiler.BodyStartId, params, decompiler.FunctionContext)
-	if entry != nil {
-		entry.LeftValue.(*values.JavaRef).Id.SetName("var0")
-	}
-	// Restore lazy evaluation when CFG value merging left a single-use instance call
-	// in a local immediately before its null-guarded ternary. Run after RewriteVar so
-	// uses of the same JVM local have their final identities. The pass requires exact
-	// local-use, bytecode-origin, side-effect, and exception-handler proofs.
-	decompiler.InlineGuardedCallTemps(&sts)
-	// Second typing pass: collect assigned value types per VarUid, derive a
-	// common supertype, and retype only when every structural use accepts it.
-	rewriter.RebuildRefDeclarationTypes(&sts, decompiler.FunctionContext)
-	rewriter.RewriteThisAliasFieldStores(&sts, decompiler.FunctionContext)
-	rewriter.PlaceConstructorCallFirst(&sts)
+	statementManager.WithForwardDeclarationScopes(&sts, func() {
+		rewriter.RewriteVar(&sts, decompiler.BodyStartId, params, decompiler.FunctionContext)
+		if entry != nil {
+			entry.LeftValue.(*values.JavaRef).Id.SetName("var0")
+		}
+		// Restore lazy evaluation when CFG value merging left a single-use instance call
+		// in a local immediately before its null-guarded ternary. Run after RewriteVar so
+		// uses of the same JVM local have their final identities. The pass requires exact
+		// local-use, bytecode-origin, side-effect, and exception-handler proofs.
+		decompiler.InlineGuardedCallTemps(&sts)
+		// Second typing pass: collect assigned value types per VarUid, derive a
+		// common supertype, and retype only when every structural use accepts it.
+		rewriter.RebuildRefDeclarationTypes(&sts, decompiler.FunctionContext)
+		rewriter.RewriteThisAliasFieldStores(&sts, decompiler.FunctionContext)
+		rewriter.PlaceConstructorCallFirst(&sts)
+	})
 	// Drop statements javac would reject as unreachable (e.g. a back-edge `continue`
 	// emitted after an inner infinite loop that only exits via return / labelled
 	// continue). The pass is a strict subset of the JLS reachability rules, so it
 	// leaves already-correct methods untouched.
 	sts = rewriter.PruneUnreachableStatements(sts)
 	sts = rewriter.NormalizeLoopForms(sts)
+	rewriter.AssertStatementsAcyclic(sts)
 	return sts, nil
 }

@@ -29,8 +29,8 @@ func TestDecompilePolicyIsolation(t *testing.T) {
 					t.Fatalf("request leaked: %+v %v", next, err)
 				}
 			}
-			if mode == Precision && len(first.RulesApplied) != 0 {
-				t.Fatal("precision applied compatibility rules")
+			if len(first.RulesApplied) != 0 {
+				t.Fatal("decompilation reported a retired source rule")
 			}
 		})
 	}
@@ -68,15 +68,6 @@ func TestDecompilePolicyFailures(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("budget reason lost: %+v", r.Diagnostics)
-	}
-}
-func TestSourceRewriteCycle(t *testing.T) {
-	report := &DecompileResult{}
-	d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}, report: report}
-	first := d.sourceRewrite("a", "class_source", "A", func(string) string { return "B" })
-	next := d.sourceRewrite("b", "class_source", first, func(string) string { return "A" })
-	if next != "B" || len(report.RulesApplied) != 1 || report.Diagnostics[len(report.Diagnostics)-1].Code != "rewrite_cycle" {
-		t.Fatalf("cycle accepted: %s %+v", next, report)
 	}
 }
 

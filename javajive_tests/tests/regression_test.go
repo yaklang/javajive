@@ -66,15 +66,8 @@ func TestDecompileTypeAnnotations(t *testing.T) {
 	}
 }
 
-// TestDecompileCyclicStatementTreeNoCrash locks in the stack-overflow hardening. On certain real
-// classes the structuring stage emitted a self-referential container (an IfStatement whose own body
-// contained itself). Every recursive tree walker (RewriteVar, Statement.ReplaceVar, Statement.String,
-// ...) then recursed without bound, which surfaces as Go's UNRECOVERABLE `fatal error: stack overflow`
-// and crashed the whole host process - the per-method recover nets cannot catch a fatal error. The
-// decompiler now detects the cyclic/pathological tree iteratively (AssertStatementsAcyclic) and raises
-// an ordinary, recoverable panic so the affected method degrades to a clean stub. This zxing Aztec
-// Encoder reproduced the crash via Encoder.encode. The mere fact that this test process survives and
-// returns proves no fatal stack overflow occurred; we additionally require a syntactically-valid result.
+// The former if-container cycle arose in the encoder body. Check that the
+// decompiler emits its computation and drawing calls with the cycle guard active.
 func TestDecompileCyclicStatementTreeNoCrash(t *testing.T) {
 	raw, err := regressionFS.ReadFile("testdata/regression/cyclic_if_tree.class")
 	if err != nil {
@@ -84,8 +77,8 @@ func TestDecompileCyclicStatementTreeNoCrash(t *testing.T) {
 	if derr != nil {
 		t.Fatalf("decompile returned error (should degrade gracefully, not error): %v", derr)
 	}
-	if _, ferr := func(_ string) (interface{}, error) { return nil, nil }(source); ferr != nil {
-		t.Fatalf("frontend parse failed: %v\n----- source -----\n%s", ferr, source)
+	if strings.Contains(source, "cyclic container statement") || !strings.Contains(source, "drawModeMessage(") || !strings.Contains(source, "new HighLevelEncoder(") {
+		t.Fatalf("missing structured encoder body:\n%s", source)
 	}
 }
 
@@ -744,7 +737,7 @@ func TestDecompileSyntaxRegression(t *testing.T) {
 		{
 			file: "zxing_encoder_cyclic_container.class",
 			desc: "ZXing Aztec Encoder.encode produced a self-referential IfStatement after CFG structuring. " +
-				"The impossible container backlink must be pruned before recursive passes so the method is not stubbed.",
+				"The assembled container must pass the acyclic check with its method body intact.",
 			mustContain: []string{
 				"public static AztecCode encode(byte[] var0, int var1, int var2)",
 				"new HighLevelEncoder(var0).encode()",

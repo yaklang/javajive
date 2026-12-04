@@ -31,12 +31,28 @@ const (
 // WebType records a web's inferred descriptor and its reference constraints.
 // Class bounds use internal names for objects and descriptors for arrays.
 type WebType struct {
-	Web              ssalower.WebID
-	Int              IntKind
-	MustBeNonBoolean bool
-	Descriptor       string
-	LowerClasses     []string
-	UpperClasses     []string
+	Web                   ssalower.WebID
+	Int                   IntKind
+	MustBeNonBoolean      bool
+	Descriptor            string
+	LowerClasses          []string
+	UpperClasses          []string
+	ResolvedClass         string
+	IntersectionClasses   []string
+	AmbiguousIntersection bool
+	// SatisfiesUpperBounds reports proof for the emitted declaration.
+	// RefConflict reports a proved violation. Missing hierarchy evidence can
+	// leave both flags false.
+	SatisfiesUpperBounds bool
+	RefConflict          bool
+	// CaptureTokenID is nonzero when all non-null producers share one token.
+	CaptureTokenID int
+	// When supplied, the signature describes the capture's declaration
+	// bound. Descriptor can select another conjunct required at this use.
+	CaptureUpperDescriptor string
+	CaptureUpperSignature  string
+	CaptureLowerSignature  string
+	CaptureConflict        bool
 }
 
 type Solution struct {
@@ -63,6 +79,9 @@ type bound struct {
 	direction direction
 	integer   IntKind
 	class     string
+	token     int  // lower producer identity or upper sink requirement
+	ordinary  bool // a non-captured, non-null reference producer
+	null      bool
 	excluded  numericSet // narrow types unable to represent a constant definition
 }
 
@@ -73,6 +92,7 @@ type variable struct {
 	neighbors     [3][]*variable
 	bitwiseResult bool
 	excluded      numericSet
+	tokens, sinks []int
 }
 
 type pending struct {
@@ -81,10 +101,14 @@ type pending struct {
 }
 
 type solver struct {
-	co      *ssalower.CoalescedPlan
-	counter ssabuild.WorkCounter
-	vars    map[ssalower.WebID]*variable
-	queue   []pending
+	co        *ssalower.CoalescedPlan
+	counter   ssabuild.WorkCounter
+	vars      map[ssalower.WebID]*variable
+	queue     []pending
+	opts      Options
+	hierarchy map[string]hierarchyNode
+	closures  map[string]closure
+	captures  map[int]*captureBounds
 }
 
 // As in coalescing, only checked analysis errors unwind the transaction.
@@ -110,7 +134,13 @@ func Solve(co *ssalower.CoalescedPlan) (*Solution, error) {
 	return SolveWithWorkCounter(co, nil)
 }
 
-func SolveWithWorkCounter(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) (solution *Solution, err error) {
+func SolveWithWorkCounter(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) (*Solution, error) {
+	return SolveWithOptions(co, Options{Counter: counter})
+}
+
+// SolveWithOptions solves a coalesced method. A work-limit or input error
+// returns no partial solution.
+func SolveWithOptions(co *ssalower.CoalescedPlan, opts Options) (solution *Solution, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if f, ok := r.(failure); ok {
@@ -124,7 +154,8 @@ func SolveWithWorkCounter(co *ssalower.CoalescedPlan, counter ssabuild.WorkCount
 		co.Lowered.Values == nil || co.Lowered.SSA.IR != co.Lowered.IR {
 		invalid("missing or mismatched lowering input")
 	}
-	s := solver{co: co, counter: counter}
+	s := solver{co: co, counter: opts.Counter, opts: opts, hierarchy: make(map[string]hierarchyNode),
+		closures: make(map[string]closure), captures: make(map[int]*captureBounds)}
 	s.work(len(co.Webs))
 	s.vars = make(map[ssalower.WebID]*variable, len(co.Webs))
 	for _, web := range co.Webs {
@@ -141,8 +172,21 @@ func SolveWithWorkCounter(co *ssalower.CoalescedPlan, counter ssabuild.WorkCount
 			}
 			// A verifier join at a phi is an approximation of its inputs.
 			// Seed actual definitions so that the join cannot hide their classes.
-			if info.Type.Kind == frametransfer.Ref && info.Origin.Kind != ssabuild.OriginTop &&
-				info.Origin.Kind != ssabuild.OriginPhi && info.Type.Class != "" {
+			if info.Origin.Kind == ssabuild.OriginTop || info.Origin.Kind == ssabuild.OriginPhi {
+				continue
+			}
+			if info.Origin.Kind == ssabuild.OriginInstr && info.Origin.Slot >= 0 && s.producer(info.Origin.PC) != 0 {
+				continue // the source capture refines this definition's verifier erasure
+			}
+			if s.trackCapture() {
+				switch info.Type.Kind {
+				case frametransfer.Ref, frametransfer.UninitNew, frametransfer.UninitThis:
+					s.add(v, bound{ordinary: true})
+				case frametransfer.Null:
+					s.add(v, bound{null: true})
+				}
+			}
+			if info.Type.Kind == frametransfer.Ref && info.Type.Class != "" {
 				s.add(v, bound{direction: lower, class: info.Type.Class})
 			}
 		}
@@ -226,7 +270,20 @@ func (s *solver) add(v *variable, b bound) {
 	}
 	v.seen[b] = true
 	v.excluded |= b.excluded
+	if b.token != 0 {
+		if b.direction == lower {
+			v.tokens = append(v.tokens, b.token)
+		} else {
+			v.sinks = append(v.sinks, b.token)
+		}
+	}
 	if b.class != "" {
+		if b.class[0] == '[' {
+			s.work(len(b.class))
+			if arrayRank(b.class) > 255 {
+				invalid("array dimension limit")
+			}
+		}
 		if b.direction == lower {
 			v.result.LowerClasses = append(v.result.LowerClasses, b.class)
 		} else {
@@ -352,12 +409,17 @@ func (s *solver) instruction(ins methodir.Instr, rec ssabuild.InstructionValues,
 		}
 	}
 	op := ins.Opcode
+	captured := s.genericSite(rec)
 	if ins.Class != "" {
 		switch {
 		case op == core.OP_GETFIELD, op == core.OP_PUTFIELD, op == core.OP_INVOKEVIRTUAL,
 			op == core.OP_INVOKEINTERFACE, op == core.OP_INVOKESPECIAL && ins.Member != "<init>":
 			s.add(use(0), bound{direction: upper, class: ins.Class})
 		case op == core.OP_CHECKCAST:
+			if !captured {
+				s.add(result(), bound{direction: lower, class: ins.Class})
+			}
+		case op == core.OP_NEW && !captured:
 			s.add(result(), bound{direction: lower, class: ins.Class})
 		}
 	}
@@ -407,7 +469,7 @@ func (s *solver) instruction(ins methodir.Instr, rec ssabuild.InstructionValues,
 		for i, desc := range args {
 			s.descriptor(use(i+offset), upper, desc)
 		}
-		if returned != "V" {
+		if returned != "V" && !captured {
 			s.descriptor(result(), lower, returned)
 		}
 	case op == core.OP_I2B:
@@ -436,7 +498,9 @@ func (s *solver) instruction(ins methodir.Instr, rec ssabuild.InstructionValues,
 	case op == core.OP_IRETURN, op == core.OP_ARETURN:
 		s.descriptor(use(0), upper, ret)
 	case op == core.OP_GETFIELD, op == core.OP_GETSTATIC:
-		s.descriptor(result(), lower, ins.Desc)
+		if !captured {
+			s.descriptor(result(), lower, ins.Desc)
+		}
 	case op == core.OP_PUTFIELD, op == core.OP_PUTSTATIC:
 		s.descriptor(use(len(rec.Uses)-1), upper, ins.Desc)
 	case op == core.OP_ATHROW:
@@ -520,13 +584,15 @@ func (s *solver) intKind(v *variable) IntKind {
 }
 
 func (s *solver) sortClasses(names []string) {
+	s.sortWork(len(names))
+	slices.Sort(names)
+}
+
+func (s *solver) sortWork(n int) {
 	// Precharge a size-based estimate independent of the incoming order.
-	s.work(len(names))
-	if n := len(names); n > 1 {
-		if s.counter != nil {
-			check(s.counter.Charge(uint64(n) * uint64(bits.Len(uint(n-1)))))
-		}
-		slices.Sort(names)
+	s.work(n)
+	if s.counter != nil && n > 1 {
+		check(s.counter.Charge(uint64(n) * uint64(bits.Len(uint(n-1)))))
 	}
 }
 
@@ -546,19 +612,7 @@ func (s *solver) finish(v *variable) WebType {
 	case frametransfer.Double:
 		t.Descriptor = "D"
 	case frametransfer.Ref, frametransfer.Null:
-		class := v.typ.Class
-		if len(t.LowerClasses) == 1 {
-			class = t.LowerClasses[0]
-		} else if len(t.UpperClasses) == 1 {
-			class = t.UpperClasses[0]
-		}
-		if class != "" {
-			if class[0] == '[' {
-				t.Descriptor = class
-			} else {
-				t.Descriptor = "L" + class + ";"
-			}
-		}
+		s.finishReference(v, &t)
 	}
 	return t
 }

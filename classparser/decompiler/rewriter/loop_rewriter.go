@@ -547,19 +547,7 @@ func LoopRewriter(manager *RewriteManager, node *core.Node) error {
 	doWhileSt := statements.NewDoWhileStatement(values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), nil)
 	doWhileSt.Label = circleNode.Statement.(*statements.DoWhileStatement).Label
 	doWhileSt.Body = append(doWhileSt.Body, body...)
-	// A switch that is the entire body of this (infinite) loop captures an
-	// unlabeled `break` in each case. Those breaks are the loop's only normal
-	// exits, so without the loop label the body would spin forever and the
-	// post-loop continuation would be unreachable. Retarget only top-level
-	// case-body breaks; a nested switch or loop owns its own breaks.
-	if len(doWhileSt.Body) == 1 && len(endNodes) > 0 {
-		if sw, ok := doWhileSt.Body[0].(*statements.SwitchStatement); ok {
-			if doWhileSt.Label == "" {
-				doWhileSt.Label = manager.NewLoopLabel()
-			}
-			retargetSwitchExitBreaks(sw, doWhileSt.Label)
-		}
-	}
+	manager.bindSwitchLoopExits(doWhileSt, circleSet.Has, endNodes)
 	//allSource := slices.Clone(node.Source)
 	//node.RemoveAllSource()
 	//for _, n := range allSource {
@@ -803,67 +791,16 @@ func (s *RewriteManager) searchLoopEnd(loop, start *core.Node, reducible bool) *
 	return end
 }
 
-// retargetSwitchExitBreaks labels breaks targeting sw (both unlabeled breaks
-// directly in sw's case bodies and labelled breaks targeting sw.Label inside
-// nested switches/loops) when sw forms the whole infinite loop body. A case
-// break then leaves both the switch and the loop, which is what the original
-// CFG edge to the post-loop continuation records. Unlabeled breaks in nested
-// loops and switches keep their own break scope.
-func retargetSwitchExitBreaks(sw *statements.SwitchStatement, label string) {
-	if sw == nil || label == "" {
-		return
-	}
-	oldLabel := sw.Label
-	var walk func([]statements.Statement, bool)
-	walk = func(body []statements.Statement, directlyInSwitch bool) {
-		for _, st := range body {
-			switch x := st.(type) {
-			case *statements.CustomStatement:
-				if kind, target, ok := x.SourceTransferProtocol(); ok && kind == "break" {
-					if (directlyInSwitch && target == "") || (oldLabel != "" && target == oldLabel) {
-						x.RetargetSourceTransfer("break", label)
-					}
-				}
-			case *statements.IfStatement:
-				walk(x.IfBody, directlyInSwitch)
-				walk(x.ElseBody, directlyInSwitch)
-			case *statements.TryCatchStatement:
-				walk(x.TryBody, directlyInSwitch)
-				for _, handler := range x.CatchBodies {
-					walk(handler, directlyInSwitch)
-				}
-			case *statements.SynchronizedStatement:
-				walk(x.Body, directlyInSwitch)
-			case *statements.SwitchStatement:
-				if oldLabel != "" {
-					for _, arm := range x.Cases {
-						if arm != nil {
-							walk(arm.Body, false)
-						}
-					}
-				}
-			case *statements.DoWhileStatement:
-				if oldLabel != "" {
-					walk(x.Body, false)
-				}
-			case *statements.WhileStatement:
-				if oldLabel != "" {
-					walk(x.Body, false)
-				}
-			case *statements.ForStatement:
-				if oldLabel != "" {
-					walk(x.SubStatements, false)
-				}
-			}
+func (manager *RewriteManager) bindSwitchLoopExits(doWhileSt *statements.DoWhileStatement, contains func(*core.Node) bool, endNodes []*core.Node) {
+	for transfer, e := range manager.switchBreaks {
+		if !contains(e.owner) || !slices.Contains(endNodes, e.destination) {
+			continue
 		}
-	}
-	for _, item := range sw.Cases {
-		if item != nil {
-			walk(item.Body, true)
+		if doWhileSt.Label == "" {
+			doWhileSt.Label = manager.NewLoopLabel()
 		}
-	}
-	if oldLabel != "" {
-		sw.Label = ""
+		transfer.RetargetSourceTransfer("break", doWhileSt.Label)
+		delete(manager.switchBreaks, transfer)
 	}
 }
 

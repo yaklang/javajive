@@ -67,6 +67,9 @@ func normalizeLoopStatement(st statements.Statement) statements.Statement {
 		return nil
 	}
 	switch s := st.(type) {
+	case *statements.LabeledBlockStatement:
+		s.Body = NormalizeLoopForms(s.Body)
+		return s
 	case *statements.DoWhileStatement:
 		s.Body = trimTrailingContinue(NormalizeLoopForms(s.Body))
 		if while := doWhileAsWhile(s); while != nil {

@@ -80,8 +80,11 @@ func assertReviewedConstructorDelegations(t *testing.T, path, className string, 
 		if !declaration.MatchString(line) {
 			continue
 		}
-		_, end := methodBodyRange(lines, i)
-		if end <= i {
+		tail := strings.Join(lines[i:], "\n")
+		open := javaIndexTopBrace(tail)
+		close := javaMatchBrace(tail, open)
+		end := i + strings.Count(tail[:max(0, close)], "\n") + 1
+		if open < 0 || close < 0 || end <= i+1 {
 			t.Fatalf("constructor body unavailable: %s", line)
 		}
 		body := strings.Join(lines[i+1:end-1], "\n")
@@ -146,31 +149,12 @@ public class ReviewedHandlers {
 }`, Precision, Compatibility, "legacy")
 }
 
-// methodBodyRange returns the [startLineIdx, endLineIdx) range of the method/ctor/init-block body
-// containing lineIdx, by scanning backward for an opening line and forward for its closing brace.
-func methodBodyRange(lines []string, lineIdx int) (int, int) {
-	if lineIdx < 0 || lineIdx >= len(lines) {
-		return -1, -1
+func TestFactoryHolderAlreadyCaughtIsLoadBearing(t *testing.T) {
+	// Original FactoryHolder has a dedicated NoSuchMethodException handler:
+	// preserving it is correct; duplicating it or requiring a legacy OFF defect is not.
+	raw, err := os.ReadFile("testdata/regression/ManagementFactory$FactoryHolder.class")
+	if err != nil {
+		t.Fatal(err)
 	}
-	start := -1
-	for i := lineIdx; i >= 0; i-- {
-		ln := strings.TrimRight(lines[i], "\r")
-		if isMethodOrInitBlockStart(ln) {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		return -1, -1
-	}
-	depth := 0
-	for i := start; i < len(lines); i++ {
-		ln := strings.TrimRight(lines[i], "\r")
-		var closed bool
-		depth, closed = applyLineBraces(ln, depth)
-		if closed {
-			return start, i + 1
-		}
-	}
-	return start, len(lines)
+	assertReviewedHandlerMultiplicity(t, raw)
 }

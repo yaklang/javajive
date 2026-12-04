@@ -96,13 +96,9 @@ func TestForwardRegionRetainsSharedWorkAndBypassPolarity(t *testing.T) {
 				t.Fatal(err)
 			}
 			wrapper := n[0].Next[0]
-			block, ok := wrapper.Statement.(*statements.DoWhileStatement)
+			block, ok := wrapper.Statement.(*statements.LabeledBlockStatement)
 			if !ok || block.Label != region.label || len(wrapper.Next) != 1 || wrapper.Next[0] != exit || len(wrapper.EncodedJumps) != 0 {
 				t.Fatal("region completion lost its ordinary continuation")
-			}
-			literal, ok := block.ConditionValue.(*values.JavaLiteral)
-			if !ok || literal.Data != false {
-				t.Fatal("forward region can repeat")
 			}
 			count := 0
 			for _, st := range block.Body {

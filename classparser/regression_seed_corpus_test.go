@@ -1231,16 +1231,6 @@ func TestSerialHookKeepsPrivateReadResolve(t *testing.T) {
 	}
 }
 
-func TestThrowObjectAsThrowableIsLoadBearing(t *testing.T) {
-	in := "\tObject var4 = null;\n\t\tvar4 = new ConversionException((Throwable)(var4_2));\n\t\tthrow var4;\n"
-
-	on := fixThrowObjectAsThrowable(in)
-	if !strings.Contains(on, "ConversionException var4 = null;") {
-		t.Errorf("ON expected ConversionException var4, got:\n%s", on)
-	}
-
-}
-
 func TestTreeUnmarshallerThrowObjectIsLoadBearing(t *testing.T) {
 	assertReviewedUnmarshallerProtectedCleanup(t)
 }
@@ -1383,4 +1373,70 @@ func TestDetectionResultToStringThrowRuntimeIsLoadBearing(t *testing.T) {
 
 func TestPDF417ScanningDecoderToStringThrowRuntimeIsLoadBearing(t *testing.T) {
 	assertReviewedThrowableResource(t, "testdata/regression/PDF417ScanningDecoder.class", `public static String toString\(BarcodeValue\[\]\[\]`, 151, 182)
+}
+
+func TestAdversarialJUnit38CatchFallbackNeedsNoSourceRepair(t *testing.T) {
+	data, err := os.ReadFile("testdata/regression/JUnit38ClassRunner.class")
+	if err != nil {
+		t.Fatalf("read seed: %v", err)
+	}
+
+	on, err := Decompile(data)
+	if err != nil {
+		t.Fatalf("ON: %v", err)
+	}
+	if strings.Contains(on, "throw new RuntimeException") && strings.Contains(on, "return new Annotation[0]") {
+		t.Errorf("ON still has throw+unreachable return:\n%s", on)
+	}
+	if !strings.Contains(on, "return new Annotation[0]") {
+		t.Errorf("ON expected fallback return, got:\n%s", on)
+	}
+
+	// The AST now proves the enclosing continuation. Disabling the legacy
+	// text repair must not reintroduce an invented throw into an empty catch.
+
+}
+
+func TestBoundedLocalCacheRefreshEmbeddedReferencesStayObject(t *testing.T) {
+	raw, err := os.ReadFile("testdata/regression/BoundedLocalCache.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	on, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := reviewedSourceMethod(t, on, `void refreshIfNeeded\(`)
+	key := requireReviewedPattern(t, body, `(\w+)\s*=\s*\w+\.getKey\(\)\)\s*!=\s*\(null\)`)[1]
+	value := requireReviewedPattern(t, body, `(\w+)\s*=\s*\w+\.getValue\(\)\)\s*!=\s*\(null\)`)[1]
+	if key == value {
+		t.Fatalf("key and value share a local:\n%s", body)
+	}
+	for _, local := range []string{key, value} {
+		requireReviewedPattern(t, body, `\bObject\s+`+local+`\s*(?:=\s*null)?;`)
+	}
+}
+
+func TestZipArchiveOutputStreamExtraLengthIsLoadBearing(t *testing.T) {
+	raw, _, _ := reviewedFixtureMethod(t, "testdata/regression/ZipArchiveOutputStream.class", "createCentralFileHeader", "(Lorg/apache/commons/compress/archivers/zip/ZipArchiveEntry;Ljava/nio/ByteBuffer;Lorg/apache/commons/compress/archivers/zip/ZipArchiveOutputStream$EntryMetaData;Z)[B")
+	assertReviewedSources(t, raw, func(source string) {
+		body := reviewedSourceMethod(t, source, `byte\[\] createCentralFileHeader\(ZipArchiveEntry \w+, ByteBuffer`)
+		length := requireReviewedPattern(t, body, `\b(\w+)\s*=\s*\w+\.length;`)[1]
+		requireReviewedPattern(t, body, `\bint\s+`+length+`\s*(?:=|;)`)
+	})
+}
+
+func TestTemplateCacheTemplateOrExceptionStaysObject(t *testing.T) {
+	raw, err := os.ReadFile("testdata/regression/TemplateCache.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := Decompile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := reviewedSourceMethod(t, on, `private Template getTemplateInternal\(`)
+	binding := requireReviewedPattern(t, body, `\b(\w+)\s*=\s*(\w+\.templateOrException);`)
+	requireReviewedPattern(t, body, `\bObject\s+`+regexp.QuoteMeta(binding[1])+`\s*(?:=\s*(?:null|`+regexp.QuoteMeta(binding[2])+`))?;`)
 }

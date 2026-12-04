@@ -105,7 +105,7 @@ func TestForwardSplitHandlerRequiresExactDispatchAndOutsideBoundary(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			block, ok := region.Next[0].Statement.(*statements.DoWhileStatement)
+			block, ok := region.Next[0].Statement.(*statements.LabeledBlockStatement)
 			if !ok || len(region.Next[0].Next) != 1 || region.Next[0].Next[0] != exit {
 				t.Fatal("outside effect moved into protected block")
 			}

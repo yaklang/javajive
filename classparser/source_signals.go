@@ -1,6 +1,7 @@
 package javaclassparser
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -10,7 +11,12 @@ import (
 // their explicit stub sentinel and lexically inspect their emitted diagnostics;
 // typed render failures remain authoritative even without diagnostic text.
 func (body *dumpedMethods) sourceReconstructionFailed() bool {
-	return body == nil || body.isStub || body.bodyCode == "stub" || body.incompleteValue || body.malformedTry || legacySourceHasFailureMarker(body.code)
+	return body == nil || body.isStub || body.bodyCode == "stub" || body.incompleteValue ||
+		body.malformedTry || body.hasLeakedExceptionOperand() || legacySourceHasFailureMarker(body.code)
+}
+
+func (body *dumpedMethods) hasLeakedExceptionOperand() bool {
+	return hasLeakedExceptionSentinel(body.code) || hasLeakedExceptionSentinel(body.initializerCode)
 }
 
 // Structured rendering receipts are authoritative for actual generated bodies.
@@ -29,12 +35,46 @@ func legacySourceHasFailureMarker(source string) bool {
 	return found
 }
 
-// Diagnostic sentinels are code tokens, never substrings of user literals,
-// text blocks or comments. Reuse the lexical shield used by source rewrites.
-func hasExceptionSentinel(src string) bool {
+const shieldedJavaTrivia = `(?:[[:space:]]|/\*[^*]*\*/|//[^\r\n]*(?:\r\n?|\n))`
+
+var leakedExceptionAssignSentinel = regexp.MustCompile(
+	`(?:^|[^=!<>])=` + shieldedJavaTrivia + `*Exception(?:[\t\v\f\r ]*\n|` + shieldedJavaTrivia + `*;)`,
+)
+
+var leakedExceptionReturnThrowSentinel = regexp.MustCompile(
+	`(?:^|[^\p{L}\p{N}\p{M}_$.])(?:return|throw)` + shieldedJavaTrivia + `+Exception` + shieldedJavaTrivia + `*;`,
+)
+
+var declaredExceptionWordToken = regexp.MustCompile(
+	`([\p{L}\p{N}\p{M}_$>\[\]]+)` + shieldedJavaTrivia + `+Exception` + shieldedJavaTrivia + `*(?:[=,);:])`,
+)
+
+func declaresIdentifierException(code string) bool {
+	for _, m := range declaredExceptionWordToken.FindAllStringSubmatch(code, -1) {
+		tok := strings.TrimRight(m[1], ">[]")
+		switch tok {
+		case "boolean", "byte", "short", "char", "int", "long", "float", "double", "var":
+			return true
+		}
+		if tok != "" && !isJavaKeyword(tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// Inspect only code tokens. The bare value indicates an unbound handler entry
+// unless the method explicitly declared a local or parameter named Exception.
+func hasLeakedExceptionSentinel(src string) bool {
+	if !strings.Contains(src, "Exception") {
+		return false
+	}
 	found := false
 	rewriteJavaCode(src, func(code string) string {
-		found = strings.Contains(code, "= Exception;") || strings.Contains(code, "= Exception\n")
+		if declaresIdentifierException(code) {
+			return code
+		}
+		found = leakedExceptionAssignSentinel.MatchString(code) || leakedExceptionReturnThrowSentinel.MatchString(code)
 		return code
 	})
 	return found

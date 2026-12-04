@@ -13,6 +13,13 @@ import "fmt"
 // Production uses cached dominance (T26) plus the back-edge / remaining-DAG
 // characterization. Maximal-SCC single-entry is not sufficient.
 func (g *SemanticCFG) ValidateReducible() error {
+	if err := g.validateNormalRegions(); err != nil {
+		return err
+	}
+	return g.ValidateExceptionRegions()
+}
+
+func (g *SemanticCFG) validateNormalRegions() error {
 	if len(g.Nodes) == 0 {
 		return nil
 	}
@@ -46,16 +53,23 @@ func (g *SemanticCFG) ValidateReducible() error {
 			}
 		}
 	}
-	if err := g.ValidateExceptionRegions(); err != nil {
-		return err
-	}
 	return nil
 }
 
-// irreducibleDiagnostic is kept for stable prefix matching in API tests.
-func irreducibleDiagnostic(regionPC, rootPC uint16, extra string) error {
-	if extra == "" {
-		return fmt.Errorf("unsupported_irreducible_control_flow: region near PC %d (root PC %d)", regionPC, rootPC)
+// NormalRegionWitness identifies the original entry domain and cycle.
+type NormalRegionWitness struct {
+	PC, Root uint16
+	Detail   string
+}
+
+func (w *NormalRegionWitness) Error() string {
+	message := fmt.Sprintf("unsupported_irreducible_control_flow: region near PC %d (root PC %d)", w.PC, w.Root)
+	if w.Detail != "" {
+		message += " " + w.Detail
 	}
-	return fmt.Errorf("unsupported_irreducible_control_flow: region near PC %d (root PC %d) %s", regionPC, rootPC, extra)
+	return message
+}
+
+func irreducibleDiagnostic(regionPC, rootPC uint16, extra string) error {
+	return &NormalRegionWitness{regionPC, rootPC, extra}
 }

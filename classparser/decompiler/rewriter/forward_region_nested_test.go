@@ -68,13 +68,13 @@ func TestNestedMultiExitForwardRegionChainedExits(t *testing.T) {
 		t.Fatalf("expected all pending forward regions to be consumed, left=%d", len(m.forwardRegions))
 	}
 	outerWrapper := root.Next[0]
-	outerLoop, ok := outerWrapper.Statement.(*statements.DoWhileStatement)
+	outerLoop, ok := outerWrapper.Statement.(*statements.LabeledBlockStatement)
 	if !ok || len(outerLoop.Body) < 2 {
-		t.Fatalf("expected outer DoWhileStatement wrapper, got %T", outerWrapper.Statement)
+		t.Fatalf("expected outer LabeledBlockStatement wrapper, got %T", outerWrapper.Statement)
 	}
-	innerLoop, ok := outerLoop.Body[0].(*statements.DoWhileStatement)
+	innerLoop, ok := outerLoop.Body[0].(*statements.LabeledBlockStatement)
 	if !ok {
-		t.Fatalf("expected inner DoWhileStatement nested inside outer region, got %T", outerLoop.Body[0])
+		t.Fatalf("expected inner LabeledBlockStatement nested inside outer region, got %T", outerLoop.Body[0])
 	}
 	if outerLoop.Label == "" || innerLoop.Label == "" || outerLoop.Label == innerLoop.Label {
 		t.Fatalf("expected distinct labels on nested forward regions, got inner=%q outer=%q", innerLoop.Label, outerLoop.Label)
@@ -137,8 +137,8 @@ func TestNestedMultiExitForwardRegionParallelSiblingJoin(t *testing.T) {
 		t.Fatalf("expected all forward regions consumed, left=%d", len(m.forwardRegions))
 	}
 	wrapper := root.Next[0]
-	if _, ok := wrapper.Statement.(*statements.DoWhileStatement); !ok {
-		t.Fatalf("expected outer DoWhileStatement for sibling join, got %T", wrapper.Statement)
+	if _, ok := wrapper.Statement.(*statements.LabeledBlockStatement); !ok {
+		t.Fatalf("expected outer LabeledBlockStatement for sibling join, got %T", wrapper.Statement)
 	}
 	if len(wrapper.Next) != 1 || wrapper.Next[0] != join {
 		t.Fatalf("expected single normal continuation at join, got %v", wrapper.Next)
@@ -199,8 +199,8 @@ func TestForwardRegionParallelSiblingTailsAndLoopNesting(t *testing.T) {
 		if len(m.forwardRegions) != 0 {
 			t.Fatalf("expected all forward regions consumed, left=%d", len(m.forwardRegions))
 		}
-		if _, ok := loopHdr.Next[0].Statement.(*statements.DoWhileStatement); !ok {
-			t.Fatalf("expected wrapped DoWhileStatement inside loop, got %T", loopHdr.Next[0].Statement)
+		if _, ok := loopHdr.Next[0].Statement.(*statements.LabeledBlockStatement); !ok {
+			t.Fatalf("expected wrapped LabeledBlockStatement inside loop, got %T", loopHdr.Next[0].Statement)
 		}
 	})
 
@@ -258,7 +258,7 @@ func TestForwardRegionParallelSiblingTailsAndLoopNesting(t *testing.T) {
 			t.Fatalf("finishForwardRegion failed with non-dominated outer exit: %v", err)
 		}
 		wrapped := guard.Next[0]
-		outerDo, ok := wrapped.Statement.(*statements.DoWhileStatement)
+		outerDo, ok := wrapped.Statement.(*statements.LabeledBlockStatement)
 		if !ok || outerDo.Label != "LOOP_OUTER" || len(wrapped.Next) != 1 || wrapped.Next[0] != outerCond {
 			t.Fatalf("expected outer wrapper ending at outerCond (%p), got %T next=%v", outerCond, wrapped.Statement, wrapped.Next)
 		}

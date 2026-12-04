@@ -88,11 +88,127 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	ts, err := typesolve.SolveWithWorkCounter(co, counter)
+	ts, err := typesolve.SolveWithOptions(co, typesolve.Options{
+		Counter:   counter,
+		Hierarchy: newDecompilerHierarchyOracle(req.D),
+	})
 	if err != nil {
 		return nil, err
 	}
 	return projectActiveSSA(co, ts, req.D, counter)
+}
+
+type decompilerHierarchyOracle struct {
+	dec *core.Decompiler
+}
+
+func newDecompilerHierarchyOracle(dec *core.Decompiler) typesolve.HierarchyOracle {
+	if dec == nil {
+		return nil
+	}
+	ctx := dec.FunctionContext
+	if (ctx == nil || (ctx.InvocationMetadata == nil && ctx.SiblingSuperTypes == nil && ctx.ClassName == "")) && dec.TypeSupertypes == nil {
+		return nil
+	}
+	return decompilerHierarchyOracle{dec: dec}
+}
+
+func (o decompilerHierarchyOracle) lookupParents(internalName string) (parents []string, complete, isIface, kindKnown bool) {
+	if o.dec == nil || internalName == "" {
+		return nil, false, false, false
+	}
+	name := strings.ReplaceAll(internalName, ".", "/")
+	if name == "java/lang/Object" {
+		return nil, true, false, true
+	}
+	ctx := o.dec.FunctionContext
+	if ctx != nil && ctx.InvocationMetadata != nil {
+		if cl, ok := ctx.InvocationMetadata(name); ok && strings.ReplaceAll(cl.Name, ".", "/") == name {
+			if cl.MembersComplete {
+				kindKnown = true
+				isIface = cl.IsInterface
+			}
+			if cl.ParentsComplete {
+				out := make([]string, 0, len(cl.Parents))
+				for _, p := range cl.Parents {
+					if p != "" {
+						out = append(out, strings.ReplaceAll(p, ".", "/"))
+					}
+				}
+				return out, true, isIface, kindKnown
+			}
+		}
+	}
+	if ctx != nil && ctx.SiblingSuperTypes != nil {
+		if supers, ok := ctx.SiblingSuperTypes(name); ok {
+			out := make([]string, 0, len(supers))
+			for _, s := range supers {
+				if s != "" {
+					out = append(out, strings.ReplaceAll(s, ".", "/"))
+				}
+			}
+			return out, true, isIface, kindKnown
+		}
+	}
+	if o.dec.TypeSupertypes != nil {
+		if supers, ok := o.dec.TypeSupertypes(name); ok {
+			out := make([]string, 0, len(supers))
+			for _, s := range supers {
+				if s != "" {
+					out = append(out, strings.ReplaceAll(s, ".", "/"))
+				}
+			}
+			return out, true, isIface, kindKnown
+		}
+	}
+	if ctx != nil && strings.ReplaceAll(ctx.ClassName, ".", "/") == name && ctx.SupperClassName != "" {
+		return []string{strings.ReplaceAll(ctx.SupperClassName, ".", "/")}, false, false, false
+	}
+	return nil, false, isIface, kindKnown
+}
+
+func (o decompilerHierarchyOracle) Superclass(internalName string) (string, bool) {
+	name := strings.ReplaceAll(internalName, ".", "/")
+	if name == "java/lang/Object" {
+		return "", true
+	}
+	parents, complete, isIface, kindKnown := o.lookupParents(name)
+	if !complete {
+		return "", false
+	}
+	if kindKnown && isIface {
+		return "java/lang/Object", true
+	}
+	if len(parents) == 0 {
+		return "java/lang/Object", true
+	}
+	return parents[0], true
+}
+
+func (o decompilerHierarchyOracle) Interfaces(internalName string) []string {
+	name := strings.ReplaceAll(internalName, ".", "/")
+	parents, complete, isIface, kindKnown := o.lookupParents(name)
+	if !complete || len(parents) == 0 {
+		return nil
+	}
+	if kindKnown && isIface {
+		var out []string
+		for _, p := range parents {
+			if p != "" && p != "java/lang/Object" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	if len(parents) <= 1 {
+		return nil
+	}
+	return slices.Clone(parents[1:])
+}
+
+func (o decompilerHierarchyOracle) IsInterface(internalName string) (bool, bool) {
+	_, _, isIface, kindKnown := o.lookupParents(internalName)
+	return isIface, kindKnown
 }
 
 func activeMoves(in []ssalower.Move) []core.ActiveSSAMove {
@@ -122,7 +238,7 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 		StackPhiByPC: map[uint16]core.StackPhiEvidence{},
 		Webs:         map[int]core.ActiveSSAWeb{}, LoadOriginByPC: map[uint16]core.ActiveSSAOrigin{},
 		NonBooleanWebs: map[int]bool{}, BooleanWebs: map[int]bool{},
-		LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}, DeadLocalStorePCs: map[uint16]bool{},
+		LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}, ResultWebByPC: map[uint16]int{}, DeadLocalStorePCs: map[uint16]bool{},
 		StoreFeedsPhi: map[uint16]bool{}, LoadReadsPhi: map[uint16]bool{}, IsThisRead: map[uint16]bool{},
 		IdentityThisStores: map[uint16]bool{}, ReceiverBindings: map[uint16]bool{}, EntryMoves: activeMoves(co.EntryMoves),
 		SitesByPC: map[uint16]core.ActiveSSASite{}, CatchByHandlerPC: map[uint16]core.ActiveSSACatch{},
@@ -132,7 +248,35 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 		if err := counter.Charge(uint64(len(w.Members) + len(inferred.LowerClasses) + len(inferred.UpperClasses))); err != nil {
 			return nil, err
 		}
-		web := core.ActiveSSAWeb{ID: int(w.ID), CanonicalVar: int(w.CanonicalVar), Type: w.Type.String(), RefClass: w.Type.Class, Width: w.Width, IsThis: w.IsThis, ParamSlot: w.ParamSlot, PreferredSlot: w.PreferredSlot, Temporary: w.Temporary, UseCount: w.UseCount, DominatorBlock: uint32(w.DominatorBlock), HasDominator: w.HasDominator, VariableID: utils.NewRootVariableId()}
+		web := core.ActiveSSAWeb{
+			ID:                     int(w.ID),
+			CanonicalVar:           int(w.CanonicalVar),
+			Type:                   w.Type.String(),
+			RefClass:               w.Type.Class,
+			InferredDescriptor:     inferred.Descriptor,
+			ResolvedClass:          inferred.ResolvedClass,
+			IntersectionClasses:    slices.Clone(inferred.IntersectionClasses),
+			AmbiguousIntersection:  inferred.AmbiguousIntersection,
+			SatisfiesUpperBounds:   inferred.SatisfiesUpperBounds,
+			RefConflict:            inferred.RefConflict,
+			CaptureTokenID:         inferred.CaptureTokenID,
+			CaptureUpperDescriptor: inferred.CaptureUpperDescriptor,
+			CaptureUpperSignature:  inferred.CaptureUpperSignature,
+			CaptureLowerSignature:  inferred.CaptureLowerSignature,
+			CaptureConflict:        inferred.CaptureConflict,
+			Width:                  w.Width,
+			IsThis:                 w.IsThis,
+			ParamSlot:              w.ParamSlot,
+			PreferredSlot:          w.PreferredSlot,
+			Temporary:              w.Temporary,
+			UseCount:               w.UseCount,
+			DominatorBlock:         uint32(w.DominatorBlock),
+			HasDominator:           w.HasDominator,
+			VariableID:             utils.NewRootVariableId(),
+		}
+		if !inferred.RefConflict && (inferred.SatisfiesUpperBounds || len(inferred.UpperClasses) == 0) && inferred.ResolvedClass != "" && (web.RefClass == "" || web.RefClass == "java/lang/Object") {
+			web.RefClass = inferred.ResolvedClass
+		}
 		if inferred.Int != typesolve.IntUnknown {
 			web.IntDescriptor = inferred.Descriptor
 		}
@@ -219,6 +363,13 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 	}
 	for _, rec := range low.SSA.Instructions {
 		ins, _ := low.IR.InstrByID(methodir.InstrID(rec.PC))
+		if len(rec.Results) == 1 {
+			resID, err := low.Values.Origin(rec.Results[0])
+			if err != nil {
+				return nil, err
+			}
+			p.ResultWebByPC[rec.PC] = int(co.WebOf[resID])
+		}
 		acc := core.LocalAccessOf(ins.Opcode)
 		if (!acc.Read && !acc.Write) || len(rec.Uses) == 0 {
 			continue
@@ -250,6 +401,12 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 			if isThis && p.MutableThisWeb == 0 {
 				p.IdentityThisStores[pc] = true
 			}
+		} else if acc.Read && acc.Write && len(rec.Results) == 1 {
+			resID, err := low.Values.Origin(rec.Results[0])
+			if err != nil {
+				return nil, err
+			}
+			p.StoreWebByPC[pc] = int(co.WebOf[resID])
 		}
 		if receiver && (ins.Opcode == core.OP_ASTORE || ins.Opcode == core.OP_ASTORE_0 || ins.Opcode == core.OP_ALOAD || ins.Opcode == core.OP_ALOAD_0) {
 			if isReceiverType(low.Values.Info[id].Type) {

@@ -650,7 +650,7 @@ func renderPackArmPostStmts(sts []statements.Statement, hasReturn, emitReturn bo
 }
 
 // planSwitchIfConstructorPackCarrier handles retained constructors whose `super(...)` /
-// `this(...)` call appears inside a switch/if decision (e.g. R8 horizontally-merged ctors)
+// `this(...)` call appears inside a switch or if statement
 // targeting one uniform `(ClassName, Descriptor)` signature across every arm.
 func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSourceBoundary, body []statements.Statement, code *CodeAttribute, method *MemberInfo) bool {
 	if c == nil || p == nil || method == nil || !c.options.RetainUnprovedSource || c.isGenuineEnum() || c.hasPackCarrierCtorCollision(method) {

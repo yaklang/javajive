@@ -125,8 +125,8 @@ func (j *JarWar) DumpToLocalFileSystem(dir string) error {
 	}
 
 	workers := runtime.GOMAXPROCS(0)
-	if workers > 16 {
-		workers = 16
+	if workers > 8 {
+		workers = 8
 	}
 	if workers < 1 {
 		workers = 1

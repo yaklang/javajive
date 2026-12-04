@@ -155,8 +155,8 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if !ok {
 				return nil, fmt.Errorf("invalid_input: missing instr %d", iid)
 			}
-			before := cur.Clone()
-			beforeOrig := append([]Origin(nil), curOrig...)
+			before := cur
+			beforeOrig := curOrig
 			ft := frametransfer.FromIR(ins)
 			if loc := effectiveLocal(ins); loc >= 0 {
 				ft.Local = loc
@@ -176,8 +176,8 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 				if err := charge(ctr, 1); err != nil {
 					return nil, err
 				}
-				fr := after.Clone()
-				og := append([]Origin(nil), afterOrig...)
+				var fr frametransfer.Frame
+				var og []Origin
 				if e.Kind == core.EdgeException {
 					if ex == nil {
 						return nil, fmt.Errorf("invalid_input: exception edge from nonthrowing pc %d", ins.PC)
@@ -189,10 +189,17 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 					og = originsFromFrame(fr, Origin{Kind: OriginInstr, PC: ins.PC, Slot: -1})
 					copy(og[:len(fr.Locals)], beforeOrig[:len(before.Locals)])
 					normalizeOrigins(fr, og) // constructor exceptions may invalidate aliases
-				}
-				old, exists := ef.normal[e.ID]
-				if exists && old.Equal(fr) && originsEqual(ef.orig[e.ID], og) {
-					continue
+					old, exists := ef.normal[e.ID]
+					if exists && old.Equal(fr) && originsEqual(ef.orig[e.ID], og) {
+						continue
+					}
+				} else {
+					old, exists := ef.normal[e.ID]
+					if exists && old.Equal(after) && originsEqual(ef.orig[e.ID], afterOrig) {
+						continue
+					}
+					fr = after.Clone()
+					og = append([]Origin(nil), afterOrig...)
 				}
 				ef.normal[e.ID] = fr
 				ef.orig[e.ID] = og

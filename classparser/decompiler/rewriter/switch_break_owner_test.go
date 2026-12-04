@@ -3,6 +3,7 @@ package rewriter
 import (
 	"testing"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
@@ -69,12 +70,14 @@ func TestSwitchCompletionTracksLabelledBreakAndRetarget(t *testing.T) {
 		t.Fatal("labelled break targeting a different switch must not complete outer switch normally")
 	}
 
-	// Retargeting a labelled switch that forms the entire body of an infinite
-	// loop must retarget nested `break SWITCH_1` leaves to the loop label and
-	// clear the now-unreferenced switch label.
-	retargetSwitchExitBreaks(outer, "LOOP_9")
-	if outer.Label != "" {
-		t.Fatalf("expected retargeted switch label cleared, got %q", outer.Label)
+	owner, exit, local := core.NewNode(outer), core.NewNode(ret), core.NewNode(innerMiss)
+	manager := &RewriteManager{switchBreaks: map[*statements.CustomStatement]switchBreakEdge{
+		brOuter: {owner: owner, destination: exit}, brOther: {owner: owner, destination: local},
+	}}
+	loop := &statements.DoWhileStatement{Label: "LOOP_9"}
+	manager.bindSwitchLoopExits(loop, func(n *core.Node) bool { return n == owner }, []*core.Node{exit})
+	if _, label, _ := brOther.SourceTransferProtocol(); label != "SWITCH_2" {
+		t.Fatalf("switch-local break rebound to %s", label)
 	}
 	kind, target, ok := brOuter.SourceTransferProtocol()
 	if !ok || kind != "break" || target != "LOOP_9" {

@@ -1,6 +1,7 @@
 package rewriter
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -11,7 +12,29 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/graph"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
+
+func TestIrreducibleProjectionFailureIsAtomic(t *testing.T) {
+	for _, limited := range []bool{false, true} {
+		m := splitFixture()
+		root := m.RootNode
+		id, label := m.currentNodeId, m.LabelId
+		input := &core.StructuringEvidence{PerSite: true, Blocks: []core.StructuringBlock{{PC: 3, Ops: []statements.Statement{statements.NewReturnStatement(nil)}}}}
+		if limited {
+			m.Work = workbudget.New(context.Background(), workbudget.Limits{MaxASTDepth: 1})
+		} else {
+			input.Blocks[0].Ops = nil
+		}
+		err := m.StructureControlFlow(input, false)
+		if err == nil || workbudget.Is(err) != limited {
+			t.Fatalf("limited=%t error=%v", limited, err)
+		}
+		if m.RootNode != root || m.currentNodeId != id || m.LabelId != label {
+			t.Fatal("failed projection changed manager")
+		}
+	}
+}
 
 func TestIrreducibleDispatchSyntheticNamesAreMethodLocal(t *testing.T) {
 	manager := &RewriteManager{}
@@ -260,7 +283,5 @@ func dispatchTestSCC(nodes, entries []*core.Node, source *core.Node) graph.SCC[*
 }
 
 func renderDispatchTestGraph(root *core.Node) string {
-	manager := NewRootStatementManager(root)
-	nodes, _ := manager.ToStatements(func(*core.Node) bool { return true })
-	return statements.StatementsString(core.NodesToStatements(nodes), &class_context.ClassContext{})
+	return statements.StatementsString(core.NodesToStatements(reachableGraphNodes(root)), &class_context.ClassContext{})
 }

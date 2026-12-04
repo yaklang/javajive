@@ -99,12 +99,7 @@ func TestAdversarialConstructorBindingPublicationRejectsStaleWriterAndOriginal(t
 			if err != nil || receipt == nil || !receipt.finish(source) {
 				t.Fatal("missing binding source frame", err)
 			}
-			d.ordinaryConstructorClassSource = receipt
-			result := d.sourceRewrite("binding-frame-test", "class_source", source, func(body string) string { return "/* independent body */" + body })
-			if result == source || strings.Count(result, bound.code) != 1 || !receipt.finish(result) {
-				t.Fatal("constructor changed or independent methods became uneditable")
-			}
-			if receipt.finish(result + "\nclass Shadow {}") {
+			if receipt.finish(source + "\nclass Shadow {}") {
 				t.Fatal("untracked declaration environment accepted")
 			}
 		})

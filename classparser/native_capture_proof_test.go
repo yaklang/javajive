@@ -126,39 +126,11 @@ func TestNativeAnonymousNumberingRequiresActualSourceOrder(t *testing.T) {
 	}
 }
 
-func TestNativeEnclosingSourceRecoveryKeepsCallerArgumentsAndProofLimits(t *testing.T) {
-	source := `consume(/*jdec-owned-anonymous-ordinal:1*/new Parent(outerArg) { int read(){return outerArg;} });`
-	for _, phase := range []string{"method_source", "class_source"} {
-		for _, scenario := range []string{"owned", "unowned", "precision", "canceled", "work cap"} {
-			t.Run(phase+"/"+scenario, func(t *testing.T) {
-				d := &ClassObjectDumper{options: DecompileOptions{Mode: Compatibility}, nativeAnonymousRoot: &nativeAnonymousFamily{}}
-				want := strings.Replace(source, "Parent(outerArg)", "Parent(changedArg)", 1)
-				wantCalls := 1
-				switch scenario {
-				case "unowned":
-					d.nativeAnonymousRoot = nil
-					want = strings.ReplaceAll(source, "outerArg", "changedArg")
-				case "precision":
-					d.options.Mode, want = Precision, source
-					wantCalls = 0
-				case "canceled":
-					ctx, cancel := context.WithCancel(context.Background())
-					cancel()
-					d.Work, want = workbudget.New(ctx, workbudget.Limits{}), source
-					wantCalls = 0
-				case "work cap":
-					d.Work, want = workbudget.New(nil, workbudget.Limits{MaxGraphScans: 1}), source
-					wantCalls = 0
-				}
-				calls := 0
-				got := d.sourceRewrite("scope-control", phase, source, func(s string) string {
-					calls++
-					return strings.ReplaceAll(s, "outerArg", "changedArg")
-				})
-				if got != want || calls != wantCalls {
-					t.Fatalf("scope/permission result: calls=%d\n%s\nwant %s", calls, got, want)
-				}
-			})
-		}
-	}
+func TestAdversarialGeneratedFieldNameKeepsAnonymousReceiver(t *testing.T) {
+	sources := map[string]string{"p/Base.java": `package p;public abstract class Base{protected Object var0;public Base(Object token){var0=token;}public abstract Object get();}`,
+		"q/LocalOwner.java":  `package q;public class LocalOwner{public static p.Base build(Object token){return new p.Base(token){public Object get(){return var0;}};}}`,
+		"q/LocalDriver.java": `package q;public class LocalDriver{public static void main(String[]args)throws Exception{int rows=0;for(Object token:new Object[]{null,new Object(),new StringBuilder("identity")}){p.Base value=LocalOwner.build(token);if(value.get()!=token||!value.getClass().isAnonymousClass()||value.getClass().getEnclosingMethod().getDeclaringClass()!=LocalOwner.class)throw new AssertionError("original field/receiver/identity/scope");rows++;}System.out.print(rows+":field:receiver:identity:scope");}}`}
+	testNativePrivateSetterCompiledFixtureWithPolicies(t, "q/LocalOwner", "q.LocalDriver", "3:field:receiver:identity:scope", func(t *testing.T, debug string) map[string][]byte {
+		return nativeCompileSourceReleaseClasses(t, sources, debug, "8")
+	}, nil, []string{"normal"})
 }

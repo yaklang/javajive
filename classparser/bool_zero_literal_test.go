@@ -8,20 +8,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 )
 
-func TestBooleanZeroLiteralSnippet(t *testing.T) {
-	in := "boolean var10 = this.excludeField(var9,true);\n\t\t\t\tif (((var10) == (0)) && (!(var11))){\n\t\t\t\t\tvar10 = 0;\n\t\t\t\t\tvar10 = 1;\n"
-	out := fixBooleanZeroLiteral(in)
-	if !strings.Contains(out, "(var10) == (false)") {
-		t.Fatalf("== 0 not rewritten:\n%s", out)
-	}
-	if !strings.Contains(out, "var10 = false;") {
-		t.Fatalf("= 0 not rewritten:\n%s", out)
-	}
-	if !strings.Contains(out, "var10 = true;") {
-		t.Fatalf("= 1 not rewritten:\n%s", out)
-	}
-}
-
 func TestJodaTwoDigitYearIntCmpIsLoadBearing(t *testing.T) {
 	raw, code, _ := reviewedFixtureMethod(t, "testdata/regression/TwoDigitYear.class", "parseInto", "")
 	assertReviewedOpcode(t, code, 104, core.OP_IINC, 7, 1)
@@ -66,6 +52,22 @@ func TestJsoupTokeniserBoolExprCmpZeroIsLoadBearing(t *testing.T) {
 		suffix := requireReviewedPattern(t, body, `boolean\s+(\w+)\s*=\s*this\.reader\.matches\(\(char\)\(59\)\);`)[1]
 		predicate := "Entities.isBaseNamedEntity(" + name + ")||Entities.isNamedEntity(" + name + ")&&" + suffix
 		start, end, ok := reviewedCanonicalPredicateIf(body, predicate, false)
+		if !ok {
+			// The predicate may be evaluated into a typed local before the branch.
+			declarations := regexp.MustCompile(`\bboolean\s+(\w+)\s*=\s*([^;]+);\s*(if\s*\()`).FindAllStringSubmatchIndex(body, -1)
+			for _, decl := range declarations {
+				name, value := body[decl[2]:decl[3]], body[decl[4]:decl[5]]
+				if _, _, matches := reviewedCanonicalPredicateIf("if (!("+value+")) {}", predicate, false); !matches {
+					continue
+				}
+				branch := decl[6]
+				offset, stop, matches := reviewedCanonicalPredicateIf(body[branch:], name, false)
+				if matches && offset == 0 {
+					start, end, ok = branch, branch+stop, true
+					break
+				}
+			}
+		}
 		if !ok {
 			t.Fatalf("canonical predicate has an invalid consumer or changed evaluation order:\n%s", body)
 		}

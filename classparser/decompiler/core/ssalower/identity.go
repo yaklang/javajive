@@ -65,12 +65,26 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 			k = n
 		}
 	}
-	all := append([]ValueKey(nil), keys...)
-	for a, b := range aliases {
-		all = append(all, a, b)
+	seenAll := make(map[ValueKey]bool)
+	uniqueAll := make([]ValueKey, 0, len(aliases)*2+64)
+	for _, k := range keys {
+		if !seenAll[k] {
+			seenAll[k] = true
+			uniqueAll = append(uniqueAll, k)
+		}
 	}
-	set := make(map[ValueKey]bool, len(all))
-	for _, k := range all {
+	for a, b := range aliases {
+		if !seenAll[a] {
+			seenAll[a] = true
+			uniqueAll = append(uniqueAll, a)
+		}
+		if !seenAll[b] {
+			seenAll[b] = true
+			uniqueAll = append(uniqueAll, b)
+		}
+	}
+	set := make(map[ValueKey]bool, len(uniqueAll))
+	for _, k := range uniqueAll {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
@@ -105,7 +119,7 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 	if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
 		return nil, err
 	}
-	r := &ValueRegistry{ids: make(map[ValueKey]VarID, len(all)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
+	r := &ValueRegistry{ids: make(map[ValueKey]VarID, len(uniqueAll)+len(sorted)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
 	for _, k := range sorted {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
@@ -113,7 +127,7 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 		r.ids[k] = r.next
 		r.next++
 	}
-	for _, k := range all {
+	for _, k := range uniqueAll {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
@@ -153,6 +167,13 @@ func registryFor(fn *ssabuild.Function) (*ValueRegistry, error) {
 
 func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter) (*ValueRegistry, error) {
 	keys := []ValueKey{}
+	seenKey := map[ValueKey]bool{}
+	addKey := func(k ValueKey) {
+		if !seenKey[k] {
+			seenKey[k] = true
+			keys = append(keys, k)
+		}
+	}
 	aliases := map[ValueKey]ValueKey{}
 	types := map[ValueKey]ValueInfo{}
 	register := func(o ssabuild.Origin, t frametransfer.Type) error {
@@ -163,7 +184,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			return nil
 		}
 		k := OriginKey(o)
-		keys = append(keys, k)
+		addKey(k)
 		if prev, ok := types[k]; ok && prev.Type.Kind == frametransfer.Ref && (t.Kind == frametransfer.UninitNew || t.Kind == frametransfer.UninitThis) {
 			return nil
 		}
@@ -251,7 +272,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 				return nil, err
 			}
 			if o.Kind != ssabuild.OriginTop {
-				keys = append(keys, OriginKey(o))
+				addKey(OriginKey(o))
 			}
 		}
 		for _, o := range v.Results {
@@ -259,7 +280,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 				return nil, err
 			}
 			if o.Kind != ssabuild.OriginTop {
-				keys = append(keys, OriginKey(o))
+				addKey(OriginKey(o))
 			}
 		}
 	}
@@ -302,7 +323,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			return nil, fmt.Errorf("invalid_input: duplicate phi slot")
 		}
 		aliases[use] = PhiKey(p)
-		keys = append(keys, PhiKey(p))
+		addKey(PhiKey(p))
 		types[PhiKey(p)] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width()}
 		for _, op := range p.Operands {
 			if err := chargeWork(counter, 1); err != nil {
@@ -312,7 +333,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 				return nil, fmt.Errorf("invalid_input: phi %d has top operand", p.ID)
 			}
 			k := OriginKey(op.Origin)
-			keys = append(keys, k)
+			addKey(k)
 			if _, ok := types[k]; !ok {
 				types[k] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width(), Origin: op.Origin}
 			}

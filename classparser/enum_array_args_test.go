@@ -8,10 +8,7 @@ import (
 	"testing"
 )
 
-// In Compatibility mode, javac-lowered enum constructor arguments may spill
-// initialized arrays into <clinit> locals. Rebuilding those locals as enum
-// arguments must preserve array contents and visible side-effect order.
-// Precision deliberately excludes this legacy source-recovery pipeline.
+// Rebuilding enum argument arrays must preserve contents and effect order.
 func TestEnumArrayConstructorArgsRoundTrip(t *testing.T) {
 	original, classes := t04CompileRun(t, "17", "EnumArrayArgsMain", map[string]string{
 		"EnumArrayArgsMain.java": `public class EnumArrayArgsMain {
@@ -69,19 +66,13 @@ func TestEnumArrayConstructorArgsRoundTrip(t *testing.T) {
 	reDir, outDir := t.TempDir(), t.TempDir()
 	var javaFiles []string
 	var allSource strings.Builder
-	usedEnumRecovery := false
 	for name, raw := range classes {
-		result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Compatibility, Resolve: resolver})
+		result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, Resolve: resolver})
 		if err != nil {
 			t.Fatalf("decompile %s: %v", name, err)
 		}
 		if result.Source == "" {
 			t.Fatalf("decompile %s produced empty source (status=%s)", name, result.Status)
-		}
-		for _, rule := range result.RulesApplied {
-			if rule.Rule == "fixEnumClinitIllegalNew" {
-				usedEnumRecovery = true
-			}
 		}
 		allSource.WriteString(result.Source)
 		allSource.WriteByte('\n')
@@ -97,10 +88,7 @@ func TestEnumArrayConstructorArgsRoundTrip(t *testing.T) {
 	cmd.Dir = reDir
 	cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("recompile compatibility output: %v\n%s\n----- source -----\n%s", err, out, source)
-	}
-	if !usedEnumRecovery {
-		t.Fatal("compatibility decompilation did not report enum constant recovery")
+		t.Fatalf("recompile Precision output: %v\n%s\n----- source -----\n%s", err, out, source)
 	}
 	if !strings.Contains(source, "FIRST(mark(1), new int[]{mark(2)}, new String[]{markText(3)}, mark(4))") || !strings.Contains(source, "SECOND(mark(5), new int[]{mark(6)}, new String[]{markText(7)}, mark(8))") {
 		t.Fatalf("enum constant array arguments were not reconstructed:\n%s", source)
@@ -113,10 +101,10 @@ func TestEnumArrayConstructorArgsRoundTrip(t *testing.T) {
 	}
 }
 
-func TestZxingEnumMultipleSpilledArrayArgumentsRoundTrip(t *testing.T) {
-	original, classes := t04CompileRun(t, "17", "com.google.zxing.ZxingEnumArraySpillMain", map[string]string{
-		"ZxingEnumArraySpillMain.java": `package com.google.zxing;
-public class ZxingEnumArraySpillMain {
+func TestEnumMultipleSpilledArrayArgumentsRoundTrip(t *testing.T) {
+	original, classes := t04CompileRun(t, "17", "probe.enumargs.EnumArraySpillMain", map[string]string{
+		"EnumArraySpillMain.java": `package probe.enumargs;
+public class EnumArraySpillMain {
   enum Code {
     FIRST(new int[]{mark(1), mark(2)}, new String[0]),
     SECOND(new int[]{mark(3), mark(4)}, new String[]{markText(5)}),
@@ -155,7 +143,7 @@ public class ZxingEnumArraySpillMain {
 }`,
 	})
 	want := "3:7:6:alias-5:123456\n"
-	if original != want {
+	if strings.ReplaceAll(original, "\r\n", "\n") != want {
 		t.Fatalf("independent javac/java oracle changed: got %q want %q", original, want)
 	}
 	javac, java := t04Tools(t)
@@ -171,7 +159,7 @@ public class ZxingEnumArraySpillMain {
 	var javaFiles []string
 	var allSource strings.Builder
 	for name, raw := range classes {
-		result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Compatibility, Resolve: resolver})
+		result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, Resolve: resolver})
 		if err != nil {
 			t.Fatalf("decompile %s: %v", name, err)
 		}
@@ -193,48 +181,9 @@ public class ZxingEnumArraySpillMain {
 	cmd := exec.Command(javac, args...)
 	cmd.Dir = reDir
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("recompile compatibility output: %v\n%s\n----- source -----\n%s", err, out, allSource.String())
+		t.Fatalf("recompile Precision output: %v\n%s\n----- source -----\n%s", err, out, allSource.String())
 	}
-	if got := t04RunJava(t, java, outDir, "com.google.zxing.ZxingEnumArraySpillMain"); got != want {
+	if got := t04RunJava(t, java, outDir, "probe.enumargs.EnumArraySpillMain"); got != original {
 		t.Fatalf("enum spill runtime mismatch: got %q want %q", got, want)
-	}
-}
-
-func TestEnumClinitArrayTempDoesNotMoveAcrossEffects(t *testing.T) {
-	cases := map[string]string{
-		"intervening side effect": "enum X {\n\tFIRST;\n\tstatic {\n\t\tint[] var0 = new int[]{mark(1)};\n\t\tmark(2);\n\t\tFIRST = new X(\"FIRST\",0,var0);\n\t\t$VALUES = $values();\n\t}\n}\n",
-		"repeated consumer":       "enum X {\n\tFIRST;\n\tstatic {\n\t\tint[] var0 = new int[]{mark(1)};\n\t\tFIRST = new X(\"FIRST\",0,var0,var0);\n\t\t$VALUES = $values();\n\t}\n}\n",
-	}
-	for name, in := range cases {
-		t.Run(name, func(t *testing.T) {
-			out := fixEnumClinitIllegalNew(in)
-			if strings.Contains(out, "FIRST(new int[]") {
-				t.Fatalf("moved an unsafe array initializer:\n%s", out)
-			}
-			if !strings.Contains(out, "int[] var0 = new int[]{mark(1)};") || !strings.Contains(out, "FIRST = new X(\"FIRST\",0,") {
-				t.Fatalf("unsupported enum initializer shape was not preserved:\n%s", out)
-			}
-		})
-	}
-
-}
-
-func TestEnumClinitFoldsMultipleContiguousArgumentSpills(t *testing.T) {
-	input := `enum X {
-	FIRST, SECOND(7);
-	static {
-		int[] var0 = new int[]{mark(1)};
-		String[] var1 = new String[]{markText(2)};
-		FIRST = new X("FIRST",0,var0,var1);
-		$VALUES = $values();
-	}
-}
-`
-	got := fixEnumClinitIllegalNew(input)
-	if !strings.Contains(got, `FIRST(new int[]{mark(1)}, new String[]{markText(2)})`) {
-		t.Fatalf("independent contiguous spills were not folded into the enum constant:\n%s", got)
-	}
-	if strings.Contains(got, "FIRST = new X(") || strings.Contains(got, "int[] var0") || strings.Contains(got, "String[] var1") {
-		t.Fatalf("consumed constructor spills remain in the class initializer:\n%s", got)
 	}
 }

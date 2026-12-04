@@ -1,6 +1,7 @@
 package rewriter
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -50,10 +51,11 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 	protectedStops := typedProtectedIfCollectionStops(manager, ifNode)
 	forwardStops := pendingForwardRegionExits(manager, ifNode)
 	trueNode, falseNode := ifBranchNodes(ifNode)
-	//ifNode.RemoveAllNext()
+	var sharedTarget *core.Node
 	if trueNode == falseNode {
+		sharedTarget = trueNode
 		trueNode = nil
-		trueNode = nil
+		falseNode = nil
 	}
 	domNodes := utils2.NodeFilter(ifNode.Next, func(node *core.Node) bool {
 		return slices.Contains(manager.DominatorMap[ifNode], node)
@@ -65,7 +67,6 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 	originNodeStatement := ifNode.Statement
 
 	ifStatementNode := manager.NewNode(ifStatement)
-	manager.replaceStructuredNode(ifNode, ifStatementNode)
 	checkIsEndNode := func(node1, node2 *core.Node) bool {
 		if node1 == nil || node2 == nil || forwardStops[node1] {
 			return false
@@ -113,20 +114,28 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 		}
 		return false
 	}
+	endNodes := []*core.Node{}
 	if checkIsEndNode(trueNode, falseNode) {
+		endNodes = append(endNodes, falseNode)
 		falseNode = nil
 	}
 	if checkIsEndNode(falseNode, trueNode) {
+		endNodes = append(endNodes, trueNode)
 		trueNode = nil
 	}
-	endNodes := []*core.Node{}
-	getBody := func(bodyStartNode *core.Node) ([](*core.Node), error) {
+	if sharedTarget != nil {
+		endNodes = append(endNodes, sharedTarget)
+	}
+	getBody := func(bodyStartNode, otherArm *core.Node) ([]*core.Node, error) {
 		sts := []*core.Node{}
 		if !slices.Contains(manager.DominatorMap[ifNode], bodyStartNode) {
 			return sts, nil
 		}
 		err := core.WalkGraph[*core.Node](bodyStartNode, func(node *core.Node) ([]*core.Node, error) {
-			if forwardStops[node] {
+			if node == ifNode {
+				return nil, fmt.Errorf("unbound conditional backedge at node %d", node.Id)
+			}
+			if node == otherArm || forwardStops[node] {
 				endNodes = append(endNodes, node)
 				return nil, nil
 			}
@@ -136,8 +145,9 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 			}
 			err := manager.CheckVisitedNode(node)
 			if err != nil {
-				// Node was already visited (shared merge point). Skip it instead
-				// of failing the entire method.
+				// The earlier owner retains this shared continuation. Preserve
+				// the edge on the new container without copying its subtree.
+				endNodes = append(endNodes, node)
 				return nil, nil
 			}
 			sts = append(sts, node)
@@ -159,20 +169,37 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 	condition := originNodeStatement.(*statements.ConditionStatement).Condition
 	ifStatement.Condition = condition
 	ifBodyNodes := []*core.Node{}
-	copyIfBody := false
+	var copied []*core.Node
 	// Normal-join extraction above can remove either arm: that path is now a
 	// shared continuation, not a second body eligible for shared-body copying.
 	if trueNode != nil && falseNode != nil && IsEndNode(ifNode.MergeNode) && len(trueNode.Source) > 1 && len(falseNode.Source) > 1 && !forwardStops[trueNode] && !forwardStops[falseNode] {
-		copyIfBody = true
-		trueNode.RemoveSource(ifStatementNode)
+		// Only a sealed, single-successor terminal fragment may be duplicated.
+		// A path to the header, the other arm or a region frontier has a
+		// different owner and must retain its original graph edge.
+		seen := map[*core.Node]bool{ifNode: true, falseNode: true}
+		for n := trueNode; n != nil && !seen[n] && !protectedStops[n] && !forwardStops[n]; {
+			seen[n] = true
+			copied = append(copied, n)
+			if isMethodExitTerminator(n) {
+				break
+			}
+			if len(n.Next) != 1 || encodedJumpTo(n, n.Next[0]) {
+				break
+			}
+			n = n.Next[0]
+		}
+		if len(copied) > 0 && isMethodExitTerminator(copied[len(copied)-1]) {
+			ifNode.RemoveNext(trueNode)
+		} else {
+			copied = nil
+		}
 	}
 	if trueNode != nil {
-		if copyIfBody {
-			sts := WalkNodeToList(trueNode)
-			ifStatement.IfBody = core.NodesToStatements(sts)
-			ifBodyNodes = append(ifBodyNodes, sts...)
+		if len(copied) > 0 {
+			ifStatement.IfBody = core.NodesToStatements(copied)
+			ifBodyNodes = append(ifBodyNodes, copied...)
 		} else {
-			ifBody, err := getBody(trueNode)
+			ifBody, err := getBody(trueNode, falseNode)
 			if err != nil {
 				return err
 			}
@@ -181,7 +208,7 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 		}
 	}
 	if falseNode != nil {
-		elseBody, err := getBody(falseNode)
+		elseBody, err := getBody(falseNode, trueNode)
 		if err != nil {
 			return err
 		}
@@ -194,8 +221,7 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 		}
 		return !IsEndNode(node)
 	})
-	// An if whose arm can `return`/`throw` (e.g. Jackson's deserializeAndSet, where the true arm
-	// has `if (skipNulls) return;`) ends up with the early-exit terminator AND the real fall-through
+	// An if whose arm can return or throw can have both the early exit and the real fall-through
 	// continuation both wired as Next of the structured if node. That gives the if two Next edges,
 	// and the linear statement collector aborts with "multiple next", degrading the whole method to
 	// a stub. The early-exit terminator is not a real continuation (it ends its path), so drop it -
@@ -207,6 +233,7 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 			return !isMethodExitTerminator(node)
 		})
 	}
+	manager.replaceStructuredNode(ifNode, ifStatementNode)
 	for _, node := range NodeDeduplication(endNodes) {
 		ifStatementNode.AddNext(node)
 	}
@@ -349,7 +376,7 @@ func splitSharedTerminalLeaves(manager *RewriteManager, condition *core.Node) {
 			value := loopStepOperand(st.JavaValue)
 			_, literal := value.(*values.JavaLiteral)
 			literal = literal || value == values.JavaNull
-			if st.JavaValue == nil || (literal && st.HasOriginPC && target.HasOriginPC &&
+			if st.JavaValue == nil || (manager.splitNormalGraph && st.HasOriginPC && target.HasOriginPC && st.OriginPC == target.OriginPC) || (literal && st.HasOriginPC && target.HasOriginPC &&
 				st.OriginPC == target.OriginPC && sameProtectedMembership(manager.RootNode, condition, target)) ||
 				sharedReturnCanFollowEdge(manager, condition, target, st) {
 				copy := *st

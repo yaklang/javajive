@@ -151,12 +151,15 @@ func TestAdversarialConstructorIrreducibleDispatch(t *testing.T) {
 		raw := mustBuildClass(t, c)
 		src := decompileShadowCompat(t, raw)
 		superIdx := strings.Index(src, "super();")
-		switchIdx := strings.Index(src, "switch (")
-		if switchIdx < 0 || strings.Contains(src, "undecompilable method body") {
-			t.Fatalf("expected post-super irreducible dispatch recovery:\n%s", src)
+		loopIdx := strings.Index(src, "while (")
+		if loopIdx < 0 {
+			loopIdx = strings.Index(src, "switch (")
 		}
-		if superIdx < 0 || superIdx > switchIdx {
-			t.Fatalf("super() must precede irreducible switch:\n%s", src)
+		if loopIdx < 0 || strings.Contains(src, "undecompilable method body") {
+			t.Fatalf("expected post-super irreducible CNS loop or dispatch recovery:\n%s", src)
+		}
+		if superIdx < 0 || superIdx > loopIdx {
+			t.Fatalf("super() must precede recovered post-super loop/dispatch:\n%s", src)
 		}
 	})
 
@@ -185,8 +188,8 @@ func TestAdversarialConstructorIrreducibleDispatch(t *testing.T) {
 
 		raw := mustBuildClass(t, c)
 		res, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision})
-		if err == nil && !strings.Contains(res.Source, "constructor state dispatch is unsupported") {
-			t.Fatalf("expected pre-super irreducible refusal, got err=%v src=%s", err, res.Source)
+		if err == nil && (len(res.StubMethods) == 0 || !strings.Contains(res.Source, "unsupported_irreducible_control_flow")) {
+			t.Fatalf("expected pre-super irreducible refusal, got err=%v stubs=%v src=%s", err, res.StubMethods, res.Source)
 		}
 	})
 }

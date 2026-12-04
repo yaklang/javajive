@@ -1,12 +1,9 @@
 package jarwar
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -18,7 +15,6 @@ import (
 func TestArchiveModeAndRecoveryEvidence(t *testing.T) {
 	const owner = "pkg/ModeFixture"
 	const entry = owner + ".class"
-	const candidate = "hardjar_shape/wrapClassForNameAsRawClass"
 	b := classfilebuilder.NewClass(owner, "java/lang/Object", classfilebuilder.ACC_PUBLIC|classfilebuilder.ACC_SUPER)
 	b.AddMethod(classfilebuilder.ACC_PUBLIC|classfilebuilder.ACC_STATIC|classfilebuilder.ACC_NATIVE, "sink", "(Ljava/lang/Class;)V")
 	sinkRef, err := b.Pool().Methodref(owner, "sink", "(Ljava/lang/Class;)V")
@@ -42,7 +38,6 @@ func TestArchiveModeAndRecoveryEvidence(t *testing.T) {
 	nested := t23ZipOrdered(t, []zipEntry{{entry, classBytes}})
 	archive := t23WriteArchive(t, t23ZipOrdered(t, []zipEntry{{entry, classBytes}, {"dep.jar", nested}}), ".jar")
 	classFile := t23WriteArchive(t, classBytes, ".class")
-	wantHash := fmt.Sprintf("%x", sha256.Sum256(classBytes))
 
 	for _, test := range []struct {
 		name     string
@@ -73,37 +68,11 @@ func TestArchiveModeAndRecoveryEvidence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if test.mode == classparser.Precision {
-					if len(result.RulesApplied) != 0 || len(result.RecoveryEvidence) != 0 || strings.Contains(string(source), "(Class)(Class.forName(") {
-						t.Fatalf("%s ran compatibility recovery: %#v\n%s", result.SourcePath, result, source)
-					}
-					if !slices.ContainsFunc(result.Diagnostics, func(d classparser.DecompileDiagnostic) bool {
-						return d.Code == "legacy_source_recovery_disabled"
-					}) {
-						t.Fatalf("%s did not report Precision mode: %#v", result.SourcePath, result.Diagnostics)
-					}
-					continue
+				if len(result.RulesApplied) != 0 || len(result.RecoveryEvidence) != 0 {
+					t.Fatalf("%s reported a retired source rule: %#v", result.SourcePath, result)
 				}
-				if !slices.ContainsFunc(result.RulesApplied, func(r classparser.RewriteRecord) bool {
-					return r.Rule == "fixHardjarShapes" && r.Phase == "class_source" && r.BeforeHash != "" && r.AfterHash != "" && r.BeforeHash != r.AfterHash
-				}) || !strings.Contains(string(source), "(Class)(Class.forName(") {
-					t.Fatalf("%s missing compatibility rewrite: %#v\n%s", result.SourcePath, result.RulesApplied, source)
-				}
-				if !test.evidence {
-					if len(result.RecoveryEvidence) != 0 {
-						t.Fatalf("%s emitted evidence by default: %#v", result.SourcePath, result.RecoveryEvidence)
-					}
-					continue
-				}
-				want := classparser.RecoveryObligationObservation{
-					Schema: "javajive.recovery-observation/v1", Candidate: candidate, State: classparser.RecoveryRuleUnproved,
-					Obligation: "compatibility_source_subrewrite", Scope: "class_source/fixHardjarShapes",
-					InputHash: wantHash, Owner: owner, DelegationPC: -1,
-				}
-				if !slices.ContainsFunc(result.RecoveryEvidence, func(o classparser.RecoveryObligationObservation) bool {
-					return reflect.DeepEqual(o, want)
-				}) {
-					t.Fatalf("%s missing sub-rule evidence: %#v", result.SourcePath, result.RecoveryEvidence)
+				if !strings.Contains(string(source), "Class.forName(") || !strings.Contains(string(source), "sink(") {
+					t.Fatalf("%s lost its invocation chain:\n%s", result.SourcePath, source)
 				}
 			}
 			options.Structured = false
@@ -124,7 +93,7 @@ func TestArchiveModeAndRecoveryEvidence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(string(source), "Class.forName(") || strings.Contains(string(source), "(Class)(Class.forName(") != (test.mode != classparser.Precision) {
+				if !strings.Contains(string(source), "Class.forName(") || !strings.Contains(string(source), "sink(") {
 					t.Fatalf("unexpected source from %s in %s mode:\n%s", output, test.name, source)
 				}
 			}

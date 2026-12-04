@@ -180,29 +180,7 @@ func TestAdversarialP1CheckedEscapeIncompleteHierarchy(t *testing.T) {
 	}
 }
 
-func TestAdversarialP1ExceptionSentinelAndNilSlotSafe(t *testing.T) {
-	in := strings.Join([]string{
-		"}catch(Throwable var21){",
-		"	Throwable var17 = Exception;",
-		"	if ((var14) != (null)){",
-		"		Throwable var18_1 = Exception;",
-		"		var21.addSuppressed(var18_1);",
-		"		var14.close();",
-		"	}",
-		"	throw var21;",
-		"}",
-	}, "\n")
-	out := fixLeakedExceptionSentinelCode(in)
-	if hasExceptionSentinel(out) {
-		t.Fatalf("expected leaked sentinels recovered/cleaned, got:\n%s", out)
-	}
-	if !strings.Contains(out, "try{") || !strings.Contains(out, "var14.close();") || !strings.Contains(out, "var21.addSuppressed(var18_1);") {
-		t.Fatalf("expected try/catch close suppression block, got:\n%s", out)
-	}
-	if strings.Contains(out, "var17") {
-		t.Fatalf("expected dead var17 sentinel stripped, got:\n%s", out)
-	}
-
+func TestAdversarialP1NilSlotSafe(t *testing.T) {
 	// Nil JavaRef and nil-inner SlotValue must never panic on String/Type.
 	var nilRef *values.JavaRef
 	if got := nilRef.String(nil); got == "" {

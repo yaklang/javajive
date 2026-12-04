@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 // This unit harness retains packets from the real method publisher. Production
@@ -57,40 +55,14 @@ func TestAdversarialOrdinaryConstructorClassRecoveryKeepsDeclarationBindings(t *
 		if err != nil || s == nil || !s.finish(source) {
 			t.Fatal("actual class frame", err)
 		}
-		d.ordinaryConstructorClassSource = s
 		return d, source, s, methods, spans
 	}
-	t.Run("unrelated body remains editable without borrowing a sibling context", func(t *testing.T) {
-		d, source, s, _, _ := setup(t)
-		calls := 0
-		rule := func(text string) string {
-			calls++
-			text = strings.ReplaceAll(text, "ObserveBase(", "Object(")
-			text = strings.ReplaceAll(text, "static int field", "static int capturedName")
-			return strings.ReplaceAll(text, "visible", "updated")
-		}
-		if rule(source) == source {
-			t.Fatal("mutant control did not change the whole source")
-		}
-		calls = 0
-		d.FuncCtx.FunctionName, d.FuncCtx.CurrentMethodDesc = "otherMethod", "()V"
-		out := d.sourceRewrite("ordinary-frame-test", "class_source", source, rule)
-		if calls != 1 || out != strings.Replace(source, "visible", "updated", 1) || !s.finish(out) {
-			t.Fatalf("frame leaked a declaration or froze the unrelated body: calls=%d\n%s", calls, out)
-		}
-		if s.finish(out + "\nclass Shadow {}") {
-			t.Fatal("untracked class-level binding change was published")
-		}
-	})
-	t.Run("cycle rejection does not commit a draft", func(t *testing.T) {
-		d, source, s, _, _ := setup(t)
-		d.report = &DecompileResult{}
-		next := d.sourceRewrite("first", "class_source", source, func(x string) string { return strings.ReplaceAll(x, "visible", "updated") })
-		if next == source || !s.finish(next) {
-			t.Fatal("forward draft was not committed")
-		}
-		if out := d.sourceRewrite("reverse", "class_source", next, func(x string) string { return strings.ReplaceAll(x, "updated", "visible") }); out != next || !s.finish(next) {
-			t.Fatal("rejected cycle consumed or changed the current frame")
+	t.Run("changed source cannot reopen a published receipt", func(t *testing.T) {
+		_, source, receipt, _, _ := setup(t)
+		for _, changed := range []string{strings.Replace(source, "visible", "updated", 1), source + "\nclass Shadow {}"} {
+			if changed == source || receipt.finish(changed) {
+				t.Fatal("accepted changed class publication")
+			}
 		}
 	})
 	t.Run("trusted retry cache copy keeps the same consumed publication", func(t *testing.T) {
@@ -102,14 +74,6 @@ func TestAdversarialOrdinaryConstructorClassRecoveryKeepsDeclarationBindings(t *
 			t.Fatal("copying a cache container revoked an unchanged original publication")
 		}
 	})
-	for _, replacement := range []string{"} class Shadow {} {", `return "unterminated;`, "// no closing newline", `\u007d class Shadow {`, "{", ")"} {
-		t.Run("reject body escape "+replacement, func(t *testing.T) {
-			d, source, s, _, _ := setup(t)
-			if out := d.sourceRewrite("escape", "class_source", source, func(string) string { return replacement }); out != source || !s.finish(source) {
-				t.Fatal("an unsealed body escaped its actual writer port")
-			}
-		})
-	}
 	for _, variant := range []string{"shifted span", "missing span", "reordered spans", "stale body range", "changed packet", "stale original Code", "wrong saved context"} {
 		t.Run(variant, func(t *testing.T) {
 			d, source, s, methods, spans := setup(t)
@@ -142,14 +106,7 @@ func TestAdversarialOrdinaryConstructorClassRecoveryKeepsDeclarationBindings(t *
 			}
 		})
 	}
-	t.Run("shared budget is not reset for body recovery", func(t *testing.T) {
-		d, source, s, _, _ := setup(t)
-		d.Work = workbudget.New(nil, workbudget.Limits{MaxRequestWork: 1})
-		calls := 0
-		if out := d.sourceRewrite("bounded", "class_source", source, func(string) string { calls++; return "return null;" }); out != source || calls != 0 || d.Work.Err() == nil || s.finish(source) {
-			t.Fatal("body recovery escaped cancellation/work admission")
-		}
-	})
+
 }
 
 func TestAdversarialOrdinaryConstructorSourceBodyPortClosure(t *testing.T) {

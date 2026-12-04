@@ -58,6 +58,15 @@ type handlerCoverageKey struct {
 	to    *OpCode
 }
 
+type ExceptionLayoutWitness struct {
+	PC            uint16
+	First, Second int
+}
+
+func (w *ExceptionLayoutWitness) Error() string {
+	return fmt.Sprintf("unsupported_overlapping_protected_ranges: region near PC %d (handlers %d and %d)", w.PC, w.First, w.Second)
+}
+
 // ValidateExceptionRegions rejects protected ranges that overlap without being
 // nested (the structurer cannot prove a Java try nest). Nested, identical, and
 // disjoint ranges are accepted. Shared handlers with a normal tail are not
@@ -144,7 +153,7 @@ func (g *SemanticCFG) ValidateExceptionRegions() error {
 	}
 	if allSingle {
 		if a, b, ok := crossingSingleSpanCoverage(keys, byKey); ok {
-			return fmt.Errorf("unsupported_overlapping_protected_ranges: region near PC %d (handlers %d and %d)", pcs[byKey[a].spans[0].start], byKey[a].order, byKey[b].order)
+			return &ExceptionLayoutWitness{uint16(pcs[byKey[a].spans[0].start]), byKey[a].order, byKey[b].order}
 		}
 		return nil
 	}
@@ -159,7 +168,7 @@ func (g *SemanticCFG) ValidateExceptionRegions() error {
 			if bStart := pcs[b.spans[0].start]; bStart < int(pc) {
 				pc = uint16(bStart)
 			}
-			return fmt.Errorf("unsupported_overlapping_protected_ranges: region near PC %d (handlers %d and %d)", pc, a.order, b.order)
+			return &ExceptionLayoutWitness{pc, a.order, b.order}
 		}
 	}
 	return nil

@@ -18,6 +18,44 @@ type forwardRegion struct {
 	protectedRanges [][2]int
 }
 
+// WithForwardDeclarationScopes exposes a labelled block to declaration passes
+// through their existing single-execution scope representation. The scope
+// includes names escaping to the following statement. Restore the original
+// lexical owner before completion analysis and rendering.
+func (manager *RewriteManager) WithForwardDeclarationScopes(roots *[]statements.Statement, rewrite func()) {
+	if !manager.hasForwardBlock {
+		rewrite()
+		return
+	}
+	original := map[*statements.DoWhileStatement]*statements.LabeledBlockStatement{}
+	var visit func(*[]statements.Statement, bool)
+	visit = func(list *[]statements.Statement, restore bool) {
+		for i, st := range *list {
+			if b, ok := st.(*statements.LabeledBlockStatement); ok && !restore {
+				scope := statements.NewDoWhileStatement(values.NewJavaLiteral(false, types.NewJavaPrimer(types.JavaBoolean)), b.Body)
+				scope.Label = b.Label
+				original[scope] = b
+				(*list)[i] = scope
+				st = scope
+			}
+			for _, child := range childStatementLists(st) {
+				visit(child, restore)
+			}
+			if scope, ok := st.(*statements.DoWhileStatement); ok && restore {
+				if b := original[scope]; b != nil {
+					b.Body = scope.Body
+					(*list)[i] = b
+				}
+			}
+		}
+	}
+	visit(roots, false)
+	if len(original) > 0 {
+		defer visit(roots, true)
+	}
+	rewrite()
+}
+
 type forwardEdge struct{ from, to *core.Node }
 
 func (manager *RewriteManager) primaryForwardRegion(owner *core.Node) *forwardRegion {
@@ -578,6 +616,19 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	barriers := forwardEnclosingBarriers(manager, owner, nil)
 	whileSet := manager.whileNodeSet()
 	exitDom := utils2.IsDominate(manager.DominatorMap, owner, exit)
+	// A labelled block introduces no implicit loop or switch target. A
+	// previously structured arm may therefore keep an abrupt edge to an
+	// enclosing loop when that loop is proved to dominate this entire block.
+	enclosingLoops := 0
+	for loop := range whileSet {
+		if barriers[loop] {
+			enclosingLoops = 1
+			break
+		}
+	}
+	isEnclosingTransfer := func(n, target *core.Node) bool {
+		return whileSet[target] && barriers[target] && encodedJumpTo(n, target)
+	}
 	needsTailCheck := false
 	for _, r := range manager.forwardRegions[owner] {
 		if r == nil || r.exit == nil {
@@ -721,16 +772,20 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 			if !sameDomain(n) {
 				return false
 			}
-		case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement:
-			if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
+		case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement:
+			if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
 				return false
 			}
 		case *statements.SwitchStatement, *statements.ForStatement, *statements.SynchronizedStatement:
-			if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
+			if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
 				return false
 			}
 		case *statements.CustomStatement:
 			kind, label, ok := n.Statement.(*statements.CustomStatement).SourceTransferProtocol()
+			if t, bound := manager.loopTransfers[n]; ok && bound && t.kind == kind && len(n.Next) == 1 && n.Next[0] == t.target && isEnclosingTransfer(n, t.target) {
+				state[n] = 2
+				return true
+			}
 			if !ok || kind != "break" || len(n.Next) != 1 {
 				return false
 			}
@@ -756,6 +811,9 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				return false
 			}
 			if encodedJumpTo(n, next) {
+				if isEnclosingTransfer(n, next) {
+					continue
+				}
 				rk := allowedExit[next]
 				if rk == regionInvalid {
 					return false
@@ -833,7 +891,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				if !sameDomain(n) {
 					return false
 				}
-			case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement:
+			case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement:
 				if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
 					return false
 				}
@@ -952,6 +1010,8 @@ func forwardBlockKeepsTransferBindingsDepth(st statements.Statement, loops, swit
 		return x != nil
 	case *statements.IfStatement:
 		return x != nil && x.Condition != nil && block(x.IfBody, loops, switches) && block(x.ElseBody, loops, switches)
+	case *statements.LabeledBlockStatement:
+		return x != nil && block(x.Body, loops, switches)
 	case *statements.DoWhileStatement:
 		return x != nil && x.ConditionValue != nil && block(x.Body, loops+1, switches)
 	case *statements.WhileStatement:
@@ -1527,8 +1587,8 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 			chosen = src
 		}
 
-		block := statements.NewDoWhileStatement(values.NewJavaLiteral(false, types.NewJavaPrimer(types.JavaBoolean)), core.NodesToStatements(body))
-		block.Label = chosen.label
+		block := statements.NewLabeledBlockStatement(chosen.label, core.NodesToStatements(body))
+		manager.hasForwardBlock = true
 		wrapper := manager.NewNode(block)
 		manager.replaceStructuredNode(start, wrapper)
 		if manager.RootNode == start {
@@ -1571,6 +1631,15 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 // source break label still names the same lexical region and is unchanged.
 func (manager *RewriteManager) replaceStructuredNode(old, replacement *core.Node) {
 	old.Replace(replacement)
+	for transfer, e := range manager.switchBreaks {
+		if e.owner == old {
+			e.owner = replacement
+		}
+		if e.destination == old {
+			e.destination = replacement
+		}
+		manager.switchBreaks[transfer] = e
+	}
 	for _, list := range manager.forwardRegions {
 		for _, region := range list {
 			if region == nil {

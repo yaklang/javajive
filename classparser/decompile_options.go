@@ -4,16 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
-// DecompileMode selects a source-recovery policy. Precision excludes the legacy
-// class-text repair pipeline; it does not claim to prove arbitrary JVM programs
-// equivalent. Compatibility retains that pipeline and reports each applied rule.
+// DecompileMode selects a source-recovery policy.
 type DecompileMode string
 
 // SourceCompilerProfile names the compiler lowering whose anonymous-class and
@@ -52,9 +49,9 @@ const (
 	Compatibility DecompileMode = "compatibility"
 )
 
-// RegisteredSourceRewriteOrder returns copies of the class and method rule orders.
+// RegisteredSourceRewriteOrder reports the retired class and method source rewrite registries.
 func RegisteredSourceRewriteOrder() (classOrder []string, methodOrder []string) {
-	return slices.Clone(classSourceRewriteOrder), slices.Clone(methodSourceRewriteOrder)
+	return nil, nil
 }
 
 // DecompileOptions is copied at request entry. No process environment is changed.
@@ -80,8 +77,7 @@ type DecompileOptions struct {
 	// Trace enables structured internal decompiler tracing for this request.
 	Trace *TraceConfig
 
-	// DisableRewriteScheduler bypasses the prefilter in Compatibility mode and
-	// invokes every registered class-source rule unconditionally.
+	// DisableRewriteScheduler is retained for compatibility with older callers.
 	DisableRewriteScheduler bool
 
 	// Work, if non-nil, is the request-scoped budget shared with archive IO.
@@ -158,10 +154,11 @@ type DecompileResult struct {
 // EffectiveConfig is the request-local snapshot of policy actually used.
 // complete does not mean compile, JVM verify, or behavioral equivalence.
 type EffectiveConfig struct {
-	Mode                    DecompileMode         `json:"mode"`
-	MaxAnalysisUpdates      int                   `json:"max_analysis_updates"`
-	TargetRelease           int                   `json:"target_release"`
-	Limits                  Limits                `json:"limits"`
+	Mode               DecompileMode `json:"mode"`
+	MaxAnalysisUpdates int           `json:"max_analysis_updates"`
+	TargetRelease      int           `json:"target_release"`
+	Limits             Limits        `json:"limits"`
+	// DisableRewriteScheduler is retained for compatibility with older callers.
 	DisableRewriteScheduler bool                  `json:"disable_rewrite_scheduler,omitempty"`
 	Resolver                bool                  `json:"resolver"`
 	SourceCompiler          SourceCompilerProfile `json:"source_compiler,omitempty"`
@@ -323,173 +320,4 @@ func decompileWithBudget(data []byte, options DecompileOptions) (result Decompil
 		return result, budget, err
 	}
 	return result, budget, nil
-}
-
-// rewriteHashMemoLimit bounds source states whose SHA-256 is retained. A
-// class-source sequence normally changes only a handful of times; the cap
-// keeps a pathological oscillation from retaining many full source strings.
-const rewriteHashMemoLimit = 64
-
-// rewriteSchedulerMetrics counts rule-level decisions for one dumper. It is
-// request-local instrumentation and is never published as a diagnostic, so
-// enabling the scheduler cannot change Observable output.
-type rewriteSchedulerMetrics struct {
-	Considered       int // every Compatibility sourceRewrite call
-	Candidates       int // passed the necessary-literal prefilter (or Always)
-	Invoked          int // the rule implementation was actually entered
-	Skipped          int // rejected by the prefilter without invoking the rule
-	HashComputations int // SHA-256 calls; repeated source states reuse the memo
-}
-
-// rewriteSchedulerOff reports whether the Compatibility prefilter should be bypassed.
-func (c *ClassObjectDumper) rewriteSchedulerOff() bool {
-	return c.rewriteSchedulerDisabled || c.options.DisableRewriteScheduler
-}
-
-// applicabilityIndexFor returns the index for this exact source state. The
-// epoch and source string are both checked: an accepted rewrite advances the
-// epoch and clears the index, and a rollback/retry that restores an older
-// source cannot reuse the newer state's applicability.
-func (c *ClassObjectDumper) applicabilityIndexFor(source string) *rewriteApplicabilityIndex {
-	if c.rewriteIndex == nil || c.rewriteIndex.epoch != c.rewriteEpoch || c.rewriteIndex.source != source {
-		c.rewriteIndex = &rewriteApplicabilityIndex{
-			source:   source,
-			epoch:    c.rewriteEpoch,
-			presence: make(map[string]bool, len(rewriteRuleSpecs)),
-		}
-	}
-	return c.rewriteIndex
-}
-
-// rewriteRuleMayChange is a necessary-condition gate, never a proof of
-// applicability. Rules without registered metadata (including every
-// shaded-library family) are Always applicable.
-func (c *ClassObjectDumper) rewriteRuleMayChange(id, phase, source string) bool {
-	spec, ok := lookupRewriteRuleSpec(id, phase)
-	if !ok {
-		return true
-	}
-	return rewriteSpecApplicable(spec, c.applicabilityIndexFor(source))
-}
-
-// memoizedSourceHash hashes each exact source state at most once until the
-// bounded memo is reset. It preserves the historical SHA-256 hex values.
-func (c *ClassObjectDumper) memoizedSourceHash(source string) string {
-	if hash, ok := c.rewriteHashes[source]; ok {
-		return hash
-	}
-	hash := hashSource(source)
-	c.rewriteSchedulerStats.HashComputations++
-	if c.rewriteHashes == nil {
-		c.rewriteHashes = make(map[string]string, 8)
-	} else if len(c.rewriteHashes) >= rewriteHashMemoLimit {
-		c.rewriteHashes = make(map[string]string, 8)
-	}
-	c.rewriteHashes[source] = hash
-	return hash
-}
-
-func (c *ClassObjectDumper) sourceRewrite(id, phase, source string, rule func(string) string) string {
-	if c.options.Mode == Precision {
-		return source
-	}
-	c.rewriteSchedulerStats.Considered++
-	// The prefilter runs before contract shielding, anonymous-scope masking,
-	// hash computation and ordinary-constructor drafts. A missing literal
-	// means the rule cannot change any slice of this source, so skipping the
-	// whole invocation is output-equivalent.
-	if !c.rewriteSchedulerOff() && !c.rewriteRuleMayChange(id, phase, source) {
-		c.rewriteSchedulerStats.Skipped++
-		return source
-	}
-	c.rewriteSchedulerStats.Candidates++
-	if wrapped := wrapContractedSourceRule(id, rule); wrapped != nil {
-		rule = wrapped
-	}
-	invoked := false
-	scheduledRule := rule
-	rule = func(input string) string {
-		if !invoked {
-			invoked = true
-			c.rewriteSchedulerStats.Invoked++
-		}
-		return scheduledRule(input)
-	}
-	changed := source
-	// Inline anonymous members have already completed recovery under their
-	// original method context. Neither caller nor class recovery may borrow a
-	// different method's declarations to reinterpret that lexical scope.
-	lexicalPhase := phase == "method_source" || phase == "class_source"
-	declarations := []string{}
-	retained := int64(0)
-	if lexicalPhase && c.nativeMemberRoot != nil {
-		for _, local := range c.nativeMemberRoot.methodLocals {
-			if local == nil || local.owner == nil || !nativeProofWork(c.Work, 1) {
-				return source
-			}
-			if local.source == "" || local.object == c.obj {
-				continue
-			}
-			if phase == "method_source" && (c.obj == nil || c.FuncCtx == nil || local.owner.owner != c.obj.GetClassName() || local.executionOwner().method != c.FuncCtx.FunctionName || local.executionOwner().descriptor != c.FuncCtx.CurrentMethodDesc) {
-				continue
-			}
-			retained += int64(len(local.source))
-			if retained > 1<<20 || len(declarations) >= nativeMemberLayoutNodeLimit {
-				return source
-			}
-			declarations = append(declarations, local.source)
-		}
-	}
-	recoverScope := func(input string) string {
-		if lexicalPhase && (c.nativeAnonymousRoot != nil || c.nativeAnonymousForest != nil || len(declarations) > 0) {
-			// Bound the scan before formatting. Protection never licenses a rewrite.
-			scanWork, err := workbudget.CheckedProduct(int64(len(input)), int64(len(declarations)+1))
-			if err == nil && nativeProofWork(c.Work, scanWork+retained+1) && (c.Work == nil || c.Work.CheckAlloc(int64(len(input))*4+retained+int64(len(declarations))*128) == nil) {
-				return nativeRewriteEnclosingScope(input, rule, declarations...)
-			}
-			return input
-		}
-		return rule(input)
-	}
-	var ordinaryDraft *ordinaryConstructorClassSourceDraft
-	if phase == "class_source" && c.ordinaryConstructorClassSource != nil {
-		changed, ordinaryDraft = c.ordinaryConstructorClassSource.rewrite(source, recoverScope)
-	} else {
-		changed = recoverScope(source)
-	}
-	if c.Work != nil {
-		if err := c.Work.CheckAlloc(int64(len(changed))); err != nil {
-			return source
-		}
-	}
-	var before, after string
-	if changed != source && c.report != nil {
-		before, after = c.memoizedSourceHash(source), c.memoizedSourceHash(changed)
-		// The class phase is one bounded sequence. Reject oscillation between
-		// rules; method phases have separate contexts and are not compared.
-		if phase == "class_source" {
-			if c.rewriteSeen == nil {
-				c.rewriteSeen = map[string]bool{}
-			}
-			c.rewriteSeen[before] = true
-			if c.rewriteSeen[after] {
-				c.appendDiagnostic(DecompileDiagnostic{Code: "rewrite_cycle", Rule: id, Message: "Rejected source rewrite that restores an earlier class state."})
-				return source
-			}
-			c.rewriteSeen[after] = true
-		}
-	}
-	if ordinaryDraft != nil && !c.ordinaryConstructorClassSource.commit(ordinaryDraft) {
-		return source
-	}
-	if changed != source {
-		// An accepted rewrite invalidates every cached applicability decision.
-		c.rewriteEpoch++
-		c.rewriteIndex = nil
-		if c.report != nil {
-			c.report.RulesApplied = append(c.report.RulesApplied, RewriteRecord{Rule: id, Phase: phase, BeforeHash: before, AfterHash: after})
-			c.appendDiagnostic(DecompileDiagnostic{Code: "compatibility_rewrite", Rule: id, Message: "Legacy source recovery changed output without bytecode-level proof; validate behavior separately."})
-		}
-	}
-	return changed
 }

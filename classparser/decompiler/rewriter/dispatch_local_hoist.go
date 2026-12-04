@@ -21,7 +21,7 @@ import (
 // method root with a default value is semantically safe (the JVM proof still
 // holds) and does not reset a loop-carried value on every dispatch iteration.
 //
-//=1.
+// =1.
 func hoistDispatchCrossCaseDeclarations(sts *[]statements.Statement) {
 	if sts == nil {
 		return
@@ -94,7 +94,17 @@ func hoistDispatchCrossCaseDeclarations(sts *[]statements.Statement) {
 	if len(declared) == 0 {
 		return
 	}
-	*sts = append(declared, *sts...)
+	insert := 0
+	for i, st := range *sts {
+		if isConstructorDelegationNode(core.NewNode(st)) {
+			insert = i + 1
+			break
+		}
+	}
+	out := make([]statements.Statement, 0, len(*sts)+len(declared))
+	out = append(out, (*sts)[:insert]...)
+	out = append(out, declared...)
+	*sts = append(out, (*sts)[insert:]...)
 }
 
 func dispatchLocalName(ref *values.JavaRef) string {

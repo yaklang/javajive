@@ -117,20 +117,8 @@ type ClassObjectDumper struct {
 	// returns, when the scratch maps are already gone.
 	recordReconstructionOK  bool
 	patternReconstructionOK bool
-	rewriteSeen             map[string]bool
-	// Rewrite scheduler state. The index is valid only for rewriteIndex.source
-	// at rewriteEpoch; every accepted source mutation advances the epoch and
-	// clears the index. Hash values are SHA-256 over source strings and are
-	// reused only while the exact string is in the bounded memo.
-	rewriteEpoch          uint64
-	rewriteIndex          *rewriteApplicabilityIndex
-	rewriteHashes         map[string]string
-	rewriteSchedulerStats rewriteSchedulerMetrics
-	// rewriteSchedulerDisabled is a test/benchmark override alongside
-	// DecompileOptions.DisableRewriteScheduler.
-	rewriteSchedulerDisabled bool
-	Work                     *workbudget.Budget
-	diagTruncated            bool
+	Work                    *workbudget.Budget
+	diagTruncated           bool
 	// Set by actual degraded output, never by scanning user literals/comments.
 	sourceDegraded                  bool
 	overloadFamilyUnproven          bool
@@ -219,17 +207,16 @@ type ClassObjectDumper struct {
 	// enumProvedConstantBodies maps a bytecode constant field to the renamed
 	// class that holds its body. enumMarkerDescriptors are the synthetic
 	// access bridges those bodies call; source regenerates both.
-	enumProvedConstantBodies       map[string]string
-	enumConstantBodyMarker         string
-	enumMarkerDescriptors          map[string]bool
-	interfaceInitializerHelpers    []*dumpedMethods
-	interfaceLambdaInitializer     *interfaceLambdaInitializerReceipt
-	constructorBoundaryHelpers     []*dumpedMethods
-	privateNestOwnPlan             *privateNestPlan
-	nestPrivateUsesKnown           bool
-	nestPrivateUses                map[nestPrivateUseKey]bool
-	dumpedMethodsSet               map[string]*dumpedMethods
-	ordinaryConstructorClassSource *ordinaryConstructorClassSourceReceipt
+	enumProvedConstantBodies    map[string]string
+	enumConstantBodyMarker      string
+	enumMarkerDescriptors       map[string]bool
+	interfaceInitializerHelpers []*dumpedMethods
+	interfaceLambdaInitializer  *interfaceLambdaInitializerReceipt
+	constructorBoundaryHelpers  []*dumpedMethods
+	privateNestOwnPlan          *privateNestPlan
+	nestPrivateUsesKnown        bool
+	nestPrivateUses             map[nestPrivateUseKey]bool
+	dumpedMethodsSet            map[string]*dumpedMethods
 	// Performance hint only; the actual publication spans still prove ownership.
 	ordinaryConstructorEmissionSeen bool
 	lambdaInitializerFactorySeen    bool // requirement latch; never a source permission
@@ -250,11 +237,6 @@ type ClassObjectDumper struct {
 	// which would otherwise emit an illegal double assignment to a final field. A nil map means the
 	// pre-scan has not run yet; an entry of 0 means "not seen", so callers treat <=1 as hoistable.
 	fieldStoreTotals map[string]int
-	// methodReturnTypes maps a same-class method name to its rendered return type, used by the
-	// generated-local safety net to recover the type of a reference local that only receives its
-	// value through an embedded assignment `(v = m(...)) != null`. Names that are overloaded with
-	// DIFFERENT return types are omitted (ambiguous). Built lazily and cached.
-	methodReturnTypes map[string]string
 	// bootstrapReports accumulates T17 invokedynamic/condy dispatch outcomes across methods.
 	bootstrapReports []core.DispatchResult
 	// recordSkipMethods, when set by TryRecordLayout, suppresses default record members.
@@ -777,7 +759,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if isEnum {
 		initializations, err := c.nativeEnumConstantInitializations()
 		if err != nil {
-			// Groovy and other non-javac enums assign constants through a runtime
+			// Some enum initializers assign constants through a runtime
 			// call, not new+invokespecial. Refusing drops the whole class. When the
 			// caller asked to keep unproved source, render the original members as
 			// a class that extends Enum instead of substituting javac's protocol.
@@ -2091,43 +2073,6 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	ordinaryClassSource, ordinaryClassErr := c.newOrdinaryConstructorClassSource(full, methods, ordinaryMethodSpans)
 	if ordinaryClassErr != nil {
 		return "", ordinaryClassErr
-	}
-	priorOrdinaryClassSource := c.ordinaryConstructorClassSource
-	c.ordinaryConstructorClassSource = ordinaryClassSource
-	defer func() { c.ordinaryConstructorClassSource = priorOrdinaryClassSource }()
-	if c.options.Mode != Precision {
-		// Enum-switch projection belongs to the certified original statement
-		// protocol. Unproved mapping arrays and integer dispatch remain intact:
-		// source spelling cannot establish initializer effects, artifact ownership
-		// or the compiler's numbered-helper namespace.
-		// Capture snapshots require stable source bindings. Definite assignment
-		// is established by original reaching definitions, not guessed defaults.
-		full = c.sourceRewrite("fixLambdaLoopCapture", "class_source", full, func(source string) string {
-			return fixLambdaLoopCaptureWithStableBindings(source, c.completedLambdaStableSourceBindings(source, methods))
-		})
-		// removeUnreachableSwitchBreak drops `break;` after a nested switch whose default throws/returns.
-		//=1.
-		full = c.sourceRewrite("removeUnreachableSwitchBreak", "class_source", full, removeUnreachableSwitchBreak)
-		// Restore the erased type-variable cast required by the throws clause.
-		full = c.sourceRewrite("fixAlreadyCaughtDuplicateCatch", "class_source", full, fixAlreadyCaughtDuplicateCatch)
-		backingField := c.enumSyntheticBackingField
-		full = c.sourceRewrite("fixEnumClinitIllegalNew", "class_source", full, func(source string) string {
-			return stripEnumBackingAssignment(fixEnumClinitIllegalNew(source), backingField)
-		})
-		if backingField != "" && c.nativeEnumBacking != nil && c.nativeEnumBacking.entriesField != "" {
-			// Kotlin publishes the same backing array as an EnumEntries view. The
-			// backing field is source-erased; values() regenerates an identical
-			// declaration-order copy. Shield literals/comments while replacing.
-			full = c.sourceRewrite("fixKotlinEnumEntries", "class_source", full, func(source string) string {
-				return rewriteJavaCode(source, func(code string) string {
-					return strings.ReplaceAll(code, backingField, "values()")
-				})
-			})
-		}
-		full = c.sourceRewrite("fixHardjarShapes", "class_source", full, c.fixHardjarShapesObserved)
-		full = c.sourceRewrite("fixBooleanZeroLiteral", "class_source", full, fixBooleanZeroLiteral)
-		full = c.sourceRewrite("fixObjectUsedAsInt", "class_source", full, fixObjectUsedAsInt)
-		full = c.sourceRewrite("fixThrowObjectAsThrowable", "class_source", full, fixThrowObjectAsThrowable)
 	}
 	if ordinaryClassSource != nil && !ordinaryClassSource.finish(full) {
 		return "", fmt.Errorf("ordinary constructor class-source boundary is not closed")
@@ -4803,9 +4748,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			// may only be lifted while every preceding top-level <clinit> statement was also lifted.
 			// Once a side-effecting / non-hoistable statement stays in the static block (a loop, a
 			// `someField.set(...)` call, a branch), any later field initializer that reads the state
-			// those statements produced (e.g. commons-codec URLCodec `WWW_FORM_URL = (BitSet)
-			// WWW_FORM_URL_SAFE.clone()` emitted after all the `WWW_FORM_URL_SAFE.set(...)` calls) must
-			// stay too: lifting it would reorder the read ahead of the writes AND forward-reference a
+			// those statements produced must stay in the block. Lifting it would move the read before its writes and could forward-reference a
 			// field declared later. Kept as a blank-final store in the static block instead.
 			// staticHoistAllowedHere defaults true so non-<clinit> bodies and the pre-barrier prefix
 			// are unaffected. Interfaces/annotations (classStaticInitializersMustHoist) are EXCLUDED:
@@ -4843,8 +4786,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					// return in a <clinit>, so javac never emits one; a void `return;` sitting at the
 					// tail of ANY block (top-level or inside the normal-completion try body) is just
 					// the terminal flow-exit opcode. Dropping it preserves semantics and yields legal
-					// Java (e.g. commons-codec DaitchMokotoffSoundex's twr <clinit> rendered a bare
-					// `return;` inside `try{...}` which javac rejected). Restricting to the block tail
+					// Java. Restricting removal to the block tail
 					// avoids enabling any dead trailing siblings. Kill-switch:
 					// legacy option. (Bug AC)
 					if funcCtx.FunctionName == "<clinit>" {
@@ -4955,11 +4897,16 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						"%s\n"+
 						c.GetTabString()+"}", arg, statementListToString(ret.Body))
 				case *statements.TryCatchStatement:
-					if layer, ok := rewriter.RecoverCoveredTypedCatchLayer(ret); ok {
-						ret = layer
+					if !ret.PreserveExactDispatch {
+						if layer, ok := rewriter.RecoverCoveredTypedCatchLayer(ret); ok {
+							ret = layer
+						}
 					}
 					tryBody, catchExc, catchBodies := ret.TryBody, ret.Exception, ret.CatchBodies
 					finally, haveFinally := rewriter.RecoverCatchAllFinallyForSource(ret)
+					if ret.PreserveExactDispatch {
+						haveFinally = false
+					}
 					if haveFinally && finally.Continuation != nil && statementHasContinuation[statement] {
 						// A method-local terminal projection cannot consume an
 						// independently owned enclosing continuation or loop edge.
@@ -4998,7 +4945,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					// region is nested inside a Throwable cleanup ("any") handler. Collapse such adjacent
 					// pairs back into one handler so the source recompiles. Kill-switch:
 					// legacy option restores the raw duplicate-catch output.
-					if !haveFinally {
+					if !haveFinally && !ret.PreserveExactDispatch {
 						catchExc, catchBodies = mergeNestedSameTypeCatches(funcCtx, catchExc, catchBodies)
 					}
 					for i, body := range catchBodies {
@@ -5028,7 +4975,8 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						// removes throws from empty catches inside loops (where the catch was
 						// intentionally empty to swallow and continue). Kill-switch:
 						// legacy option.
-						if strings.TrimSpace(bodyStr) == "" &&
+						if !ret.PreserveExactDispatch &&
+							strings.TrimSpace(bodyStr) == "" &&
 							!statementHasContinuation[statement] &&
 							methodType.FunctionType().ReturnType != nil &&
 							methodType.FunctionType().ReturnType.String(funcCtx) != "void" {
@@ -5157,6 +5105,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					}
 					s := fmt.Sprintf("%sfor(%s; %s; %s) {\n%s\n%s}", c.GetTabString(), datas[0], datas[1], datas[2], strings.Join(lines, "\n"), c.GetTabString())
 					statementStr = s
+				case *statements.LabeledBlockStatement:
+					body := statementListToString(ret.Body)
+					if ret.Label != "" {
+						statementStr = fmt.Sprintf("%s%s: {\n%s\n%s}", c.GetTabString(), ret.Label, body, c.GetTabString())
+					} else {
+						statementStr = fmt.Sprintf("%s{\n%s\n%s}", c.GetTabString(), body, c.GetTabString())
+					}
 				default:
 					statementStr = c.GetTabString() + statement.String(funcCtx) + ";"
 				}
@@ -5400,27 +5355,6 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				methodBodyCode = wrapped
 			}
 			sourceCode += supperInvokeStr + methodBodyCode
-			receiverType := ""
-			if !funcCtx.IsStatic && name != "<clinit>" {
-				receiverType = c.GetConstructorMethodName()
-			}
-			if c.options.Mode != Precision {
-				sourceCode = c.sourceRewrite("hoistSameTypeEscapedLocals", "method_source", sourceCode, hoistSameTypeEscapedLocals)
-				methodReturnTypeStr := ""
-				if mt := methodType.FunctionType(); mt != nil && mt.ReturnType != nil {
-					methodReturnTypeStr = mt.ReturnType.String(funcCtx)
-				}
-				// Typed declarations remain authoritative even when a printed type
-				// contains Unicode or syntax the legacy source scanner cannot parse.
-				// This barrier grants no permission to synthesize values or bindings.
-				declarationBarriers, declarationErr := rewriter.DeclarationInsertionBarriers(statementList, funcCtx, c.Work)
-				if declarationErr != nil {
-					return nil, declarationErr
-				}
-				sourceCode = c.sourceRewrite("addMissingGeneratedLocalDecls", "method_source", sourceCode, func(body string) string {
-					return addMissingGeneratedLocalDecls(body, paramsNewStr, receiverType, c.methodReturnTypeByName(), methodReturnTypeStr, c.nativeLexicalCaptures(), declarationBarriers)
-				})
-			}
 			if !c.nativeMethodLocalMethodSourceComplete(name, descriptor, sourceCode) {
 				c.nativeMemberRoot.failed = true
 				return nil, fmt.Errorf("unproved final method-local source emission")
@@ -6091,7 +6025,6 @@ func renameStatementsInScope(stmts []statements.Statement, live map[string]*util
 // local (`this.hashCode64 = var7_1`) be wrongly lifted to `final long hashCode64 = var7_1;` -> the
 // initializer references an out-of-scope local.
 var localSlotRefRe = regexp.MustCompile(`\bvar\d+(?:_\d+)*\b`)
-var generatedLocalRefRe = regexp.MustCompile(`\bvar\d+(?:_\d+)?\b`)
 
 // lambdaLocalRe captures the numeric tail of a slot-derived local reference (var9, var9_1) so a
 // lambda body's own locals can be lifted into a private namespace. It is applied ONLY to a fully
@@ -6125,571 +6058,9 @@ func lambdaParamsUsed(body string, names []string) bool {
 	return false
 }
 
-// The optional `(?:\s*\.\.\.)?` after the type recognizes a varargs parameter declaration
-// (`int[]... var0`, `String... var1`). Without it the ellipsis broke the `Type varN` match, so a
-// varargs parameter was treated as an UNDECLARED local and addMissingGeneratedLocalDecls injected a
-// bogus `Object varN = null;` that shadowed the real parameter.
-var generatedLocalDeclRe = regexp.MustCompile(`\b(?:boolean|byte|char|short|int|long|float|double|String|[A-Za-z_$][A-Za-z0-9_$.<>?,]*(?:\[\])*)(?:\s*\.\.\.)?\s+(var\d+(?:_\d+)?)\b`)
-var mismatchedDoWhileIndexDeclRe = regexp.MustCompile(`int\s+(var\d+(?:_\d+)?)\s*=\s*0;\n(\s*)do\{\n(\s*)if \(\((var\d+)\) <`)
-
 // monitorTempAssignRe matches a dead synthetic monitor temp left in the synchronized()
 // argument position, e.g. `var2 = this.lock`, capturing the lock expression itself.
 var monitorTempAssignRe = regexp.MustCompile(`^var\d+ = (.+)$`)
-
-// methodReturnTypeByName builds (and caches) a same-class method-name -> rendered-return-type map.
-// Constructors and void methods are skipped; a name overloaded with conflicting return types is
-// dropped so the safety net never guesses wrong. The return types are read from the authoritative
-// method descriptors, not by parsing rendered source.
-func (c *ClassObjectDumper) methodReturnTypeByName() map[string]string {
-	if c.methodReturnTypes != nil {
-		return c.methodReturnTypes
-	}
-	m := map[string]string{}
-	ambiguous := map[string]bool{}
-	for _, info := range c.obj.Methods {
-		name, err := c.obj.getUtf8(info.NameIndex)
-		if err != nil || name == "<init>" || name == "<clinit>" {
-			continue
-		}
-		descriptor, err := c.obj.getUtf8(info.DescriptorIndex)
-		if err != nil {
-			continue
-		}
-		mt, perr := types.ParseMethodDescriptor(descriptor)
-		if perr != nil || mt == nil {
-			continue
-		}
-		ret := mt.FunctionType().ReturnType.String(c.FuncCtx)
-		if ret == "" || ret == "void" {
-			continue
-		}
-		if existing, ok := m[name]; ok && existing != ret {
-			ambiguous[name] = true
-			continue
-		}
-		m[name] = ret
-	}
-	for name := range ambiguous {
-		delete(m, name)
-	}
-	c.methodReturnTypes = m
-	return m
-}
-
-func addMissingGeneratedLocalDecls(body, params, receiverType string, methodReturnTypes map[string]string, methodReturnType string, lexical ...map[string]bool) string {
-	body = repairMismatchedDoWhileIndexDecls(body)
-
-	declared := map[string]bool{}
-	for _, names := range lexical {
-		for name := range names {
-			declared[name] = true
-		}
-	}
-	for _, match := range generatedLocalDeclRe.FindAllStringSubmatch(params+"\n"+body, -1) {
-		if len(match) > 1 {
-			// `return varN;` / `throw varN;` match generatedLocalDeclRe's type-identifier alternative
-			// (the keyword `return` looks like a type token) but are USES, not declarations. Counting
-			// them as declarations masked a genuinely-undeclared local whose ONLY definition is an
-			// embedded `(varN = expr)` in a condition. Skip keyword-led matches so such
-			// a local is recognized as missing and gets a synthesized declaration below.
-			if castEscapeTypeKeywords[castEscapeFirstToken(match[0])] {
-				continue
-			}
-			declared[match[1]] = true
-		}
-	}
-	// Every varN token in the rendered parameter list IS, by construction, a declared parameter
-	// (the param list contains only `Type varN` pairs; a type's generic args never contain a `var<digits>`
-	// token). Relying solely on generatedLocalDeclRe to spot them is brittle: its type prefix cannot match
-	// a parameter whose final type token before the name is a wildcard (`Map<?, ?> var2` -> the token `?>`
-	// has no leading identifier char) or otherwise carries spaces, so such a parameter looked UNDECLARED
-	// and could be shadowed by a synthesized `Object varN = null;`. Mark all
-	// parameter slot names declared directly so wildcard-typed parameters are never re-declared.
-	for _, name := range generatedLocalRefRe.FindAllString(params, -1) {
-		declared[name] = true
-	}
-	// generatedLocalDeclRe's type token forbids spaces, so a declaration whose type is a
-	// multi-argument / wildcard generic (`Foo<K, V, ? extends Bar<K, V, ?>> var4 = ...`) is NOT
-	// recognized: the run immediately before `var4` is `?>>`, which does not start with an identifier
-	// char, and no earlier start can bridge the internal spaces. The local then looks undeclared and a
-	// bogus `Object var4 = null;` is injected that duplicates the real declaration (javac "variable
-	// var4 is already defined"). castEscapeDeclLineRe is the
-	// space-tolerant, line-anchored declaration matcher used by the escaped-local hoister.
-	// Scan each rendered line with it, skipping keyword-led forms like `return varN;`, so such
-	// generic declarations are recognized. This is purely additive to `declared`: it can only SUPPRESS
-	// a bogus phantom, never inject one.=1.
-
-	for _, ln := range strings.Split(body, "\n") {
-		m := castEscapeDeclLineRe.FindStringSubmatch(ln)
-		if m == nil {
-			continue
-		}
-		if castEscapeTypeKeywords[castEscapeFirstToken(m[2])] {
-			continue
-		}
-		declared[m[3]] = true
-	}
-
-	missing := []string{}
-	seen := map[string]bool{}
-	for _, name := range generatedLocalVariableCandidates(body) {
-		if declared[name] || seen[name] {
-			continue
-		}
-		seen[name] = true
-		missing = append(missing, name)
-	}
-	if len(missing) == 0 {
-		return body
-	}
-	sort.Slice(missing, func(i, j int) bool {
-		return missing[i] < missing[j]
-	})
-	lines := make([]string, 0, len(missing))
-	for _, name := range missing {
-		typ, zero := "Object", "null"
-		if name == "var0" && receiverType != "" {
-			typ, zero = receiverType, "this"
-		} else if generatedLocalLooksInt(body, name) {
-			typ, zero = "int", "0"
-		} else if rt := inferGeneratedLocalRefType(body, params, name, methodReturnTypes); rt != "" {
-			// A REFERENCE-typed local whose value only arrives through an embedded
-			// assignment in a condition ((s = next(...)) != null); without a recovered type the
-			// default `Object` makes every member access (s.length()) fail to recompile.
-			typ, zero = rt, "null"
-		} else if rt := returnedLocalDeclType(body, name, methodReturnType, true); rt != "" {
-			// The local is RETURNED (`return varN;`) and the embedded-assign RHS type was not
-			// recoverable textually (a cross-class call like DateUtils.parseLocalDateTime12 whose
-			// return type no symbol-free scan can resolve). A returned value must be assignable to the
-			// method return type, so declaring the local AS that type (initialized null) is always
-			// legal and lets the condition's `(varN = expr)` still set it before the return.
-			typ, zero = rt, "null"
-		}
-		lines = append(lines, fmt.Sprintf("\t%s %s = %s;\n", typ, name, zero))
-	}
-	return "\n" + strings.Join(lines, "") + strings.TrimPrefix(body, "\n")
-}
-
-func isWordByteDump(b byte) bool {
-	return b == '_' || b == '$' || (b >= '0' && b <= '9') ||
-		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-// prevTokenIsControlKeyword reports whether the last whitespace-stripped token before a name use
-// is a Java keyword that takes an EXPRESSION (not a type). Such uses (return x, throw x, if (x),
-// while (x), switch (x), assert x, synchronized (x)) are READS of x, not declarations — even though
-// the keyword ends in a word char that would otherwise be mistaken for a type token.
-func prevTokenIsControlKeyword(lineBefore string) bool {
-	tok := ""
-	for i := len(lineBefore) - 1; i >= 0; i-- {
-		c := lineBefore[i]
-		if isWordByteDump(c) {
-			tok = string(c) + tok
-		} else {
-			break
-		}
-	}
-	switch tok {
-	case "return", "throw", "if", "else", "while", "for", "do", "switch", "case",
-		"break", "continue", "try", "catch", "finally", "synchronized", "assert", "new":
-		return true
-	}
-	return false
-}
-
-// methodOrInitBlockStart reports whether ln opens a method/ctor body OR a static/instance
-// initializer block (`static {` or a bare `{` at class-member indent). These are the brace-scoped
-// regions that contain local variable declarations.
-var methodOrInitBlockRe = regexp.MustCompile(`^\t+(?:public|protected|private|static|final|synchronized|abstract|native|default|[\w$<>\[\].,? ]+)\s+\w+\s*\([^;]*\)\s*(?:throws[^{]*)?\{`)
-
-// applyLineBraces walks ln's braces starting from depth and returns the new depth plus whether
-// depth hit 0 on a close (method/block ended on this line). Braces inside "strings", 'chars',
-// and // comments are ignored so a reconstructed `new StringBuilder("{")` cannot swallow later
-// methods.
-func applyLineBraces(ln string, depth int) (int, bool) {
-
-	inStr, inChar, escaped := false, false, false
-	for i := 0; i < len(ln); i++ {
-		c := ln[i]
-
-		if escaped {
-			escaped = false
-			continue
-		}
-		if inStr {
-			if c == '\\' {
-				escaped = true
-			} else if c == '"' {
-				inStr = false
-			}
-			continue
-		}
-		if inChar {
-			if c == '\\' {
-				escaped = true
-			} else if c == '\'' {
-				inChar = false
-			}
-			continue
-		}
-		if c == '/' && i+1 < len(ln) && ln[i+1] == '/' {
-			break
-		}
-		if c == '"' {
-			inStr = true
-			continue
-		}
-		if c == '\'' {
-			inChar = true
-			continue
-		}
-
-		switch c {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return depth, true
-			}
-		}
-	}
-	return depth, false
-}
-
-// ctorOrMethodRe matches a constructor or method signature (ClassName/void + params + `{`, with
-// optional modifiers), used when methodOrInitBlockRe (which requires a return-type token) misses
-// constructors (which have no separate return type).
-var ctorOrMethodRe = regexp.MustCompile(`^\t+(?:(?:public|protected|private)\s+)?\w[\w$]*(?:<[^>]*>)?\s*\([^;]*\)\s*(?:throws[^{]*)?\{`)
-
-// isMethodOrInitBlockStart reports whether ln opens a method/ctor body OR a static/instance
-// initializer block.
-func isMethodOrInitBlockStart(ln string) bool {
-	ln = leadingTabs(ln) + strings.TrimSpace(maskDeclarationAnnotations(ln))
-	if methodOrInitBlockRe.MatchString(ln) {
-		return true
-	}
-	trim := strings.TrimSpace(ln)
-	// static initializer: `static {` (with any spacing).
-	compact := strings.Join(strings.Fields(trim), "")
-	if compact == "static{" {
-		return true
-	}
-	// Constructor or void method without a separate return-type token: `<name>(...){`.
-	if ctorOrMethodRe.MatchString(ln) {
-		first := trim
-		if sp := strings.IndexAny(first, " \t("); sp > 0 {
-			first = first[:sp]
-		}
-		switch first {
-		case "if", "while", "for", "switch", "catch", "synchronized", "try", "do", "else", "return":
-			return false
-		}
-		return true
-	}
-	return false
-}
-
-// leadingTabs returns the leading tab run of ln (the indentation).
-func leadingTabs(ln string) string {
-	i := 0
-	for i < len(ln) && ln[i] == '\t' {
-		i++
-	}
-	return ln[:i]
-}
-
-func fixLambdaLoopCaptureWithStableBindings(body string, stable map[int]map[string]bool) string {
-
-	lines := strings.Split(body, "\n")
-	type methodRange struct{ start, end int }
-	var methods []methodRange
-	for i := 0; i < len(lines); {
-		if !isMethodOrInitBlockStart(strings.TrimRight(lines[i], "\r")) {
-			i++
-			continue
-		}
-		depth, end := 0, len(lines)
-		for k := i; k < len(lines); k++ {
-			var closed bool
-			depth, closed = applyLineBraces(lines[k], depth)
-			if closed {
-				end = k + 1
-				break
-			}
-		}
-		methods = append(methods, methodRange{i, end})
-		i = end
-	}
-	// Bottom-up edits keep all unprocessed method coordinates valid.
-	changed := false
-	for mi := len(methods) - 1; mi >= 0; mi-- {
-		mr := methods[mi]
-		mlines := lines[mr.start:mr.end]
-		type readEdit struct {
-			lambdaCaptureRead
-			name string
-		}
-		type insertion struct {
-			line, sequence int
-			text           string
-		}
-		var reads []readEdit
-		var inserts []insertion
-		sequence := 0
-		scopeSequences := map[*lambdaCaptureScope]int{}
-		scopeAliases := map[*lambdaCaptureScope]map[string]bool{}
-		reserved := map[string]bool{}
-		for _, line := range lambdaCaptureCodeLines(mlines) {
-			for at := 0; at < len(line); {
-				if !isWordByteDump(line[at]) {
-					at++
-					continue
-				}
-				start := at
-				for at < len(line) && isWordByteDump(line[at]) {
-					at++
-				}
-				reserved[line[start:at]] = true
-			}
-		}
-		for _, binding := range lambdaCaptureBindings(mlines) {
-			decl, lambda := binding.declaration, binding.lambda
-			if stable[mr.start+lambda.open][decl.name] {
-				continue
-			}
-			if lambda.end == 0 {
-				continue // An incomplete block cannot prove a bounded capture.
-			}
-			insertAt := lambda.open
-			open := mlines[lambda.open]
-			if arrow := strings.Index(open, "->"); arrow >= 0 {
-				depth := 0
-				for _, c := range open[:arrow] {
-					if c == '(' {
-						depth++
-					} else if c == ')' {
-						depth--
-					}
-				}
-				if depth >= 2 {
-					if start := findEnclosingStmtStart(mlines, lambda.open, 0); start >= 0 {
-						insertAt = start
-					}
-				}
-			}
-			if insertAt <= decl.line {
-				continue // Never read a declaration before its initialization.
-			}
-			sequence++
-			// Sibling lexical declarations may reuse a name. Number their
-			// aliases in their own source scope, so two renders of the same
-			// original lambda body remain structurally equal to javac. Alias
-			// names must still avoid original identifiers and ancestor aliases.
-			name := ""
-			for {
-				scopeSequences[decl.scope]++
-				name = fmt.Sprintf("%s_f%d", decl.name, scopeSequences[decl.scope])
-				collision := reserved[name]
-				for visible := decl.scope; visible != nil && !collision; visible = visible.parent {
-					collision = scopeAliases[visible][name]
-				}
-				if !collision {
-					break
-				}
-			}
-			if scopeAliases[decl.scope] == nil {
-				scopeAliases[decl.scope] = map[string]bool{}
-			}
-			scopeAliases[decl.scope][name] = true
-			inserts = append(inserts, insertion{line: insertAt, sequence: sequence,
-				text: leadingTabs(mlines[insertAt]) + "final " + decl.typ + " " + name + " = " + decl.name + ";"})
-			for _, read := range binding.reads {
-				reads = append(reads, readEdit{lambdaCaptureRead: read, name: name})
-			}
-		}
-		// Token offsets refer to the original text. Apply from the right so
-		// each exact declaration-bound read remains at its recorded offset.
-		sort.Slice(reads, func(i, j int) bool {
-			if reads[i].line != reads[j].line {
-				return reads[i].line > reads[j].line
-			}
-			return reads[i].start > reads[j].start
-		})
-		for _, edit := range reads {
-			line := mr.start + edit.line
-			ln := lines[line]
-			lines[line] = ln[:edit.start] + edit.name + ln[edit.end:]
-			changed = true
-		}
-		sort.Slice(inserts, func(i, j int) bool {
-			if inserts[i].line != inserts[j].line {
-				return inserts[i].line > inserts[j].line
-			}
-			return inserts[i].sequence > inserts[j].sequence
-		})
-		for _, edit := range inserts {
-			at := mr.start + edit.line
-			lines = append(lines[:at], append([]string{edit.text}, lines[at:]...)...)
-			changed = true
-		}
-	}
-	if !changed {
-		return body
-	}
-	return strings.Join(lines, "\n")
-}
-
-// findEnclosingStmtStart scans backward from idx (within [methodStart, idx]) to find the first
-// line of the statement containing idx: the nearest preceding line at a shallower-or-equal indent
-// that immediately follows a statement boundary (`;`/`}`/`{` on the previous non-blank line).
-// Returns -1 if not found.
-func findEnclosingStmtStart(lines []string, idx, methodStart int) int {
-	openIndent := leadingTabs(strings.TrimRight(lines[idx], "\r"))
-	for k := idx; k >= methodStart; k-- {
-		ln := strings.TrimRight(lines[k], "\r")
-		if strings.TrimSpace(ln) == "" {
-			continue
-		}
-		ind := leadingTabs(ln)
-		if len(ind) > len(openIndent) {
-			continue // deeper — still inside the statement
-		}
-		// At or shallower than openIndent. Check if the PREVIOUS non-blank line ended a statement.
-		prev := -1
-		for j := k - 1; j >= methodStart; j-- {
-			if strings.TrimSpace(strings.TrimRight(lines[j], "\r")) == "" {
-				continue
-			}
-			prev = j
-			break
-		}
-		if prev < 0 {
-			return k // start of method body
-		}
-		pt := strings.TrimRight(strings.TrimRight(lines[prev], "\r"), " \t")
-		if len(pt) > 0 && (pt[len(pt)-1] == ';' || pt[len(pt)-1] == '{' || pt[len(pt)-1] == '}') {
-			return k
-		}
-	}
-	return -1
-}
-
-// lambdaLineIsStmtStart reports whether the lambda-open line at idx begins a fresh, simple
-// statement: (a) the previous non-blank line ends in `;`, `{`, or `}` (a statement boundary), AND
-// (b) the lambda-open line itself is a simple expression statement (NOT a `return` or assignment
-// whose value is a larger expression containing the lambda). This avoids multi-line argument
-// lambdas embedded in return/assignment expressions where inserting a copy breaks structure.
-func lambdaLineIsStmtStart(lines []string, idx int) bool {
-	openLn := strings.TrimRight(lines[idx], "\r")
-	// Reject return-statements whose value is a chained/complex expression.
-	trimOpen := strings.TrimSpace(openLn)
-	if strings.HasPrefix(trimOpen, "return ") || strings.HasPrefix(trimOpen, "return(") {
-		return false
-	}
-	// Reject continuation lines of a multi-line argument list: lines starting with `})`, `},`, or
-	// `,` indicate the lambda is a later argument of a call spanning multiple lines. (The first
-	// argument lambda is handled even if deeply nested — its copy inserts at the statement start.)
-	if strings.HasPrefix(trimOpen, "})") || strings.HasPrefix(trimOpen, "},") ||
-		strings.HasPrefix(trimOpen, "),") || strings.HasPrefix(trimOpen, ",(") {
-		return false
-	}
-	for k := idx - 1; k >= 0; k-- {
-		ln := strings.TrimRight(lines[k], "\r")
-		if strings.TrimSpace(ln) == "" {
-			continue
-		}
-		t := strings.TrimRight(ln, " \t")
-		if len(t) == 0 {
-			return true
-		}
-		c := t[len(t)-1]
-		return c == ';' || c == '{' || c == '}'
-	}
-	return true // start of block
-}
-
-// removeUnreachableSwitchBreak removes a `break;` that immediately follows the closing `}` of a
-// nested switch whose `default:` clause unconditionally terminates (throw/return). Such a break is
-// unreachable (javac: "unreachable statement") and its presence can mask the real control flow,
-// producing spurious downstream errors. The detection: a `break;` whose preceding non-blank line is
-// a `}` at the same indent, where that `}` closes a switch block whose last label is `default:` with
-// a throw/return body.=1.
-func removeUnreachableSwitchBreak(body string) string {
-
-	lines := strings.Split(body, "\n")
-	breakRe := cachedCompatibilityRegexp(`^(\t+)break;\s*$`)
-	var removeIdx []int
-	for i := 0; i < len(lines); i++ {
-		m := breakRe.FindStringSubmatch(strings.TrimRight(lines[i], "\r"))
-		if m == nil {
-			continue
-		}
-		indent := m[1]
-		// Find the preceding non-blank line; it must be `indent}` (closing a block at this indent).
-		prev := -1
-		for j := i - 1; j >= 0; j-- {
-			if strings.TrimSpace(strings.TrimRight(lines[j], "\r")) == "" {
-				continue
-			}
-			prev = j
-			break
-		}
-		if prev < 0 {
-			continue
-		}
-		if strings.TrimRight(lines[prev], "\r") != indent+"}" {
-			continue
-		}
-		// Scan backward from `prev` to verify the closed block is a switch whose last label before
-		// the closing `}` is `default:` with a throw/return body. Walk the block (brace depth -1).
-		depth := -1 // we start at the closing brace
-		lastBodyTerm := ""
-		for k := prev; k >= 0; k-- {
-			ln := strings.TrimRight(lines[k], "\r")
-			for b := len(ln) - 1; b >= 0; b-- {
-				switch ln[b] {
-				case '}':
-					depth++
-				case '{':
-					depth--
-				}
-			}
-			trim := strings.TrimSpace(ln)
-			if depth <= 0 {
-				// Inside the switch body (depth <= 0 relative to closing brace).
-				if strings.HasPrefix(trim, "default:") {
-					if lastBodyTerm == "throw" || lastBodyTerm == "return" {
-						removeIdx = append(removeIdx, i)
-					}
-					break
-				}
-				if strings.HasPrefix(trim, "throw ") || strings.HasPrefix(trim, "return ") || trim == "return;" {
-					lastBodyTerm = "throw"
-					if strings.HasPrefix(trim, "return") {
-						lastBodyTerm = "return"
-					}
-				}
-				if strings.HasPrefix(trim, "switch ") || strings.HasPrefix(trim, "switch(") {
-					break
-				}
-			}
-		}
-	}
-	if len(removeIdx) == 0 {
-		return body
-	}
-	out := lines[:0]
-	ri := 0
-	for i, ln := range lines {
-		if ri < len(removeIdx) && i == removeIdx[ri] {
-			ri++
-			continue
-		}
-		out = append(out, ln)
-	}
-	return strings.Join(out, "\n")
-}
 
 // retypeForceErasedParam points a parameter JavaRef at java.lang.Object when its rendered
 // signature type was force-erased away from the Signature-recovered type variable. The body
@@ -6727,611 +6098,6 @@ func renderMethodParamType(t types.JavaType, funcCtx *class_context.ClassContext
 		}
 	}
 	return t.String(funcCtx)
-}
-
-func matchingCloseBrace(s string, openIdx int) int {
-	if openIdx < 0 || openIdx >= len(s) || s[openIdx] != '{' {
-		return -1
-	}
-	depth := 0
-	for i := openIdx; i < len(s); i++ {
-		switch s[i] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-func readJavaIdent(s string) (string, bool, string) {
-	if s == "" {
-		return "", false, s
-	}
-	c := s[0]
-	if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '$') {
-		return "", false, s
-	}
-	i := 1
-	for i < len(s) {
-		c = s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$' {
-			i++
-			continue
-		}
-		break
-	}
-	return s[:i], true, s[i:]
-}
-
-// regexpSpaceByte reports whether c belongs to Go regexp's \s class.
-func regexpSpaceByte(c byte) bool {
-	switch c {
-	case ' ', '\t', '\n', '\f', '\r':
-		return true
-	}
-	return false
-}
-
-// castEscapeDeclLineRe matches a single rendered line that DECLARES a generated local
-// (`<type> varN = ...` or `<type> varN;`), capturing the indent (1), the type expression (2), the
-// slot name (3) and the `= rhs` / `;` tail (4). The type char class deliberately allows spaces,
-// `<>?,` and `[]` so generic and array types (`Map<?, ?> var2`, `int[] var3`) are recognized; it
-// excludes `()` and `=` so a cast/return/call line (`return (T) (var2);`, `this.items.add(var8);`)
-// can never be mistaken for a declaration.
-var castEscapeDeclLineRe = regexp.MustCompile(`^(\s*)([A-Za-z_$][A-Za-z0-9_$.<>?,\[\] ]*?)\s+(var\d+(?:_\d+)?)(\s*[=;].*)$`)
-
-// castEscapeTypeKeywords are leading words that look like a type to castEscapeDeclLineRe but are not:
-// `return varN;` / `throw varN;` etc. must be classified as USES, never declarations.
-var castEscapeTypeKeywords = map[string]bool{
-	"return": true, "throw": true, "new": true, "instanceof": true,
-	"else": true, "assert": true, "case": true, "yield": true,
-	"break": true, "continue": true,
-}
-
-var castEscapeScalarPrimitives = map[string]bool{
-	"boolean": true, "byte": true, "char": true, "short": true,
-	"int": true, "long": true, "float": true, "double": true,
-}
-
-func castEscapeFirstToken(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexAny(s, " \t<.[("); i >= 0 {
-		return s[:i]
-	}
-	return s
-}
-
-func castEscapeLastToken(s string) string {
-	fields := strings.Fields(strings.TrimSpace(s))
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[len(fields)-1]
-}
-
-// castEscapePrecedingIdentType reports the simple/qualified type identifier that immediately precedes
-// a `varN` occurrence when the text before it has the shape `... <identifier> ` (an identifier token
-// followed by whitespace, i.e. a `Type varN` declaration: catch parameter, for-init, for-each, or a
-// try-with-resources). It returns "" when the preceding run is not such an identifier - a binary
-// operator (`a > varN`), an assignment (`= varN`), a comma/paren-delimited argument (`(varN`,
-// `, varN`), a cast (`) varN`), or a keyword-led statement (`return varN`) - so genuine reads are
-// never mistaken for declarations. A non-empty, non-keyword result marks the slot as carrying an
-// unanchored declaration and disqualifies it from the same-type hoist.
-func castEscapePrecedingIdentType(pre string) string {
-	if pre == "" {
-		return ""
-	}
-	if c := pre[len(pre)-1]; c != ' ' && c != '\t' {
-		return ""
-	}
-	q := strings.TrimRight(pre, " \t")
-	i := len(q)
-	for i > 0 {
-		c := q[i-1]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '.' {
-			i--
-			continue
-		}
-		break
-	}
-	tid := q[i:]
-	if tid == "" || castEscapeTypeKeywords[castEscapeFirstToken(tid)] {
-		return ""
-	}
-	return tid
-}
-
-// castEscapeClassifyUse classifies a single NON-declaration occurrence of a generated local by the
-// text immediately around it: 1 = explicit cast (`(X)(name)`, `(X) (name)`, `(X)name` - the run just
-// before name reduces to a closing `)`), 2 = bare assignment LHS (`name = ...`, preceded only by
-// whitespace, a single `=`), 0 = anything else (member access `name.f`, index `name[i]`, an uncast
-// argument/return, an arithmetic/relational operand) - i.e. a use for which an `Object` declaration
-// would be unsound.
-func castEscapeClassifyUse(pre, post string) int {
-	q := strings.TrimRight(pre, " \t")
-	if strings.HasSuffix(q, "(") {
-		q = strings.TrimRight(q[:len(q)-1], " \t")
-	}
-	if strings.HasSuffix(q, ")") {
-		return 1
-	}
-	if strings.TrimLeft(pre, " \t") == "" {
-		t := strings.TrimLeft(post, " \t")
-		if strings.HasPrefix(t, "=") && !strings.HasPrefix(t, "==") {
-			return 2
-		}
-	}
-	return 0
-}
-
-// hoistSameTypeEscapedLocals handles a JVM slot declared in nested scopes and read
-// after the join. Distinct VarUids can render the same type in each declaration
-// even though javac cannot resolve the post-join read.
-//
-// Hoist `T varN = null;` to method scope and turn each inner declaration into
-// `varN = rhs`. The declarations share type `T`, the live ranges are disjoint,
-// and each range is assigned before its first read.
-//
-// The pass requires identical reference types, no bare-assignment definition
-// that could belong to a different live range, and a read at a shallower
-// indentation than every declaration.
-func hoistSameTypeEscapedLocals(body string) string {
-
-	lines := strings.Split(body, "\n")
-	declAt := make([]string, len(lines))
-	for i, ln := range lines {
-		m := castEscapeDeclLineRe.FindStringSubmatch(ln)
-		if m == nil {
-			continue
-		}
-		if castEscapeTypeKeywords[castEscapeFirstToken(m[2])] {
-			continue
-		}
-		declAt[i] = m[3]
-	}
-
-	type rec struct {
-		declDepths  []int
-		readDepths  []int
-		declType    string
-		typeClash   bool
-		bareAssign  bool
-		foreignDecl bool
-	}
-	recs := map[string]*rec{}
-	get := func(name string) *rec {
-		r := recs[name]
-		if r == nil {
-			r = &rec{}
-			recs[name] = r
-		}
-		return r
-	}
-	for i, ln := range lines {
-		depth := len(ln) - len(strings.TrimLeft(ln, " \t"))
-		for _, loc := range generatedLocalRefRe.FindAllStringIndex(ln, -1) {
-			name := ln[loc[0]:loc[1]]
-			r := get(name)
-			if declAt[i] == name {
-				tail := strings.TrimLeft(ln[loc[1]:], " \t")
-				if strings.HasPrefix(tail, "=") || strings.HasPrefix(tail, ";") {
-					typeTok := strings.TrimSpace(castEscapeDeclLineRe.FindStringSubmatch(ln)[2])
-					if r.declType == "" {
-						r.declType = typeTok
-					} else if r.declType != typeTok {
-						r.typeClash = true
-					}
-					r.declDepths = append(r.declDepths, depth)
-					continue
-				}
-			}
-			// A `<non-keyword-identifier> varN` shape is a DECLARATION that castEscapeDeclLineRe could
-			// not anchor (a catch parameter `catch(EncoderException varN)`, a for-init `for(int varN`,
-			// a for-each, or a try-with-resources). It declares a slot-sharing - usually
-			// DIFFERENT-typed - variable, so hoisting our type T over it and injecting a top-level decl
-			// would duplicate it ("variable varN is already defined", commons-codec StringEncoderComparator
-			// catch(EncoderException var4)). Disqualify the name. Genuine reads (member access, indexing,
-			// argument, return, arithmetic, cast) never have a non-keyword identifier immediately before
-			// the name, so they are unaffected - that is the whole point of the same-type hoist.
-			if tid := castEscapePrecedingIdentType(ln[:loc[0]]); tid != "" {
-				r.foreignDecl = true
-			}
-			switch castEscapeClassifyUse(ln[:loc[0]], ln[loc[1]:]) {
-			case 2:
-				r.bareAssign = true
-			default:
-				r.readDepths = append(r.readDepths, depth)
-			}
-		}
-	}
-
-	fired := map[string]bool{}
-	fireType := map[string]string{}
-	for name, r := range recs {
-		if r.typeClash || r.bareAssign || r.foreignDecl || len(r.declDepths) == 0 || len(r.readDepths) == 0 {
-			continue
-		}
-		typeTok := r.declType
-		if typeTok == "" || castEscapeTypeKeywords[castEscapeFirstToken(typeTok)] {
-			continue
-		}
-		// Reference types only: a scalar primitive would need a typed zero and is handled elsewhere.
-		if !strings.Contains(typeTok, "[") && castEscapeScalarPrimitives[castEscapeLastToken(typeTok)] {
-			continue
-		}
-		minDecl := r.declDepths[0]
-		for _, d := range r.declDepths[1:] {
-			if d < minDecl {
-				minDecl = d
-			}
-		}
-		for _, d := range r.readDepths {
-			if d < minDecl {
-				fired[name] = true
-				fireType[name] = typeTok
-				break
-			}
-		}
-	}
-	if len(fired) == 0 {
-		return body
-	}
-
-	out := make([]string, 0, len(lines)+len(fired))
-	for i, ln := range lines {
-		if name := declAt[i]; name != "" && fired[name] {
-			m := castEscapeDeclLineRe.FindStringSubmatch(ln)
-			if strings.HasPrefix(strings.TrimLeft(m[4], " \t"), "=") {
-				out = append(out, m[1]+name+m[4])
-			}
-			// a bare `T varN;` is dropped: the injected `T varN = null;` carries the slot
-			continue
-		}
-		out = append(out, ln)
-	}
-
-	names := make([]string, 0, len(fired))
-	for n := range fired {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	insertIdx := 0
-	for insertIdx < len(out) && strings.TrimSpace(out[insertIdx]) == "" {
-		insertIdx++
-	}
-	indent := "\t"
-	if insertIdx < len(out) {
-		if t := strings.TrimSpace(out[insertIdx]); strings.HasPrefix(t, "super(") || strings.HasPrefix(t, "this(") {
-			insertIdx++
-		}
-		if insertIdx < len(out) {
-			indent = out[insertIdx][:len(out[insertIdx])-len(strings.TrimLeft(out[insertIdx], " \t"))]
-		}
-	}
-	inject := make([]string, 0, len(names))
-	for _, n := range names {
-		inject = append(inject, indent+fireType[n]+" "+n+" = null;")
-	}
-	merged := make([]string, 0, len(out)+len(inject))
-	merged = append(merged, out[:insertIdx]...)
-	merged = append(merged, inject...)
-	merged = append(merged, out[insertIdx:]...)
-	return strings.Join(merged, "\n")
-}
-
-// repairMismatchedDoWhileIndexDecls repairs the narrow case where the decompiler mis-named the
-// declaration of a do-while loop index: `int X = 0;\ndo{\n if ((Y) < ...` where the loop body
-// actually iterates on Y, X is a stale name the rest of the body never uses, and Y has no other
-// declaration. There the `int X = 0` is the index initializer wearing the wrong name, so renaming
-// it to `int Y = 0` makes the source compile.
-//
-// It must NOT fire on a continued-variable tail loop, where the declaration immediately before the
-// do-while is a DIFFERENT, legitimate local than the one the condition tests - e.g.
-// `int j = 0; do { if (i < n) { ...; j++; } }` keeps incrementing the outer index `i` while a new
-// `j` is initialized first. There Y (`i`/var1) is already declared above and X (`j`/var3) is used
-// inside the loop body, so the old unconditional rewrite both dropped `j`'s declaration and aliased
-// it onto the already-live `i`, producing a duplicate `int var1 = 0` plus a phantom hoisted
-// `int var3 = 0` (Bug C). The two guards below skip exactly that shape: only a genuinely misnamed,
-// otherwise-unused declaration of an otherwise-undeclared index is rewritten. Kill-switch:
-// legacy option.
-func repairMismatchedDoWhileIndexDecls(body string) string {
-
-	return mismatchedDoWhileIndexDeclRe.ReplaceAllStringFunc(body, func(match string) string {
-		parts := mismatchedDoWhileIndexDeclRe.FindStringSubmatch(match)
-		if len(parts) != 5 || parts[1] == parts[4] {
-			return match
-		}
-		declaredName, indexName := parts[1], parts[4]
-		// The loop index Y must be otherwise undeclared: if it already has a declaration
-		// (a continued outer index), renaming X to Y would duplicate/alias a live variable.
-		if generatedLocalIsDeclared(body, indexName) {
-			return match
-		}
-		// The declared name X must be a stale name used nowhere else: a single occurrence in
-		// the whole body is the declaration itself. More than one means X is a real, separate
-		// variable (e.g. `j` read/incremented inside the loop) that must keep its declaration.
-		if generatedLocalOccurrences(body, declaredName) > 1 {
-			return match
-		}
-		return fmt.Sprintf("int %s = 0;\n%sdo{\n%sif ((%s) <", indexName, parts[2], parts[3], indexName)
-	})
-}
-
-// generatedLocalIsDeclared reports whether name has any `T name` declaration in body.
-func generatedLocalIsDeclared(body, name string) bool {
-	for _, match := range generatedLocalDeclRe.FindAllStringSubmatch(body, -1) {
-		if len(match) > 1 && match[1] == name {
-			return true
-		}
-	}
-	return false
-}
-
-// generatedLocalOccurrences counts whole-token references to a generated local name in body.
-func generatedLocalOccurrences(body, name string) int {
-	return utils.WordCount(body, name)
-}
-
-// numericLiteralAt reports whether body at i starts a numeric literal after
-// optional whitespace, an optional '(', and an optional '-'. It is the literal
-// scan equivalent of `\s*\(?-?\d`.
-func numericLiteralAt(body string, i int) bool {
-	for i < len(body) && regexpSpaceByte(body[i]) {
-		i++
-	}
-	if i < len(body) && body[i] == '(' {
-		i++
-	}
-	if i < len(body) && body[i] == '-' {
-		i++
-	}
-	return i < len(body) && body[i] >= '0' && body[i] <= '9'
-}
-
-// generatedLocalIntSignals checks the five regexp patterns that prove an int
-// category: post/prefix increment-decrement, a bare relational or numeric
-// equality comparison, and an array index. Scanning avoids compiling and
-// caching five distinct regexps per generated-local name.
-//
-// A bare RELATIONAL comparison (`(v) < n`) is numeric-only in Java -> int
-// category for any right operand. A bare EQUALITY comparison (`(v) == X` /
-// `(v) != X`) is also valid for REFERENCES, so it only proves int when the
-// right operand is a numeric literal (`(0)`, `-1`). A reference comparison such
-// as `(v) != (HashMap.class)` or `(v) != (var2)` must NOT be read as int,
-// since it may compare a class value with another reference.
-func generatedLocalIntSignals(body, name string) bool {
-	for _, loc := range utils.WordSpans(body, name, nil) {
-		i := loc[1]
-		for i < len(body) && regexpSpaceByte(body[i]) {
-			i++
-		}
-		if strings.HasPrefix(body[i:], "++") || strings.HasPrefix(body[i:], "--") {
-			return true
-		}
-		j := loc[0]
-		for j > 0 && regexpSpaceByte(body[j-1]) {
-			j--
-		}
-		if j >= 2 && (body[j-2:j] == "++" || body[j-2:j] == "--") {
-			return true
-		}
-	}
-	marker := "(" + name + ")"
-	for offset := 0; offset < len(body); {
-		rel := strings.Index(body[offset:], marker)
-		if rel < 0 {
-			break
-		}
-		start := offset + rel
-		i := start + len(marker)
-		for i < len(body) && regexpSpaceByte(body[i]) {
-			i++
-		}
-		if i < len(body) {
-			if body[i] == '<' || body[i] == '>' {
-				return true
-			}
-			if i+1 < len(body) && body[i] == '=' && body[i+1] == '=' && numericLiteralAt(body, i+2) {
-				return true
-			}
-			if i+1 < len(body) && body[i] == '!' && body[i+1] == '=' && numericLiteralAt(body, i+2) {
-				return true
-			}
-		}
-		offset = start + 1
-	}
-	for offset := 0; offset < len(body); {
-		rel := strings.IndexByte(body[offset:], '[')
-		if rel < 0 {
-			break
-		}
-		start := offset + rel
-		i := start + 1
-		for i < len(body) && regexpSpaceByte(body[i]) {
-			i++
-		}
-		if strings.HasPrefix(body[i:], name) {
-			i += len(name)
-			for i < len(body) && regexpSpaceByte(body[i]) {
-				i++
-			}
-			if i < len(body) && body[i] == ']' {
-				return true
-			}
-		}
-		offset = start + 1
-	}
-	return false
-}
-
-func generatedLocalLooksInt(body, name string) bool {
-	if generatedLocalIntSignals(body, name) {
-		return true
-	}
-	// Embedded-assignment-in-condition form produced by the dup-collapse, e.g.
-	// `(var4 = expr) == (0)` / `(var4 = expr) < (n)` (commons-codec Metaphone /
-	// MatchRatingApproachEncoder, and the synthetic EmbeddedAssignDecl battery). Such a variable has
-	// no ordinary `T v = ...` declaration, so the safety net must synthesize one; without these
-	// signals it guessed `Object v = null`, which breaks the int store and any arithmetic read.
-	//   - A RELATIONAL comparison (`< > <= >=`) is numeric-only in Java, so the embedded-assign
-	//     target is int-category regardless of the right operand.
-	//   - An EQUALITY comparison (`== !=`) is numeric ONLY when the right operand is a numeric
-	//     literal (`(0)`, `-1`); it must NOT match a reference null-check like
-	//     `(o = foo()) != null`, which legitimately compiles with the `Object o = null` default.
-	//=1 restores the pre-fix (Object-defaulting) behavior.
-
-	// The embedded-assign RHS must tolerate ONE level of parentheses so the ubiquitous
-	// `while ((c = this.read()) != -1)` / `(c = in.read()) < n` idiom is recognised: the RHS is a
-	// method call (`this.read()`), whose `()` a bare `[^()]*` cannot span, so it previously fell
-	// through to `Object c = null`, which javac rejected as a comparison operand.
-	// `[^()]*(?:\([^()]*\)[^()]*)*` matches a RHS with a single
-	// call. The int-category guarantees are unchanged: a relational operator is numeric-only in
-	// Java regardless of the RHS, and the equality form still requires a NUMERIC-LITERAL right
-	// operand (`\(?-?\d`), so a reference null-check `(o = foo()) != null` is still NOT matched.
-	quoted := regexp.QuoteMeta(name)
-	rhs := `[^()]*(?:\([^()]*\)[^()]*)*`
-	for _, pattern := range []string{
-		`\(` + quoted + ` = ` + rhs + `\)\s*(?:<|>|<=|>=)`,
-		`\(` + quoted + ` = ` + rhs + `\)\s*(?:==|!=)\s*\(?-?\d`,
-	} {
-		if cachedCompatibilityRegexp(pattern).MatchString(body) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// embeddedAssignRHSRe / arrayLoadRHSRe / bareCallRHSRe / typedArrayDeclRe / methodReturnDeclRe back
-// inferGeneratedLocalRefType. They are package-level so the regex compiles once.
-var arrayLoadRHSRe = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\[.+\]$`)
-var bareCallRHSRe = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\(.*\)$`)
-
-// embeddedAssignRHS returns the right-hand side of the FIRST embedded assignment to name, i.e. the
-// balanced expression X in `(name = X)`. It scans with explicit paren-depth tracking because the RHS
-// itself may contain parentheses (a method call), which a regex cannot balance.
-func embeddedAssignRHS(body, name string) (string, bool) {
-	marker := "(" + name + " = "
-	idx := strings.Index(body, marker)
-	if idx < 0 {
-		return "", false
-	}
-	start := idx + len(marker)
-	depth := 1 // the '(' that opened the embedded-assignment group
-	for i := start; i < len(body); i++ {
-		switch body[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				return strings.TrimSpace(body[start:i]), true
-			}
-		}
-	}
-	return "", false
-}
-
-// declaredArrayElementType returns the element type of an array local/param named arr by reading its
-// `T[]... arr` declaration from text, or "" when none is found. For a multi-dimensional array it
-// strips exactly one dimension (String[][] arr -> String[]).
-func declaredArrayElementType(text, arr string) string {
-	re := cachedCompatibilityRegexp(`\b([A-Za-z_$][A-Za-z0-9_$.<>?,]*)\s*((?:\[\s*\])+)\s+` + regexp.QuoteMeta(arr) + `\b`)
-	m := re.FindStringSubmatch(text)
-	if m == nil {
-		return ""
-	}
-	base := m[1]
-	dims := strings.Count(m[2], "[")
-	if dims <= 1 {
-		return base
-	}
-	return base + strings.Repeat("[]", dims-1)
-}
-
-// declaredMethodReturnType returns the declared return type of an in-class method named method by
-// matching its `T method(params) {` definition in body, or "" when not found. The trailing `{`
-// requirement distinguishes a method DEFINITION from a call site (`return method(...)` has no brace),
-// and a leading `.` rules out an instance-call spelled `recv.method(`.
-func declaredMethodReturnType(body, method string) string {
-	re := cachedCompatibilityRegexp(`(?:^|[^.\w$])([A-Za-z_$][A-Za-z0-9_$.<>?,\[\]]*)\s+` + regexp.QuoteMeta(method) + `\s*\([^;{}]*\)\s*\{`)
-	for _, m := range re.FindAllStringSubmatch(body, -1) {
-		ret := m[1]
-		switch ret {
-		case "return", "new", "throw", "else", "instanceof", "case":
-			continue
-		}
-		return ret
-	}
-	return ""
-}
-
-// inferGeneratedLocalRefType recovers the reference type of an undeclared local that only receives
-// its value through an embedded assignment in a condition, e.g.
-//
-//	if ((var4 = next(a, b)) != null) { var4.length(); }     // -> next()'s return type
-//	while ((var4 = arr[i]) != null) { ... }                 // -> arr's element type
-//
-// The dup-collapse drops the standalone `T var4 = ...` declaration, so the string-level safety net
-// would default it to `Object` and every member access fails to recompile (`cannot find symbol`).
-// The type is recovered using ONLY information already present in the rendered body (the array's own
-// declaration / the in-class method's signature), so it needs no symbol table and stays self
-// contained. Anything it cannot resolve confidently returns "" so the caller keeps the safe `Object`
-// default - so this can only turn a non-compiling unit into a compiling one, never the reverse.
-// =1 restores the pre-fix (Object-defaulting) behavior.
-// returnedLocalDeclType returns the enclosing method's return type to declare an undeclared local
-// `name` with, but ONLY when that local is RETURNED bare (`return name;`) and the return type is a
-// usable reference type. Rationale: a returned value must be assignable to the method's declared
-// return type (JLS 14.17), so an undeclared local whose value is computed in an embedded condition
-// assignment and then returned can be declared with the
-// return type initialized to null - the condition's `(name = expr)` assigns it before the return on
-// every path that reaches the return. This is the textual last resort after the RHS-type scan
-// (inferGeneratedLocalRefType) fails because the value comes from a cross-class call. Returns "" when
-// the local is not returned, the return type is void/primitive, or the fix is disabled.
-func returnedLocalDeclType(body, name, methodReturnType string, enabled bool) string {
-	if !enabled || methodReturnType == "" || methodReturnType == "void" {
-		return ""
-	}
-	if castEscapeScalarPrimitives[methodReturnType] {
-		return ""
-	}
-	if !cachedCompatibilityRegexp(`\breturn\s+` + regexp.QuoteMeta(name) + `\b`).MatchString(body) {
-		return ""
-	}
-	return methodReturnType
-}
-
-func inferGeneratedLocalRefType(body, params, name string, methodReturnTypes map[string]string) string {
-
-	rhs, ok := embeddedAssignRHS(body, name)
-	if !ok {
-		return ""
-	}
-	// `recv.getClass()` always yields java.lang.Class; the raw `Class` type recompiles for every
-	// use (Class comparisons, Class-typed arguments). This is the single most common reference
-	// embedded-assign RHS whose type a textual scan can resolve without a symbol table.
-	if strings.HasSuffix(rhs, ".getClass()") {
-		return "Class"
-	}
-	if m := arrayLoadRHSRe.FindStringSubmatch(rhs); m != nil {
-		return declaredArrayElementType(params+"\n"+body, m[1])
-	}
-	if m := bareCallRHSRe.FindStringSubmatch(rhs); m != nil {
-		// Prefer the authoritative class method table; fall back to an in-body declaration scan
-		// (covers methods rendered in the same unit that are not in the descriptor map).
-		if methodReturnTypes != nil {
-			if ret := methodReturnTypes[m[1]]; ret != "" {
-				return ret
-			}
-		}
-		return declaredMethodReturnType(body, m[1])
-	}
-	return ""
 }
 
 // canHoistFieldInitializer reports whether a `final`-field assignment found inside <init>/
@@ -7580,7 +6346,7 @@ func canFlattenNoCatchTry(body string, malformed bool, state *class_context.Sour
 		return false
 	}
 	if malformed || state != nil && (state.IncompleteValue || state.MalformedTry) ||
-		hasExceptionSentinel(body) {
+		hasLeakedExceptionSentinel(body) {
 		return false
 	}
 	return true
@@ -7645,13 +6411,10 @@ func (c *ClassObjectDumper) aggressiveRedumpMethod(name, descriptor string) *dum
 	defer func() { c.aggressive = savedAggressive }()
 
 	res, err := c.safeDumpMethod(name, descriptor)
-	applyLeakedExceptionSentinel(res)
 	clean := err == nil && res != nil &&
 		!res.incompleteValue && !res.malformedTry && !res.isStub &&
-		// A leaked `varN = Exception;` caught-throwable sentinel is broken Java ("cannot find symbol");
-		// reject it so the method keeps its honest stub instead of adopting silently-broken output.
-
-		!hasExceptionSentinel(res.code) &&
+		// An unbound handler entry cannot be published as a retry result.
+		!res.hasLeakedExceptionOperand() &&
 		// Reject results that are syntactically valid but reference a local before its declaration
 		// (a slot-reuse renaming bug). Adopting such a result would replace an honest stub with
 		// silently-wrong code; keeping the stub upholds the never-emit-broken-code contract until the
@@ -8164,7 +6927,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 		// Compiler-generated bridge methods (ACC_BRIDGE, instance override bridges) implement
 		// covariant returns and generic erasure. They are not source-level declarations; dumping
 		// them yields illegal Java (two methods differing only by return type, e.g. `String build()`
-		// plus a synthetic `Object build()`). Static methods (e.g. D8/R8 API model outline helpers
+		// plus a synthetic `Object build()`). Static helper methods (e.g. generated API adapters
 		// marked ACC_PUBLIC|ACC_STATIC|ACC_BRIDGE|ACC_SYNTHETIC) never override and must be emitted.
 		if isBridgeMethod(method.AccessFlags) && method.AccessFlags&StaticFlag == 0 {
 			if c.keepDescriptorProjectionBridge(method) {
@@ -8218,7 +6981,6 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 		if res == nil {
 			res, err = c.safeDumpMethodMember(method, name, descriptor)
 		}
-		applyLeakedExceptionSentinel(res)
 		if err == nil && res != nil && name == "<clinit>" && c.isInterfaceLike() && isIgnorableAssertionOnlyClinit(res.code) {
 			continue
 		}
@@ -8241,15 +7003,8 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			}
 			err = utils.Errorf("try-region structuring failed: try without catch handler")
 		}
-		if err == nil && res != nil &&
-			hasExceptionSentinel(res.code) {
-			// A bare `varN = Exception;` is the fingerprint of a try/finally (or synchronized-region)
-			// structuring failure: the handler's caught-throwable stack value could not be bound to a
-			// real local, so it rendered as the bare type name `Exception` and failed symbol resolution.
-			// The same signal already blocks no-catch-try flattening (canFlattenNoCatchTry).
-			// promote it to a full degradation trigger so the method is retried aggressively and, failing
-			// that, degraded to an honest compiling stub instead of leaking broken code. Kill-switch:
-			// legacy option.
+		if err == nil && res != nil && res.hasLeakedExceptionOperand() {
+			// Retry the structurer when it leaves a handler entry unbound.
 			if os.Getenv("DEBUG_EXCEPTION_SENTINEL") != "" {
 				log.Errorf("DEBUG_EXCEPTION_SENTINEL method %s%s:\n%s", name, descriptor, res.code)
 			}

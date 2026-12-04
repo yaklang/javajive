@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	jj "github.com/yaklang/javajive"
@@ -18,6 +19,9 @@ import (
 const version = jj.Version
 
 func main() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(4 << 30)
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
