@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
+	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 
@@ -176,7 +178,7 @@ func (d *Decompiler) unifyReferenceWebs() {
 						if param != nil {
 							target = joined
 						}
-						applyPolyFunctionalTarget(store.stackConsumed[0], target, map[*values.JavaRef]bool{})
+						applyPolyFunctionalTargetWithCtx(d.FunctionContext, store.stackConsumed[0], target, map[*values.JavaRef]bool{})
 					}
 				}
 			}
@@ -302,7 +304,7 @@ func (d *Decompiler) constrainPolyEvaluationSnapshots(uses map[*values.JavaRef][
 				continue
 			}
 			target = polyLambdaInputTarget(snapshot.Value, target)
-			applyPolyFunctionalTarget(snapshot.Ref, target, map[*values.JavaRef]bool{})
+			applyPolyFunctionalTargetWithCtx(d.FunctionContext, snapshot.Ref, target, map[*values.JavaRef]bool{})
 			d.tracef("var-fold", "poly snapshot pc=%d ref=%s target=%s", op.CurrentOffset, traceRef(snapshot.Ref, d.FunctionContext), target.String(d.FunctionContext))
 		}
 	}
@@ -377,6 +379,10 @@ func polyFunctionalDefinitionWalk(value values.JavaValue, seen map[*values.JavaR
 // copy on a path already proven by polyFunctionalDefinition, so assigning the
 // same target type preserves identity and runtime erasure.
 func applyPolyFunctionalTarget(value values.JavaValue, target types.JavaType, seen map[*values.JavaRef]bool) {
+	applyPolyFunctionalTargetWithCtx(nil, value, target, seen)
+}
+
+func applyPolyFunctionalTargetWithCtx(ctx *class_context.ClassContext, value values.JavaValue, target types.JavaType, seen map[*values.JavaRef]bool) {
 	if value == nil || target == nil {
 		return
 	}
@@ -389,18 +395,126 @@ func applyPolyFunctionalTarget(value values.JavaValue, target types.JavaType, se
 		if poly, admissible := polyFunctionalDefinition(ref); poly && admissible {
 			ref.ResetVarType(target.Copy())
 			ref.WebDeclType = target.Copy()
-			applyPolyFunctionalTarget(ref.Val, target, seen)
+			applyPolyFunctionalTargetWithCtx(ctx, ref.Val, target, seen)
 		}
 		return
 	}
-	if custom, ok := value.(*values.CustomValue); ok && custom != nil && custom.Flag == "lambda" && !custom.IsMethodRef {
-		applyPolyLambdaReturnTarget(custom, target)
+	if custom, ok := value.(*values.CustomValue); ok && custom != nil && custom.Flag == "lambda" {
+		if !custom.IsMethodRef {
+			applyPolyLambdaReturnTargetWithCtx(ctx, custom, target)
+		} else if ctx != nil && ctx.RetainUnprovedSource {
+			applyPolyMethodRefReturnTargetRetained(ctx, custom, target)
+		}
 		return
 	}
 	if ternary, ok := value.(*values.TernaryExpression); ok && ternary != nil {
-		applyPolyFunctionalTarget(ternary.TrueValue, target, seen)
-		applyPolyFunctionalTarget(ternary.FalseValue, target, seen)
+		applyPolyFunctionalTargetWithCtx(ctx, ternary.TrueValue, target, seen)
+		applyPolyFunctionalTargetWithCtx(ctx, ternary.FalseValue, target, seen)
 	}
+}
+
+func applyPolyLambdaReturnTargetWithCtx(ctx *class_context.ClassContext, lambda *values.CustomValue, target types.JavaType) {
+	applyPolyLambdaReturnTarget(lambda, target)
+	if lambda == nil || lambda.LambdaReturnTarget != nil || ctx == nil || !ctx.RetainUnprovedSource || ctx.SiblingClassSig == nil || lambda.IsMethodRef || lambda.InstantiatedMtdDesc == "" || target == nil {
+		return
+	}
+	if tv := resolveJarFunctionalReturnTypeVar(ctx, target, lambda.InstantiatedMtdDesc); tv != nil {
+		lambda.LambdaReturnTarget = tv
+		lambda.LambdaReturnRawBridge = false
+	}
+}
+
+func applyPolyMethodRefReturnTargetRetained(ctx *class_context.ClassContext, methodRef *values.CustomValue, target types.JavaType) {
+	if methodRef == nil || !methodRef.IsMethodRef || methodRef.LambdaReturnTarget != nil || methodRef.InstantiatedMtdDesc == "" ||
+		ctx == nil || !ctx.RetainUnprovedSource || ctx.SiblingClassSig == nil || len(methodRef.Captures) != 1 || target == nil {
+		return
+	}
+	recv, ok := values.UnpackSoltValue(methodRef.Captures[0]).(*values.JavaRef)
+	if !ok || recv == nil {
+		return
+	}
+	if _, parameterized := types.AsParameterizedType(recv.Type()); parameterized {
+		return
+	}
+	if recv.WebDeclType != nil {
+		if _, parameterized := types.AsParameterizedType(recv.WebDeclType); parameterized {
+			return
+		}
+		if _, isTV := types.TypeVariableName(recv.WebDeclType); isTV {
+			return
+		}
+	}
+	if tv := resolveJarFunctionalReturnTypeVar(ctx, target, methodRef.InstantiatedMtdDesc); tv != nil {
+		methodRef.LambdaReturnTarget = tv
+		methodRef.LambdaReturnRawBridge = false
+	}
+}
+
+// resolveJarFunctionalReturnTypeVar recovers a bare in-scope type-variable SAM
+// return from a jar-internal parameterized functional interface (e.g.
+// `UnaryFn<T>` whose SAM returns `T` erased to `Bound`) when the instantiated
+// bootstrap descriptor returns `erasure(T)`. Strictly RetainUnprovedSource.
+func resolveJarFunctionalReturnTypeVar(ctx *class_context.ClassContext, target types.JavaType, instDesc string) types.JavaType {
+	if ctx == nil || !ctx.RetainUnprovedSource || ctx.SiblingClassSig == nil || target == nil || instDesc == "" {
+		return nil
+	}
+	pt, ok := types.AsParameterizedType(target)
+	if !ok || pt == nil || pt.RawClassName == "" || len(pt.TypeArgs) == 0 {
+		return nil
+	}
+	instParams, instRetDesc, err := callbinding.Descriptor(instDesc)
+	if err != nil || instRetDesc == "V" || !callbinding.Reference(instRetDesc) {
+		return nil
+	}
+	instRetTyp, err := types.ParseDescriptor(instRetDesc)
+	if err != nil || instRetTyp == nil {
+		return nil
+	}
+	instRetRaw, ok := types.RawClassFQN(instRetTyp)
+	if !ok || instRetRaw == "" {
+		return nil
+	}
+	_, methods, known := ctx.SiblingClassSig(strings.ReplaceAll(pt.RawClassName, ".", "/"))
+	if !known || methods == nil {
+		return nil
+	}
+	matchedName := ""
+	for key, sig := range methods {
+		if sig == "" || !strings.Contains(key, "(") {
+			continue
+		}
+		idx := strings.IndexByte(key, '(')
+		mName, mDesc := key[:idx], key[idx:]
+		mParams, _, merr := callbinding.Descriptor(mDesc)
+		if merr != nil || len(mParams) != len(instParams) {
+			continue
+		}
+		_, ret, mf := types.ResolveInstantiatedSignatureExact(ctx, ctx.SiblingClassSig, pt.RawClassName, pt.TypeArgs, mName, mDesc, len(instParams))
+		if ret == nil || len(mf) != 0 {
+			continue
+		}
+		tvName, isTV := types.TypeVariableName(ret)
+		if !isTV {
+			if jc, isClass := ret.RawType().(*types.JavaClass); isClass && jc != nil {
+				tvName = jc.Name
+			}
+		}
+		if tvName == "" || !ctx.IsTypeParam(tvName) || ctx.RawEraseTypeVar(tvName) {
+			continue
+		}
+		erasure := values.TypeVarFirstBoundErasure(ctx, tvName)
+		if erasure == "" || erasure != instRetRaw {
+			continue
+		}
+		if matchedName != "" && matchedName != tvName {
+			return nil
+		}
+		matchedName = tvName
+	}
+	if matchedName == "" {
+		return nil
+	}
+	return types.NewJavaTypeVariable(matchedName)
 }
 
 // applyPolyLambdaReturnTarget bridges the second half of Java poly-expression

@@ -98,6 +98,11 @@ func solveBareMethodTypeConstraints(params []types.JavaType, args []JavaValue, f
 			continue
 		}
 		actual := args[i].Type()
+		if ctx.RetainUnprovedSource {
+			if src := retainedSourceValueType(ctx, args[i]); src != nil {
+				actual = src
+			}
+		}
 		if actual == nil || isPrimitiveJavaType(actual) || IsNullLiteral(valueUnwrapSlot(args[i])) {
 			return nil, false
 		}

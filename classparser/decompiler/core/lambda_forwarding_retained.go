@@ -56,11 +56,13 @@ func t19ForwardingLambda(d *Decompiler, static []values.JavaValue, impl *values.
 }
 
 // t19PrimitiveUnboxingForwardingLambda renders `recv::m` as an arrow when the
-// bootstrap's instantiated type certifies a boxed result (`Integer`) for a
-// primitive SAM result (`int`) while the implementation's erased return is
-// `Object` and the captured receiver is a raw local. A method reference on a
-// raw receiver returns `Object`, which JLS 5.1.8 cannot unbox, so source needs
-// the explicit boxed cast the instantiated method type guarantees.
+// implementation's erased return is `Object`, the captured receiver is a raw
+// local (so `recv::m` has Java return type `Object`), and the bootstrap
+// protocol guarantees either:
+//   - a primitive SAM result (`int`, etc.) with primitive or boxed instantiated
+//     return (JLS 5.1.8 cannot unbox `Object`, so cast to the boxed wrapper), OR
+//   - a concrete non-`Object` reference instantiated return (JLS 15.13.2 rejects
+//     `Object` where the SAM expects `Target`, so cast to `Target`).
 // Retained-source (compatibility) mode only; nil means "not representable".
 func t19PrimitiveUnboxingForwardingLambda(d *Decompiler, static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, resultType types.JavaType) values.JavaValue {
 	if d == nil || !d.RetainUnprovedSource || impl == nil || len(static) < 3 || len(captured) != 1 ||
@@ -75,8 +77,27 @@ func t19PrimitiveUnboxingForwardingLambda(d *Decompiler, static []values.JavaVal
 	if _, parameterized := types.AsParameterizedType(recv.Type()); parameterized {
 		return nil
 	}
-	if recv.IsParam && d.FunctionContext != nil && strings.Contains(d.FunctionContext.CurrentMethodSig, "<") {
-		return nil
+	if recv.WebDeclType != nil {
+		if _, parameterized := types.AsParameterizedType(recv.WebDeclType); parameterized {
+			return nil
+		}
+		if _, isTV := types.TypeVariableName(recv.WebDeclType); isTV {
+			return nil
+		}
+	}
+	if recv.IsParam && d.FunctionContext != nil && d.FunctionContext.CurrentMethodSig != "" {
+		if slot, known := recv.OriginalParameterSlot(); known {
+			if paramType := declaredMethodParamTypeForSlot(d.FunctionContext, slot); paramType != nil {
+				if _, parameterized := types.AsParameterizedType(paramType); parameterized {
+					return nil
+				}
+				if _, isTV := types.TypeVariableName(paramType); isTV {
+					return nil
+				}
+			}
+		} else if strings.Contains(d.FunctionContext.CurrentMethodSig, "<") {
+			return nil
+		}
 	}
 	samParams, samRet, e1 := callbinding.Descriptor(t19MethodTypeDesc(static[0]))
 	_, instRet, e2 := callbinding.Descriptor(t19MethodTypeDesc(static[2]))
@@ -85,30 +106,86 @@ func t19PrimitiveUnboxingForwardingLambda(d *Decompiler, static []values.JavaVal
 		return nil
 	}
 	var wrapper string
-	switch samRet + "|" + instRet {
-	case "I|Ljava/lang/Integer;":
-		wrapper = "Integer"
-	case "J|Ljava/lang/Long;":
-		wrapper = "Long"
-	case "D|Ljava/lang/Double;":
-		wrapper = "Double"
-	case "Z|Ljava/lang/Boolean;":
-		wrapper = "Boolean"
-	case "F|Ljava/lang/Float;":
-		wrapper = "Float"
-	case "S|Ljava/lang/Short;":
-		wrapper = "Short"
-	case "B|Ljava/lang/Byte;":
-		wrapper = "Byte"
-	case "C|Ljava/lang/Character;":
-		wrapper = "Character"
+	var wrapperDesc string
+	switch samRet {
+	case "I":
+		if instRet == "Ljava/lang/Integer;" || instRet == "I" {
+			wrapper = "Integer"
+		}
+	case "J":
+		if instRet == "Ljava/lang/Long;" || instRet == "J" {
+			wrapper = "Long"
+		}
+	case "D":
+		if instRet == "Ljava/lang/Double;" || instRet == "D" {
+			wrapper = "Double"
+		}
+	case "Z":
+		if instRet == "Ljava/lang/Boolean;" || instRet == "Z" {
+			wrapper = "Boolean"
+		}
+	case "F":
+		if instRet == "Ljava/lang/Float;" || instRet == "F" {
+			wrapper = "Float"
+		}
+	case "S":
+		if instRet == "Ljava/lang/Short;" || instRet == "S" {
+			wrapper = "Short"
+		}
+	case "B":
+		if instRet == "Ljava/lang/Byte;" || instRet == "B" {
+			wrapper = "Byte"
+		}
+	case "C":
+		if instRet == "Ljava/lang/Character;" || instRet == "C" {
+			wrapper = "Character"
+		}
 	default:
+		if instRet != "Ljava/lang/Object;" && instRet != "V" && callbinding.Reference(instRet) {
+			if _, perr := types.ParseDescriptor(instRet); perr == nil {
+				wrapperDesc = instRet
+			}
+		}
+	}
+	if wrapper == "" && wrapperDesc == "" {
 		return nil
 	}
-	return t19BuildForwardingLambda(static, impl, captured, captured[0], nil, implParams, len(samParams), wrapper, resultType)
+	return t19BuildForwardingLambdaWithDesc(static, impl, captured, captured[0], nil, implParams, len(samParams), wrapper, wrapperDesc, resultType)
+}
+
+func declaredMethodParamTypeForSlot(ctx *class_context.ClassContext, slot int) types.JavaType {
+	if ctx == nil || ctx.CurrentMethodSig == "" || ctx.CurrentMethodDesc == "" {
+		return nil
+	}
+	descParams, _, err := callbinding.Descriptor(ctx.CurrentMethodDesc)
+	if err != nil {
+		return nil
+	}
+	_, sigParams, _ := types.ParseMethodSignatureFull(ctx.CurrentMethodSig, ctx)
+	if len(sigParams) != len(descParams) {
+		return nil
+	}
+	cur := 0
+	if !ctx.IsStatic {
+		cur = 1
+	}
+	for i, d := range descParams {
+		if cur == slot {
+			return sigParams[i]
+		}
+		cur++
+		if d == "J" || d == "D" {
+			cur++
+		}
+	}
+	return nil
 }
 
 func t19BuildForwardingLambda(static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, receiver values.JavaValue, bound []values.JavaValue, implParams []string, samN int, resultWrapper string, resultType types.JavaType) values.JavaValue {
+	return t19BuildForwardingLambdaWithDesc(static, impl, captured, receiver, bound, implParams, samN, resultWrapper, "", resultType)
+}
+
+func t19BuildForwardingLambdaWithDesc(static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, receiver values.JavaValue, bound []values.JavaValue, implParams []string, samN int, resultWrapper, resultWrapperDesc string, resultType types.JavaType) values.JavaValue {
 	names := make([]string, samN)
 	for i := range names {
 		names[i] = fmt.Sprintf("fl%d", i)
@@ -144,8 +221,14 @@ func t19BuildForwardingLambda(static []values.JavaValue, impl *values.JavaClassM
 		default:
 			call = receiver.String(ctx) + "." + class_context.SafeIdentifier(member) + "(" + strings.Join(args, ",") + ")"
 		}
-		if resultWrapper != "" {
-			call = "(" + resultWrapper + ")(" + call + ")"
+		castTarget := resultWrapper
+		if castTarget == "" && resultWrapperDesc != "" {
+			if typ, perr := types.ParseDescriptor(resultWrapperDesc); perr == nil && typ != nil {
+				castTarget = typ.String(ctx)
+			}
+		}
+		if castTarget != "" {
+			call = "(" + castTarget + ")(" + call + ")"
 		}
 		return out.WriteString("(" + strings.Join(names, ", ") + ") -> " + call)
 	}, func() types.JavaType { return resultType }, replace)

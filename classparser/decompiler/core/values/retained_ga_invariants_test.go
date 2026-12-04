@@ -1,8 +1,10 @@
 package values
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
@@ -82,5 +84,113 @@ func TestRecoverParameterGenericTypeRequiresOriginalParameter(t *testing.T) {
 	}
 	if got := recoverParameterGenericType(retained, nil); got != nil {
 		t.Fatalf("nil reference recovered a type: %v", got)
+	}
+}
+
+func TestExpandReceiverReturnTypeFBoundedAndPrecisionInert(t *testing.T) {
+	tv := types.NewJavaTypeVariable("T")
+	precision := &class_context.ClassContext{
+		ClassSig:             "<T::Lpkg/Elem<TT;>;>Ljava/lang/Object;",
+		TypeParams:           []string{"T"},
+		ClassTypeParams:      []string{"T"},
+		RetainUnprovedSource: false,
+	}
+	if raw, args := expandReceiverReturnType(precision, tv); raw != "" || len(args) != 0 {
+		t.Fatalf("precision mode expanded bare type variable: raw=%q args=%v", raw, args)
+	}
+	retained := *precision
+	retained.RetainUnprovedSource = true
+	raw, args := expandReceiverReturnType(&retained, tv)
+	if raw != "pkg.Elem" || len(args) != 1 || args[0].String(&retained) != "T" {
+		t.Fatalf("retained F-bounded expansion = (%q, %v), want (pkg.Elem, [T])", raw, args)
+	}
+}
+
+func TestOverloadSlotDiffersAndFailClosed(t *testing.T) {
+	completeMeta := func(name string) (callbinding.Class, bool) {
+		switch name {
+		case "pkg/Util":
+			return callbinding.Class{
+				Name: "pkg/Util", Parents: []string{"java/lang/Object"},
+				MembersComplete: true, ParentsComplete: true,
+				Methods: []callbinding.Method{
+					{Name: "removeAll", Desc: "(Lpkg/Seq;Ljava/lang/Iterable;)Lpkg/Seq;", Static: true},
+					{Name: "removeAll", Desc: "(Lpkg/Seq;Ljava/lang/Object;)Lpkg/Seq;", Static: true},
+				},
+			}, true
+		case "java/lang/Object":
+			return callbinding.Class{Name: "java/lang/Object", MembersComplete: true, ParentsComplete: true}, true
+		}
+		return callbinding.Class{}, false
+	}
+	ctx := &class_context.ClassContext{InvocationMetadata: completeMeta, RetainUnprovedSource: true}
+	call := &FunctionCallExpression{
+		ClassName: "pkg.Util", FunctionName: "removeAll",
+		Descriptor: "(Lpkg/Seq;Ljava/lang/Iterable;)Lpkg/Seq;", IsStatic: true, Kind: InvokeStatic,
+	}
+	if call.overloadSlotDiffers(0, ctx) {
+		t.Fatal("slot 0 is identical across all same-arity overloads; expected false")
+	}
+	if !call.overloadSlotDiffers(1, ctx) {
+		t.Fatal("slot 1 differs across same-arity overloads; expected true")
+	}
+	// Incomplete metadata must fail closed (true).
+	incomplete := &class_context.ClassContext{
+		InvocationMetadata: func(string) (callbinding.Class, bool) { return callbinding.Class{}, false },
+		RetainUnprovedSource: true,
+	}
+	if !call.overloadSlotDiffers(0, incomplete) {
+		t.Fatal("incomplete metadata must fail closed to true")
+	}
+}
+
+func TestRetainedTernaryRawPolyBridgeAndPrecisionInert(t *testing.T) {
+	rawArm := NewJavaRef(nil, nil, types.NewJavaClass("java.util.Comparator"))
+	rawArm.CustomValue = NewCustomValue(
+		func(*class_context.ClassContext) string { return "cmp" },
+		func() types.JavaType { return types.NewJavaClass("java.util.Comparator") },
+	)
+	polyArm := &FunctionCallExpression{
+		Object:    NewJavaClassValue(types.NewJavaClass("java.util.Comparator")),
+		ClassName: "java.util.Comparator", FunctionName: "naturalOrder",
+		Descriptor: "()Ljava/util/Comparator;", IsStatic: true, Kind: InvokeStatic,
+		FuncType: &types.JavaFuncType{ReturnType: types.NewJavaClass("java.util.Comparator")},
+	}
+	precision := &class_context.ClassContext{RetainUnprovedSource: false}
+	tern := NewTernaryExpression(NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), rawArm, polyArm)
+	if s := tern.String(precision); strings.Contains(s, "(java.util.Comparator)(") || strings.Contains(s, "(Comparator)(") {
+		t.Fatalf("precision mode mutated ternary arm: %s", s)
+	}
+	retained := &class_context.ClassContext{RetainUnprovedSource: true}
+	if s := tern.String(retained); !strings.Contains(s, "(java.util.Comparator)(java.util.Comparator.naturalOrder())") && !strings.Contains(s, "(Comparator)(") {
+		t.Fatalf("retained mode missing raw bridge on bounded poly arm: %s", s)
+	}
+}
+
+func TestInstanceofNeedsObjectBridgeJLS15202(t *testing.T) {
+	meta := func(name string) (callbinding.Class, bool) {
+		switch name {
+		case "pkg/ClassA":
+			return callbinding.Class{Name: "pkg/ClassA", Parents: []string{"java/lang/Object"}, ParentsComplete: true}, true
+		case "pkg/ClassB":
+			return callbinding.Class{Name: "pkg/ClassB", Parents: []string{"java/lang/Object"}, ParentsComplete: true}, true
+		case "pkg/Iface":
+			return callbinding.Class{Name: "pkg/Iface", IsInterface: true, ParentsComplete: true}, true
+		case "java/lang/Object":
+			return callbinding.Class{Name: "java/lang/Object", ParentsComplete: true}, true
+		}
+		return callbinding.Class{}, false
+	}
+	op := NewJavaRef(nil, nil, types.NewJavaClass("pkg.ClassA"))
+	precision := &class_context.ClassContext{InvocationMetadata: meta, RetainUnprovedSource: false}
+	if instanceofNeedsObjectBridge(op, types.NewJavaClass("pkg.ClassB"), precision) {
+		t.Fatal("precision mode must not insert Object bridge on instanceof")
+	}
+	retained := &class_context.ClassContext{InvocationMetadata: meta, RetainUnprovedSource: true}
+	if !instanceofNeedsObjectBridge(op, types.NewJavaClass("pkg.ClassB"), retained) {
+		t.Fatal("unrelated non-interface classes must require Object bridge in retained mode")
+	}
+	if instanceofNeedsObjectBridge(op, types.NewJavaClass("pkg.Iface"), retained) {
+		t.Fatal("interface target must not require Object bridge")
 	}
 }

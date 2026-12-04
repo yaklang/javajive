@@ -43,6 +43,61 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v1.0.0 GA
+
+Measured with the single final pure-Go `CGO_ENABLED=0` binary (`javajive 1.0.0`,
+OpenJDK 21.0.2 + `android-34.jar`) across all four anti-overfitting dimensions.
+Zero `JDEC_*` environment switches (`git grep JDEC_ -- '*.go'` is empty), zero
+sample/class/package/method-specific rules, zero new `*_remaining.go` patches,
+`classparser/rewrite_contract.go` untouched, and zero degradation to `Precision`
+mode formal proofs (every unproved compatibility recovery stays gated on
+`RetainUnprovedSource`, while the two JLS §14.15 / dominator-tree CFG fixes
+strengthen both `Precision` and `Compatibility` modes). Release decision:
+**v1.0.0 GA** — all release gates passed.
+
+| Dimension | Result (final v1.0.0 binary) |
+|---|---|
+| 1 · Unseen holdouts (Wave-1, Wave-2, untouched Wave-3) | **Wave-3 untouched blind holdout** (4 new JARs: `fastdoubleparser`, `commonmark`, `re2j`, `bcel`; 773 units): **100.0% clean (773 / 773)**, 0 syntax errors, 0 verify errors. **Wave-2** (`jctools-core`, `hppc`, `snakeyaml-engine`; 1,608 units): **100.0% clean (1,608 / 1,608)** with optional OSGi annotations (**99.56%**, 1,601 / 1,608 without OSGi — all 7 are `package-info.java` `org.osgi.annotation.*`). **Wave-1** (8 pure-Java JARs, 3,174 units): **99.34% clean (3,153 / 3,174)** (`ejml-ddense` **100.0%**, `vavr` 93.2% → **97.1%**, `janino` **99.6%**, `ecj` **99.2%**); pure-Kotlin stress JAR `kotlinx-coroutines-core-jvm-1.8.1` reported separately at **70.7% (613 / 867)** (0 syntax errors, 333 / 0 verified). **3 unseen APKs (35,996 classes)**: **89.0% / 87.0% / 84.6%** phantom-classpath clean. |
+| 2 · `javac` + `java -Xverify:all` | **Known-13 JARs (7,326 units): 99.86% clean (7,316 / 7,326)** — 9 / 13 at 100.0% (including `apfloat-1.10.1`), failing units 45 → **10**, error lines 99 → **13**, 0 syntax errors, 5 method stubs. **All 28 pure-Java JARs combined (12,881 units): 99.76% clean (12,850 / 12,881)** (99.70% without optional OSGi annotations on `jctools`), **20 / 28 at 100.0%**. **All 29 JARs (13,748 units): 0 syntax errors and 29 / 29 verified under `java -Xverify:all` with 0 VerifyError / ClassFormatError / IncompatibleClassChangeError**. **11 production APKs (91,386 classes, DEX 035–039): 0 DEX stubs, 0 VerifyError, 0 `javac` syntax errors**, 1,150 method stubs, **85.4% (78,052 / 91,386)** phantom-classpath clean lower bound (equal or higher on all 11 apps). |
+| 3 · Differential runtime oracle (`-Xverify:all`) | **15 / 15 libraries byte-identical (`ALL IDENTICAL: true`)** between the original JAR and decompile → recompile classes (new: `hppc`, `snakeyaml-engine`, `re2j`, `commonmark`; `ejml-ddense` upgraded to rebuilt-only). **13 / 15 run in `rebuilt-only` mode (original library JAR completely excluded from classpath)**; only `jgrapht` (83 / 24) and `vavr` (96 / 26) use rebuilt-first fallback. |
+| 4 · Sealed repository gates (idle CPU) | `CGO_ENABLED=0 go build ./...`, `go build -tags javajive_full_jdk ./...`, `go vet ./...`, `requiredci -check` and `-run contract|corpus|algorithm|dex` (DEX coverage 8,700 / 10,369 statements; sealed inventory updated to `classparser` 4,214 / `values` 296 / `rewriter` 285 tests), `./classparser/decompiler/...`, `./test/cross`, `./test/complexjar`, `./test/external`: **all pass**. |
+
+- **Real silent CFG bugs caught by the oracle & fixed in both modes.**
+  1. *Nested-switch labelled break (JLS §14.15)*: unseen `re2j-1.8` recompiled
+     100% and passed `-Xverify:all`, yet hung at runtime in `Parser.parseInternal`
+     because `externalSharedSwitchContinuation` claimed an outer switch merge
+     despite a competing normal exit and `SwitchRewriter1` emitted an unlabeled
+     `break;` inside an inner switch. Fixed generally via unique-exit proof
+     (`len(counts) == 1`), labelled outer switches (`SWITCH_N:`), and label-aware
+     completion/retargeting (`TestNestedSwitchLabelledBreakRoundtrip`).
+  2. *Post-switch `while`-loop back-edge preservation*: the new `SWITCH_N:`
+     label immediately exposed a pre-existing silent bug across 5 JARs (`asm`,
+     `jgrapht`, `bcprov`, `janino`, `ecj`) where `SwitchRewriter1` rewrote a
+     post-switch `while` loop's back-edge into a bare `break;` (compiling cleanly
+     while truncating the loop to 1 iteration). Fixed via the dominator invariant
+     `!(source == mergeNode || IsDominate(mergeNode, source))`
+     (`TestPostSwitchWhileLoopPreservesBackEdge`).
+- **General type-system & nestmate convergence.** Multi-alias `SlotWeb`
+  F-bounded type-variable propagation; method-scope generic factory return,
+  fluent builder field-store, and generic-array (`T[]` / `Constructor<T>[]`)
+  bridging; enclosing `<init>` outer-parameter and `this` parameterization
+  recovery; non-erasing inline lambda SAM instantiation and wildcard/bounded
+  method-reference erasure; differential-slot overload disambiguation; JEP 181
+  cross-file nestmate private access recovery; same-package guard on imported
+  suffix LUB and `INEG` narrowing casts.
+- **Honest scope & remaining boundaries.** 31 failing units (0.24%) remain across
+  the 28 pure-Java JARs (`vavr` 11, `ecj` 6, `hipparchus` 4, 2 each in `jgrapht`,
+  `bcprov`, `javaparser`, `janino`, `classgraph`). Pure-Kotlin `kotlinx-coroutines`
+  is 70.7% due to Kotlin-only bytecode constructs with no Java spelling (JLS 3.8
+  hyphenated inline-class names, JLS 8.1.5 dual supertypes) and 81 irreducible
+  `invokeSuspend` stubs. Whole-APK source recompilation is bounded by R8
+  minification and Kotlin erasure (85.4% phantom-classpath lower bound). The
+  15-library runtime oracle provides strong deterministic evidence rather than an
+  exhaustive formal proof for every library method; DEX 040/041 are covered by
+  fixed corpus tests.
+
+See [BENCHMARK.md](BENCHMARK.md) for all per-artifact tables.
+
 ## Validation of v0.15.0
 
 Measured with the final pure-Go `CGO_ENABLED=0` binary (OpenJDK 21.0.2 +

@@ -18,11 +18,19 @@ import (
 // intact: eager receiver checks, dispatch, unboxing and discarded results retain
 // their original adaptation. The local's type and identity are never changed.
 func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaClassMember, actual values.JavaValue, captured []values.JavaValue, captureDescriptor ...string) []values.JavaValue {
-	if ctx == nil || ctx.SiblingClassSig == nil || impl == nil || len(captured) != 1 || captured[0] == nil || (impl.RefKind != RefInvokeVirtual && impl.RefKind != RefInvokeInterface) {
+	if ctx == nil || ctx.SiblingClassSig == nil || impl == nil || len(captured) != 1 || captured[0] == nil {
+		return captured
+	}
+	allowKind := impl.RefKind == RefInvokeVirtual || impl.RefKind == RefInvokeInterface ||
+		(ctx.RetainUnprovedSource && impl.RefKind == RefInvokeSpecial && impl.Member != "<init>")
+	if !allowKind {
 		return captured
 	}
 	receiver, ok := types.AsParameterizedType(captured[0].Type())
 	owner := strings.ReplaceAll(impl.Name, "/", ".")
+	if !ok && ctx.RetainUnprovedSource {
+		receiver, ok = retainedMethodRefParameterizedReceiver(ctx, captured[0], owner)
+	}
 	classSig, methods, known := ctx.SiblingClassSig(strings.ReplaceAll(owner, ".", "/"))
 	if !known && ctx.InvocationMetadata != nil {
 		meta, ok := ctx.InvocationMetadata(strings.ReplaceAll(owner, ".", "/"))
@@ -58,11 +66,21 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 	for i, token := range implTokens {
 		// A void SAM intentionally discards the implementation's result.
 		// Keep the method reference intact: no result CHECKCAST is introduced.
-		if token != actualTokens[i] && !(i == len(implTokens)-1 && actualTokens[i] == "V") {
+		// In RetainUnprovedSource mode, an erased Object return from the impl
+		// (e.g. Function<? super T, ? extends Future<U>>::apply bound to a raw
+		// functional interface whose instantiated return is Future) is adapted by
+		// LambdaMetafactory regardless of whether the receiver is viewed raw.
+		if token != actualTokens[i] && !(i == len(implTokens)-1 && (actualTokens[i] == "V" ||
+			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) || (token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L")))))) {
 			return captured
 		}
 	}
 	if !known || len(formals) == 0 || len(formals) != len(receiver.TypeArgs) {
+		if ctx.RetainUnprovedSource && methodRefRetainedWildcardOrBoundedReceiverNeedsErase(receiver, implTokens) {
+			result := append([]values.JavaValue(nil), captured...)
+			result[0] = &values.CastExpression{Binding: true, Value: captured[0], TargetType: types.NewJavaClass(owner)}
+			return result
+		}
 		return captured
 	}
 	signature := methods[class_context.MethodDescKey(impl.Member, impl.Description)]
@@ -115,6 +133,101 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 	result := append([]values.JavaValue(nil), captured...)
 	result[0] = &values.CastExpression{Binding: true, Value: captured[0], TargetType: types.NewJavaClass(owner)}
 	return result
+}
+
+func retainedMethodRefParameterizedReceiver(ctx *class_context.ClassContext, capVal values.JavaValue, owner string) (*types.JavaParameterizedType, bool) {
+	if ctx == nil || !ctx.RetainUnprovedSource || capVal == nil || owner == "" {
+		return nil, false
+	}
+	var candidate types.JavaType
+	if ref, ok := values.UnpackSoltValue(capVal).(*values.JavaRef); ok && ref != nil {
+		if ref.WebDeclType != nil {
+			candidate = ref.WebDeclType
+		} else if slot, isParam := ref.OriginalParameterSlot(); isParam {
+			candidate = declaredMethodParamTypeForSlot(ctx, slot)
+		}
+	}
+	if candidate == nil {
+		candidate = capVal.Type()
+	}
+	if candidate == nil {
+		return nil, false
+	}
+	if pt, ok := types.AsParameterizedType(candidate); ok && pt != nil && pt.RawClassName == owner {
+		return pt, true
+	}
+	// Bare type variable whose upper bound is a parameterized owner
+	// (e.g. `<T, R extends Collection<T>>`, `R var4`, `var4::add` bound to `Consumer<Object>`).
+	tvName := ""
+	if n, ok := types.TypeVariableName(candidate); ok && ctx.IsTypeParam(n) {
+		tvName = n
+	} else if jc, ok := candidate.RawType().(*types.JavaClass); ok && jc != nil && ctx.IsTypeParam(jc.Name) {
+		tvName = jc.Name
+	}
+	if tvName == "" {
+		return nil, false
+	}
+	for _, sig := range []string{ctx.CurrentMethodSig, ctx.ClassSig} {
+		if sig == "" {
+			continue
+		}
+		if b := types.FormalTypeParamBounds(sig)[tvName]; b != nil {
+			if pt, ok := types.AsParameterizedType(b); ok && pt != nil && pt.RawClassName == owner {
+				return pt, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func methodRefRetainedWildcardOrBoundedReceiverNeedsErase(receiver *types.JavaParameterizedType, implTokens []string) bool {
+	if receiver == nil || len(receiver.TypeArgs) == 0 || len(implTokens) < 2 {
+		return false
+	}
+	hasErasedInput := false
+	for _, tok := range implTokens[:len(implTokens)-1] {
+		if tok == "Ljava/lang/Object;" {
+			hasErasedInput = true
+			break
+		}
+	}
+	if !hasErasedInput {
+		return false
+	}
+	for _, ta := range receiver.TypeArgs {
+		if ta == nil {
+			continue
+		}
+		if types.IsWildcardType(ta) {
+			return true
+		}
+		if raw, ok := types.RawClassFQN(ta); !ok || raw != "java.lang.Object" {
+			return true
+		}
+	}
+	return false
+}
+
+func primitiveBoxesTo(prim, boxed string) bool {
+	switch prim {
+	case "I":
+		return boxed == "Ljava/lang/Integer;"
+	case "J":
+		return boxed == "Ljava/lang/Long;"
+	case "D":
+		return boxed == "Ljava/lang/Double;"
+	case "F":
+		return boxed == "Ljava/lang/Float;"
+	case "Z":
+		return boxed == "Ljava/lang/Boolean;"
+	case "B":
+		return boxed == "Ljava/lang/Byte;"
+	case "S":
+		return boxed == "Ljava/lang/Short;"
+	case "C":
+		return boxed == "Ljava/lang/Character;"
+	}
+	return false
 }
 
 // Nested parameterizations erase to their class head. They constrain Java

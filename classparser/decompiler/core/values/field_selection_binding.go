@@ -40,6 +40,19 @@ func (f *RefMember) sourceFieldReceiver(ctx *class_context.ClassContext) JavaVal
 	}
 	widen := func(a, b string) bool { return callbinding.Assignable("L"+a+";", "L"+b+";", ctx.InvocationMetadata) }
 	cast, known := fieldbinding.Selection(ctx.OriginalFieldDeclarations, widen, receiver, owner, w.name, w.descriptor, caller, ctx.Work)
+	if (!known || cast == "") && ctx.RetainUnprovedSource && owner == caller && receiver != owner && widen(receiver, owner) {
+		// JLS 6.6.1 / 8.2: a private field declared in `owner` is not inherited by
+		// a subclass `receiver`, so even inside `owner` accessing `sub.privField`
+		// requires qualifying through `((Owner)(sub)).privField`.
+		if decl, ok := ctx.OriginalFieldDeclarations(owner); ok && decl.Name == owner {
+			for _, fld := range decl.Fields {
+				if fld.Name == w.name && fld.Descriptor == w.descriptor && fld.Access&2 != 0 && fld.Access&8 == 0 {
+					cast, known = owner, true
+					break
+				}
+			}
+		}
+	}
 	if !known || cast == "" || !strings.Contains(cast, "/") && ctx.IsTypeParam(cast) {
 		return nil
 	}

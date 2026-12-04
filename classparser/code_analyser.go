@@ -243,7 +243,16 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 		dumper.lambdaCaptureCount[name+desc] = len(captured)
 		capturedTypes := make([]types.JavaType, len(captured))
 		for i, value := range captured {
-			if value != nil && value.Type() != nil {
+			if value == nil {
+				continue
+			}
+			if dumper.options.RetainUnprovedSource {
+				if ref, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && ref != nil && ref.WebDeclType != nil {
+					capturedTypes[i] = ref.WebDeclType.Copy()
+					continue
+				}
+			}
+			if value.Type() != nil {
 				capturedTypes[i] = value.Type().Copy()
 			}
 		}

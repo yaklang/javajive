@@ -15,6 +15,22 @@ import (
 // adjacent statements, no captures, and the original allocation/lambda/invoke
 // order in one handler domain. Moving across an effectful earlier argument or
 // an opaque use is unsupported, so the original statements remain visible.
+func isNumericInnerSubclassOf(className, owner string) bool {
+	if !strings.HasPrefix(className, owner+"$") {
+		return false
+	}
+	suffix := className[len(owner)+1:]
+	if suffix == "" {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *Decompiler) InlineEnumLambdaArgumentTemps(root *[]statements.Statement, constants map[string]int) int {
 	if d == nil || root == nil || d.FunctionContext == nil || d.FunctionContext.FunctionName != "<clinit>" ||
 		len(constants) == 0 || len(*root) > 512 {
@@ -51,7 +67,9 @@ func (d *Decompiler) InlineEnumLambdaArgumentTemps(root *[]statements.Statement,
 			continue
 		}
 		call := allocation.ConstructorCall
-		if values.UnpackSoltValue(call.Object) != allocation || strings.ReplaceAll(call.ClassName, "/", ".") != owner || call.FunctionName != "<init>" ||
+		callClass := strings.ReplaceAll(call.ClassName, "/", ".")
+		sameOrAnonEnumSub := callClass == owner || (d.RetainUnprovedSource && isNumericInnerSubclassOf(callClass, owner))
+		if values.UnpackSoltValue(call.Object) != allocation || !sameOrAnonEnumSub || call.FunctionName != "<init>" ||
 			len(call.Arguments) < 3 || !enumSyntheticName(call.Arguments[0], field.Member) {
 			continue
 		}
@@ -90,6 +108,11 @@ func (d *Decompiler) InlineEnumLambdaArgumentTemps(root *[]statements.Statement,
 			continue
 		}
 		for _, prefix := range call.Arguments[:position] {
+			if d.RetainUnprovedSource {
+				if _, isStaticField := values.UnpackSoltValue(prefix).(*values.JavaClassMember); isStaticField {
+					continue
+				}
+			}
 			if effects, _ := values.InspectValue(prefix); effects != 0 {
 				valid = false
 			}

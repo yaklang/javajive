@@ -241,8 +241,30 @@ func (f *FunctionCallExpression) planErasedResultChain(ctx *class_context.ClassC
 		if !f.IsStatic {
 			out.Object = &CastExpression{Value: out.Object, TargetType: types.NewJavaClass(sourceOwner), Binding: true, OriginPC: f.OriginPC}
 		}
+		competingStatic := ctx.RetainUnprovedSource && f.IsStatic && f.overloadFamilyProof(ctx) == overloadCompete
 		for i, p := range ps {
 			if callbinding.Reference(p) {
+				if competingStatic {
+					if !f.overloadSlotDiffers(i, ctx) {
+						continue
+					}
+					if p == "Ljava/lang/Object;" && out.Arguments[i] != nil {
+						if at := out.Arguments[i].Type(); at != nil && !at.IsArray() {
+							if ajc, okA := at.RawType().(*types.JavaClass); okA && ajc != nil && ctx.IsTypeParam(ajc.Name) {
+								continue
+							}
+						}
+					}
+					if strings.HasPrefix(p, "[") && out.Arguments[i] != nil {
+						if at := out.Arguments[i].Type(); at != nil && at.IsArray() {
+							if elem := at.ElementType(); elem != nil {
+								if ejc, okE := elem.RawType().(*types.JavaClass); okE && ejc != nil && ctx.IsTypeParam(ejc.Name) && p == "[Ljava/lang/Object;" {
+									continue
+								}
+							}
+						}
+					}
+				}
 				target, _ := types.ParseDescriptor(p)
 				out.Arguments[i] = &CastExpression{Value: out.Arguments[i], TargetType: target, Binding: true, OriginPC: f.OriginPC}
 			}

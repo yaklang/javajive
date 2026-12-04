@@ -31,6 +31,17 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 			if declared := recoverParameterGenericType(ctx, ref); declared != nil {
 				return declared
 			}
+			if ctx.RetainUnprovedSource && ctx.FunctionName == "<init>" && ctx.SourceLexicalParent != nil && len(ctx.SourceLexicalParent.ClassTypeParams) > 0 {
+				if slot, isOrig := ref.OriginalParameterSlot(); isOrig && slot == 1 {
+					if raw, known := types.RawClassFQN(ref.Type()); known && sameErasureClassName(raw, ctx.SourceLexicalParent.ClassName) {
+						args := make([]types.JavaType, len(ctx.SourceLexicalParent.ClassTypeParams))
+						for i, p := range ctx.SourceLexicalParent.ClassTypeParams {
+							args[i] = types.NewJavaTypeVariable(p)
+						}
+						return types.NewParameterizedType(raw, args)
+					}
+				}
+			}
 		}
 		if array, ok := UnpackSoltValue(value).(*JavaArrayMember); ok && array != nil {
 			if source := recover(array.Object, depth+1); source != nil && source.IsArray() {
@@ -53,6 +64,17 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		if lexical := recoverLexicalEnclosingFieldReceiver(ctx, field); lexical != nil {
 			return lexical
 		}
+		if ctx.RetainUnprovedSource && field.Member == "this$0" && ctx.SourceLexicalParent != nil && len(ctx.SourceLexicalParent.ClassTypeParams) > 0 {
+			if ref, isThis := UnpackSoltValue(field.Object).(*JavaRef); isThis && ref != nil && ref.IsThis {
+				if raw, known := types.RawClassFQN(field.Type()); known && sameErasureClassName(raw, ctx.SourceLexicalParent.ClassName) {
+					args := make([]types.JavaType, len(ctx.SourceLexicalParent.ClassTypeParams))
+					for i, p := range ctx.SourceLexicalParent.ClassTypeParams {
+						args[i] = types.NewJavaTypeVariable(p)
+					}
+					return types.NewParameterizedType(raw, args)
+				}
+			}
+		}
 		if ctx.SiblingClassSig == nil || ctx.SiblingFieldSig == nil {
 			return nil
 		}
@@ -64,6 +86,11 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 				return nil
 			}
 			receiver, _ = types.AsParameterizedType(types.NewParameterizedType(raw, nil))
+		}
+		if ctx.RetainUnprovedSource && len(receiver.OwnerSegments) > 1 {
+			if recovered := recoverOwnerSegmentsFieldType(ctx, receiver, field); recovered != nil {
+				return recovered
+			}
 		}
 		classSig, _, known := ctx.SiblingClassSig(strings.ReplaceAll(receiver.RawClassName, ".", "/"))
 		if !known || len(types.SourceClassFormalNames(ctx, receiver.RawClassName, classSig)) != len(receiver.TypeArgs) {
@@ -83,6 +110,57 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		return recovered
 	}
 	return recover(value, 0)
+}
+
+// recoverOwnerSegmentsFieldType resolves an instance field on a nested inner
+// class parameterized through its enclosing owner segments (e.g.
+// `Outer<V, E>.Inner var2; var2.map`), composing formal type-parameter bindings
+// across every enclosing segment. Strictly RetainUnprovedSource.
+func recoverOwnerSegmentsFieldType(ctx *class_context.ClassContext, receiver *types.JavaParameterizedType, field *RefMember) types.JavaType {
+	if ctx == nil || !ctx.RetainUnprovedSource || receiver == nil || field == nil || ctx.SiblingClassSig == nil || ctx.SiblingFieldSig == nil {
+		return nil
+	}
+	fieldSig, found := ctx.SiblingFieldSig(strings.ReplaceAll(receiver.RawClassName, ".", "/"), field.Member)
+	if !found || fieldSig == "" {
+		return nil
+	}
+	parsed := types.ParseSignature(fieldSig)
+	if parsed == nil {
+		return nil
+	}
+	sigma := map[string]types.JavaType{}
+	for _, seg := range receiver.OwnerSegments {
+		if seg.BinaryName == "" || len(seg.TypeArgs) == 0 {
+			continue
+		}
+		segSig, _, ok := ctx.SiblingClassSig(strings.ReplaceAll(seg.BinaryName, ".", "/"))
+		if !ok || segSig == "" {
+			continue
+		}
+		formals := types.ClassFormalTypeParamNames(segSig)
+		if len(formals) != len(seg.TypeArgs) {
+			continue
+		}
+		for i, name := range formals {
+			if seg.TypeArgs[i] != nil {
+				sigma[name] = seg.TypeArgs[i]
+			}
+		}
+	}
+	if len(sigma) == 0 {
+		return nil
+	}
+	recovered := types.SubstituteTypeVars(parsed, sigma)
+	declaredRaw, declaredOK := types.RawClassFQN(field.Type())
+	recoveredRaw, recoveredOK := types.RawClassFQN(recovered)
+	matches := declaredOK && recoveredOK && sameErasureClassName(declaredRaw, recoveredRaw)
+	if !matches && recovered != nil {
+		matches = ScopedErasureView(ctx, recovered, field)
+	}
+	if !matches || !sourceDenotableJavaType(recovered, ctx) {
+		return nil
+	}
+	return recovered
 }
 
 // Bare/array field formals are recorded separately from parameterized object

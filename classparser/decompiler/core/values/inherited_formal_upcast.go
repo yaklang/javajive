@@ -76,3 +76,51 @@ func actualHierarchyHidden(actual *types.JavaClass, ctx *class_context.ClassCont
 	meta, known := ctx.InvocationMetadata(strings.ReplaceAll(actual.Name, ".", "/"))
 	return !known || !meta.ParentsComplete
 }
+
+// retainedReceiverBoundCastArg recognizes an external/unresolved instance call
+// on a parameterized receiver `Recv<..., T, ...>` whose descriptor formal is a
+// supertype `Formal` (e.g. `Matrix`) of an in-scope type variable `T`'s erased
+// first bound `Bound` (e.g. `DMatrix`), fed an argument carrying an original
+// bytecode `CHECKCAST Bound`. Because `T` erases to `Bound`, casting the inner
+// value to `(T)` preserves the exact runtime `CHECKCAST Bound` while satisfying
+// javac's instantiated `Recv<T>` formal type. Strictly RetainUnprovedSource.
+func (f *FunctionCallExpression) retainedReceiverBoundCastArg(arg JavaValue, formal *types.JavaClass, ctx *class_context.ClassContext) (string, JavaValue) {
+	if f == nil || ctx == nil || !ctx.RetainUnprovedSource || formal == nil || formal.Name == "java.lang.Object" ||
+		f.IsStatic || f.IsSpecialInvoke || f.Object == nil || (f.Kind != InvokeVirtual && f.Kind != InvokeInterface) {
+		return "", nil
+	}
+	ce, ok := UnpackSoltValue(arg).(*CastExpression)
+	if !ok || ce == nil || ce.Binding || !ce.OriginalCheckCast || ce.TargetType == nil || ce.Value == nil {
+		return "", nil
+	}
+	castRaw, ok := types.RawClassFQN(ce.TargetType)
+	if !ok || castRaw == "" || sameErasureClassName(castRaw, formal.Name) {
+		return "", nil
+	}
+	if f.overloadFamilyProof(ctx) != overloadUnknown {
+		return "", nil
+	}
+	recvRaw, recvArgs := f.receiverParamTypeArgs(ctx)
+	if recvRaw == "" || len(recvArgs) == 0 {
+		return "", nil
+	}
+	matched := ""
+	for _, ta := range recvArgs {
+		name, isTV := bareInScopeTypeVarName(ctx, ta)
+		if !isTV {
+			continue
+		}
+		erasure := typeVarFirstBoundErasure(ctx, name)
+		if erasure == "" || !sameErasureClassName(erasure, castRaw) {
+			continue
+		}
+		if matched != "" && matched != name {
+			return "", nil
+		}
+		matched = name
+	}
+	if matched == "" {
+		return "", nil
+	}
+	return matched, ce.Value
+}
