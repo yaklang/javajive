@@ -4,17 +4,14 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
-	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
-// constructorDelegationOffset returns the PC of the first super()/this()
-// invokespecial in an ordinary constructor, or -1 when the method is not a
-// constructor or no direct delegation exists. Object construction inside the
-// delegation arguments is deliberately not treated as the delegation.
+// constructorDelegationOffset returns the unique reachable invokespecial that
+// initializes this, provided every later reachable PC has initialized this.
 func (d *Decompiler) constructorDelegationOffset() int {
 	if d == nil || d.FunctionContext == nil || d.FunctionContext.FunctionName != "<init>" {
 		return -1
@@ -23,23 +20,7 @@ func (d *Decompiler) constructorDelegationOffset() int {
 		return d.constructorDelegationPC
 	}
 	d.constructorDelegationKnown = true
-	d.constructorDelegationPC = -1
-	self := strings.ReplaceAll(d.FunctionContext.ClassName, ".", "/")
-	super := strings.ReplaceAll(d.CodeLimits.DirectSuperClass, ".", "/")
-	for _, op := range d.opCodes {
-		if op == nil || op.Instr == nil || op.Instr.OpCode != OP_INVOKESPECIAL || len(op.Data) != 2 {
-			continue
-		}
-		member := d.GetMethodFromPool(int(Convert2bytesToInt(op.Data)))
-		if member == nil || member.Member != "<init>" {
-			continue
-		}
-		owner := strings.ReplaceAll(member.Name, ".", "/")
-		if owner == self || (super != "" && owner == super) {
-			d.constructorDelegationPC = int(op.CurrentOffset)
-			break
-		}
-	}
+	d.constructorDelegationPC = d.proveConstructorDelegation()
 	return d.constructorDelegationPC
 }
 

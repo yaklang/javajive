@@ -160,11 +160,7 @@ func joinRuleChain(chain []string) string {
 var classSourceRewriteOrder = []string{
 	"fixLambdaLoopCapture",
 	"removeUnreachableSwitchBreak",
-	"fixThrowTypeVarCast",
 	"fixAlreadyCaughtDuplicateCatch",
-	"fixDupThrowableCatchFinally",
-	"fixCtorNPECheckBeforeThis",
-	"fixCtorDelegationArgumentSpills",
 	"fixEnumClinitIllegalNew",
 	"fixKotlinEnumEntries",
 	"fixHardjarShapes",
@@ -206,12 +202,6 @@ var rewriteRuleSpecs = map[rewriteRuleKey]rewriteRuleSpec{
 	{ID: "removeUnreachableSwitchBreak", Phase: "class_source"}: {
 		// The rule only removes a line matching ^(\t+)break;$.
 		Alternatives: []rewriteNeedleSet{{"break;"}},
-	},
-	{ID: "fixThrowTypeVarCast", Phase: "class_source"}: {
-		// Requires a `throws T {` signature and a `throw <var>;` statement.
-		// The keywords (not the following whitespace) are the necessary
-		// condition: the implementation accepts any \s+ separator.
-		Alternatives: []rewriteNeedleSet{{"throws", "throw"}},
 	},
 	{ID: "fixBooleanZeroLiteral", Phase: "class_source"}: {
 		// The rule only rewrites chunks belonging to a `boolean varN` local.

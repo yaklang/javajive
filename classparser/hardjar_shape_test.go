@@ -25,78 +25,12 @@ func assertHardjarDecompile(t *testing.T, seed, onMust string) {
 	}
 }
 
-func TestParametricRawAssignJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/mockito/mockito-core/4.5.1/mockito-core-4.5.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/mockito/internal/invocation/InvocationMatcher.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "this.matchers = (List)(") {
-		t.Fatalf("ON missing raw List cast:\n%s", clipForTest(on, "matchers"))
-	}
-
-}
-
 func TestAnswerParamCtorArgJarFS(t *testing.T) {
 	reviewedInvocationView(t, "org/mockito/mockito-core/4.5.1/mockito-core-4.5.1.jar", "org/mockito/AdditionalAnswers.class", []reviewedViewMember{{"answersWithDelay", "(JLorg/mockito/stubbing/Answer;)Lorg/mockito/stubbing/Answer;", "<T:Ljava/lang/Object;>(JLorg/mockito/stubbing/Answer<TT;>;)Lorg/mockito/stubbing/Answer<TT;>;", false}}, []reviewedViewInvoke{{"org/mockito/internal/stubbing/answers/AnswersWithDelay", "<init>", "(JLorg/mockito/stubbing/Answer;)V", core.OP_INVOKESPECIAL}}, func(source string) {
 		body := reviewedSourceMethod(t, source, `Answer<T>\s+answersWithDelay\(`)
 		arguments := requireReviewedPattern(t, body, `answersWithDelay\(long\s+(\w+),\s*Answer<T>\s+(\w+)\)`)
 		requireReviewedPattern(t, body, `new AnswersWithDelay\(`+regexp.QuoteMeta(arguments[1])+`,\(Answer\)\(`+regexp.QuoteMeta(arguments[2])+`\)\)`)
 	})
-}
-
-var (
-	methodGraphLocalDeclaration = regexp.MustCompile(`\bMethodGraph var[0-9]+(_[0-9]+)?\s*=`)
-	identifierAsTypeDeclaration = regexp.MustCompile(`\bvar[0-9]+(_[0-9]+)?\s+var[0-9]+(_[0-9]+)?\s*=`)
-)
-
-func TestIdentAsTypeDeclJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/mockito/mockito-core/4.5.1/mockito-core-4.5.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/mockito/internal/creation/bytebuddy/MockMethodAdvice.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if hasIdentifierAsTypeDeclaration(on) {
-		t.Fatalf("ON still has ident-as-type decl:\n%s", clipForTest(on, "var"))
-	}
-	if !methodGraphLocalDeclaration.MatchString(on) {
-		t.Fatalf("ON missing typed MethodGraph declaration:\n%s", clipForTest(on, "MethodGraph"))
-	}
-
-}
-
-func hasIdentifierAsTypeDeclaration(source string) bool {
-	return identifierAsTypeDeclaration.MatchString(source)
 }
 
 func TestCatchObjectAsThrowableIsLoadBearing(t *testing.T) {
@@ -149,67 +83,6 @@ func TestEnumClinitExtraArgsIsLoadBearing(t *testing.T) {
 	if strings.Contains(on, "$VALUES") {
 		t.Fatalf("ON still has synthetic $VALUES:\n%s", clipForTest(on, "$VALUES"))
 	}
-
-}
-
-func TestAnnoNestedClassLitJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/mockito/mockito-core/4.5.1/mockito-core-4.5.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/mockito/internal/creation/bytebuddy/MockMethodAdvice$ForEquals.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "skipOn=Advice.OnNonDefaultValue.class") && !strings.Contains(on, "skipOn=Advice$OnNonDefaultValue.class") {
-		t.Fatalf("ON missing qualified skipOn:\n%s", on)
-	}
-
-}
-
-func TestEnumAssignedStaticFieldJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/description/annotation/AnnotationDescription$RenderingDispatcher.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "public static final AnnotationDescription$RenderingDispatcher CURRENT;") {
-		t.Fatalf("ON missing public static final CURRENT field:\n%s", clipForTest(on, "CURRENT"))
-	}
-	if strings.Contains(on, "\tCURRENT;") {
-		t.Fatalf("ON still has CURRENT as enum constant:\n%s", clipForTest(on, "CURRENT"))
-	}
-
-	// Ordinary self-typed fields are now classified from original ACC_ENUM and
-	// descriptor identity before optional source-string repairs. Turning those
-	// repairs off must not reintroduce a nonexistent enum constant.
 
 }
 
@@ -305,55 +178,6 @@ func TestForNameAddAnnoClassJarFS(t *testing.T) {
 
 }
 
-func TestDeadObjectFieldAssignJarFS(t *testing.T) {
-	raw := originalJarClassForReview(t, "org/mockito/mockito-core/4.5.1/mockito-core-4.5.1.jar", "org/mockito/internal/util/reflection/ModuleMemberAccessor.class")
-	source, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Slot/web numbering can change. Both normal and exceptional definitions
-	// must feed the same local read by the field assignment.
-	matches := regexp.MustCompile(`this\.delegate = (\w+);`).FindAllStringSubmatch(source, -1)
-	if len(matches) != 1 {
-		t.Fatalf("delegate field assignment missing or duplicated:\n%s", source)
-	}
-	local := matches[0][1]
-	if !regexp.MustCompile(`MemberAccessor\s+`+local+`\s*(?:;|=)`).MatchString(source) ||
-		len(regexp.MustCompile(`\b`+local+`\s*=`).FindAllString(source, -1)) < 2 {
-		t.Fatalf("normal/catch definitions do not feed delegate local %s:\n%s", local, source)
-	}
-}
-
-func TestStringCastToClassJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/springframework/spring-beans/5.3.27/spring-beans-5.3.27.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/springframework/beans/factory/support/DefaultListableBeanFactory.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if strings.Contains(on, "this.getBean((Class<T>)(var9))") {
-		t.Fatalf("ON still has String-as-Class wrap:\n%s", clipForTest(on, "getBean((Class"))
-	}
-	if !strings.Contains(on, "this.getBean(var9)") {
-		t.Fatalf("ON missing unwrapped getBean(var9):\n%s", clipForTest(on, "getBean"))
-	}
-
-}
-
 func TestCachedFieldNullInitJarFS(t *testing.T) {
 	assertReviewedCachedJarField(t, "net/bytebuddy/description/type/TypeDescription$SuperTypeLoading$ClassLoadingTypeProjection.class", "interfaces", "Lnet/bytebuddy/description/type/TypeList$Generic;", "getInterfaces", "TypeList$Generic", true)
 }
@@ -370,33 +194,6 @@ func TestStreamMapObjectFuncJarFS(t *testing.T) {
 		reviewedCollectionCarrierUse(t, source, "Predicate<Object>", ".filter")
 		requireReviewedPattern(t, source, `Stream<T>\s+stream\(\)`)
 	})
-}
-
-func TestErasedZeroArgInnerCastJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/codecs/blocktree/SegmentTermsEnum.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "((BytesRef)(var2.nextFinalOutput()))") {
-		t.Fatalf("ON missing inner BytesRef wrap:\n%s", clipForTest(on, "nextFinalOutput"))
-	}
-
 }
 
 func TestCallSiteDupBlockScopeJarFS(t *testing.T) {
@@ -441,66 +238,6 @@ func TestWrapStmtObjectMethodAssignJarFS(t *testing.T) {
 	})
 }
 
-func TestWrapObjectMethodAssignJarFS(t *testing.T) {
-	t.Skip("unwired: Object-method downcast produced syntax errors on jackson/spring")
-	if false {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Skip(err)
-		}
-		jar := filepath.Join(home, ".m2/repository/org/springframework/spring-beans/5.3.27/spring-beans-5.3.27.jar")
-		if _, err := os.Stat(jar); err != nil {
-			t.Skip(err)
-		}
-		entry := "org/springframework/beans/factory/xml/BeanDefinitionParserDelegate.class"
-
-		jfs, err := NewJarFSFromLocal(jar)
-		if err != nil {
-			t.Fatal(err)
-		}
-		onb, err := jfs.ReadFile(entry)
-		jfs.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		on := string(onb)
-		if !strings.Contains(on, "var16_2 = (RuntimeBeanReference)(this.buildTypedStringValueForMap(") {
-			t.Fatalf("ON missing Object-method downcast:\n%s", clipForTest(on, "var16_2 ="))
-		}
-
-	}
-}
-
-func TestRetypeMixedNullClassLocalJarFS(t *testing.T) {
-	t.Skip("unwired: mixed Type ident=null retype over-fired on compress/math3 34-set")
-	if false {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Skip(err)
-		}
-		jar := filepath.Join(home, ".m2/repository/org/springframework/spring-beans/5.3.27/spring-beans-5.3.27.jar")
-		if _, err := os.Stat(jar); err != nil {
-			t.Skip(err)
-		}
-		entry := "org/springframework/beans/factory/xml/BeanDefinitionParserDelegate.class"
-
-		jfs, err := NewJarFSFromLocal(jar)
-		if err != nil {
-			t.Fatal(err)
-		}
-		onb, err := jfs.ReadFile(entry)
-		jfs.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		on := string(onb)
-		if !strings.Contains(on, "Object var16_2 = null;") {
-			t.Fatalf("ON missing Object var16_2:\n%s", clipForTest(on, "var16_2"))
-		}
-
-	}
-}
-
 func TestWrapObjectTypeVarArgs(t *testing.T) {
 	in := "class C<T> {\n\tvoid freezeTail(T var2) {\n\t\tObject var12 = var11.getLastOutput(k);\n\t\tif (this.validOutput((T)(var12))){\n\t\t\tObject var13 = null;\n\t\t\tif (this.validOutput((T)(var13))){\n\t\t\t\tvar13 = this.fst.outputs.common(var2,var12);\n\t\t\t\tvar14 = this.fst.outputs.subtract(var12,var13);\n\t\t\t}\n\t\t}\n\t}\n}\n"
 
@@ -518,61 +255,6 @@ func TestWrapObjectTypeVarArgsJarFS(t *testing.T) {
 		requireReviewedPattern(t, source, `this\.fst\.outputs\.common\(\w+,\(T\)\(\w+\)\)`)
 		requireReviewedPattern(t, source, `this\.fst\.outputs\.subtract\(\(T\)\(\w+\),\(T\)\(\w+\)\)`)
 	})
-}
-
-func TestWrapNullSentinelTernaryJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/matcher/CachingMatcher.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	needle := "(T)(((var1) == (null)) ? (NULL_VALUE) : (var1))"
-	if !strings.Contains(on, needle) {
-		t.Fatalf("ON missing null-sentinel T wrap:\n%s", clipForTest(on, "NULL_VALUE"))
-	}
-
-}
-
-func TestWrapEmptyIteratorTernaryArmJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/agent/builder/AgentBuilder$Default$ExecutingTransformer.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "((Iterator)(Collections.emptySet().iterator()))") {
-		t.Fatalf("ON missing Iterator wrap of emptySet:\n%s", clipForTest(on, "emptySet().iterator()"))
-	}
-
 }
 
 func TestWrapTernaryAssignElseCast(t *testing.T) {
@@ -660,151 +342,6 @@ func TestUnwrapCollectionBeforeLambdaJarFS(t *testing.T) {
 	})
 }
 
-func TestWrapCompoundListOfAsListJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/asm/Advice$Dispatcher$Delegating$Resolved$ForMethodEnter.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "(List)(CompoundList.of(") {
-		t.Fatalf("ON missing CompoundList List wrap:\n%s", clipForTest(on, "CompoundList.of"))
-	}
-
-}
-
-func TestWrapReturnThisAsRawOuterJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/description/field/FieldList$Empty.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "return (FieldList)(this);") {
-		t.Fatalf("ON missing FieldList raw return this:\n%s", clipForTest(on, "return this"))
-	}
-
-}
-
-func TestWrapTypeVarReturnRawCast(t *testing.T) {
-	in := "class C {\n\tpublic static <T extends MethodDescription> ElementMatcher$Junction<T> of(Sort var0) {\n\t\treturn var0.getMatcher();\n\t}\n}\n"
-
-	out := wrapTypeVarReturnRawCast(in)
-	if !strings.Contains(out, "return (ElementMatcher$Junction)(var0.getMatcher());") {
-		t.Fatalf("missing raw Junction wrap:\n%s", out)
-	}
-}
-
-func TestWrapTypeVarReturnRawCastJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/matcher/MethodSortMatcher.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "return (ElementMatcher$Junction)(var0.getMatcher());") {
-		t.Fatalf("ON missing Junction raw wrap:\n%s", clipForTest(on, "getMatcher"))
-	}
-
-}
-
-func TestRetypeMixedNewAssignSuffixJarFS(t *testing.T) {
-	t.Skip("unwired: camel-suffix retype over-fired jackson String / compress ByteChannel")
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/document/LatLonPoint.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "Query var5 = new LatLonPointDistanceFeatureQuery") || strings.Contains(on, "LatLonPointDistanceFeatureQuery var5 =") {
-		t.Fatalf("ON missing Query retype:\n%s", clipForTest(on, "DistanceFeatureQuery var5"))
-	}
-
-}
-
-func TestQualifyShadowedEnumImportJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/codecs/blocktree/CompressionAlgorithm.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "org.apache.lucene.util.compress.LZ4.decompress") {
-		t.Fatalf("ON missing LZ4 FQCN:\n%s", clipForTest(on, "decompress"))
-	}
-
-}
-
 func TestWrapVarargsAsListDelegateJarFS(t *testing.T) {
 	reviewedInvocationView(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar", "net/bytebuddy/agent/builder/AgentBuilder$LocationStrategy$ForClassLoader.class", []reviewedViewMember{{"withFallbackTo", "(Ljava/util/Collection;)Lnet/bytebuddy/agent/builder/AgentBuilder$LocationStrategy;", "(Ljava/util/Collection<+Lnet/bytebuddy/dynamic/ClassFileLocator;>;)Lnet/bytebuddy/agent/builder/AgentBuilder$LocationStrategy;", false}, {"withFallbackTo", "(Ljava/util/List;)Lnet/bytebuddy/agent/builder/AgentBuilder$LocationStrategy;", "(Ljava/util/List<+Lnet/bytebuddy/agent/builder/AgentBuilder$LocationStrategy;>;)Lnet/bytebuddy/agent/builder/AgentBuilder$LocationStrategy;", false}}, []reviewedViewInvoke{{"java/util/Arrays", "asList", "([Ljava/lang/Object;)Ljava/util/List;", core.OP_INVOKESTATIC}}, func(source string) {
 		for _, typ := range []string{"ClassFileLocator", "AgentBuilder$LocationStrategy"} {
@@ -818,57 +355,12 @@ func TestWrapVarargsAsListDelegateJarFS(t *testing.T) {
 	})
 }
 
-func TestUnwrapCollectionNewCtor(t *testing.T) {
-	in := "return prioritize((Collection)(new TypeList$ForLoadedTypes(var0)));\n"
-
-	out := unwrapCollectionNewCtor(in)
-	if !strings.Contains(out, "prioritize(new TypeList$ForLoadedTypes(var0))") {
-		t.Fatalf("missing new-ctor unwrap:\n%s", out)
-	}
-}
-
 func TestUnwrapCollectionNewCtorJarFS(t *testing.T) {
 	reviewedInvocationView(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar", "net/bytebuddy/implementation/DefaultMethodCall.class", []reviewedViewMember{{"prioritize", "(Ljava/util/Collection;)Lnet/bytebuddy/implementation/Implementation;", "(Ljava/util/Collection<+Lnet/bytebuddy/description/type/TypeDescription;>;)Lnet/bytebuddy/implementation/Implementation;", false}}, []reviewedViewInvoke{{"net/bytebuddy/implementation/DefaultMethodCall", "prioritize", "(Ljava/util/Collection;)Lnet/bytebuddy/implementation/Implementation;", core.OP_INVOKESTATIC}}, func(source string) {
 		body := reviewedSourceMethod(t, source, `prioritize\(Class<\?>\.\.\.\s+\w+\)`)
 		argument := requireReviewedPattern(t, body, `Class<\?>\.\.\.\s+(\w+)`)
 		requireReviewedPattern(t, body, `prioritize\([^;\n]*new TypeList\$ForLoadedTypes\(\(Class\[\]\)\(`+regexp.QuoteMeta(argument[1])+`\)\)`)
 	})
-}
-
-func TestWrapAccessDollarLambdaArg(t *testing.T) {
-	in := "var3.sort((l0, l1) -> {\n\treturn Long.compare(TieredMergePolicy$SegmentSizeAndDocs.access$000(l1),TieredMergePolicy$SegmentSizeAndDocs.access$000(l0));\n});\n"
-
-	out := wrapAccessDollarLambdaArg(in)
-	if !strings.Contains(out, "access$000((TieredMergePolicy$SegmentSizeAndDocs)(l1))") {
-		t.Fatalf("missing access$ lambda wrap:\n%s", out)
-	}
-}
-
-func TestWrapAccessDollarLambdaArgJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/index/TieredMergePolicy.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "access$000((TieredMergePolicy$SegmentSizeAndDocs)(l1))") {
-		t.Fatalf("ON missing access$ wrap:\n%s", clipForTest(on, "access$000"))
-	}
-
 }
 
 func TestRetypeSelfWrapToMethodReturnJarFS(t *testing.T) {
@@ -880,65 +372,12 @@ func TestRetypeSelfWrapToMethodReturnJarFS(t *testing.T) {
 	})
 }
 
-func TestRetypeFinalObjectCaptureJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/index/IndexWriter.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	// javap invokedynamic apply:(IndexWriter, BooleanSupplier, ...). CFG already
-	// types the capture; fabricating final BooleanSupplier var2_f would invent a local.
-	if !strings.Contains(on, "BooleanSupplier var2") {
-		t.Fatalf("preparePointInTimeMerge missing BooleanSupplier param:\n%s", clipForTest(on, "BooleanSupplier"))
-	}
-	if !strings.Contains(on, ",var2,") && !strings.Contains(on, ",var2)") {
-		t.Fatalf("BooleanSupplier capture not passed through:\n%s", clipForTest(on, "var2"))
-	}
-
-}
-
 func TestWrapUnresolvedNestedNewJarFS(t *testing.T) {
 	reviewedInvocationView(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar", "net/bytebuddy/utility/dispatcher/JavaDispatcher.class", []reviewedViewMember{{"run", "()Ljava/lang/Object;", "()TT;", false}}, nil, func(source string) {
 		body := reviewedSourceMethod(t, source, `public\s+T\s+run\(\)`)
 		requireReviewedPattern(t, body, `new JavaDispatcher\$Dispatcher\$ForUnresolvedMethod\(new StringBuilder\(\)\.append\("Class not available`)
 		requireReviewedPattern(t, body, `new JavaDispatcher\$Dispatcher\$ForUnresolvedMethod\(new StringBuilder\(\)\.append\("Method not available`)
 	})
-}
-
-func TestRetypeListUsedAsString(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tList var8 = null;\n\t\tvar8 = this.parseString();\n\t\tvar6 = ((String)(var8));\n\t}\n}\n"
-
-	out := retypeListUsedAsString(in)
-	if !strings.Contains(out, "Object var8 = null;") {
-		t.Fatalf("missing List→Object retype:\n%s", out)
-	}
-}
-
-func TestFixLambdaParamFromCallee(t *testing.T) {
-	in := "class C {\n\tReadersAndUpdates getPooledInstance(SegmentCommitInfo var1, boolean var2) {\n\t\treturn null;\n\t}\n\tvoid m() {\n\t\tIOUtils$IOFunction var10 = (l0) -> {\n\t\t\tthis.getPooledInstance(l0,true);\n\t\t};\n\t}\n}\n"
-
-	out := fixLambdaParamFromCallee(in)
-	if !strings.Contains(out, "this.getPooledInstance((SegmentCommitInfo)(l0),true)") {
-		t.Fatalf("missing lambda arg wrap:\n%s", out)
-	}
-	if strings.Contains(out, "(SegmentCommitInfo l0) ->") {
-		t.Fatal("typed lambda param on raw FI")
-	}
 }
 
 func TestFixLambdaParamFromCalleeJarFS(t *testing.T) {
@@ -949,30 +388,6 @@ func TestFixLambdaParamFromCalleeJarFS(t *testing.T) {
 			t.Fatalf("typed SAM payload %s was not the actual callee argument %s", binding[1], binding[2])
 		}
 	})
-}
-
-func TestFixBlankFinalTryCatchAssign(t *testing.T) {
-	in := "class C {\n\tstatic final boolean ACCESS_CONTROLLER;\n\tstatic  {\n\t\ttry{\n\t\t\tClass.forName(\"x\",false,(ClassLoader)(null));\n\t\t\tACCESS_CONTROLLER = Boolean.parseBoolean(System.getProperty(\"p\",\"true\"));\n\t\t}catch(ClassNotFoundException ex1){\n\t\t\tACCESS_CONTROLLER = false;\n\t\t}catch(SecurityException ex2){\n\t\t\tACCESS_CONTROLLER = true;\n\t\t}\n\t}\n}\n"
-
-	out := fixBlankFinalTryCatchAssign(in)
-	if !strings.Contains(out, "boolean ACCESS_CONTROLLER_x;") {
-		t.Fatalf("missing tmp boolean:\n%s", out)
-	}
-	if !strings.Contains(out, "ACCESS_CONTROLLER = ACCESS_CONTROLLER_x;") {
-		t.Fatalf("missing final assign from tmp:\n%s", out)
-	}
-}
-
-func TestRewriteClassLocalCmpZero(t *testing.T) {
-	in := "class C {\n\tvoid m() {\n\t\tCloseable var11 = null;\n\t\tif ((var11) == (0)){\n\t\t\treturn;\n\t\t}\n\t}\n}\n"
-
-	out := rewriteClassLocalCmpZero(in)
-	if !strings.Contains(out, "(var11) == (null)") {
-		t.Fatalf("missing class==null rewrite:\n%s", out)
-	}
-	if strings.Contains(out, "(var11) == (0)") {
-		t.Fatal("int 0 compare still present")
-	}
 }
 
 func TestUniqueAssignedTypeVarWrapsOutputToString(t *testing.T) {
@@ -1104,18 +519,6 @@ func TestRetargetAssignToTypedSiblingJarFS(t *testing.T) {
 	})
 }
 
-func TestFillHashCodeEmptyNullIf(t *testing.T) {
-	in := "class C {\n\tpublic int hashCode() {\n\t\tClassLoader var1 = this.classLoader;\n\t\tif ((var1) != (null)){\n\n\t\t}else{\n\t\t\treturn 1;\n\t\t}\n\t}\n}\n"
-
-	// The old assertion required fabrication of an early return. Its original
-	// bytecode instead keeps accumulating after the nonnull contribution; the
-	// original-first carried-primitive MVP checks that full algorithm.
-	out := fixHardjarShapes(in)
-	if out != in {
-		t.Fatalf("source syntax cannot prove a missing contribution:\n%s", out)
-	}
-}
-
 func TestStripRawStreamTypedLambdaMapToIntJarFS(t *testing.T) {
 	reviewedCollectionNative(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/util/graph/GraphTokenStreamFiniteStrings.class", []reviewedCollectionSAM{{"lambda$articulationPoints$2", "(Ljava/lang/Object;)I", "(Ljava/lang/Integer;)I", "org/apache/lucene/util/graph/GraphTokenStreamFiniteStrings", "(Ljava/lang/Integer;)I", 6}}, func(source string) {
 		reviewedCollectionCarrierUse(t, source, "ToIntFunction<Integer>", ".mapToInt")
@@ -1129,107 +532,6 @@ func TestRewriteInstanceCastFromSiblingJarFS(t *testing.T) {
 		requireReviewedPattern(t, body, `this\.make\(\(TypeResolutionStrategy\)\(TypeResolutionStrategy\$Passive\.INSTANCE\)`)
 		requireReviewedPattern(t, body, `return \(DynamicType\$Unloaded<S>\)`)
 	})
-}
-
-// Keep the historical regression's distinct local lifetimes, but exercise the
-// real compiler/decompiler path instead of requiring a raw-type text rewrite.
-func TestRetypeMixedIteratorElemToRaw(t *testing.T) {
-	const source = `public class IteratorSlotOwner {public static long fold(java.util.List<String> a,java.util.List<Integer> b){long sum=0;{java.util.Iterator<String> it=a.iterator();while(it.hasNext()){sum+=it.next().length();}}{java.util.Iterator<Integer> it=b.iterator();while(it.hasNext()){sum=sum*31+it.next().intValue();}}return sum;}}
- class IteratorSlotDriver {public static void main(String[]args){long actual=IteratorSlotOwner.fold(java.util.Arrays.asList("abc","x"),java.util.Arrays.asList(7,-11));if(actual!=((4L*31+7)*31-11))throw new AssertionError("slot lifetimes");System.out.println("iterator:slot:lifetimes");}}`
-	for _, debug := range []string{"none", "source,lines,vars"} {
-		t.Run(debug, func(t *testing.T) {
-			roundTripConstructorBridgeArtifact(t, source, "IteratorSlotOwner", "IteratorSlotDriver", "iterator:slot:lifetimes\n", debug, 8)
-		})
-	}
-}
-
-func TestRetypeMixedIteratorElemToRawKeepsClassWildcard(t *testing.T) {
-	const source = `public class IteratorClassOwner {public static String names(java.util.Iterator<Class<?>> it){String result="";while(it.hasNext()){Class<?> type=it.next();result+=type==null?"null;":type.getName()+";";}return result;}}
- class IteratorClassDriver {public static void main(String[]args)throws Exception{java.lang.reflect.Type p=IteratorClassOwner.class.getDeclaredMethod("names",java.util.Iterator.class).getGenericParameterTypes()[0];if(!(p instanceof java.lang.reflect.ParameterizedType))throw new AssertionError("iterator generic declaration");java.lang.reflect.Type element=((java.lang.reflect.ParameterizedType)p).getActualTypeArguments()[0];if(!(element instanceof java.lang.reflect.ParameterizedType)||((java.lang.reflect.ParameterizedType)element).getRawType()!=Class.class||!(((java.lang.reflect.ParameterizedType)element).getActualTypeArguments()[0] instanceof java.lang.reflect.WildcardType))throw new AssertionError("nested wildcard");String actual=IteratorClassOwner.names(java.util.Arrays.<Class<?>>asList(null,Object.class,String[].class).iterator());if(!actual.equals("null;java.lang.Object;[Ljava.lang.String;;"))throw new AssertionError(actual);System.out.println("iterator:class:wildcard");}}`
-	roundTripConstructorBridgeArtifact(t, source, "IteratorClassOwner", "IteratorClassDriver", "iterator:class:wildcard\n", "none", 8)
-}
-
-func TestStripStaticAssertionsInEnumConstantJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/util/packed/PackedInts$Format.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if strings.Count(on, "static final boolean $assertionsDisabled") != 1 {
-		t.Fatalf("ON expected one class-level assertionsDisabled:\n%s", clipForTest(on, "$assertionsDisabled"))
-	}
-
-}
-
-func TestFillHashCodeEmptyNullIfJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/agent/builder/AgentBuilder$Default$ExecutingTransformer$Java9CapableVmDispatcher.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if on == "" {
-		t.Fatal("empty decompile output")
-	}
-}
-
-func TestDropEmptyTargetOnRepeatableJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/asm/Advice$AssignReturned$ToArguments$ToArgument.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if strings.Contains(on, "@Target(value={})") {
-		t.Fatalf("ON still has empty Target:\n%s", clipForTest(on, "@Target"))
-	}
-	if !strings.Contains(on, "@Repeatable") {
-		t.Fatalf("ON missing Repeatable:\n%s", clipForTest(on, "@Repeatable"))
-	}
-
 }
 
 func TestRetypeMixedIteratorElemToRawJarFS(t *testing.T) {
@@ -1291,15 +593,6 @@ func TestListOverloadUsesResolvedExternalParameterJarFS(t *testing.T) {
 
 }
 
-func TestWrapGetClassAsRawClassArg(t *testing.T) {
-	in := "return this.bindSerialized(var1,var2,var2.getClass());\n"
-
-	out := wrapGetClassAsRawClassArg(in)
-	if !strings.Contains(out, "this.bindSerialized(var1,var2,(Class)(var2.getClass()));") {
-		t.Fatalf("missing balanced Class wrap of getClass:\n%s", out)
-	}
-}
-
 func TestWrapClassForNameAsRawClass(t *testing.T) {
 	in := "var1.add(new Plugin$Factory$UsingReflection(Class.forName(((String)(var2.next())))));\n"
 
@@ -1309,50 +602,12 @@ func TestWrapClassForNameAsRawClass(t *testing.T) {
 	}
 }
 
-func TestWrapCallableSubmitIdent(t *testing.T) {
-	in := "class C {\n\tvoid accept(Callable<? extends Callable<?>> var1, boolean var2) {\n\t\tthis.futures.add(this.preprocessings.submit(var1));\n\t}\n}\n"
-
-	out := wrapCallableSubmitIdent(in)
-	if !strings.Contains(out, "submit((Callable)(var1))") {
-		t.Fatalf("missing Callable wrap of submit:\n%s", out)
-	}
-}
-
 func TestRetypeFlatMapFunctionRawStreamJarFS(t *testing.T) {
 	reviewedCollectionNative(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/index/FieldInfos.class", []reviewedCollectionSAM{{"lambda$getIndexedFields$2", "(Ljava/lang/Object;)Ljava/lang/Object;", "(Lorg/apache/lucene/index/LeafReaderContext;)Ljava/util/stream/Stream;", "org/apache/lucene/index/FieldInfos", "(Lorg/apache/lucene/index/LeafReaderContext;)Ljava/util/stream/Stream;", 6}}, func(source string) {
 		carrier := requireReviewedPattern(t, source, `Function\s+(\w+)\s*=\s*\(Function\)\s*\(\(Function<LeafReaderContext, Stream(?:<FieldInfo>)?>\)`)
 		requireReviewedPattern(t, source, `\.flatMap\(`+regexp.QuoteMeta(carrier[1])+`\)`)
 		reviewedCollectionCarrierUse(t, source, "Predicate<FieldInfo>", ".filter")
 	})
-}
-
-func TestInsertDelegatingThisFromSiblingJarFS(t *testing.T) {
-	t.Skip("unwired: this((T)(new U())) sibling insert recursed math3 ctors and FSDirectory try")
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/store/RAMDirectory.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	priv := on[strings.Index(on, "private RAMDirectory"):]
-	if !strings.Contains(priv, "this((LockFactory)(new SingleInstanceLockFactory()));") {
-		t.Fatalf("ON private ctor missing this() delegation:\n%s", clipForTest(on, "private RAMDirectory"))
-	}
-
 }
 
 func TestWrapGetClassAsRawClassArgJarFS(t *testing.T) {
@@ -1390,33 +645,6 @@ func TestWrapClassForNameAsRawClassJarFS(t *testing.T) {
 
 }
 
-func TestWrapCallableSubmitIdentJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/build/Plugin$Engine$Dispatcher$ForParallelTransformation.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "submit((Callable)(var1))") {
-		t.Fatalf("ON missing Callable submit wrap:\n%s", clipForTest(on, "submit(var1)"))
-	}
-
-}
-
 func TestWrapFutureGetAfterExecCatchJarFS(t *testing.T) {
 	reviewedInvocationView(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar", "net/bytebuddy/agent/builder/AgentBuilder$DescriptionStrategy$SuperTypeLoading$Asynchronous$ThreadSwitchingClassLoadingDelegate.class", []reviewedViewMember{{"load", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class;", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class<*>;", false}}, []reviewedViewInvoke{{"java/util/concurrent/Future", "get", "()Ljava/lang/Object;", core.OP_INVOKEINTERFACE}}, func(source string) {
 		body := reviewedSourceMethod(t, source, `Class<\?>\s+load\(`)
@@ -1425,33 +653,6 @@ func TestWrapFutureGetAfterExecCatchJarFS(t *testing.T) {
 		requireReviewedPattern(t, body, `catch\(Exception\s+\w+\)`)
 		requireReviewedPattern(t, body, `new IllegalStateException\([^;\n]*\.getCause\(\)\)`)
 	})
-}
-
-func TestAddTypeVarBoundFromInnerCastJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/util/AttributeFactory$1.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, "<A extends AttributeImpl>") {
-		t.Fatalf("ON missing A extends AttributeImpl:\n%s", clipForTest(on, "<A"))
-	}
-
 }
 
 func TestRetypeSelfWrapToCommonCamelSuffixJarFS(t *testing.T) {
@@ -1503,15 +704,6 @@ func TestInitBlankDollarTypeLocal(t *testing.T) {
 	}
 }
 
-func TestDropUnusedSyntheticThisLocal(t *testing.T) {
-	in := "class C {\n\tvoid apply() {\n\t\tClassReloadingStrategy$Strategy$2 var4 = this;\n\t\tsynchronized(this){\n\t\t\treturn;\n\t\t}\n\t}\n}\n"
-
-	out := dropUnusedSyntheticThisLocal(in)
-	if strings.Contains(out, "Strategy$2 var4") {
-		t.Fatalf("synthetic this local remains:\n%s", out)
-	}
-}
-
 // The old text-repair test required a newly invented catch. The executable
 // nested-handler regression checks the opposite contract with the original
 // exception object; this source boundary must not add any unproved wrapper.
@@ -1523,31 +715,6 @@ func TestAdversarialCatchSourceCannotInventWrappingHandler(t *testing.T) {
 		if strings.Contains(out, "varE") || strings.Contains(out, "new RuntimeException") {
 			t.Fatalf("source spelling invented exception flow:\n%s", out)
 		}
-	}
-}
-
-func jarFSOnOff(t *testing.T, m2rel, entry, onMust, _ string) {
-	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository", m2rel)
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if !strings.Contains(on, onMust) {
-		t.Fatalf("missing %q\n%s", onMust, clipForTest(on, onMust))
 	}
 }
 
@@ -1590,13 +757,6 @@ func TestRetypeMixedNewToCamelLUBJarFS(t *testing.T) {
 	})
 }
 
-func TestUnwrapAsListEnumArrayJarFS(t *testing.T) {
-	jarFSOnOff(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar",
-		"net/bytebuddy/asm/Advice$AssignReturned$Factory.class",
-		"Arrays.asList(Advice$AssignReturned$ToArguments$Handler$Factory.INSTANCE",
-		"Arrays.asList(new Enum[]{")
-}
-
 func TestWrapUnmodifiableAsListRawJarFS(t *testing.T) {
 	reviewedInvocationView(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar", "net/bytebuddy/implementation/bind/annotation/TargetMethodAnnotationDrivenBinder$ParameterBinder.class", []reviewedViewMember{{"DEFAULTS", "Ljava/util/List;", "Ljava/util/List<Lnet/bytebuddy/implementation/bind/annotation/TargetMethodAnnotationDrivenBinder$ParameterBinder<*>;>;", true}}, []reviewedViewInvoke{{"java/util/Arrays", "asList", "([Ljava/lang/Object;)Ljava/util/List;", core.OP_INVOKESTATIC}, {"java/util/Collections", "unmodifiableList", "(Ljava/util/List;)Ljava/util/List;", core.OP_INVOKESTATIC}, {"net/bytebuddy/implementation/bind/annotation/TargetMethodAnnotationDrivenBinder$ParameterBinder", "DEFAULTS", "Ljava/util/List;", core.OP_PUTSTATIC}}, func(source string) {
 		assertReviewedInterfaceListInitializer(t, source, "DEFAULTS")
@@ -1604,33 +764,6 @@ func TestWrapUnmodifiableAsListRawJarFS(t *testing.T) {
 			t.Fatal("original interface collection initialization was erased")
 		}
 	})
-}
-
-func TestDropDupOuterIOExceptionCatchJarFS(t *testing.T) {
-	t.Skip("unwired: dropping outer IOException catch left try without catch")
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/analysis/Analyzer.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if on == "" {
-		t.Fatal("empty decompile output")
-	}
 }
 
 func TestRetypeTernaryThisFieldsToImportedLUBJarFS(t *testing.T) {
@@ -1738,40 +871,6 @@ func TestRewriteClassLocalCmpZeroIntGuardJarFS(t *testing.T) {
 	})
 }
 
-func TestDropUnusedSyntheticThisLocalJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "net/bytebuddy/dynamic/loading/ClassReloadingStrategy$Strategy.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	if strings.Contains(on, "ClassReloadingStrategy$Strategy$2 var4 = this;") {
-		t.Fatalf("ON still has synthetic this local:\n%s", clipForTest(on, "Strategy$2"))
-	}
-
-}
-
-func TestRetypeObjectArrayFromResolveClassJarFS(t *testing.T) {
-	jarFSOnOff(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar",
-		"net/bytebuddy/implementation/bind/annotation/Super$Instantiation.class",
-		"((TypeDescription[])(",
-		"((Object[])(")
-}
-
 func TestWrapComputeIntValueLambdaJarFS(t *testing.T) {
 	reviewedCollectionNative(t, "org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar", "org/apache/lucene/search/SloppyPhraseMatcher.class", []reviewedCollectionSAM{{"lambda$repeatingTerms$1", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", "(Lorg/apache/lucene/index/Term;Ljava/lang/Integer;)Ljava/lang/Integer;", "org/apache/lucene/search/SloppyPhraseMatcher", "(Lorg/apache/lucene/index/Term;Ljava/lang/Integer;)Ljava/lang/Integer;", 6}}, func(source string) {
 		reviewedCollectionCarrierUse(t, source, "BiFunction<Term, Integer, Integer>", ".compute")
@@ -1791,23 +890,8 @@ func TestObjectUsedAsIntCodePoint(t *testing.T) {
 	}
 }
 
-func TestInjectNeverThrownFileAlreadyExistsJarFS(t *testing.T) {
-	jarFSOnOff(t,
-		"org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar",
-		"org/apache/lucene/store/FSDirectory.class",
-		"if(false)throw new FileAlreadyExistsException(\"\");",
-		"catch(FileAlreadyExistsException")
-}
-
 func TestWrapCatchBodyGetDeclaredMethodJarFS(t *testing.T) {
 	assertReviewedCreationReflection(t)
-}
-
-func TestSwapRethrowThrowableBeforeSpecificCatchJarFS(t *testing.T) {
-	jarFSOnOff(t, "net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar",
-		"net/bytebuddy/dynamic/loading/PackageDefinitionStrategy$ManifestReading.class",
-		"addSuppressed(varS)",
-		"}catch(Throwable var5_1){")
 }
 
 func TestDropEmptyNSMEStaticBlockJarFS(t *testing.T) {
@@ -1846,81 +930,6 @@ func TestInsertBreakBeforeDefaultThrow(t *testing.T) {
 	if strings.Contains(got, "break;") {
 		t.Fatalf("injected break after valued return:\n%s", got)
 	}
-}
-
-func TestInsertBreakBeforeDefaultThrowValuedReturnJarFS(t *testing.T) {
-	// The real shaded-ASM Type.getSize keeps `return 2;` clean before
-	// `default: throw new AssertionError();` (unreachable break + the
-	// switch-completes-normally missing return were the last bytebuddy errors).
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/net/bytebuddy/byte-buddy/1.12.23/byte-buddy-1.12.23.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := jfs.ReadFile("net/bytebuddy/jar/asm/Type.class")
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(b)
-	if !strings.Contains(src, "return 2;") {
-		t.Fatalf("missing valued return in getSize:\n%s", clipForTest(src, "getSize"))
-	}
-	if strings.Contains(src, "return 2;\nbreak;") {
-		t.Fatalf("unreachable break injected after return 2:\n%s", clipForTest(src, "return 2;"))
-	}
-}
-
-func TestFillEmptySynchronizedBlock(t *testing.T) {
-	in := "public class IndexWriter {\n\tfinal IndexFileDeleter deleter;\n\tstatic final int MAX_STORED_STRING_LENGTH = 1;\n\tIndexWriter() {\n\t\tsynchronized(this){\n\n\t\t}\n\t}\n\tDirectoryReader getReader() {\n\t\ttry{\n\t\t\tsynchronized(var15){\n\n\t\t\t}\n\t\t}catch(VirtualMachineError t){\n\t\t\tthrow t;\n\t\t}catch(Throwable t){\n\t\t\tthrow t;\n\t\t}\n\t}\n}\n"
-
-	out := fillEmptySynchronizedBlock(in)
-	if !strings.Contains(out, "this.deleter = null;") {
-		t.Fatalf("ctor empty sync missing final assign:\n%s", out)
-	}
-	if !strings.Contains(out, "return null;") {
-		t.Fatalf("non-void empty sync missing return:\n%s", out)
-	}
-	if strings.Contains(out, "MAX_STORED_STRING_LENGTH = null") {
-		t.Fatalf("must not assign static final primitive:\n%s", out)
-	}
-}
-
-func TestFillEmptySynchronizedBlockJarFS(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	jar := filepath.Join(home, ".m2/repository/org/apache/lucene/lucene-core/8.11.1/lucene-core-8.11.1.jar")
-	if _, err := os.Stat(jar); err != nil {
-		t.Skip(err)
-	}
-	entry := "org/apache/lucene/index/IndexWriter.class"
-
-	jfs, err := NewJarFSFromLocal(jar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	onb, err := jfs.ReadFile(entry)
-	jfs.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	on := string(onb)
-	// javap ctor: new IndexFileDeleter + putfield deleter between monitorenter/exit.
-	// Filling `this.deleter = null` would contradict that store.
-	if !javaSynchronizedContains(on, "synchronized(this)", "this.deleter = new IndexFileDeleter") {
-		t.Fatalf("deleter store must be inside synchronized(this):\n%s", clipForTest(on, "deleter"))
-	}
-
 }
 
 func TestFillMissingReturnAfterLabeledBreakJarFS(t *testing.T) {

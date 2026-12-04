@@ -7,46 +7,6 @@ import (
 	"testing"
 )
 
-func TestCtorNPECheckBeforeThisIsLoadBearing(t *testing.T) {
-	raw, err := os.ReadFile("testdata/regression/ThisFirstAdv.class")
-	if err != nil {
-		t.Fatal(err)
-	}
-	obj, err := Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, m := range obj.Methods {
-		desc, _ := obj.getUtf8(m.DescriptorIndex)
-		name, _ := obj.getUtf8(m.NameIndex)
-		if name != "<init>" || desc != "(Ljava/util/function/Consumer;)V" {
-			continue
-		}
-		for _, a := range m.Attributes {
-			if sig, ok := a.(*SignatureAttribute); ok {
-				text, _ := obj.getUtf8(sig.SignatureIndex)
-				found = text == "(Ljava/util/function/Consumer<Ljava/lang/String;>;)V"
-			}
-		}
-	}
-	if !found {
-		t.Fatal("original constructor SAM Signature changed")
-	}
-
-	on, err := Decompile(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// This check is retained in a source carrier, before bound SAM creation.
-	// Its original parameterized formal must not be erased to a raw Consumer:
-	// the authored SAM oracle separately checks overload choice and erased CCE.
-	if !strings.Contains(on, "this(jdec$ctor$") || !strings.Contains(on, "private static Consumer<String> jdec$ctor$") || strings.Count(on, "Objects.requireNonNull(var1)") != 1 || !strings.Contains(on, "(Consumer<String>)(var1::append)") {
-		t.Fatalf("lost original delegation/SAM binding:\n%s", on)
-	}
-
-}
-
 func TestEnumClinitIllegalNewIsLoadBearing(t *testing.T) {
 	raw, err := os.ReadFile("testdata/regression/TypeDefinition$Sort.class")
 	if err != nil {

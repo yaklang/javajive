@@ -128,7 +128,7 @@ func (c *ClassObjectDumper) nestPrivateInstanceMethodSafe(method *MemberInfo) bo
 	if c == nil || c.obj == nil || method == nil || method.AccessFlags&2 == 0 || method.AccessFlags&8 != 0 {
 		return false
 	}
-	if !c.options.RetainUnprovedSource || c.options.Mode == Precision || !nativeModernSourceNestVersion(c.obj, c.Work) {
+	if !c.options.RetainUnprovedSource || !nativeModernSourceNestVersion(c.obj, c.Work) {
 		return false
 	}
 	mName, named := sourceParameterUTF8Key(c.obj, method.NameIndex)

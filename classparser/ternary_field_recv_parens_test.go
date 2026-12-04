@@ -83,33 +83,6 @@ func TestJacksonRemainingDeserializerCacheSyncReturnIsLoadBearing(t *testing.T) 
 
 }
 
-func TestFixDupThrowableCatchFinallyIsLoadBearing(t *testing.T) {
-	in := "" +
-		"try{\n\t\t\twork();\n\t\t\tthis.lock.unlock();\n" +
-		"\t\t}catch(Throwable var1){\n" +
-		"\t\t\tthis.notifyFailed(var1);\n" +
-		"\t\t\tthis.lock.unlock();\n" +
-		"\t\t}catch(Throwable var1){\n" +
-		"\t\t\tthis.lock.unlock();\n" +
-		"\t\t\tthrow var1;\n" +
-		"\t\t}\n"
-
-	on := fixDupThrowableCatchFinally(in)
-	if !strings.Contains(on, "}finally{") {
-		t.Errorf("fix ON: expected finally, got:\n%s", on)
-	}
-	if strings.Count(on, "catch(Throwable") > 1 {
-		t.Errorf("fix ON: duplicate catch must be gone, got:\n%s", on)
-	}
-
-	// AbstractTransformFuture: return after the copied finally statements.
-
-	// Different local names in the copied finally: drop the illegal second catch.
-
-	// junit TestCase.runBare: finally-rethrow is `throw (Throwable) var2;`.
-
-}
-
 // Retain the regression entry point, but validate original JVM behavior rather
 // than requiring the former fabricated throw and swallowing catch. A source
 // name never grants permission to replace the original exception handler.

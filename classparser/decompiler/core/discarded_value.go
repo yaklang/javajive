@@ -23,14 +23,12 @@ func (d *Decompiler) materializeDiscardedValue(opcode *OpCode, value values.Java
 	if d == nil || opcode == nil || value == nil {
 		return nil
 	}
-	// Constructor prefixes cannot declare a synthetic local before the
-	// super()/this() delegation. Keep the established constructor path; this
-	// also avoids turning a legal prefix expression into an escaping local.
 	if d.FunctionContext != nil && d.FunctionContext.FunctionName == "<init>" {
-		// Retained source: a value discarded AFTER the super()/this() delegation can declare a
-		// local like any ordinary method body; only the delegation prefix is restricted.
+		// After explicit super()/this() delegation, the constructor body is an
+		// ordinary JLS §8.8.7 block. Every mode can materialize a discarded value
+		// into a synthetic boolean local here, including strict Precision.
 		delegation := d.constructorDelegationOffset()
-		if !d.RetainUnprovedSource || delegation < 0 || int(opcode.CurrentOffset) <= delegation {
+		if delegation < 0 || int(opcode.CurrentOffset) <= delegation {
 			return nil
 		}
 	}

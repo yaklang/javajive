@@ -107,9 +107,16 @@ func TestRetainLambdaParameterMetadataJava8Fallback(t *testing.T) {
 	}
 
 	dPrecision := NewClassObjectDumper(obj)
-	dPrecision.options = DecompileOptions{Mode: Precision, RetainUnprovedSource: true}
+	dPrecision.options = DecompileOptions{Mode: Precision, RetainUnprovedSource: false}
 	if dPrecision.retainLambdaParameterMetadataAllowed(0x1002) {
-		t.Fatal("expected Precision mode to reject unproved lambda metadata fallback")
+		t.Fatal("strict Precision accepted unproved lambda parameter metadata")
+	}
+	dPrecision.options.RetainUnprovedSource = true
+	if !dPrecision.retainLambdaParameterMetadataAllowed(0x1002) {
+		t.Fatal("retained Precision rejected private synthetic lambda parameter metadata")
+	}
+	if dPrecision.retainLambdaParameterMetadataAllowed(0x0001) {
+		t.Fatal("retained Precision accepted non-synthetic public method flags")
 	}
 }
 
@@ -200,15 +207,20 @@ func TestRetainedConstructorEscapedScalarPackAndDeclaredThrows(t *testing.T) {
 			t.Fatalf("expected throws IOException without stubs, got stubs=%v:\n%s", on.StubMethods, on.Source)
 		}
 
-		prec, err := DecompileWithOptions(raw, DecompileOptions{
-			Mode:                 Precision,
-			RetainUnprovedSource: true,
-		})
+		retained, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, RetainUnprovedSource: true})
 		if err != nil {
-			t.Fatalf("DecompileWithOptions Precision: %v", err)
+			t.Fatal(err)
 		}
-		if len(prec.StubMethods) == 0 {
-			t.Fatalf("expected Precision mode to reject unproved throws declaration:\n%s", prec.Source)
+		if len(retained.StubMethods) != 0 || !strings.Contains(retained.Source, "throws IOException") {
+			t.Fatalf("retained Precision lost the superclass constructor throws: stubs=%v\n%s", retained.StubMethods, retained.Source)
+		}
+
+		strict, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, RetainUnprovedSource: false})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(strict.StubMethods) == 0 {
+			t.Fatalf("strict Precision accepted an unproved throws declaration:\n%s", strict.Source)
 		}
 	})
 }

@@ -394,7 +394,7 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	}
 
 	escaped, escapedSet, ok := c.collectPackedEscapedVars(p, p.prefix, p.delegate.Arguments, postSuper, paramIndexByID, mt.FunctionType().ParamTypes)
-	allowEscaped := c.options.Mode != Precision && c.options.RetainUnprovedSource
+	allowEscaped := c.options.RetainUnprovedSource
 	if !ok || (!allowEscaped && len(escaped) != 0) || len(escaped) > 16 {
 		return false
 	}

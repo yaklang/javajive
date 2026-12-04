@@ -168,20 +168,20 @@ func (c *ClassObjectDumper) lambdaParameterMetadataInScope(method *MemberInfo, w
 
 func (c *ClassObjectDumper) retainLambdaParameterMetadataAllowed(flags uint16) bool {
 	return c != nil && c.obj != nil && c.obj.MajorVersion >= 52 &&
-		c.options.RetainUnprovedSource && c.options.Mode != Precision &&
+		c.options.RetainUnprovedSource &&
 		sourceLambdaImplementationFlags(flags)
 
 }
 
 func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScope(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {
 	projection, known := c.lambdaParameterMetadataInFactoryScopeStrict(method, work, active, factory)
-	if known || c == nil || !c.options.RetainUnprovedSource || c.options.Mode == Precision || c.checkWork() != nil {
+	if known || c == nil || !c.options.RetainUnprovedSource || c.checkWork() != nil {
 		return projection, known
 	}
 	// A parameter table names the physical formals; it carries no behavior. When
 	// the selected compiler cannot regenerate it, a retained-unproved request
-	// keeps the arrow with its canonical synthesized formal names. Strict and
-	// Precision requests never take this branch.
+	// keeps the arrow with its canonical synthesized formal names. Requests with
+	// RetainUnprovedSource=false never take this branch.
 	return nil, true
 }
 

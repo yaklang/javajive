@@ -118,7 +118,7 @@ func nestPackage(n string) string {
 }
 
 func (c *ClassObjectDumper) buildPrivateNestPlan(owner *ClassObject, load func(string) (*ClassObject, bool)) (*privateNestPlan, error) {
-	retained := c.options.RetainUnprovedSource && c.options.Mode != Precision
+	retained := c.options.RetainUnprovedSource
 	if owner == nil || owner.MajorVersion < 55 || owner.AccessFlags&0x200 != 0 && !retained {
 		return nil, nil // Java 8 synthetic accessors already retain the binding.
 	}

@@ -45,8 +45,8 @@ func TestRewriteSchedulerOrderMatchesDumperCallSites(t *testing.T) {
 	if !slices.Equal(gotMethod, methodSourceRewriteOrder) {
 		t.Fatalf("method-source order drifted:\n got=%v\nwant=%v", gotMethod, methodSourceRewriteOrder)
 	}
-	if len(classSourceRewriteOrder) != 13 {
-		t.Fatalf("class-source registry length = %d, want 13", len(classSourceRewriteOrder))
+	if len(classSourceRewriteOrder) != 9 {
+		t.Fatalf("class-source registry length = %d, want 9", len(classSourceRewriteOrder))
 	}
 	if len(methodSourceRewriteOrder) != 2 {
 		t.Fatalf("method-source registry length = %d, want 2", len(methodSourceRewriteOrder))
@@ -137,16 +137,6 @@ func schedulerRuleFixtures() []schedulerRuleFixture {
 				"}\n",
 		},
 		{
-			id: "fixThrowTypeVarCast", phase: "class_source",
-			rule: fixThrowTypeVarCast,
-			positive: "\tpublic <T extends Throwable> void f(Throwable var0) throws T {\n" +
-				"\t\tthrow var0;\n" +
-				"\t}\n",
-			nearMiss: "\tpublic <T extends Throwable> void f(Throwable var0) {\n" +
-				"\t\tthrow var0;\n" +
-				"\t}\n",
-		},
-		{
 			id: "fixBooleanZeroLiteral", phase: "class_source",
 			rule:     fixBooleanZeroLiteral,
 			positive: "boolean var10 = this.excludeField(var9,true);\n\t\t\t\tif (((var10) == (0)) && (!(var11))){\n\t\t\t\t\tvar10 = 0;\n\t\t\t\t\tvar10 = 1;\n",
@@ -218,10 +208,9 @@ func schedulerTestHash(source string) string {
 
 func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 	initial := "class T {\n" +
-		"\tpublic <T extends Throwable> void f(Throwable var1) throws T {\n" +
+		"\tvoid f() {\n" +
 		"\t\tboolean var0 = false;\n" +
 		"\t\tvar0 = 0;\n" +
-		"\t\tthrow var1;\n" +
 		"\t}\n" +
 		"}\n"
 
@@ -234,7 +223,6 @@ func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 		}
 		source := initial
 		source = d.sourceRewrite("fixBooleanZeroLiteral", "class_source", source, fixBooleanZeroLiteral)
-		source = d.sourceRewrite("fixThrowTypeVarCast", "class_source", source, fixThrowTypeVarCast)
 		source = d.sourceRewrite("scheduler-always-rule", "class_source", source, func(src string) string {
 			return strings.ReplaceAll(src, "class T", "class U")
 		})
@@ -254,8 +242,8 @@ func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 	if !reflect.DeepEqual(onReport.Diagnostics, offReport.Diagnostics) {
 		t.Fatalf("diagnostics diverged:\n on=%+v\noff=%+v", onReport.Diagnostics, offReport.Diagnostics)
 	}
-	if onStats.Considered != 4 || offStats.Considered != 4 {
-		t.Fatalf("considered counts = on:%d off:%d, want 4/4", onStats.Considered, offStats.Considered)
+	if onStats.Considered != 3 || offStats.Considered != 3 {
+		t.Fatalf("considered counts = on:%d off:%d, want 3/3", onStats.Considered, offStats.Considered)
 	}
 	if onStats.Skipped != 1 {
 		t.Fatalf("expected exactly one prefiltered rule: %+v", onStats)
@@ -269,18 +257,16 @@ func TestRewriteSchedulerPreservesRecordsDiagnosticsAndHashes(t *testing.T) {
 
 	s0 := initial
 	s1 := fixBooleanZeroLiteral(s0)
-	s2 := fixThrowTypeVarCast(s1)
-	s3 := strings.ReplaceAll(s2, "class T", "class U")
+	s2 := strings.ReplaceAll(s1, "class T", "class U")
 	want := []RewriteRecord{
 		{Rule: "fixBooleanZeroLiteral", Phase: "class_source", BeforeHash: schedulerTestHash(s0), AfterHash: schedulerTestHash(s1)},
-		{Rule: "fixThrowTypeVarCast", Phase: "class_source", BeforeHash: schedulerTestHash(s1), AfterHash: schedulerTestHash(s2)},
-		{Rule: "scheduler-always-rule", Phase: "class_source", BeforeHash: schedulerTestHash(s2), AfterHash: schedulerTestHash(s3)},
+		{Rule: "scheduler-always-rule", Phase: "class_source", BeforeHash: schedulerTestHash(s1), AfterHash: schedulerTestHash(s2)},
 	}
 	if !reflect.DeepEqual(onReport.RulesApplied, want) {
 		t.Fatalf("hashes/records differ from historical values:\n got=%+v\nwant=%+v", onReport.RulesApplied, want)
 	}
-	if len(onReport.Diagnostics) != 3 {
-		t.Fatalf("diagnostic count = %d, want 3: %+v", len(onReport.Diagnostics), onReport.Diagnostics)
+	if len(onReport.Diagnostics) != 2 {
+		t.Fatalf("diagnostic count = %d, want 2: %+v", len(onReport.Diagnostics), onReport.Diagnostics)
 	}
 }
 

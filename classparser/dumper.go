@@ -2109,11 +2109,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		//=1.
 		full = c.sourceRewrite("removeUnreachableSwitchBreak", "class_source", full, removeUnreachableSwitchBreak)
 		// Restore the erased type-variable cast required by the throws clause.
-		full = c.sourceRewrite("fixThrowTypeVarCast", "class_source", full, fixThrowTypeVarCast)
 		full = c.sourceRewrite("fixAlreadyCaughtDuplicateCatch", "class_source", full, fixAlreadyCaughtDuplicateCatch)
-		full = c.sourceRewrite("fixDupThrowableCatchFinally", "class_source", full, fixDupThrowableCatchFinally)
-		full = c.sourceRewrite("fixCtorNPECheckBeforeThis", "class_source", full, fixCtorNPECheckBeforeThis)
-		full = c.sourceRewrite("fixCtorDelegationArgumentSpills", "class_source", full, fixCtorDelegationArgumentSpills)
 		backingField := c.enumSyntheticBackingField
 		full = c.sourceRewrite("fixEnumClinitIllegalNew", "class_source", full, func(source string) string {
 			return stripEnumBackingAssignment(fixEnumClinitIllegalNew(source), backingField)
@@ -2191,7 +2187,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			return "", c.Work.Err()
 		}
 		c.appendDiagnostic(DecompileDiagnostic{Code: "bootstrap_unknown", Message: "lambda implementation identities cannot be regenerated from the final source order"})
-		if !(c.options.RetainUnprovedSource && c.options.Mode != Precision) {
+		if !c.options.RetainUnprovedSource {
 			return "", fmt.Errorf("lambda implementation source identities are unproved")
 		}
 	}
@@ -4043,7 +4039,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	// A proved lexical access family needs the original private constructors;
 	// widening them would prevent javac from regenerating its synthetic bridge.
 	demotePrivateMethod := c.nestDemotePrivateMember(method) && !isSerializationHookMethod(name) && !(name == "<init>" && c.nativeAnonymousRoot != nil && len(c.nativeAnonymousRoot.bridges) > 0) &&
-		(name == "<init>" || method.AccessFlags&StaticFlag != 0 || (c.options.RetainUnprovedSource && c.options.Mode != Precision && c.nestPrivateInstanceMethodSafe(method)))
+		(name == "<init>" || method.AccessFlags&StaticFlag != 0 || (c.options.RetainUnprovedSource && c.nestPrivateInstanceMethodSafe(method)))
 	if demotePrivateMethod {
 		accessFlags = strings.TrimSpace(strings.ReplaceAll(accessFlags, "private", ""))
 	}
@@ -5540,9 +5536,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		}
 		// The physical capture order of a synthetic lambda body is a javac
 		// regeneration detail: it permutes hidden implementation parameters and
-		// cannot change what the body computes. Only a request that demands a
-		// regenerable receipt (Precision, or no retained-unproved source) refuses it.
-		if !captureOrderClosed && (!c.options.RetainUnprovedSource || c.options.Mode == Precision) {
+		// cannot change what the body computes. Requests with
+		// RetainUnprovedSource=false require proof of the original capture order.
+		if !captureOrderClosed && !c.options.RetainUnprovedSource {
 			return nil, fmt.Errorf("lambda source changed original capture registration order")
 		}
 		dumped.methodName = name
@@ -6694,90 +6690,6 @@ func removeUnreachableSwitchBreak(body string) string {
 	return strings.Join(out, "\n")
 }
 
-var (
-	throwTypeVarSignatureRe = regexp.MustCompile(`\)\s*throws\s+([A-Z]\w*)\s*\{`)
-	throwTypeVarStatementRe = regexp.MustCompile(`^(\s*)throw\s+(\w+)\s*;\s*$`)
-)
-
-// fixThrowTypeVarCast restores an erased cast when a throw must satisfy `throws T`.
-func fixThrowTypeVarCast(body string) string {
-
-	lines := strings.Split(body, "\n")
-	// Pattern: a method signature line containing `throws <TypeVar>` (a single bare identifier,
-	// not a class name), followed by a body containing `throw <var>;` where <var> is a variable
-	// of type Throwable (not already cast). We detect the method signature by the `throws T` clause
-	// and scan the method body for `throw <var>;`. The regexps are package-level: compiling them
-	// inside the per-line loop accounted for most of this pass's allocation on large classes.
-	throwsTypeVarRe := throwTypeVarSignatureRe
-	type edits struct {
-		lineIdx int
-		oldText string
-		newText string
-	}
-	var pending []edits
-	for i := 0; i < len(lines); i++ {
-		ln := strings.TrimRight(lines[i], "\r")
-		m := throwsTypeVarRe.FindStringSubmatch(ln)
-		if m == nil {
-			continue
-		}
-		typeVar := m[1]
-		// Scan the method body for `throw <var>;` (not already cast).
-		// The method body starts after the signature line and ends at the matching closing brace.
-		depth := 1 // we're inside the method body (the `{` on the signature line opened it)
-		for j := i + 1; j < len(lines) && depth > 0; j++ {
-			jl := strings.TrimRight(lines[j], "\r")
-			trimmed := strings.TrimSpace(jl)
-			if trimmed == "" {
-				continue
-			}
-			// Track brace depth.
-			for _, ch := range trimmed {
-				if ch == '{' {
-					depth++
-				} else if ch == '}' {
-					depth--
-				}
-			}
-			if depth <= 0 {
-				break
-			}
-			// Match `throw <var>;` where <var> is a simple identifier (not already cast).
-			tm := throwTypeVarStatementRe.FindStringSubmatch(jl)
-			if tm == nil {
-				continue
-			}
-			throwIndent := tm[1]
-			varName := tm[2]
-			// Only cast if the variable is not the type variable itself (throwing T is fine)
-			// and the variable is likely a Throwable-typed parameter/local.
-			if varName == typeVar {
-				continue
-			}
-			// Check the variable's type: scan backward for its declaration or parameter.
-			// If declared as `Throwable`, the cast is needed. For safety, only apply when the
-			// method has a `Throwable` parameter (the typical typeErasure pattern).
-			hasThrowableParam := strings.Contains(ln, "Throwable")
-			if !hasThrowableParam {
-				continue
-			}
-			pending = append(pending, edits{
-				lineIdx: j,
-				oldText: jl,
-				newText: throwIndent + "throw (" + typeVar + ") " + varName + ";",
-			})
-		}
-	}
-	if len(pending) == 0 {
-		return body
-	}
-	for k := len(pending) - 1; k >= 0; k-- {
-		e := pending[k]
-		lines[e.lineIdx] = e.newText
-	}
-	return strings.Join(lines, "\n")
-}
-
 // retypeForceErasedParam points a parameter JavaRef at java.lang.Object when its rendered
 // signature type was force-erased away from the Signature-recovered type variable. The body
 // then sees Object (so typeVarReturnCast emits `(V) var2` for $1.output).
@@ -6833,132 +6745,6 @@ func matchingCloseBrace(s string, openIdx int) int {
 		}
 	}
 	return -1
-}
-
-// dupCatchRethrowStmt returns the rethrow statement in a duplicate-Throwable
-// finally catch: `throw x;`, `throw (Throwable) x;`, or `throw (Throwable) (x);`.
-func dupCatchRethrowStmt(name, secondBody string) string {
-	cands := []string{
-		"throw " + name + ";",
-		"throw (Throwable) " + name + ";",
-		"throw (Throwable) (" + name + ");",
-	}
-	for _, c := range cands {
-		if strings.Contains(secondBody, c) {
-			return c
-		}
-	}
-	return ""
-}
-
-// fixDupThrowableCatchFinally rewrites consecutive
-//
-//	catch(Throwable x){ UNIQUE; COMMON }
-//	catch(Throwable x){ COMMON; throw x; }
-//
-// into catch(Throwable x){ UNIQUE } finally { COMMON }.
-// =1.
-func fixDupThrowableCatchFinally(body string) string {
-
-	if !strings.Contains(body, "}catch(Throwable ") {
-		return body
-	}
-	for i := 0; i < 8; i++ {
-		next := rewriteOneDupThrowableCatch(body)
-		if next == body {
-			return body
-		}
-		body = next
-	}
-	return body
-}
-
-func rewriteOneDupThrowableCatch(body string) string {
-	const head = "}catch(Throwable "
-	from := 0
-	for {
-		rel := strings.Index(body[from:], head)
-		if rel < 0 {
-			return body
-		}
-		i := from + rel
-		nameStart := i + len(head)
-		nameEndRel := strings.Index(body[nameStart:], "){")
-		if nameEndRel < 0 {
-			return body
-		}
-		name := body[nameStart : nameStart+nameEndRel]
-		if name == "" || strings.ContainsAny(name, " \t\n") {
-			from = i + 1
-			continue
-		}
-		firstBrace := nameStart + nameEndRel + 1
-		firstClose := matchingCloseBrace(body, firstBrace)
-		if firstClose < 0 {
-			from = i + 1
-			continue
-		}
-		after := body[firstClose+1:]
-		ws := len(after) - len(strings.TrimLeft(after, " \t\n"))
-		rest := after[ws:]
-		if !strings.HasPrefix(rest, "catch(Throwable ") {
-			from = i + 1
-			continue
-		}
-		name2Start := len("catch(Throwable ")
-		name2EndRel := strings.Index(rest[name2Start:], "){")
-		if name2EndRel < 0 {
-			from = i + 1
-			continue
-		}
-		name2 := rest[name2Start : name2Start+name2EndRel]
-		if name2 == "" || strings.ContainsAny(name2, " \t\n") {
-			from = i + 1
-			continue
-		}
-		secondHead := "catch(Throwable " + name2 + "){"
-		secondBrace := firstClose + 1 + ws + len(secondHead) - 1
-		secondClose := matchingCloseBrace(body, secondBrace)
-		if secondClose < 0 {
-			from = i + 1
-			continue
-		}
-		firstBody := body[firstBrace+1 : firstClose]
-		secondBody := body[secondBrace+1 : secondClose]
-		throwStmt := dupCatchRethrowStmt(name2, secondBody)
-		if throwStmt == "" {
-			from = i + 1
-			continue
-		}
-		common := strings.TrimSpace(strings.Replace(secondBody, throwStmt, "", 1))
-		if common == "" {
-			from = i + 1
-			continue
-		}
-		firstTrim := strings.TrimSpace(firstBody)
-		commonTrim := strings.TrimSpace(common)
-		// Suffix is the common case (unlock/leave copied to the end of the first
-		// catch). AbstractTransformFuture/AbstractCatchingFuture put `return;`
-		// AFTER the copied finally statements, so also accept last-occurrence.
-		idxCommon := strings.LastIndex(firstTrim, commonTrim)
-		if idxCommon < 0 {
-			// InterruptibleTask: the copied finally uses different local names, so
-			// COMMON is not a substring. Two consecutive catch(Throwable x) is
-			// always illegal; drop the second (the first already handles Throwable).
-			// Do NOT drop when the first catch is a wrapping rethrow
-			// (`throw new RuntimeException(t)`) — that is CatchMergeSeed's
-			// unmerged shape (legacy option), not a finally reconstruct.
-			if strings.Contains(firstBody, "throw new ") {
-				from = i + 1
-				continue
-			}
-			return body[:firstClose+1] + body[secondClose+1:]
-		}
-		unique := strings.TrimSpace(firstTrim[:idxCommon] + firstTrim[idxCommon+len(commonTrim):])
-		indent := "\n\t\t\t"
-		neu := "}catch(Throwable " + name + "){\n\t\t\t\t" + unique + "\n\t\t\t}finally{\n\t\t\t\t" + commonTrim + indent + "}"
-		return body[:i] + neu + body[secondClose+1:]
-	}
 }
 
 func readJavaIdent(s string) (string, bool, string) {

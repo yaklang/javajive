@@ -197,3 +197,216 @@ func restoreProtectedSpansSequential(result, prefix string, spans []protectedSpa
 	}
 	return result, true
 }
+
+func matchingOpenParen(s string, closeIdx int) int {
+	if closeIdx < 0 || closeIdx >= len(s) || s[closeIdx] != ')' {
+		return -1
+	}
+	depth := 0
+	for i := closeIdx; i >= 0; i-- {
+		switch s[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// nextMemberStart finds the next one-tab class-member boundary in rendered Java.
+func nextMemberStart(body string, from int) int {
+	i := from
+	for {
+		rel := strings.Index(body[i:], "\n\t")
+		if rel < 0 {
+			return len(body)
+		}
+		j := i + rel
+		rest := body[j+2:]
+		if rest == "" {
+			return len(body)
+		}
+		c := rest[0]
+		// Body indent, blank line, or a comment is not a member boundary.
+		if c == '\t' || c == '\n' || c == '\r' || c == ' ' || c == '/' || c == '*' {
+			i = j + 2
+			continue
+		}
+		return j
+	}
+}
+
+func isDecompilerLocal(s string) bool {
+	if !strings.HasPrefix(s, "var") || len(s) < 4 {
+		return false
+	}
+	if s[3] < '0' || s[3] > '9' {
+		return false
+	}
+	for i := 4; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func matchingCloseParen(s string, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(s) || s[openIdx] != '(' {
+		return -1
+	}
+	depth := 0
+	for i := openIdx; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func readDottedType(s string) (string, bool, string) {
+	ident, ok, rest := readJavaIdent(s)
+	if !ok {
+		return "", false, s
+	}
+	for strings.HasPrefix(rest, ".") {
+		n, ok2, rest2 := readJavaIdent(rest[1:])
+		if !ok2 {
+			break
+		}
+		ident = ident + "." + n
+		rest = rest2
+	}
+	return ident, true, rest
+}
+
+func lastDottedIdent(s string) string {
+	if i := strings.LastIndexByte(s, '.'); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+func isPrimitiveOrObjectName(s string) bool {
+	switch s {
+	case "Object", "int", "long", "boolean", "byte", "short", "char", "float", "double", "void":
+		return true
+	}
+	return false
+}
+
+func isJavaKeyword(s string) bool {
+	switch s {
+	case "abstract", "assert", "boolean", "break", "byte", "case", "catch",
+		"char", "class", "const", "continue", "default", "do", "double",
+		"else", "enum", "extends", "final", "finally", "float", "for",
+		"goto", "if", "implements", "import", "instanceof", "int",
+		"interface", "long", "native", "new", "package", "private",
+		"protected", "public", "return", "short", "static", "strictfp",
+		"super", "switch", "synchronized", "this", "throw", "throws",
+		"transient", "try", "void", "volatile", "while", "true", "false",
+		"null":
+		return true
+	}
+	return false
+}
+
+func isSimpleClassIdent(s string) bool {
+	if s == "" || s[0] < 'A' || s[0] > 'Z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isJavaIdentChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isStmtKeyword identifies statement tokens that can resemble type names in declarations.
+func isStmtKeyword(s string) bool {
+	switch s {
+	case "return", "throw", "else", "if", "for", "while", "switch", "case",
+		"try", "catch", "finally", "do", "break", "continue", "assert",
+		"new", "goto", "default", "this", "super", "true", "false", "null",
+		"package", "import", "class", "interface", "enum", "extends",
+		"implements", "throws", "public", "protected", "private", "static",
+		"native", "strictfp", "abstract", "synchronized", "volatile",
+		"transient", "instanceof":
+		return true
+	}
+	return false
+}
+
+func identDeclaredClassType(chunk, ident string) string {
+	from := 0
+	needle := " " + ident
+	for {
+		rel := strings.Index(chunk[from:], needle)
+		if rel < 0 {
+			return ""
+		}
+		j := from + rel
+		after := j + len(needle)
+		if after < len(chunk) && isJavaIdentChar(chunk[after]) {
+			from = j + 1
+			continue
+		}
+		if after < len(chunk) && chunk[after] != ' ' && chunk[after] != '=' && chunk[after] != ';' && chunk[after] != ',' && chunk[after] != ')' && chunk[after] != '\t' {
+			from = j + 1
+			continue
+		}
+		typeEnd := j
+		for typeEnd > 0 && chunk[typeEnd-1] == ' ' {
+			typeEnd--
+		}
+		typeStart := typeEnd
+		for typeStart > 0 && (isJavaIdentChar(chunk[typeStart-1]) || chunk[typeStart-1] == '.' || chunk[typeStart-1] == '$' || chunk[typeStart-1] == '[' || chunk[typeStart-1] == ']') {
+			typeStart--
+		}
+		typ := chunk[typeStart:typeEnd]
+		simple := lastDottedIdent(strings.ReplaceAll(strings.ReplaceAll(typ, "[]", ""), ">", ""))
+		if simple == "" || isDecompilerLocal(simple) || isPrimitiveOrObjectName(simple) || isStmtKeyword(simple) {
+			from = j + 1
+			continue
+		}
+		if strings.Contains(typ, "<") {
+			from = j + 1
+			continue
+		}
+		return typ
+	}
+}
+
+func prevMemberStart(body string, at int) int {
+	// Scan backward for a one-tab member line.
+	i := at
+	for i > 0 {
+		nl := strings.LastIndex(body[:i], "\n\t")
+		if nl < 0 {
+			return 0
+		}
+		rest := body[nl+2:]
+		if rest == "" {
+			return 0
+		}
+		c := rest[0]
+		if c != '\t' && c != '\n' && c != '\r' && c != ' ' && c != '/' && c != '*' && c != '}' {
+			return nl
+		}
+		i = nl
+	}
+	return 0
+}

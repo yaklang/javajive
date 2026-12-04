@@ -145,7 +145,7 @@ func (c *ClassObjectDumper) compilerVarargsParameterSchema(shape *lambdaVarargsA
 		// parameter table after modern javac independently regenerates Code.
 		// Plain source has no such permission. The ordinary source/factory
 		// publication and exact fresh method-universe checks still apply.
-		if !c.artifactLambdaMetadataAllowed() && !(c.options.RetainUnprovedSource && c.options.Mode != Precision) {
+		if !c.artifactLambdaMetadataAllowed() && !c.options.RetainUnprovedSource {
 			return false
 		}
 	case NativeJavac8:
