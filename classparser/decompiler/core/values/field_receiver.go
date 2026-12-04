@@ -27,6 +27,11 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		if _, ok := types.AsParameterizedType(value.Type()); ok {
 			return value.Type()
 		}
+		if ref, isRef := UnpackSoltValue(value).(*JavaRef); isRef {
+			if declared := recoverParameterGenericType(ctx, ref); declared != nil {
+				return declared
+			}
+		}
 		if array, ok := UnpackSoltValue(value).(*JavaArrayMember); ok && array != nil {
 			if source := recover(array.Object, depth+1); source != nil && source.IsArray() {
 				return source.ElementType()

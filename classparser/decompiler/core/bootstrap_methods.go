@@ -231,6 +231,9 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 				// enclosing method signature. Resolve the concrete type-variable target while
 				// the invokedynamic is still being decoded under that method's context.
 				retTypevarCast = resolveLambdaReturnTypevar(d.FunctionContext, fiRawName)
+				if retTypevarCast == "" {
+					retTypevarCast = resolveLambdaReturnTypevarRetained(d, typ, d.InvokeDynamicName, args1)
+				}
 
 				var cv *values.CustomValue
 				cv = values.NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {

@@ -59,6 +59,7 @@ func (z *JarFS) nativeMemberReader(obj *ClassObject) *ClassObjectDumper {
 	d := NewClassObjectDumper(obj)
 	d.options.TargetSourceVersion = z.targetSourceVersion
 	d.options.SourceCompiler = z.sourceCompiler
+	d.options.RetainUnprovedSource = z.retainUnprovedSource
 	d.options.sourceFieldMetadata = z.sourceFieldMetadata
 	d.options.sourceLambdaMetadata = z.sourceLambdaMetadata
 	if z.sourceConstructorLowering != nil {

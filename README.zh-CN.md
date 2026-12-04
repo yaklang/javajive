@@ -34,6 +34,38 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v0.15.0 验证
+
+使用最终的纯 Go `CGO_ENABLED=0` 二进制（OpenJDK 21.0.2 + `android-34.jar`），按四个防过拟合维度实测。
+所有修复都不引用任何类名、包名、方法名或样本形状，不新增 `JDEC_*` 开关或源码文本替换；每项改动都建立在
+JVM/DEX 规范、CFG 分析或 JLS 类型系统的不变量上，`Precision` 模式证明能力不变（所有新增恢复均由
+`RetainUnprovedSource` 门控）。版本结论：**定版 v0.15.0，而非 v1.0.0 GA** —— 通过率 ≥ 99.8% 的门槛未达成。
+
+| 维度 | 结果（最终 v0.15.0 二进制） |
+|---|---|
+| 1 · 盲测集（从未用于测试或调优） | **9 个 JAR、4,041 个单元：92.6% 干净（3,741）**，剔除纯 Kotlin 的 kotlinx-coroutines 压力 JAR 后为 98.6%（3,131 / 3,174）；ejml-ddense 81.8% → 98.6%，vavr 88.3% → 93.2%，aircompressor 92.0% → 100.0%（评测类路径加入其可选 Hadoop 依赖；不加为 92.8%）。**全新盲测波次 3 个 JAR**（jctools-core、hppc、snakeyaml-engine，调优期间从未反编译）：**1,608 个单元，98.1% 干净（1,578）**，0 语法错，0 校验错误。**3 个盲测 APK（35,996 类）**幻影类路径通过率 89.0% / 86.9% / 84.5%。 |
+| 2 · `javac` + `java -Xverify:all` | 已知 **13 个 JAR、7,326 个单元：99.4% 干净（7,281）**，0 语法错，5 个方法桩。**全部 25 个 JAR（12,975 个单元）：0 语法错，每个可编译子集 0 VerifyError / ClassFormatError / IncompatibleClassChangeError**（25 / 25 已校验）。**11 个 APK（91,386 类，DEX 035–039）：0 VerifyError、0 DEX 桩、0 `javac` 语法错**；B 阶段方法桩 1,150（已知 8 个为 815，此前为 818）。 |
+| 3 · 运行时差分预言机 | **11 / 11 个库逐字节一致**（原始 JAR 对比“反编译→重编译”类；新增 ejml-ddense、vavr、aircompressor）；11 个中 8 个已把原始库 JAR 从类路径移除；jgrapht、ejml-ddense、vavr 以原始 JAR 为回退（重编译 / 原始类数分别为 80 / 27、25 / 1、92 / 30）。 |
+| 4 · 仓库门禁 | `go build ./...`、`go build -tags javajive_full_jdk ./...`、`go vet ./...`、`requiredci -check` 与 `-run contract|corpus|algorithm|dex`、`./test/cross`、`./test/complexjar`、`./test/external` 全部通过。 |
+
+- **测量口径修正。** v0.14.0 曾把 kotlinx-coroutines 报告为 866 / 867 干净：一处无法解析的 Kotlin elvis 汇合
+  （`LimitedDispatcher.java:38`）使 `javac` 停在解析阶段，其余 866 个单元从未做类型归属检查。v0.15.0 对该文件输出
+  0 个语法错误，`javac` 首次对全部 867 个单元做类型归属，真实通过率为 **70.4%（610 / 867）**。因此盲测总通过率
+  由已发布的 97.6% 变为 92.6%，这不是回退。
+- **通用修复。** javac 的合成 `checkcast erasure(T)` 被识别为类型变量记账而非可见的原始类型强转（JLS 4.6；此前因
+  擦除上界以描述符形式比较而从未生效），涵盖 `Class<T>.cast` 等 JDK 生产者；通配符类型实参传给外部 `super(...)` 时保留
+  非受检转换（JLS 8.8.7.1）；Kotlin 1.9+ 枚举 `values()` 经 `Object[]` 克隆（JVMS 4.9.2）；仅返回类型不同的合成重载
+  不再写入源码（JLS 8.4.2）；参数泛型类型取自方法 Signature；擦除形参不再给继承的泛型调用补上转型
+  （JVMS 4.10.1.9）；参数化函数式目标、转发 lambda 以及原始接收者上的装箱方法引用（JLS 5.1.8）；声明/TYPE_USE
+  混合注解只输出一次；嵌套成员类现在与独立类一样获得保留模式恢复。
+- **诚实的剩余边界。** GA 门槛未达成（已知 99.4%、非 Kotlin 盲测 98.6%、盲测波次 98.1%；24 个纯 Java JAR 合计
+  99.0%）。kotlinx-coroutines 为 70.4%，含 81 个不可约 `invokeSuspend` 方法桩以及没有 Java 写法的构造（带连字符的
+  内联类成员，JLS 3.8；原始类型 + 泛型双重父类型，JLS 8.1.5）。方法级泛型推断仍待收敛：vavr（93.2%）、
+  hipparchus（97.6%）、jgrapht（97.8%）与 hppc 容器捕获模式。整包 APK 重编译受 R8 混淆与 Kotlin 擦除限制
+  （每个应用幻影类路径通过率 73.4%–95.9%，整体 85.3%，为保守下界）。运行时预言机是确定性负载，不是对每个方法的证明。
+
+完整逐产物表格见 [BENCHMARK.md](BENCHMARK.md)。
+
 ## v0.14.0 验证
 
 使用最终的纯 Go `CGO_ENABLED=0` 二进制（OpenJDK 21.0.2 + `android-34.jar`），按四个防过拟合维度实测。

@@ -26,10 +26,38 @@ type CastExpression struct {
 	Value                       JavaValue
 	TargetType                  types.JavaType
 	OriginPC                    int
+	// typeVarView, when set, marks this original CHECKCAST as javac's synthetic
+	// erasure bridge for a type-variable-typed expression (see
+	// SyntheticBoundErasureTypeVar): the expression keeps the variable's type
+	// and no source cast is rendered.
+	typeVarView types.JavaType
 }
 
-func (c *CastExpression) Type() types.JavaType { return c.TargetType }
+// ViewAsTypeVar elides this synthetic bound-erasure CHECKCAST from the source
+// view and types the expression as the in-scope type variable.
+func (c *CastExpression) ViewAsTypeVar(tv types.JavaType) {
+	if c != nil && tv != nil {
+		c.typeVarView = tv
+	}
+}
+
+func (c *CastExpression) Type() types.JavaType {
+	if c.typeVarView != nil {
+		return c.typeVarView
+	}
+	return c.TargetType
+}
 func (c *CastExpression) String(ctx *class_context.ClassContext) string {
+	if c.typeVarView == nil && !c.Binding && c.OriginalCheckCast && ctx != nil && ctx.RetainUnprovedSource {
+		// Method parameter generics are only attached after bytecode simulation, so the
+		// synthetic bound-erasure bridge is also recognised lazily at render time.
+		if tv := SyntheticBoundErasureTypeVar(ctx, c.Value, c.TargetType); tv != nil {
+			c.typeVarView = tv
+		}
+	}
+	if c.typeVarView != nil {
+		return fmt.Sprintf("(%s)", c.Value.String(ctx))
+	}
 	operand := c.Value
 	if c.Binding && len(c.bindingIntersection) > 1 {
 		names := make([]string, len(c.bindingIntersection))

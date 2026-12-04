@@ -1126,6 +1126,24 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	if funcCtx == nil {
 		return "", nil
 	}
+	if ref, isRef := UnpackSoltValue(f.Object).(*JavaRef); isRef {
+		// An original parameter keeps its Signature type (`Foo<T> p`, `T p`) only in the method
+		// Signature; recover it so calls on the parameter see their receiver type arguments.
+		if declared := recoverParameterGenericType(funcCtx, ref); declared != nil {
+			if pt, ok := types.AsParameterizedType(declared); ok {
+				return pt.RawClassName, pt.TypeArgs
+			}
+			if name, ok := types.RawClassFQN(declared); ok && funcCtx.IsTypeParam(name) {
+				for _, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
+					if bound := types.FormalTypeParamBounds(sig)[name]; bound != nil {
+						if pt, ok := types.AsParameterizedType(bound); ok {
+							return pt.RawClassName, pt.TypeArgs
+						}
+					}
+				}
+			}
+		}
+	}
 	// Receiver whose static type is a bare type variable with a PARAMETERIZED bound (`C var1` where the
 	// enclosing method / class declares `<C extends Collection<? super E>>`): the value type is only `C`,
 	// but the bound `Collection<? super E>` carries the receiver type args downstream receiver/param
@@ -1237,6 +1255,12 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	// Same-class instance field receiver (`this.field`): recover type args from the field's generic
 	// Signature; an inherited field (declared in a superclass) is recovered via the hierarchy walk.
 	fieldType := RecoverThisFieldInstantiatedType(funcCtx, f.Object)
+	if fieldType == nil && funcCtx.RetainUnprovedSource {
+		// A field read on a parameterized non-`this` receiver (`other.field` with
+		// `other: Foo<T>`) has the same declared Signature type; a bare type
+		// variable then expands to its parameterized bound below.
+		fieldType = recoverParameterizedFieldReceiver(funcCtx, f.Object)
+	}
 	if pt, ok := types.AsParameterizedType(fieldType); ok {
 		return pt.RawClassName, pt.TypeArgs
 	}
@@ -1247,6 +1271,14 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 		}
 		if !shadowed {
 			if bound := types.FormalTypeParamBounds(funcCtx.ClassSig)[name]; bound != nil {
+				if pt, ok := types.AsParameterizedType(bound); ok {
+					return pt.RawClassName, pt.TypeArgs
+				}
+			}
+		} else if funcCtx.RetainUnprovedSource {
+			// A method-scope variable shadows the class scope: its own declared bound
+			// (`<T extends Bound<T>>`) is the one that governs calls on a `T` receiver.
+			if bound := types.FormalTypeParamBounds(funcCtx.CurrentMethodSig)[name]; bound != nil {
 				if pt, ok := types.AsParameterizedType(bound); ok {
 					return pt.RawClassName, pt.TypeArgs
 				}
@@ -3095,9 +3127,27 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, funcCtx *clas
 	}
 	pStr := pt.String(funcCtx)
 	aStr := arg.Type().String(funcCtx)
+	// Retained source: a parameter's erased descriptor type hides its generic Signature
+	// type (`Continuation<? super X> p`). Recover it so the wildcard capture below is seen.
+	if funcCtx != nil && funcCtx.RetainUnprovedSource && !strings.Contains(aStr, "<") {
+		if ref, ok := UnpackSoltValue(arg).(*JavaRef); ok {
+			if gen := recoverParameterGenericType(funcCtx, ref); gen != nil {
+				aStr = gen.String(funcCtx)
+			}
+		}
+	}
 	argHasWildEarly := strings.Contains(aStr, "?")
 	pErasure := erasureNameOf(pStr)
 	aErasure := erasureNameOf(aStr)
+	// JLS 8.8.7.1: an explicit `super(...)` is a statement, not a poly expression, and
+	// never infers the superclass header's type arguments. A wildcard-parameterized
+	// argument bound to the superclass constructor's erased formal of the same class is
+	// the bytecode's unchecked conversion; only a raw cast reproduces it.
+	if funcCtx != nil && funcCtx.RetainUnprovedSource && f.FunctionName == "<init>" &&
+		f.ClassName != "" && f.ClassName != "java.lang.Object" && f.ClassName == funcCtx.SupperClassName &&
+		!strings.Contains(pStr, "<") && pErasure != "" && pErasure == aErasure && argHasWildEarly {
+		return pErasure
+	}
 	if pErasure != aErasure || pStr == aStr {
 		// UnmodifiableBoundedCollection: BoundedCollection<? extends E> passed to
 		// AbstractCollectionDecorator(Collection<E>). Erasures differ; a raw
@@ -3993,6 +4043,15 @@ func sameErasureClassName(a, b string) bool {
 // out of ArgumentStrings so the varargs-spread path can reuse it for the leading fixed arguments.
 func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.ClassContext) string {
 	arg := f.Arguments[i]
+	if funcCtx != nil && funcCtx.RetainUnprovedSource {
+		// Method parameter generics attach after bytecode simulation: recognise javac's
+		// synthetic bound-erasure CHECKCAST eagerly, before this argument's type is read.
+		if ce, ok := UnpackSoltValue(arg).(*CastExpression); ok && ce != nil && ce.typeVarView == nil && !ce.Binding && ce.OriginalCheckCast {
+			if tv := SyntheticBoundErasureTypeVar(funcCtx, ce.Value, ce.TargetType); tv != nil {
+				ce.ViewAsTypeVar(tv)
+			}
+		}
+	}
 	if funcCtx != nil && funcCtx.SourceGenericArgument != nil {
 		if source, known := funcCtx.SourceGenericArgument(f, i); known {
 			return source
@@ -4228,6 +4287,7 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if ok1 && ok2 && expectClassType.Name != atcClassType.Name {
 		if expectClassType.Name != "java.lang.Object" && !suppressTypeVarArgCast(funcCtx, atcClassType, expectClassType) &&
 			!(!resolvedGeneric && f.unprovenWideningArgCast(arg.Type(), argType, funcCtx)) &&
+			!(!resolvedGeneric && f.unprovenInheritedFormalUpcast(arg, atcClassType, expectClassType, funcCtx)) &&
 			!(!resolvedGeneric && f.calleeParamIsErasedTypeVar(i, funcCtx)) &&
 			!(!resolvedGeneric && jdkCalleeParamIsErasedTypeVar(f.ClassName, f.FunctionName, i, len(f.Arguments), argType, funcCtx)) &&
 			!classLiteralArgToClassParam(arg, expectClassType, funcCtx) {
@@ -4387,6 +4447,11 @@ func (f *FunctionCallExpression) nullArgDisambiguationCast(i int, argType types.
 	// Gate on genuine overload ambiguity: only cast when the callee has another same-arity overload with a
 	// different descriptor. This keeps non-overloaded (and generic-inference-sensitive) calls' null args
 	// bare, so javac's type-variable inference is never smashed.
+	// HasOverloadedSameArity inspects the ENCLOSING class's method table; for a foreign
+	// receiver it says nothing about the callee's overload family.
+	if funcCtx != nil && funcCtx.RetainUnprovedSource && f.ClassName != "" && !sameClassInvokeCallee(f, funcCtx) {
+		return ""
+	}
 	if funcCtx == nil || !funcCtx.HasOverloadedSameArity(f.FunctionName, f.Descriptor) {
 		return ""
 	}
@@ -4541,6 +4606,21 @@ func (f *FunctionCallExpression) witnessDescriptorArgCast(i int, arg JavaValue, 
 		// such as String.valueOf(Object) still require their descriptor pin.
 		if !f.IsStatic && f.Kind != InvokeStatic && f.Object != nil {
 			if rec := f.recoverableGenericParamType(i, funcCtx); rec != nil && !isJavaLangObjectType(rec) {
+				return ""
+			}
+		}
+		// An instance method whose family does not compete cannot be re-bound by an
+		// untyped null, while the erased descriptor formal can be a strict
+		// supertype of the generic source formal (`Parent<M extends Bound>.m(M)`
+		// erases to `m(Bound)`). Casting null to that erasure would narrow the
+		// call and javac rejects it. Mirror the Object-formal policy above.
+		if funcCtx != nil && funcCtx.RetainUnprovedSource && !isJavaLangObjectType(param) && !f.IsStatic && !f.IsSpecialInvoke && f.Object != nil &&
+			(f.Kind == InvokeVirtual || f.Kind == InvokeInterface) {
+			switch f.overloadFamilyProof(funcCtx) {
+			case overloadUnique:
+				return ""
+			case overloadUnknown:
+				f.noteUnknownOverloadFamily(funcCtx)
 				return ""
 			}
 		}
@@ -5227,6 +5307,10 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		}
 	}
 	obj := UnpackSoltValue(f.Object)
+	if !f.IsStatic && IsNullLiteral(obj) && funcCtx != nil && funcCtx.RetainUnprovedSource && f.ClassName != "" {
+		// A literal null cannot be a receiver; javac needs the declared owner.
+		return fmt.Sprintf("((%s)(null)).%s(%s)", funcCtx.ShortTypeName(f.ClassName), functionName, strings.Join(paramStrs, ","))
+	}
 	if cv, ok := obj.(*CustomValue); ok && cv.Flag == "lambda" {
 		// A lambda / method reference inlined directly as a call receiver has no target type of
 		// its own - `(() -> x).get()` does not compile. Supply one by casting to the functional

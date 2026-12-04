@@ -1,0 +1,158 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
+	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
+	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/internal/workbudget"
+)
+
+// t19ForwardingLambda renders an ordinary-implementation partial application
+// (`captured` leading arguments bound, the rest supplied by the SAM) as an
+// explicit forwarding arrow. A Java method reference can bind only a receiver;
+// the bootstrap protocol's original semantics are exactly "call impl with the
+// captured values followed by the SAM arguments". Captured operands are
+// restricted to side-effect-free stable values (locals, literals, class
+// constants): the metafactory evaluates captures eagerly once, while an arrow
+// body would re-evaluate an arbitrary expression on every call.
+// Retained-source (compatibility) mode only; nil means "not representable".
+func t19ForwardingLambda(d *Decompiler, static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, resultType types.JavaType) values.JavaValue {
+	if d == nil || !d.RetainUnprovedSource || impl == nil || len(static) < 3 || class_context.SafeIdentifier(impl.Member) != impl.Member && impl.Member != "<init>" {
+		return nil
+	}
+	for _, c := range captured {
+		switch values.UnpackSoltValue(c).(type) {
+		case *values.JavaRef, *values.JavaLiteral, *values.JavaClassValue:
+		default:
+			return nil
+		}
+	}
+	implParams, _, err := callbinding.Descriptor(impl.Description)
+	if err != nil {
+		return nil
+	}
+	samN := t19SAMParamCount(static)
+	var receiver values.JavaValue
+	bound := captured
+	switch impl.RefKind {
+	case RefInvokeStatic, RefNewInvokeSpecial:
+	case RefInvokeVirtual, RefInvokeInterface, RefInvokeSpecial:
+		if len(captured) == 0 {
+			return nil
+		}
+		receiver, bound = captured[0], captured[1:]
+	default:
+		return nil
+	}
+	if len(bound)+samN != len(implParams) {
+		return nil
+	}
+	return t19BuildForwardingLambda(static, impl, captured, receiver, bound, implParams, samN, "", resultType)
+}
+
+// t19PrimitiveUnboxingForwardingLambda renders `recv::m` as an arrow when the
+// bootstrap's instantiated type certifies a boxed result (`Integer`) for a
+// primitive SAM result (`int`) while the implementation's erased return is
+// `Object` and the captured receiver is a raw local. A method reference on a
+// raw receiver returns `Object`, which JLS 5.1.8 cannot unbox, so source needs
+// the explicit boxed cast the instantiated method type guarantees.
+// Retained-source (compatibility) mode only; nil means "not representable".
+func t19PrimitiveUnboxingForwardingLambda(d *Decompiler, static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, resultType types.JavaType) values.JavaValue {
+	if d == nil || !d.RetainUnprovedSource || impl == nil || len(static) < 3 || len(captured) != 1 ||
+		(impl.RefKind != RefInvokeVirtual && impl.RefKind != RefInvokeInterface) ||
+		class_context.SafeIdentifier(impl.Member) != impl.Member || impl.Member == "<init>" {
+		return nil
+	}
+	recv, ok := values.UnpackSoltValue(captured[0]).(*values.JavaRef)
+	if !ok || recv == nil {
+		return nil
+	}
+	if _, parameterized := types.AsParameterizedType(recv.Type()); parameterized {
+		return nil
+	}
+	if recv.IsParam && d.FunctionContext != nil && strings.Contains(d.FunctionContext.CurrentMethodSig, "<") {
+		return nil
+	}
+	samParams, samRet, e1 := callbinding.Descriptor(t19MethodTypeDesc(static[0]))
+	_, instRet, e2 := callbinding.Descriptor(t19MethodTypeDesc(static[2]))
+	implParams, implRet, e3 := callbinding.Descriptor(impl.Description)
+	if e1 != nil || e2 != nil || e3 != nil || len(samParams) != len(implParams) || implRet != "Ljava/lang/Object;" {
+		return nil
+	}
+	var wrapper string
+	switch samRet + "|" + instRet {
+	case "I|Ljava/lang/Integer;":
+		wrapper = "Integer"
+	case "J|Ljava/lang/Long;":
+		wrapper = "Long"
+	case "D|Ljava/lang/Double;":
+		wrapper = "Double"
+	case "Z|Ljava/lang/Boolean;":
+		wrapper = "Boolean"
+	case "F|Ljava/lang/Float;":
+		wrapper = "Float"
+	case "S|Ljava/lang/Short;":
+		wrapper = "Short"
+	case "B|Ljava/lang/Byte;":
+		wrapper = "Byte"
+	case "C|Ljava/lang/Character;":
+		wrapper = "Character"
+	default:
+		return nil
+	}
+	return t19BuildForwardingLambda(static, impl, captured, captured[0], nil, implParams, len(samParams), wrapper, resultType)
+}
+
+func t19BuildForwardingLambda(static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, receiver values.JavaValue, bound []values.JavaValue, implParams []string, samN int, resultWrapper string, resultType types.JavaType) values.JavaValue {
+	names := make([]string, samN)
+	for i := range names {
+		names[i] = fmt.Sprintf("fl%d", i)
+	}
+	replace := func(oldId *utils.VariableId, newId *utils.VariableId) {
+		for _, ca := range captured {
+			if ca != nil {
+				ca.ReplaceVar(oldId, newId)
+			}
+		}
+	}
+	kind, member, owner := impl.RefKind, impl.Member, impl.Name
+	cv := values.NewStreamingCustomValue(func(ctx *class_context.ClassContext, out *workbudget.Writer) error {
+		args := make([]string, 0, len(implParams))
+		for _, b := range bound {
+			args = append(args, b.String(ctx))
+		}
+		for i, name := range names {
+			desc := implParams[len(bound)+i]
+			if callbinding.Reference(desc) {
+				if typ, perr := types.ParseDescriptor(desc); perr == nil && typ != nil {
+					name = "(" + typ.String(ctx) + ")(" + name + ")"
+				}
+			}
+			args = append(args, name)
+		}
+		var call string
+		switch kind {
+		case RefNewInvokeSpecial:
+			call = "new " + t19OwnerSource(owner, ctx) + "(" + strings.Join(args, ",") + ")"
+		case RefInvokeStatic:
+			call = t19OwnerSource(owner, ctx) + "." + class_context.SafeIdentifier(member) + "(" + strings.Join(args, ",") + ")"
+		default:
+			call = receiver.String(ctx) + "." + class_context.SafeIdentifier(member) + "(" + strings.Join(args, ",") + ")"
+		}
+		if resultWrapper != "" {
+			call = "(" + resultWrapper + ")(" + call + ")"
+		}
+		return out.WriteString("(" + strings.Join(names, ", ") + ") -> " + call)
+	}, func() types.JavaType { return resultType }, replace)
+	cv.Flag = "lambda"
+	cv.CapturesKnown = true
+	cv.Captures = captured
+	cv.NoOuterCapture = len(captured) == 0
+	cv.InstantiatedMtdDesc = t19MethodTypeDesc(static[2])
+	return cv
+}

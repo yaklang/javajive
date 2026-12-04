@@ -2280,6 +2280,16 @@ func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType,
 	}
 	jc, ok := res.RawType().(*JavaClass)
 	if !ok {
+		// A reference array whose element is an in-scope class type variable (`T[]`, `T...`)
+		// is denotable and its cast `(T[])` is an unchecked erasure-identical view of
+		// `erasure(T)[]`; the rest (parameterized / primitive / foreign variable) stays nil.
+		if res.IsArray() {
+			if elem, isArr := res.RawType().(*JavaArrayType); isArr && elem != nil && elem.JavaType != nil {
+				if ejc, isClass := elem.JavaType.RawType().(*JavaClass); isClass && ejc != nil && funcCtx.IsTypeParam(ejc.Name) {
+					return res
+				}
+			}
+		}
 		// Parameterized / array / primitive: the erasure cast bucket is scalar `(K)`/`(Foo)` only, and
 		// the downstream cast logic ignores non-*JavaClass expect types anyway. Stay focused.
 		return nil
