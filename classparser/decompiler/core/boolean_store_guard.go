@@ -15,6 +15,14 @@ const (
 	intConsumerCopy
 )
 
+func (d *Decompiler) storeIsProvenNonBoolean(op *OpCode) bool {
+	return d != nil && d.ActiveSSA != nil && op != nil && d.ActiveSSA.NonBooleanWebs[d.ActiveSSA.StoreWebByPC[op.CurrentOffset]]
+}
+
+func (d *Decompiler) loadIsProvenNonBoolean(op *OpCode) bool {
+	return d != nil && d.ActiveSSA != nil && op != nil && d.ActiveSSA.NonBooleanWebs[d.ActiveSSA.LoadWebByPC[op.CurrentOffset]]
+}
+
 // localWebHasNumericConsumer reports whether the local variable (or any local
 // web it is copied into via iload;istore) has a numeric or iinc consumer, or a
 // definitively non-boolean numeric store RHS. When true, a boolean field store
@@ -22,6 +30,13 @@ const (
 // must instead narrow only its own consumer view via NarrowBooleanStackWord.
 //=1.
 func (d *Decompiler) localWebHasNumericConsumer(storeOp *OpCode, value values.JavaValue) bool {
+	if d.storeIsProvenNonBoolean(storeOp) {
+		return true
+	}
+	loadOp := d.localProducerLoad(storeOp, value)
+	if d.loadIsProvenNonBoolean(loadOp) {
+		return true
+	}
 	if d == nil || storeOp == nil || value == nil {
 		return false
 	}
@@ -34,7 +49,7 @@ func (d *Decompiler) localWebHasNumericConsumer(storeOp *OpCode, value values.Ja
 		return false
 	}
 	var startWebs []int
-	if loadOp := d.localProducerLoad(storeOp, value); loadOp != nil {
+	if loadOp != nil {
 		if w, known := webs.webOf[loadOp]; known {
 			startWebs = append(startWebs, w)
 		}
@@ -57,6 +72,9 @@ func (d *Decompiler) localWebHasNumericConsumer(storeOp *OpCode, value values.Ja
 }
 
 func (d *Decompiler) storeWebHasNumericConsumer(storeOp *OpCode) bool {
+	if d.storeIsProvenNonBoolean(storeOp) {
+		return true
+	}
 	if d == nil || storeOp == nil {
 		return false
 	}

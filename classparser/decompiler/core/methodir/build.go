@@ -136,7 +136,7 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 	}
 
 	for _, n := range nodes {
-		in, err := copyInstr(n, dec)
+		in, err := DecodeInstruction(n, dec)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +203,11 @@ func fallsThrough(n *core.OpCode) bool {
 	return true
 }
 
-func copyInstr(n *core.OpCode, d *core.Decompiler) (Instr, error) {
+// DecodeInstruction snapshots one parsed opcode and its constant pool operands.
+func DecodeInstruction(n *core.OpCode, d *core.Decompiler) (Instr, error) {
+	if n == nil || n.Instr == nil {
+		return Instr{}, errInvalid(0, 0, "nil opcode")
+	}
 	in := Instr{
 		ID:       InstrID(n.CurrentOffset),
 		PC:       n.CurrentOffset,

@@ -1,29 +1,17 @@
 package core
 
 import (
+	"slices"
+
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
-// Equal JVM computational types do not prove that two stores define the same
-// Java local: in particular, both a boolean and an int use istore. Split only
-// when the old identity has descriptor evidence of a boolean use and the
-// reaching-definition partition proves every known definition belongs to a
-// different web. A shared read keeps assignments in the same web. Numeric-only
-// webs still use the existing continuation logic: a computational type alone
-// does not establish the Java source domain of an unresolved phi.
+// Both a boolean and an int use istore. A boolean local and a disjoint
+// primitive web can require separate Java variables.
 func (d *Decompiler) primitiveStoreStartsDisjointWeb(store *OpCode, current *values.JavaRef, value values.JavaValue) bool {
-	if current == nil || current.VarUid == "" || value == nil || value.Type() == nil {
-		return false
-	}
-	if !d.localHasBooleanDescriptorUse(current) {
-		return false
-	}
-	// iconst_0/1 alone cannot establish the Java domain of an int-category
-	// store. Leave these provisional initializers to the existing boolean/phi
-	// reconstruction until a typed RHS supplies that evidence. Forcing a new
-	// identity here can prematurely commit an unresolved numeric phi to boolean.
-	if _, ambiguous := intLiteral01(value); ambiguous {
+	if store == nil || current == nil || current.VarUid == "" || value == nil || value.Type() == nil {
 		return false
 	}
 	p, ok := value.Type().RawType().(*types.JavaPrimer)
@@ -35,6 +23,14 @@ func (d *Decompiler) primitiveStoreStartsDisjointWeb(store *OpCode, current *val
 	default:
 		return false
 	}
+	nonBoolean := d.storeIsProvenNonBoolean(store)
+	if !(nonBoolean && current.Type() != nil && isExactPrimer(current.Type(), types.JavaBoolean)) && !d.localHasBooleanDescriptorUse(current) {
+		return false
+	}
+	// The constants 0 and 1 require additional evidence of a numeric use.
+	if _, ambiguous := intLiteral01(value); ambiguous && !nonBoolean {
+		return false
+	}
 	webs := d.slotWebs()
 	if webs == nil {
 		return false
@@ -43,43 +39,119 @@ func (d *Decompiler) primitiveStoreStartsDisjointWeb(store *OpCode, current *val
 	if !ok {
 		return false
 	}
+	separateSSA := func(op *OpCode) bool {
+		if d.ActiveSSA == nil {
+			return !nonBoolean
+		}
+		oldWeb := d.ActiveSSA.StoreWebByPC[op.CurrentOffset]
+		newWeb := d.ActiveSSA.StoreWebByPC[store.CurrentOffset]
+		return oldWeb > 0 && newWeb > 0 && oldWeb != newWeb
+	}
 	if creator := d.refToCreatingStore[current]; creator != nil {
-		if owner, ok := webs.webOf[creator]; !ok || owner == target {
+		if owner, ok := webs.webOf[creator]; !ok || owner == target || !separateSSA(creator) {
 			return false
 		}
 	}
-	known := false
-	for op, refs := range d.opcodeIdToRef {
-		if op == nil || op.Instr == nil || !isLocalStoreOpcode(op.Instr.OpCode) {
-			continue
-		}
-		for _, pair := range refs {
-			ref, ok := pair[0].(*values.JavaRef)
-			if !ok || ref == nil || ref.VarUid != current.VarUid {
-				continue
-			}
-			owner, ok := webs.webOf[op]
-			if !ok || owner == target {
+	known, disjoint := d.disjointLocalStores(current.VarUid, webs, target, separateSSA)
+	if !disjoint {
+		return false
+	}
+	isParameter := current.IsParam || current.IsThis
+	if isParameter || (nonBoolean && len(d.Params) > 0) {
+		if d.ActiveSSA != nil {
+			storeWeb := d.ActiveSSA.StoreWebByPC[store.CurrentOffset]
+			if storeWeb <= 0 || d.ActiveSSA.Webs[storeWeb].ParamSlot != -1 {
 				return false
 			}
-			known = true
 		}
-	}
-	if current.IsParam || current.IsThis {
+		if !d.chargeSlotWebScan(len(d.Params) + len(webs.entryWeb)) {
+			return false
+		}
 		found := false
 		for owner, ref := range d.parameterWebRefs(webs) {
-			if ref.VarUid == current.VarUid {
+			if ref != nil && ref.VarUid == current.VarUid {
 				if owner == target {
 					return false
 				}
 				found, known = true, true
 			}
 		}
-		if !found {
+		if isParameter && !found {
 			return false
 		}
 	}
 	return known
+}
+
+// A polymorphic web can start with the same concrete type as the previous
+// local. Give it a separate identity before later definitions widen its type.
+func (d *Decompiler) referenceStoreStartsDisjointSSAWeb(store *OpCode, current *values.JavaRef, value values.JavaValue) bool {
+	if d.ActiveSSA == nil || store == nil || current == nil || current.VarUid == "" || current.IsParam || current.IsThis ||
+		value == nil || value.Type() == nil {
+		return false
+	}
+	if _, primitive := value.Type().RawType().(*types.JavaPrimer); primitive {
+		return false
+	}
+	storeWeb := d.ActiveSSA.StoreWebByPC[store.CurrentOffset]
+	lower := d.ActiveSSA.Webs[storeWeb].LowerClasses
+	if storeWeb <= 0 || len(lower) <= 1 {
+		return false
+	}
+	webs := d.slotWebs()
+	if webs == nil {
+		return false
+	}
+	target, ok := webs.webOf[store]
+	if !ok {
+		return false
+	}
+	known, disjoint := d.disjointLocalStores(current.VarUid, webs, target, func(op *OpCode) bool {
+		oldWeb := d.ActiveSSA.StoreWebByPC[op.CurrentOffset]
+		if oldWeb <= 0 || oldWeb == storeWeb {
+			return false
+		}
+		oldLower := d.ActiveSSA.Webs[oldWeb].LowerClasses
+		return len(oldLower) != len(lower) || (d.chargeSlotWebScan(len(lower)) && !slices.Equal(oldLower, lower))
+	})
+	return known && disjoint
+}
+
+func (d *Decompiler) chargeSlotWebScan(size int) bool {
+	return d.Work == nil || d.Work.Charge(workbudget.CounterGraphScans, int64(size)) == nil
+}
+
+func (d *Decompiler) disjointLocalStores(uid string, webs *slotWeb, target int, separateSSA func(*OpCode) bool) (known, disjoint bool) {
+	if !d.chargeSlotWebScan(len(d.opcodeIdToRef)) {
+		return false, false
+	}
+	size := len(d.opcodeIdToRef)
+	for _, refs := range d.opcodeIdToRef {
+		size += len(refs)
+	}
+	if !d.chargeSlotWebScan(size) {
+		return false, false
+	}
+	// Check every owner so map order does not affect the proof or its charges.
+	disjoint = true
+	for op, refs := range d.opcodeIdToRef {
+		if op == nil || op.Instr == nil || !isLocalStoreOpcode(op.Instr.OpCode) {
+			continue
+		}
+		for _, pair := range refs {
+			ref, ok := pair[0].(*values.JavaRef)
+			if !ok || ref == nil || ref.VarUid != uid {
+				continue
+			}
+			owner, ok := webs.webOf[op]
+			if !ok || owner == target || !separateSSA(op) {
+				disjoint = false
+			}
+			known = true
+			break
+		}
+	}
+	return known, disjoint
 }
 
 // Inspect the raw consumed operand, before call-argument boolean coercion.
@@ -87,10 +159,25 @@ func (d *Decompiler) primitiveStoreStartsDisjointWeb(store *OpCode, current *val
 // contrast, a direct local operand passed to a Z parameter carries explicit
 // descriptor evidence, even if its simulated type is still the JVM's int.
 func (d *Decompiler) localHasBooleanDescriptorUse(current *values.JavaRef) bool {
+	if !d.chargeSlotWebScan(len(d.Params)) {
+		return false
+	}
 	for _, param := range d.Params {
 		if ref, ok := param.(*values.JavaRef); ok && values.SameLocal(ref, current) && isExactPrimer(ref.Type(), types.JavaBoolean) {
 			return true
 		}
+	}
+	if !d.chargeSlotWebScan(len(d.invokeFuncCall)) {
+		return false
+	}
+	size := len(d.invokeFuncCall)
+	for _, call := range d.invokeFuncCall {
+		if call != nil && call.FuncType != nil {
+			size += len(call.FuncType.ParamTypes)
+		}
+	}
+	if !d.chargeSlotWebScan(size) {
+		return false
 	}
 	for op, call := range d.invokeFuncCall {
 		if call == nil || call.FuncType == nil || op == nil {

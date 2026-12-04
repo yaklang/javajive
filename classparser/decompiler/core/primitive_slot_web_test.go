@@ -108,3 +108,124 @@ func TestPrimitiveStoreDisjointWebProof(t *testing.T) {
 		})
 	}
 }
+
+func TestPrimitiveStoreUsesSolverEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		literal, oldSSA, oldSlot int
+		proven, want             bool
+	}{
+		{"zero", 0, 1, 1, true, true},
+		{"one", 1, 1, 1, true, true},
+		{"same SSA web", 1, 2, 1, true, false},
+		{"same slot partition", 1, 1, 2, true, false},
+		{"unproved", 1, 1, 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, next := op(OP_ISTORE_1, 1), op(OP_ISTORE_1, 3)
+			ref := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaPrimer(types.JavaBoolean))
+			value := values.NewJavaLiteral(tc.literal, types.NewJavaPrimer(types.JavaInteger))
+			d := &Decompiler{
+				ActiveSSA: &ActiveSSAPlan{
+					StoreWebByPC:   map[uint16]int{1: tc.oldSSA, 3: 2},
+					NonBooleanWebs: map[int]bool{2: tc.proven},
+				},
+				cachedSlotWebs: &slotWeb{webOf: map[*OpCode]int{first: tc.oldSlot, next: 2}},
+				opcodeIdToRef:  map[*OpCode][][2]any{first: {{ref, true}}},
+			}
+			if got := d.primitiveStoreStartsDisjointWeb(next, ref, value); got != tc.want {
+				t.Fatalf("disjoint proof=%v want=%v", got, tc.want)
+			}
+		})
+	}
+	t.Run("numeric consumer guards", func(t *testing.T) {
+		store, load, sink := op(OP_ISTORE_1, 1), op(OP_ILOAD_1, 2), op(OP_PUTSTATIC, 3)
+		sink.Source = []*OpCode{load}
+		d := &Decompiler{ActiveSSA: &ActiveSSAPlan{
+			StoreWebByPC: map[uint16]int{1: 1}, LoadWebByPC: map[uint16]int{2: 1},
+			NonBooleanWebs: map[int]bool{1: true},
+		}}
+		value := values.NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger))
+		if !d.storeWebHasNumericConsumer(store) || !d.localWebHasNumericConsumer(store, value) || !d.localWebHasNumericConsumer(sink, value) {
+			t.Fatal("store and producer load should retain their numeric evidence")
+		}
+	})
+}
+
+func TestReferenceStoreDisjointSSAWebProof(t *testing.T) {
+	for _, tc := range []string{"disjoint", "same slot partition", "same SSA web", "unknown SSA store", "same class bounds",
+		"single class bound", "no previous store", "parameter", "receiver", "primitive value", "without SSA", "another overlapping store"} {
+		t.Run(tc, func(t *testing.T) {
+			first, next, other := op(OP_ASTORE_1, 1), op(OP_ASTORE_1, 3), op(OP_ASTORE_1, 5)
+			typ := types.NewJavaClass("Left")
+			ref := values.NewJavaRef(utils.NewRootVariableId(), nil, typ)
+			value := values.NewJavaLiteral("left", typ)
+			p := &ActiveSSAPlan{
+				StoreWebByPC: map[uint16]int{1: 1, 3: 2, 5: 3},
+				Webs: map[int]ActiveSSAWeb{
+					1: {LowerClasses: []string{"Left"}},
+					2: {LowerClasses: []string{"Left", "Right"}},
+					3: {LowerClasses: []string{"Other", "Right"}},
+				},
+			}
+			d := &Decompiler{
+				ActiveSSA:      p,
+				cachedSlotWebs: &slotWeb{webOf: map[*OpCode]int{first: 1, next: 2, other: 3}},
+				opcodeIdToRef:  map[*OpCode][][2]any{first: {{ref, true}}, other: {{ref, false}}},
+			}
+			switch tc {
+			case "same slot partition":
+				d.cachedSlotWebs.webOf[first] = 2
+			case "same SSA web":
+				p.StoreWebByPC[1] = 2
+			case "unknown SSA store":
+				delete(p.StoreWebByPC, 1)
+			case "same class bounds":
+				p.Webs[1] = p.Webs[2]
+			case "single class bound":
+				p.Webs[2] = p.Webs[1]
+			case "no previous store":
+				d.opcodeIdToRef = nil
+			case "parameter":
+				ref.IsParam = true
+			case "receiver":
+				ref.IsThis = true
+			case "primitive value":
+				value = values.NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger))
+			case "without SSA":
+				d.ActiveSSA = nil
+			case "another overlapping store":
+				d.cachedSlotWebs.webOf[other] = 2
+			}
+			if got, want := d.referenceStoreStartsDisjointSSAWeb(next, ref, value), tc == "disjoint"; got != want {
+				t.Fatalf("disjoint proof=%v want=%v", got, want)
+			}
+		})
+	}
+	t.Run("fresh reference on store", func(t *testing.T) {
+		first, next := op(OP_ASTORE_1, 1), op(OP_ASTORE_1, 3)
+		d := NewDecompiler(nil, nil)
+		d.cachedSlotWebs = &slotWeb{webOf: map[*OpCode]int{first: 1, next: 2}}
+		d.ActiveSSA = &ActiveSSAPlan{
+			StoreWebByPC: map[uint16]int{1: 1, 3: 2},
+			Webs: map[int]ActiveSSAWeb{
+				1: {LowerClasses: []string{"Left"}},
+				2: {LowerClasses: []string{"Left", "Right"}},
+			},
+		}
+		typ := types.NewJavaClass("Left")
+		sim := NewStackSimulation(NewEmptyStackEntry(), map[int]*values.JavaRef{}, utils.NewRootVariableId())
+		sim.Push(values.NewJavaLiteral("first", typ))
+		if err := d.calcOpcodeStackInfo(sim, first); err != nil {
+			t.Fatal(err)
+		}
+		oldRef := sim.GetVar(1)
+		sim.Push(values.NewJavaLiteral("second", typ))
+		if err := d.calcOpcodeStackInfo(sim, next); err != nil {
+			t.Fatal(err)
+		}
+		if newRef := sim.GetVar(1); oldRef == nil || newRef == nil || values.SameLocal(oldRef, newRef) {
+			t.Fatal("the polymorphic store reused the concrete local")
+		}
+	})
+}

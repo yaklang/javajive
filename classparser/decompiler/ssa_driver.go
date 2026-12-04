@@ -3,6 +3,7 @@ package decompiler
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -10,6 +11,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
 	"github.com/yaklang/javajive/classparser/decompiler/core/ssabuild"
 	"github.com/yaklang/javajive/classparser/decompiler/core/ssalower"
+	"github.com/yaklang/javajive/classparser/decompiler/core/typesolve"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
@@ -86,7 +88,11 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return projectActiveSSA(co, req.D, counter)
+	ts, err := typesolve.SolveWithWorkCounter(co, counter)
+	if err != nil {
+		return nil, err
+	}
+	return projectActiveSSA(co, ts, req.D, counter)
 }
 
 func activeMoves(in []ssalower.Move) []core.ActiveSSAMove {
@@ -107,7 +113,7 @@ func activeCoverage(in []ssalower.Range) []core.ActiveSSARange {
 	return out
 }
 
-func projectActiveSSA(co *ssalower.CoalescedPlan, dec *core.Decompiler, counter ssabuild.WorkCounter) (*core.ActiveSSAPlan, error) {
+func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *core.Decompiler, counter ssabuild.WorkCounter) (*core.ActiveSSAPlan, error) {
 	low := co.Lowered
 	if err := counter.Charge(uint64(len(co.Webs) + len(low.SSA.Instructions) + len(low.SSA.Phis) + len(co.Assigns) + len(co.Splits) + len(co.EntryMoves) + len(co.Exception.Sites) + len(co.Exception.Catch))); err != nil {
 		return nil, err
@@ -115,16 +121,31 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, dec *core.Decompiler, counter 
 	p := &core.ActiveSSAPlan{
 		StackPhiByPC: map[uint16]core.StackPhiEvidence{},
 		Webs:         map[int]core.ActiveSSAWeb{}, LoadOriginByPC: map[uint16]core.ActiveSSAOrigin{},
+		NonBooleanWebs: map[int]bool{}, BooleanWebs: map[int]bool{},
 		LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}, DeadLocalStorePCs: map[uint16]bool{},
 		StoreFeedsPhi: map[uint16]bool{}, LoadReadsPhi: map[uint16]bool{}, IsThisRead: map[uint16]bool{},
 		IdentityThisStores: map[uint16]bool{}, ReceiverBindings: map[uint16]bool{}, EntryMoves: activeMoves(co.EntryMoves),
 		SitesByPC: map[uint16]core.ActiveSSASite{}, CatchByHandlerPC: map[uint16]core.ActiveSSACatch{},
 	}
 	for _, w := range co.Webs {
-		if err := counter.Charge(uint64(len(w.Members))); err != nil {
+		inferred := ts.Webs[w.ID]
+		if err := counter.Charge(uint64(len(w.Members) + len(inferred.LowerClasses) + len(inferred.UpperClasses))); err != nil {
 			return nil, err
 		}
 		web := core.ActiveSSAWeb{ID: int(w.ID), CanonicalVar: int(w.CanonicalVar), Type: w.Type.String(), RefClass: w.Type.Class, Width: w.Width, IsThis: w.IsThis, ParamSlot: w.ParamSlot, PreferredSlot: w.PreferredSlot, Temporary: w.Temporary, UseCount: w.UseCount, DominatorBlock: uint32(w.DominatorBlock), HasDominator: w.HasDominator, VariableID: utils.NewRootVariableId()}
+		if inferred.Int != typesolve.IntUnknown {
+			web.IntDescriptor = inferred.Descriptor
+		}
+		web.MustBeNonBoolean = ts.IsNonBooleanInt(w.ID)
+		web.ProvenBoolean = ts.IsProvenBoolean(w.ID)
+		web.LowerClasses = slices.Clone(inferred.LowerClasses)
+		web.UpperClasses = slices.Clone(inferred.UpperClasses)
+		if web.MustBeNonBoolean {
+			p.NonBooleanWebs[web.ID] = true
+		}
+		if web.ProvenBoolean {
+			p.BooleanWebs[web.ID] = true
+		}
 		for _, id := range w.Members {
 			web.Members = append(web.Members, int(id))
 		}

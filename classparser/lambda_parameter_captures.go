@@ -5,10 +5,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
+	"github.com/yaklang/javajive/classparser/decompiler/core/frametransfer"
+	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
+	"github.com/yaklang/javajive/classparser/decompiler/core/ssabuild"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
@@ -182,6 +186,125 @@ func (c *ClassObjectDumper) native8LambdaParameterCaptures(p *lambdaParameterMet
 	return (entry == len(entries) || entries[entry] > p.factory.pc) && nativeEnumSelectorParametersUnchanged(ops, parameterWords)
 }
 
+// Before constructor delegation the operand snapshot would itself be an
+// illegal statement. Prove the factory contributes an argument to the
+// constructor invocation that initializes this.
+func lambdaBeforeConstructorDelegation(p *lambdaParameterMetadata, work *workbudget.Budget) bool {
+	if p == nil || p.factory == nil || !p.factory.closed() || p.factory.code == nil || p.object == nil || p.factory.object != p.object || p.receiverWords != 0 {
+		return false
+	}
+	method, code := p.factory.method, p.factory.code
+	name, named := sourceBridgeUTF8(p.object, method.NameIndex)
+	desc, described := sourceBridgeUTF8(p.object, method.DescriptorIndex)
+	if !named || !described || name != "<init>" || method.AccessFlags&0x0008 != 0 ||
+		!nativeProofWork(work, int64(len(code.Code))+1) ||
+		work.CheckAlloc(int64(len(code.Code))*48+(int64(code.MaxLocals)+int64(code.MaxStack))*128) != nil {
+		return false
+	}
+	params, _, returns, err := frametransfer.ParseDescriptor(desc)
+	if err != nil || returns {
+		return false
+	}
+	frame, err := frametransfer.NewFrameWithLimits(int(code.MaxLocals), int(code.MaxStack))
+	if err != nil || frame.StoreLocal(0, frametransfer.T(frametransfer.UninitThis)) != nil {
+		return false
+	}
+	frame.ThisClass = strings.ReplaceAll(p.object.GetClassName(), ".", "/")
+	frame.DirectSuperClass = strings.ReplaceAll(p.object.GetSupperClassName(), ".", "/")
+	frame.ThisUninitialized = true
+	slot := 1
+	for _, param := range params {
+		if frame.StoreLocal(slot, param) != nil {
+			return false
+		}
+		slot += param.Width()
+	}
+
+	pool := p.object.ConstantPool
+	decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(pool, i) })
+	decoder.Work = work
+	decoder.ConstantPoolLiteralGetter = func(i int) values.JavaValue { return GetLiteralFromCP(pool, i) }
+	decoder.ConstantPoolInvokeDynamicInfo = func(i int) (uint16, string, string) {
+		if dynamic, ok := pool[i-1].(*ConstantInvokeDynamicInfo); ok && dynamic != nil {
+			name, desc := getNameAndType(pool, dynamic.NameAndTypeIndex)
+			return dynamic.BootstrapMethodAttrIndex, name, desc
+		}
+		return 0, "", ""
+	}
+	if decoder.ParseOpcode() != nil {
+		return false
+	}
+	entries, known := nativeMemberLexicalControlEntries(decoder, code, work)
+	if !known {
+		return false
+	}
+
+	origins := ssabuild.ParameterOrigins(frame)
+	factoryDerived := make(map[ssabuild.Origin]bool)
+	for _, op := range decoder.Opcodes() {
+		pc, opcode := int(op.CurrentOffset), op.Instr.OpCode
+		if opcode == core.OP_START {
+			continue
+		}
+		if len(entries) > 0 && entries[0] <= pc || !nativeProofWork(work, int64(1+len(origins))) {
+			return false
+		}
+		if opcode >= core.OP_IFEQ && opcode <= core.OP_RETURN ||
+			opcode == core.OP_ATHROW || opcode >= core.OP_IFNULL && opcode <= core.OP_JSR_W {
+			return false
+		}
+		if opcode == core.OP_INVOKEDYNAMIC && (len(op.Data) != 4 || op.Data[2] != 0 || op.Data[3] != 0) ||
+			opcode == core.OP_INVOKESPECIAL && constructorMotionMember(p.object, op, opcode) == nil {
+			return false
+		}
+		in, err := methodir.DecodeInstruction(op, decoder)
+		if err != nil {
+			return false
+		}
+		after, _, err := frametransfer.Transfer(frame, frametransfer.FromIR(in))
+		if err != nil {
+			return false
+		}
+		next, operands, err := ssabuild.TransferOrigins(origins, frame, after, in)
+		if err != nil {
+			return false
+		}
+		if !after.ThisUninitialized {
+			// An initializing call pushes no result. The slot immediately
+			// above the surviving stack is the receiver, followed by its arguments.
+			receiver := len(after.Stack)
+			return pc > p.factory.pc && opcode == core.OP_INVOKESPECIAL && in.Member == "<init>" &&
+				(in.Class == frame.ThisClass || in.Class == frame.DirectSuperClass) &&
+				receiver < len(frame.Stack) && frame.Stack[receiver].Kind == frametransfer.UninitThis &&
+				len(operands.Uses) > 1 && slices.ContainsFunc(operands.Uses[1:], func(origin ssabuild.Origin) bool {
+				return factoryDerived[origin]
+			})
+		}
+		fromFactory := pc == p.factory.pc
+		if fromFactory && (opcode != core.OP_INVOKEDYNAMIC || len(operands.Results) != 1 ||
+			len(after.Stack) == 0 || after.Stack[len(after.Stack)-1].Kind != frametransfer.Ref) {
+			return false
+		}
+		if fromFactory || (opcode == core.OP_CHECKCAST && slices.ContainsFunc(operands.Uses, func(origin ssabuild.Origin) bool {
+			return factoryDerived[origin]
+		})) {
+			for _, result := range operands.Results {
+				factoryDerived[result] = true
+			}
+		}
+		frame, origins = after, next
+	}
+	return false
+}
+
+func directConstructorCapture(p *lambdaParameterMetadata, i int, ref *values.JavaRef, ctx *class_context.ClassContext, before func() bool) bool {
+	if ctx == nil || ctx.FunctionName != "<init>" || p.captures[i] == nil || p.captures[i].local != nil || lambdaParameterFieldCapture(p.captures[i]) {
+		return false
+	}
+	slot, original := ref.OriginalParameterSlot()
+	return original && slot == p.captures[i].slot && before()
+}
+
 // Called while the real factory's context is still current. Capture values are
 // supplied by that invokedynamic callback, never recovered from source text.
 // Retain its local-name map: ordinary header binding finishes later, before
@@ -201,12 +324,16 @@ func (c *ClassObjectDumper) lambdaParameterCaptureContext(p *lambdaParameterMeta
 	if p.receiverWords != 0 && !lambdaParameterReceiverPendingClosed(p, c.nativeLambdaBodyCapturedValues[0], &context, c.Work) {
 		return nil, nil, false
 	}
+	before := sync.OnceValue(func() bool { return lambdaBeforeConstructorDelegation(p, c.Work) })
 	captures := slices.Clone(c.nativeLambdaBodyCapturedValues[p.receiverWords:])
 	for i, value := range captures {
 		v, known := nativeMemberEnclosingUnpack(value, c.Work)
 		ref, typed := v.(*values.JavaRef)
 		if !known || !typed || ref == nil || ref.Id == nil || ref.CustomValue != nil || ref.StackVar != nil || ref.IsThis {
 			return nil, nil, false
+		}
+		if directConstructorCapture(p, i, ref, &context, before) {
+			continue
 		}
 		pc, index, original := ref.OriginalPendingDynamicOperand(ref.Val)
 		seed, known := nativeMemberEnclosingUnpack(ref.Val, c.Work)
@@ -372,11 +499,18 @@ func (b *lambdaParameterBinding) capturedNamesInContextClosed(context *class_con
 	if context == nil {
 		return false
 	}
+	before := sync.OnceValue(func() bool { return lambdaBeforeConstructorDelegation(b.metadata, work) })
 	for i, value := range b.captured {
 		v, known := nativeMemberEnclosingUnpack(value, work)
 		ref, typed := v.(*values.JavaRef)
 		if !known || !typed || ref == nil || ref.Id == nil || !nativeProofWork(work, 1) {
 			return false
+		}
+		if directConstructorCapture(b.metadata, i, ref, context, before) {
+			if ref.String(context) != b.metadata.names[i] {
+				return false
+			}
+			continue
 		}
 		pc, index, original := ref.OriginalInlinedDynamicOperandWitness(ref.Val)
 		if !original && b.metadata.captures[i].local != nil {

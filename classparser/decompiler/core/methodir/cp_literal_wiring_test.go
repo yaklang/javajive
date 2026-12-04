@@ -32,7 +32,7 @@ func TestLDCInstructionUsesOriginalLiteralPool(t *testing.T) {
 			data = data[1:]
 		}
 		op := &core.OpCode{Instr: core.InstrInfos[tc.op], Data: data}
-		got, err := copyInstr(op, d)
+		got, err := DecodeInstruction(op, d)
 		if err != nil || got.Const != tc.want || int(got.CPIndex) != tc.index {
 			t.Errorf("CP opcode 0x%x index%d: got%+v err%v want%+v", tc.op, tc.index, got.Const, err, tc.want)
 		}

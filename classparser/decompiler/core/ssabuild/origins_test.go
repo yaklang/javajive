@@ -18,7 +18,7 @@ func originStep(t *testing.T, f frametransfer.Frame, origins []Origin, ins metho
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, record, err := transferOrigins(origins, f, after, ins)
+	out, record, err := TransferOrigins(origins, f, after, ins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestOriginStackForms(t *testing.T) {
 func TestOriginComputeAndLocalAliases(t *testing.T) {
 	f := frametransfer.NewFrame(4)
 	f.Stack = []frametransfer.Type{frametransfer.T(frametransfer.Int), frametransfer.T(frametransfer.Int), frametransfer.T(frametransfer.Int)}
-	origins := paramOrigins(f)
+	origins := ParameterOrigins(f)
 	a, b := origins[5], origins[6]
 	f, origins, r := originStep(t, f, origins, methodir.Instr{PC: 10, Opcode: core.OP_IADD, Local: -1})
 	if origins[4] != (Origin{Kind: OriginParam, Slot: 4}) || !reflect.DeepEqual(r.Uses, []Origin{a, b}) || origins[5].PC != 10 {
@@ -110,7 +110,7 @@ func TestOriginWideLocalAndOperandRebinding(t *testing.T) {
 	if err := f.StoreLocal(0, frametransfer.T(frametransfer.Long)); err != nil {
 		t.Fatal(err)
 	}
-	origins := paramOrigins(f)
+	origins := ParameterOrigins(f)
 	f, origins, _ = originStep(t, f, origins, methodir.Instr{PC: 1, Opcode: core.OP_LLOAD_0, Local: 0})
 	if origins[4] != origins[5] || origins[4] != origins[0] {
 		t.Fatal("wide load did not preserve alias")
@@ -133,19 +133,19 @@ func TestOriginWideLocalAndOperandRebinding(t *testing.T) {
 func TestOriginCallsCheckedResultsAndArrays(t *testing.T) {
 	f := frametransfer.NewFrame(0)
 	f.Stack = []frametransfer.Type{frametransfer.T(frametransfer.Int), frametransfer.RefOf("T"), frametransfer.T(frametransfer.Long), frametransfer.T(frametransfer.LongTail)}
-	origins := paramOrigins(f)
+	origins := ParameterOrigins(f)
 	_, out, r := originStep(t, f, origins, methodir.Instr{PC: 8, Opcode: core.OP_INVOKEVIRTUAL, Desc: "(J)I", Local: -1})
 	if len(out) != 2 || out[0] != origins[0] || !reflect.DeepEqual(r.Uses, []Origin{origins[1], origins[2]}) {
 		t.Fatalf("call effect: %v %+v", out, r)
 	}
 	f.Stack = []frametransfer.Type{frametransfer.RefOf("T")}
-	origins = paramOrigins(f)
+	origins = ParameterOrigins(f)
 	_, out, r = originStep(t, f, origins, methodir.Instr{PC: 9, Opcode: core.OP_CHECKCAST, Class: "T", Local: -1})
 	if out[0] == origins[0] || len(r.Results) != 1 || r.Uses[0] != origins[0] {
 		t.Fatal("checkcast erased checked definition")
 	}
 	f.Stack = []frametransfer.Type{frametransfer.T(frametransfer.Int), frametransfer.T(frametransfer.Int), frametransfer.T(frametransfer.Int)}
-	origins = paramOrigins(f)
+	origins = ParameterOrigins(f)
 	_, out, r = originStep(t, f, origins, methodir.Instr{PC: 10, Opcode: core.OP_MULTIANEWARRAY, Class: "[[I", Data: []byte{0, 1, 2}, Local: -1})
 	if len(out) != 2 || out[0] != origins[0] || len(r.Uses) != 2 {
 		t.Fatalf("array effect: %v %+v", out, r)
@@ -155,14 +155,14 @@ func TestOriginCallsCheckedResultsAndArrays(t *testing.T) {
 func TestOriginRejectsMalformedAndUnknown(t *testing.T) {
 	f := frametransfer.Frame{Stack: []frametransfer.Type{frametransfer.T(frametransfer.Long), frametransfer.T(frametransfer.LongTail)}}
 	origins := []Origin{{Kind: OriginParam, Slot: 0}, {Kind: OriginParam, Slot: 1}}
-	if _, _, err := transferOrigins(origins, f, f, methodir.Instr{Opcode: core.OP_DUP2}); err == nil {
+	if _, _, err := TransferOrigins(origins, f, f, methodir.Instr{Opcode: core.OP_DUP2}); err == nil {
 		t.Fatal("mismatched pair accepted")
 	}
 	origins[1] = origins[0]
-	if _, _, err := transferOrigins(origins, f, f, methodir.Instr{Opcode: core.OP_SWAP}); err == nil {
+	if _, _, err := TransferOrigins(origins, f, f, methodir.Instr{Opcode: core.OP_SWAP}); err == nil {
 		t.Fatal("split pair accepted")
 	}
-	if _, _, err := transferOrigins(origins, f, f, methodir.Instr{Opcode: 255}); err == nil || !strings.Contains(err.Error(), "unsupported_feature") {
+	if _, _, err := TransferOrigins(origins, f, f, methodir.Instr{Opcode: 255}); err == nil || !strings.Contains(err.Error(), "unsupported_feature") {
 		t.Fatalf("wrong unknown-op diagnostic: %v", err)
 	}
 }

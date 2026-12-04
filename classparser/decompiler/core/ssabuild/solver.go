@@ -74,7 +74,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	for bid, edges := range incoming {
 		fn.incoming[ir.Blocks[index[bid]].FirstPC] = edges
 	}
-	ef := edgeFrames{normal: map[methodir.EdgeID]frametransfer.Frame{entryEdge.ID: entry}, orig: map[methodir.EdgeID][]Origin{entryEdge.ID: paramOrigins(entry)}}
+	ef := edgeFrames{normal: map[methodir.EdgeID]frametransfer.Frame{entryEdge.ID: entry}, orig: map[methodir.EdgeID][]Origin{entryEdge.ID: ParameterOrigins(entry)}}
 	pending := []methodir.BlockID{entryID}
 	inQ := map[methodir.BlockID]bool{entryID: true}
 	rng := rand.New(rand.NewSource(opt.ShuffleSeed))
@@ -165,7 +165,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if err != nil {
 				return nil, err
 			}
-			afterOrig, record, err := transferOrigins(beforeOrig, before, after, ins)
+			afterOrig, record, err := TransferOrigins(beforeOrig, before, after, ins)
 			if err != nil {
 				return nil, err
 			}
@@ -326,7 +326,8 @@ func initialFrame(ir *methodir.MethodIR) (frametransfer.Frame, error) {
 	return f, nil
 }
 
-func paramOrigins(f frametransfer.Frame) []Origin {
+// ParameterOrigins labels the initialized slots of the entry frame.
+func ParameterOrigins(f frametransfer.Frame) []Origin {
 	n := len(f.Locals) + len(f.Stack)
 	out := make([]Origin, n)
 	for i := 0; i < n; i++ {

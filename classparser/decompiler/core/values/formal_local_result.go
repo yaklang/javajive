@@ -9,6 +9,42 @@ import (
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
+// Bound structural inference before recursive substitution or copying. A local
+// declaration additionally requires bounds for wildcards and a single owner.
+func boundedArgumentType(ctx *class_context.ClassContext, typ types.JavaType, depth int, remaining *int, local bool) bool {
+	if ctx == nil || typ == nil || depth > 32 || *remaining <= 0 || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphEdges, 1) != nil {
+		return false
+	}
+	*remaining--
+	if typ.IsArray() {
+		return boundedArgumentType(ctx, typ.ElementType(), depth+1, remaining, local)
+	}
+	if w, ok := typ.(*types.JavaWildcardType); ok {
+		if w == nil || w.Bound == nil {
+			return !local && w != nil && w.Variant == ""
+		}
+		return (w.Variant == "super" || w.Variant == "extends") && boundedArgumentType(ctx, w.Bound, depth+1, remaining, local)
+	}
+	if p, ok := types.AsParameterizedType(typ); ok {
+		if len(p.TypeArgs) > 255 || len(p.OwnerSegments) > 64 || local && len(p.OwnerSegments) > 1 {
+			return false
+		}
+		for _, arg := range p.TypeArgs {
+			if !boundedArgumentType(ctx, arg, depth+1, remaining, local) {
+				return false
+			}
+		}
+		for _, owner := range p.OwnerSegments {
+			for _, arg := range owner.TypeArgs {
+				if !boundedArgumentType(ctx, arg, depth+1, remaining, local) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // SourceFormalLocalResult recovers a caller formal from the original generic
 // invocation's invariant argument witnesses. The store's computational type
 // remains its descriptor erasure. Only a first local declaration at that exact
@@ -77,33 +113,7 @@ func (f *FunctionCallExpression) SourceFormalLocalResult(ctx *class_context.Clas
 	}
 	// The existing structural solver recursively examines types. Precharge and
 	// bound that graph first, rejecting cyclic, deep or owner-dependent views.
-	nodes := 0
-	active := map[types.JavaType]bool{}
-	var shape func(types.JavaType, int) bool
-	shape = func(typ types.JavaType, depth int) bool {
-		nodes++
-		if typ == nil || depth > 32 || nodes > 512 || active[typ] || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphEdges, 1) != nil {
-			return false
-		}
-		active[typ] = true
-		defer delete(active, typ)
-		if typ.IsArray() {
-			return shape(typ.ElementType(), depth+1)
-		}
-		if p, ok := types.AsParameterizedType(typ); ok {
-			if len(p.OwnerSegments) > 1 || len(p.TypeArgs) > 255 {
-				return false
-			}
-			for _, arg := range p.TypeArgs {
-				if !shape(arg, depth+1) {
-					return false
-				}
-			}
-		} else if w, ok := typ.(*types.JavaWildcardType); ok {
-			return w != nil && w.Bound != nil && shape(w.Bound, depth+1)
-		}
-		return true
-	}
+	remaining := 512
 	for i, arg := range f.Arguments {
 		if arg == nil {
 			return nil
@@ -124,19 +134,37 @@ func (f *FunctionCallExpression) SourceFormalLocalResult(ctx *class_context.Clas
 			if v.StackVar != nil || v.CustomValue != nil {
 				return nil
 			}
+		case *FunctionCallExpression:
+			if v == nil || v.FuncType == nil {
+				return nil
+			}
+			_, word, err := callbinding.Descriptor(v.Descriptor)
+			if err != nil || !sameSourceDescriptor(&bounded, v.Type(), word) || !callbinding.Assignable(word, ps[i], bounded.InvocationMetadata) {
+				return nil
+			}
 		case *RefMember, *JavaClassMember, *JavaClassValue, *JavaLiteral:
 		default:
 			return nil
 		}
-		if !shape(arg.Type(), 0) {
+		physical := arg.Type()
+		if !boundedArgumentType(ctx, physical, 0, &remaining, true) {
 			return nil
 		}
-		physical, known := SourceTypeErasure(arg.Type(), &bounded)
+		word, known := SourceTypeErasure(physical, &bounded)
 		if _, literal := value.(*JavaClassValue); literal {
-			physical, known = "Ljava/lang/Class;", true
+			word, known = "Ljava/lang/Class;", true
 		}
-		if !known || !callbinding.Assignable(physical, ps[i], bounded.InvocationMetadata) {
+		if !known || !callbinding.Assignable(word, ps[i], bounded.InvocationMetadata) {
 			return nil
+		}
+		if source := provedSourceValueType(&bounded, arg); source != nil && source != physical {
+			if !boundedArgumentType(ctx, source, 0, &remaining, true) {
+				return nil
+			}
+			word, known := SourceTypeErasure(source, &bounded)
+			if !known || !callbinding.Assignable(word, ps[i], bounded.InvocationMetadata) {
+				return nil
+			}
 		}
 	}
 	inferred := f.inferredGenericMethodReturn(&bounded)

@@ -57,7 +57,8 @@ func originGroup(v []originValue, slots int) (int, error) {
 	return i, nil
 }
 
-func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr) ([]Origin, InstructionValues, error) {
+// TransferOrigins propagates operand identities through a verified instruction.
+func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr) ([]Origin, InstructionValues, error) {
 	record := InstructionValues{PC: ins.PC}
 	fail := func(err error) ([]Origin, InstructionValues, error) { return nil, record, err }
 	if len(before) != len(beforeF.Locals)+len(beforeF.Stack) {

@@ -11,7 +11,7 @@ import (
 func TestDraftFollowupNegationChangesOrigin(t *testing.T) {
 	f := frametransfer.Frame{Stack: []frametransfer.Type{frametransfer.T(frametransfer.Int)}}
 	before := []Origin{{Kind: OriginParam, Slot: 0}}
-	out, _, err := transferOrigins(before, f, f, methodir.Instr{PC: 7, Opcode: core.OP_INEG})
+	out, _, err := TransferOrigins(before, f, f, methodir.Instr{PC: 7, Opcode: core.OP_INEG})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestDraftFollowupNegationChangesOrigin(t *testing.T) {
 func TestDraftFollowupSameTypeSwapOrigins(t *testing.T) {
 	f := frametransfer.Frame{Stack: []frametransfer.Type{frametransfer.T(frametransfer.Int), frametransfer.T(frametransfer.Int)}}
 	before := []Origin{{Kind: OriginParam, Slot: 0}, {Kind: OriginParam, Slot: 1}}
-	out, _, err := transferOrigins(before, f, f, methodir.Instr{PC: 8, Opcode: core.OP_SWAP})
+	out, _, err := TransferOrigins(before, f, f, methodir.Instr{PC: 8, Opcode: core.OP_SWAP})
 	if err != nil {
 		t.Fatal(err)
 	}

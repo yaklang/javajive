@@ -48,15 +48,13 @@ func (c *CastExpression) Type() types.JavaType {
 	return c.TargetType
 }
 func (c *CastExpression) String(ctx *class_context.ClassContext) string {
-	if c.typeVarView == nil && !c.Binding && c.OriginalCheckCast && ctx != nil && ctx.RetainUnprovedSource {
-		// Method parameter generics are only attached after bytecode simulation, so the
-		// synthetic bound-erasure bridge is also recognised lazily at render time.
-		if tv := SyntheticBoundErasureTypeVar(ctx, c.Value, c.TargetType); tv != nil {
-			c.typeVarView = tv
-		}
-	}
 	if c.typeVarView != nil {
 		return fmt.Sprintf("(%s)", c.Value.String(ctx))
+	}
+	if !c.Binding && c.OriginalCheckCast && ctx != nil && len(ctx.TypeParams) > 0 {
+		if tv := c.ProvedBoundTypeVar(ctx); tv != nil || ctx.RetainUnprovedSource && SyntheticBoundErasureTypeVar(ctx, c.Value, c.TargetType) != nil {
+			return fmt.Sprintf("(%s)", c.Value.String(ctx))
+		}
 	}
 	operand := c.Value
 	if c.Binding && len(c.bindingIntersection) > 1 {

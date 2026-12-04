@@ -1480,28 +1480,52 @@ func ParseMethodSignatureFullWithThrows(sig string, funcCtx *class_context.Class
 	return typeParams, params, ret, throws
 }
 
-// FormalTypeParamBounds parses the leading formal type-parameter section of a class or method Signature
-// ("<C::Ljava/util/Collection<-TE;>;M::L.../Multimap<TK;TV;>;>...") and returns, for each type variable,
-// the FIRST bound that is a PARAMETERIZED type (has type arguments). Type variables whose bounds are all
-// bare classes / Object are omitted (a bare bound carries no receiver type args to recover). Used to
-// recover a receiver whose static type is a bare type variable (`C var1`) but whose bound is a
-// parameterized container (`Collection<? super E>`), so downstream receiver/param resolution can see the
-// element type (guava FluentIterable.copyInto, Multimaps.invertFrom). Returns nil when there is no
-// leading section, on any parse failure, or when no type variable has a parameterized bound.
+// FormalTypeParamBounds selects the first parameterized bound of each formal
+// for receiver recovery.
 func FormalTypeParamBounds(sig string) map[string]JavaType {
-	if len(sig) == 0 || sig[0] != '<' {
+	var out map[string]JavaType
+	valid := walkFormalTypeParamBounds(sig, func(name string, bound JavaType) {
+		if _, parameterized := AsParameterizedType(bound); parameterized && out[name] == nil {
+			if out == nil {
+				out = make(map[string]JavaType)
+			}
+			out[name] = bound
+		}
+	})
+	if !valid {
 		return nil
 	}
+	return out
+}
+
+// DeclaredFormalTypeParamBounds returns every explicit class and interface
+// bound in declaration order, including bare classes and dependent formals.
+func DeclaredFormalTypeParamBounds(sig string) map[string][]JavaType {
+	var out map[string][]JavaType
+	valid := walkFormalTypeParamBounds(sig, func(name string, bound JavaType) {
+		if out == nil {
+			out = make(map[string][]JavaType)
+		}
+		out[name] = append(out[name], bound)
+	})
+	if !valid {
+		return nil
+	}
+	return out
+}
+
+func walkFormalTypeParamBounds(sig string, visit func(string, JavaType)) bool {
+	if len(sig) == 0 || sig[0] != '<' {
+		return false
+	}
 	rest := sig[1:]
-	out := map[string]JavaType{}
 	for len(rest) > 0 && rest[0] != '>' {
 		colonIdx := strings.IndexByte(rest, ':')
 		if colonIdx < 0 {
-			return nil
+			return false
 		}
 		name := rest[:colonIdx]
 		rest = rest[colonIdx:]
-		var firstParam JavaType
 		for len(rest) > 0 && rest[0] == ':' {
 			rest = rest[1:]
 			// An empty class-bound (`::`, or `:` immediately before `>`) means the class bound is Object;
@@ -1511,28 +1535,13 @@ func FormalTypeParamBounds(sig string) map[string]JavaType {
 			}
 			boundType, remaining, ok := parseSigType(rest)
 			if !ok {
-				return nil
+				return false
 			}
 			rest = remaining
-			// Keep parsing every bound (to advance `rest` correctly) but capture only the FIRST that is
-			// parameterized -- that is the container whose type args we can substitute at the call site.
-			if firstParam == nil {
-				if _, isPt := AsParameterizedType(boundType); isPt {
-					firstParam = boundType
-				}
-			}
-		}
-		if firstParam != nil {
-			out[name] = firstParam
+			visit(name, boundType)
 		}
 	}
-	if len(rest) == 0 || rest[0] != '>' {
-		return nil
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return len(rest) > 0 && rest[0] == '>'
 }
 
 // MethodFormalTypeParamNames returns the bare names declared in a method signature's leading formal
@@ -1918,7 +1927,7 @@ func ResolveInstantiatedSignature(funcCtx *class_context.ClassContext, provider 
 		return nil, nil
 	}
 	visited := map[string]bool{}
-	params, ret, _ := resolveSignatureWalk(funcCtx, provider, dotToInternal(recvRaw), recvArgs, method, "", argc, visited)
+	params, ret, _ := resolveSignatureWalk(funcCtx, provider, dotToInternal(recvRaw), recvArgs, method, "", argc, visited, nil)
 	return params, ret
 }
 
@@ -1930,17 +1939,23 @@ func ResolveInstantiatedSignature(funcCtx *class_context.ClassContext, provider 
 // using the result as a source declaration target must reject a type that still
 // mentions one of those out-of-scope names.
 func ResolveInstantiatedSignatureExact(funcCtx *class_context.ClassContext, provider ClassSigProvider, recvRaw string, recvArgs []JavaType, method, descriptor string, argc int) (params []JavaType, ret JavaType, methodFormals []string) {
+	return ResolveInstantiatedSignatureWithDeclaration(funcCtx, provider, recvRaw, recvArgs, method, descriptor, argc, nil)
+}
+
+// ResolveInstantiatedSignatureWithDeclaration also reports the selected method
+// Signature and the receiver substitutions in that declaration's scope.
+func ResolveInstantiatedSignatureWithDeclaration(funcCtx *class_context.ClassContext, provider ClassSigProvider, recvRaw string, recvArgs []JavaType, method, descriptor string, argc int, declaration func(string, map[string]JavaType)) ([]JavaType, JavaType, []string) {
 	if funcCtx == nil || provider == nil || recvRaw == "" || method == "" || descriptor == "" {
 		return nil, nil, nil
 	}
 	visited := map[string]bool{}
-	return resolveSignatureWalk(funcCtx, provider, dotToInternal(recvRaw), recvArgs, method, descriptor, argc, visited)
+	return resolveSignatureWalk(funcCtx, provider, dotToInternal(recvRaw), recvArgs, method, descriptor, argc, visited, declaration)
 }
 
 // resolveSignatureWalk performs the depth-first hierarchy walk for ResolveInstantiatedSignature, binding
 // both the callee's PARAMETER types and RETURN type. sigma maps the current node's formal
 // type-parameter names to their actual arguments (in call-site-denotable terms), recomposed per edge.
-func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSigProvider, internal string, args []JavaType, method, descriptor string, argc int, visited map[string]bool) ([]JavaType, JavaType, []string) {
+func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSigProvider, internal string, args []JavaType, method, descriptor string, argc int, visited map[string]bool, declaration func(string, map[string]JavaType)) ([]JavaType, JavaType, []string) {
 	if internal == "" || visited[internal] {
 		return nil, nil, nil
 	}
@@ -1993,6 +2008,9 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 					// Method formals shadow same-spelled class formals. Never
 					// bind a callee's independent <T> to the receiver's class T.
 					methodSigma := methodDeclarationSubstitution(msig, sigma)
+					if declaration != nil {
+						declaration(msig, methodSigma)
+					}
 					subParams := make([]JavaType, len(params))
 					for i, p := range params {
 						subParams[i] = SubstituteTypeVars(p, methodSigma)
@@ -2019,6 +2037,9 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 				// Method formals shadow same-spelled class formals. Never
 				// bind a callee's independent <T> to the receiver's class T.
 				methodSigma := methodDeclarationSubstitution(msig, sigma)
+				if declaration != nil {
+					declaration(msig, methodSigma)
+				}
 				subParams := make([]JavaType, len(params))
 				for i, p := range params {
 					subParams[i] = SubstituteTypeVars(p, methodSigma)
@@ -2040,7 +2061,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 			raw, known := RawClassFQN(st)
 			parentSig, _, available := provider(dotToInternal(raw))
 			if known && available && len(ClassFormalTypeParamNames(parentSig)) == 0 {
-				if ps, r, fs := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited); len(ps) > 0 || r != nil {
+				if ps, r, fs := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(ps) > 0 || r != nil {
 					return ps, r, fs
 				}
 			}
@@ -2050,7 +2071,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 		for i, ta := range pt.TypeArgs {
 			childArgs[i] = SubstituteTypeVars(ta, sigma)
 		}
-		if params, ret, methodFormals := resolveSignatureWalk(funcCtx, provider, dotToInternal(pt.RawClassName), childArgs, method, descriptor, argc, visited); len(params) > 0 || ret != nil {
+		if params, ret, methodFormals := resolveSignatureWalk(funcCtx, provider, dotToInternal(pt.RawClassName), childArgs, method, descriptor, argc, visited, declaration); len(params) > 0 || ret != nil {
 			return params, ret, methodFormals
 		}
 	}
@@ -2059,7 +2080,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 	if classSig == "" && funcCtx.SiblingSuperTypes != nil {
 		if rawSupers, found := funcCtx.SiblingSuperTypes(internal); found {
 			for _, raw := range rawSupers {
-				if params, ret, methodFormals := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited); len(params) > 0 || ret != nil {
+				if params, ret, methodFormals := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(params) > 0 || ret != nil {
 					return params, ret, methodFormals
 				}
 			}
@@ -2108,7 +2129,7 @@ func resolveSourceBridgeSignature(ctx *class_context.ClassContext, provider Clas
 			return nil, nil, nil
 		}
 	}
-	params, result, formals := resolveSignatureWalk(ctx, provider, target, args, method, descriptor, argc, visited)
+	params, result, formals := resolveSignatureWalk(ctx, provider, target, args, method, descriptor, argc, visited, nil)
 	if len(params) != argc || len(formals) != 0 {
 		return nil, nil, nil
 	}

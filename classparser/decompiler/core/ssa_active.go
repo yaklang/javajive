@@ -100,6 +100,9 @@ type ActiveSSAWeb struct {
 	ID, CanonicalVar                          int
 	Members                                   []int
 	Type, RefClass                            string
+	IntDescriptor                             string
+	MustBeNonBoolean, ProvenBoolean           bool
+	LowerClasses, UpperClasses                []string
 	Width, ParamSlot, PreferredSlot, UseCount int
 	IsThis, Temporary, HasDominator           bool
 	DominatorBlock                            uint32
@@ -154,6 +157,7 @@ type ActiveSSAException struct {
 type ActiveSSAPlan struct {
 	StackPhiByPC                                   map[uint16]StackPhiEvidence
 	Webs                                           map[int]ActiveSSAWeb
+	NonBooleanWebs, BooleanWebs                    map[int]bool
 	LoadOriginByPC                                 map[uint16]ActiveSSAOrigin
 	LoadWebByPC                                    map[uint16]int
 	StoreWebByPC                                   map[uint16]int

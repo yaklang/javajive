@@ -95,8 +95,13 @@ func TestExpandReceiverReturnTypeFBoundedAndPrecisionInert(t *testing.T) {
 		ClassTypeParams:      []string{"T"},
 		RetainUnprovedSource: false,
 	}
-	if raw, args := expandReceiverReturnType(precision, tv); raw != "" || len(args) != 0 {
-		t.Fatalf("precision mode expanded bare type variable: raw=%q args=%v", raw, args)
+	if raw, args := expandReceiverReturnType(precision, tv); raw != "pkg.Elem" || len(args) != 1 || args[0].String(precision) != "T" {
+		t.Fatalf("precision F-bounded expansion = (%q, %v), want (pkg.Elem, [T])", raw, args)
+	}
+	malformed := *precision
+	malformed.ClassSig = "<T::Lpkg/Elem<TT;>;>INVALID"
+	if raw, args := expandReceiverReturnType(&malformed, tv); raw != "" || len(args) != 0 {
+		t.Fatalf("malformed signature expanded bare type variable: raw=%q args=%v", raw, args)
 	}
 	retained := *precision
 	retained.RetainUnprovedSource = true

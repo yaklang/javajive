@@ -1096,10 +1096,14 @@ func (f *FunctionCallExpression) instantiatedReturnType() types.JavaType {
 	return types.InstantiateJDKMethodReturn(pt.RawClassName, f.FunctionName, len(f.Arguments), pt.TypeArgs)
 }
 
+// ReceiverParamTypeArgs returns the instantiated receiver for source-level member lookup.
+func (f *FunctionCallExpression) ReceiverParamTypeArgs(funcCtx *class_context.ClassContext) (string, []types.JavaType) {
+	return f.receiverParamTypeArgs(funcCtx)
+}
+
 // receiverParamTypeArgs returns the call receiver's raw class name and actual type arguments, taken
-// from the receiver value's parameterized static type, or -- when the receiver is a same-class field
-// whose getfield value carries only the ERASED descriptor type (raw `BiConsumer`) -- from the field's
-// recorded generic Signature (funcCtx.FieldSignatures, e.g. `Ljava/util/function/BiConsumer<TT;TV;>;`).
+// from the receiver value's parameterized static type or from a same-class field's generic
+// Signature when the field value carries only its erased descriptor.
 // A chained receiver `field.method().next(...)` can also recover method()'s parameterized return by
 // first instantiating the field receiver and then resolving the sibling method signature.
 // Returns ("", nil) when no parameterized receiver type is available. The field-signature fallback is
@@ -1112,7 +1116,7 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	if prior, ok := query.results[f]; ok {
 		return prior.raw, prior.args
 	}
-	if query.active[f] {
+	if f == nil || query.active[f] || len(query.active) >= 128 || funcCtx != nil && funcCtx.Work != nil && funcCtx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
 		return "", nil
 	}
 	query.active[f] = true
@@ -1126,84 +1130,22 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	if funcCtx == nil {
 		return "", nil
 	}
-	if funcCtx.RetainUnprovedSource {
-		if cast, isCast := UnpackSoltValue(f.Object).(*CastExpression); isCast && cast != nil && !cast.Binding && cast.OriginalCheckCast {
-			if cast.typeVarView == nil {
-				if tv := syntheticBoundErasureTypeVarQuery(funcCtx, cast.Value, cast.TargetType, query); tv != nil {
-					cast.ViewAsTypeVar(tv)
-				}
-			}
-			if cast.typeVarView != nil {
-				if raw, args := expandReceiverReturnType(funcCtx, cast.typeVarView); raw != "" {
-					return raw, args
-				}
-			}
+	switch x := UnpackSoltValue(f.Object).(type) {
+	case *JavaRef:
+		if raw, args := expandReceiverReturnType(funcCtx, provedSourceValueType(funcCtx, x)); raw != "" {
+			return raw, args
+		}
+	case *CastExpression:
+		if raw, args := expandReceiverReturnType(funcCtx, provedCastTypeVar(funcCtx, x, query)); raw != "" {
+			return raw, args
 		}
 	}
-	if ref, isRef := UnpackSoltValue(f.Object).(*JavaRef); isRef {
-		if funcCtx.RetainUnprovedSource && ref.WebDeclType != nil {
-			if raw, args := expandReceiverReturnType(funcCtx, ref.WebDeclType); raw != "" {
-				return raw, args
-			}
-		}
-		// An original parameter keeps its Signature type (`Foo<T> p`, `T p`) only in the method
-		// Signature; recover it so calls on the parameter see their receiver type arguments.
-		if declared := recoverParameterGenericType(funcCtx, ref); declared != nil {
-			if pt, ok := types.AsParameterizedType(declared); ok {
-				return pt.RawClassName, pt.TypeArgs
-			}
-			if name, ok := types.RawClassFQN(declared); ok && funcCtx.IsTypeParam(name) {
-				for _, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
-					if bound := types.FormalTypeParamBounds(sig)[name]; bound != nil {
-						if pt, ok := types.AsParameterizedType(bound); ok {
-							return pt.RawClassName, pt.TypeArgs
-						}
-					}
-				}
-			}
-		}
-	}
-	// Receiver whose static type is a bare type variable with a PARAMETERIZED bound (`C var1` where the
-	// enclosing method / class declares `<C extends Collection<? super E>>`): the value type is only `C`,
-	// but the bound `Collection<? super E>` carries the receiver type args downstream receiver/param
-	// resolution needs (guava FluentIterable.copyInto `var1.add(objVal)`, Multimaps.invertFrom
-	// `var1.put(objV, objK)`). Recover the bound's raw class + type args. Method-scope bounds take
-	// precedence over class-scope (an inner `<C>` shadows a class `C`). Kill-switch
-	// legacy option.
-
-	if ot := f.Object.Type(); ot != nil {
-		if jc, ok := ot.RawType().(*types.JavaClass); ok && jc != nil && funcCtx.IsTypeParam(jc.Name) {
-			for _, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
-				if sig == "" {
-					continue
-				}
-				bounds := types.FormalTypeParamBounds(sig)
-				if bounds == nil {
-					continue
-				}
-				if b, ok := bounds[jc.Name]; ok {
-					if pt, ok := types.AsParameterizedType(b); ok {
-						return pt.RawClassName, pt.TypeArgs
-					}
-				}
-			}
-		}
+	if raw, args := expandReceiverReturnType(funcCtx, f.Object.Type()); raw != "" {
+		return raw, args
 	}
 
-	// Same-class `this.method()` receiver: recover type args from the callee method's generic RETURN
-	// signature. The receiver VALUE is the inner call's descriptor return, erased to the raw class
-	// (jar-internal returns are not instantiated), so its Type() carries no type args -- but the
-	// method's Signature does (e.g. `Multiset<E> multiset()` -> the value is raw `Multiset`, the
-	// signature says `Multiset<E>`). Recovering it lets a downstream param resolver re-emit the erased
-	// `(E)` argument cast (guava Multisets$EntrySet `this.multiset().setCount(objVal, cnt, 0)` ->
-	// `Object cannot be converted to E`). Only a same-class `this.m()` call qualifies: its signature is
-	// in funcCtx.MethodSignatures, and its return type args are class-scope variables denotable at the
-	// call site. A super.m()/overloaded miss yields "" and is skipped. Kill-switch:
-	// legacy option.
-
-	// Method argument witnesses depend on the exact original declaration,
-	// not whether invocation consumes an instance receiver. Static factories
-	// use the same substitution proof; the legacy THIS paths remain below.
+	// Recover generic returns from the exact original declaration of an inner
+	// call, including static factories, before trying class-scope signatures.
 	if inner, ok := UnpackSoltValue(f.Object).(*FunctionCallExpression); ok {
 		if ret := inner.inferredGenericMethodReturnQuery(funcCtx, query); ret != nil {
 			if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
@@ -1213,35 +1155,28 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	}
 	if inner, ok := UnpackSoltValue(f.Object).(*FunctionCallExpression); ok && !inner.IsStatic && inner.Object != nil {
 		if iref, ok := UnpackSoltValue(inner.Object).(*JavaRef); ok && iref.IsThis {
-			if sig := funcCtx.MethodSignatureByDesc(inner.FunctionName, inner.Descriptor); sig != "" {
+			if sig := funcCtx.MethodSignatureByDesc(inner.FunctionName, inner.Descriptor); inner.isCurrentClass(funcCtx) && methodSignatureAgrees(funcCtx, funcCtx.ClassSig, sig, inner.Descriptor) && len(types.MethodFormalTypeParamNames(sig)) == 0 {
 				if _, _, ret := types.ParseMethodSignatureFull(sig, funcCtx); ret != nil {
 					if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
 						return raw, args
 					}
 				}
 			}
-			// Inherited `this.m()` (commons-collections4 ListOrderedSet /
-			// LazyList `this.decorated().add/set`): MethodSignatures only records
-			// same-class + identity-mapped DIRECT supers, so decorated() living
-			// two levels up is missed. Walk the full sibling hierarchy.
+			// Walk the full sibling hierarchy for declarations beyond the current
+			// class and identity-mapped direct supertypes.
 			if funcCtx.SiblingClassSig != nil && funcCtx.ClassName != "" && len(funcCtx.ClassTypeParams) > 0 {
 				recvArgs := make([]types.JavaType, len(funcCtx.ClassTypeParams))
 				for i, p := range funcCtx.ClassTypeParams {
 					recvArgs[i] = types.NewJavaTypeVariable(p)
 				}
-				_, ret, _ := types.ResolveInstantiatedSignatureExact(funcCtx, funcCtx.SiblingClassSig, funcCtx.ClassName, recvArgs, inner.FunctionName, inner.Descriptor, len(inner.Arguments))
-				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+				_, ret, formals := inner.InstantiatedReceiverSignature(funcCtx, funcCtx.ClassName, recvArgs)
+				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" && !javaTypeMentionsNames(ret, formals) {
 					return raw, args
 				}
 			}
 		}
-		// General chained receiver: `this.asyncCache.cache().compute(...)`.
-		// cache()'s descriptor exposes only raw LocalCache, but its declaring
-		// class is reached from the parameterized `this.asyncCache` field. Compose
-		// that receiver substitution through cache()'s generic return. The same
-		// composition is needed for stable JDK chains such as
-		// Map<K,V>.entrySet().spliterator(); otherwise both links degrade to raw
-		// Set/Spliterator before the Consumer target is inspected.
+		// Compose the receiver substitution through the inner call's generic
+		// return before inspecting the outer call's target.
 		if recvRaw, recvArgs := inner.receiverParamTypeArgsQuery(funcCtx, query); recvRaw != "" && len(recvArgs) > 0 {
 
 			if ret := types.InstantiateJDKMethodReturn(recvRaw, inner.FunctionName, len(inner.Arguments), recvArgs); ret != nil {
@@ -1251,8 +1186,8 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 			}
 
 			if funcCtx.SiblingClassSig != nil {
-				_, ret, _ := types.ResolveInstantiatedSignatureExact(funcCtx, funcCtx.SiblingClassSig, recvRaw, recvArgs, inner.FunctionName, inner.Descriptor, len(inner.Arguments))
-				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" {
+				_, ret, formals := inner.InstantiatedReceiverSignature(funcCtx, recvRaw, recvArgs)
+				if raw, args := expandReceiverReturnType(funcCtx, ret); raw != "" && !javaTypeMentionsNames(ret, formals) {
 					return raw, args
 				}
 			}
@@ -1266,81 +1201,62 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 	if member, ok := UnpackSoltValue(f.Object).(*JavaClassMember); ok && funcCtx.ClassName != "" &&
 		sameErasureClassName(member.Name, funcCtx.ClassName) {
 		if sig := funcCtx.FieldSignature(class_context.SafeIdentifier(member.Member)); sig != "" {
-			if pt, ok := types.AsParameterizedType(types.ParseSignature(sig)); ok {
+			declared := types.ParseSignature(sig)
+			if pt, ok := types.AsParameterizedType(declared); ok && sameSourceErasure(funcCtx, declared, member.Type()) {
 				return pt.RawClassName, pt.TypeArgs
 			}
 		}
 	}
-	// Same-class instance field receiver (`this.field`): recover type args from the field's generic
-	// Signature; an inherited field (declared in a superclass) is recovered via the hierarchy walk.
-	fieldType := RecoverThisFieldInstantiatedType(funcCtx, f.Object)
-	if fieldType == nil && funcCtx.RetainUnprovedSource {
-		// A field read on a parameterized non-`this` receiver (`other.field` with
-		// `other: Foo<T>`) has the same declared Signature type; a bare type
-		// variable then expands to its parameterized bound below.
-		fieldType = recoverParameterizedFieldReceiver(funcCtx, f.Object)
-	}
-	if pt, ok := types.AsParameterizedType(fieldType); ok {
-		return pt.RawClassName, pt.TypeArgs
-	}
-	if name, ok := types.RawClassFQN(fieldType); ok && funcCtx.IsTypeParam(name) {
-		shadowed := false
-		for _, methodFormal := range types.MethodFormalTypeParamNames(funcCtx.CurrentMethodSig) {
-			shadowed = shadowed || methodFormal == name
-		}
-		if !shadowed {
-			if bound := types.FormalTypeParamBounds(funcCtx.ClassSig)[name]; bound != nil {
-				if pt, ok := types.AsParameterizedType(bound); ok {
-					return pt.RawClassName, pt.TypeArgs
-				}
-			}
-		} else if funcCtx.RetainUnprovedSource {
-			// A method-scope variable shadows the class scope: its own declared bound
-			// (`<T extends Bound<T>>`) is the one that governs calls on a `T` receiver.
-			if bound := types.FormalTypeParamBounds(funcCtx.CurrentMethodSig)[name]; bound != nil {
-				if pt, ok := types.AsParameterizedType(bound); ok {
-					return pt.RawClassName, pt.TypeArgs
-				}
-			}
+	if field, ok := UnpackSoltValue(f.Object).(*RefMember); ok {
+		if raw, args := expandReceiverReturnType(funcCtx, provedSourceValueType(funcCtx, field)); raw != "" {
+			return raw, args
 		}
 	}
-	if pt, ok := types.AsParameterizedType(recoverParameterizedFieldReceiver(funcCtx, f.Object)); ok {
-		return pt.RawClassName, pt.TypeArgs
+	if recovered := recoverParameterizedFieldReceiver(funcCtx, f.Object); recovered != nil {
+		return expandReceiverReturnType(funcCtx, recovered)
 	}
 	return "", nil
 }
 
-// expandReceiverReturnType extracts a parameterized receiver head and type
-// arguments from a recovered return/receiver type. In RetainUnprovedSource mode
-// it also expands a bare in-scope type variable (`T`) to its nearest declared
-// parameterized upper bound (e.g. `<T extends Bound<T>>`), preserving F-bounded
-// chaining across receiver calls without mutating precision-mode behavior.
+// A method formal shadows the class formal even when its bound is unparameterized.
 func expandReceiverReturnType(funcCtx *class_context.ClassContext, typ types.JavaType) (string, []types.JavaType) {
 	if typ == nil {
 		return "", nil
 	}
+	if funcCtx != nil && funcCtx.CurrentMethodSig != "" {
+		if len(funcCtx.CurrentMethodSig)+len(funcCtx.ClassSig) > 65535 || !erasedResultSignatureWork(funcCtx, funcCtx.CurrentMethodSig, funcCtx.ClassSig) {
+			return "", nil
+		}
+		if funcCtx.CurrentMethodDesc != "" && !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, funcCtx.CurrentMethodSig, funcCtx.CurrentMethodDesc) {
+			return "", nil
+		}
+		if funcCtx.CurrentMethodDesc == "" {
+			if _, _, valid := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{funcCtx.ClassSig}, funcCtx.CurrentMethodSig); !valid {
+				return "", nil
+			}
+		}
+	}
 	if pt, ok := types.AsParameterizedType(typ); ok {
 		return pt.RawClassName, pt.TypeArgs
 	}
-	if funcCtx == nil || !funcCtx.RetainUnprovedSource {
-		return "", nil
-	}
 	name, ok := bareInScopeTypeVarName(funcCtx, typ)
-	if !ok {
+	if !ok || len(funcCtx.CurrentMethodSig)+len(funcCtx.ClassSig) > 65535 || !erasedResultSignatureWork(funcCtx, funcCtx.CurrentMethodSig, funcCtx.ClassSig) {
 		return "", nil
 	}
-	for _, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
+	for scope, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
 		if sig == "" {
 			continue
 		}
-		declaredHere := false
-		for _, formal := range types.ClassFormalTypeParamNames(sig) {
-			if formal == name {
-				declaredHere = true
-				break
+		if scope == 0 && funcCtx.CurrentMethodDesc != "" && !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, sig, funcCtx.CurrentMethodDesc) ||
+			scope == 1 && !methodSignatureAgrees(funcCtx, sig, "()V", "()V") {
+			return "", nil
+		}
+		if scope == 0 && funcCtx.CurrentMethodDesc == "" {
+			if _, _, valid := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{funcCtx.ClassSig}, sig); !valid {
+				return "", nil
 			}
 		}
-		if !declaredHere {
+		if !slices.Contains(types.ClassFormalTypeParamNames(sig), name) {
 			continue
 		}
 		if bound := types.FormalTypeParamBounds(sig)[name]; bound != nil {
@@ -1351,6 +1267,153 @@ func expandReceiverReturnType(funcCtx *class_context.ClassContext, typ types.Jav
 		break
 	}
 	return "", nil
+}
+
+func sourceArgumentType(ctx *class_context.ClassContext, arg JavaValue, query *receiverTypeQuery) types.JavaType {
+	if isNilJavaValue(arg) {
+		return nil
+	}
+	src := provedSourceValueTypeQuery(ctx, arg, query)
+	if ctx != nil && ctx.Work != nil && ctx.Work.Err() != nil {
+		return nil
+	}
+	if src == nil {
+		src = arg.Type()
+	}
+	remaining := 512
+	if !boundedArgumentType(ctx, src, 0, &remaining, false) {
+		return nil
+	}
+	return src
+}
+
+func sameSourceDescriptor(ctx *class_context.ClassContext, source types.JavaType, descriptor string) bool {
+	got, valid := SourceTypeErasure(source, ctx)
+	return valid && got == descriptor
+}
+
+func sameSourceErasure(ctx *class_context.ClassContext, source, physical types.JavaType) bool {
+	remaining := 512
+	if !boundedArgumentType(ctx, source, 0, &remaining, false) || !boundedArgumentType(ctx, physical, 0, &remaining, false) {
+		return false
+	}
+	want, known := SourceTypeErasure(physical, ctx)
+	return known && sameSourceDescriptor(ctx, source, want)
+}
+
+func provedSourceValueType(funcCtx *class_context.ClassContext, val JavaValue) types.JavaType {
+	return provedSourceValueTypeQuery(funcCtx, val, newReceiverTypeQuery())
+}
+
+func provedSourceValueTypeQuery(funcCtx *class_context.ClassContext, val JavaValue, query *receiverTypeQuery) types.JavaType {
+	if funcCtx == nil || isNilJavaValue(val) || (query != nil && !query.step()) || funcCtx.Work != nil && funcCtx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+		return nil
+	}
+	switch x := valueUnwrapSlot(val).(type) {
+	case *JavaRef:
+		if x == nil || x.IsThis {
+			return nil
+		}
+		if sameSourceErasure(funcCtx, x.WebDeclType, x.Type()) {
+			return x.WebDeclType
+		}
+		if _, original := x.OriginalParameterSlot(); original && funcCtx.CurrentMethodSig != "" && funcCtx.CurrentMethodDesc != "" {
+			if !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, funcCtx.CurrentMethodSig, funcCtx.CurrentMethodDesc) {
+				return nil
+			}
+			// Only the slot lookup needs the compatibility switch. Its result
+			// must also describe this ref's current computational type.
+			view := *funcCtx
+			view.RetainUnprovedSource = true
+			if t := recoverParameterGenericType(&view, x); sameSourceErasure(funcCtx, t, x.Type()) {
+				return t
+			}
+			return nil
+		}
+	case *RefMember:
+		if x == nil || isNilJavaValue(x.Object) {
+			return nil
+		}
+		if t := SourceFieldType(funcCtx, x); t != nil {
+			if sameSourceErasure(funcCtx, t, x.Type()) {
+				return t
+			}
+			// Instantiation can narrow a field's declared erasure. Reopen the
+			// original field declaration before accepting the narrower view.
+			w := x.originalFieldRead
+			if w != nil && funcCtx.SiblingFieldSig != nil && x.OriginalInstanceFieldRead(x.OriginPC, w.owner, x.Member, bindingType(x.Type())) {
+				owner := strings.ReplaceAll(w.owner, ".", "/")
+				classSig, known := invocationClassSignature(funcCtx, owner)
+				fieldSig, found := funcCtx.SiblingFieldSig(owner, x.Member)
+				if known && found && methodSignatureAgrees(funcCtx, classSig, "()"+fieldSig, "()"+w.descriptor) {
+					return t
+				}
+			}
+			return nil
+		}
+	case *CastExpression:
+		if x != nil && x.OriginalCheckCast && !x.Binding {
+			return provedCastTypeVar(funcCtx, x, query)
+		}
+	}
+	if funcCtx.RetainUnprovedSource {
+		source := retainedSourceValueType(funcCtx, val)
+		remaining := 512
+		if boundedArgumentType(funcCtx, source, 0, &remaining, false) {
+			return source
+		}
+	}
+	return nil
+}
+
+// ProvedBoundTypeVar recovers the source variable of an original bound-erasure cast.
+func (cast *CastExpression) ProvedBoundTypeVar(ctx *class_context.ClassContext) types.JavaType {
+	if ctx == nil || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+		return nil
+	}
+	return provedCastTypeVar(ctx, cast, newReceiverTypeQuery())
+}
+
+func provedCastTypeVar(ctx *class_context.ClassContext, cast *CastExpression, query *receiverTypeQuery) (result types.JavaType) {
+	if ctx == nil || cast == nil || cast.Binding || !cast.OriginalCheckCast {
+		return nil
+	}
+	if prior, ok := query.castResults[cast]; ok {
+		return prior
+	}
+	if query.casts[cast] || len(query.casts) >= 64 {
+		return nil
+	}
+	if query.casts == nil {
+		query.casts = make(map[*CastExpression]bool)
+		query.castResults = make(map[*CastExpression]types.JavaType)
+	}
+	query.casts[cast] = true
+	defer func() {
+		delete(query.casts, cast)
+		query.castResults[cast] = result
+	}()
+	if cast.typeVarView != nil && sameSourceErasure(ctx, cast.typeVarView, cast.TargetType) {
+		return cast.typeVarView
+	}
+	call, ok := valueUnwrapSlot(cast.Value).(*FunctionCallExpression)
+	if !ok || call == nil || call.IsSpecialInvoke || call.IsStatic && call.Kind != InvokeStatic || !call.IsStatic && call.Kind != InvokeVirtual && call.Kind != InvokeInterface {
+		return nil
+	}
+	_, ret, formals, _ := call.genericMethodSignatureQuery(ctx, query)
+	if len(formals) != 0 {
+		ret = call.inferredGenericMethodReturnQuery(ctx, query)
+	}
+	if _, known := bareInScopeTypeVarName(ctx, ret); known && sameSourceErasure(ctx, ret, cast.TargetType) {
+		return ret
+	}
+	if ctx.RetainUnprovedSource && strings.HasPrefix(strings.ReplaceAll(call.ClassName, "/", "."), "java.") {
+		if _, _, declared, _ := invocationDeclarationSignature(ctx, strings.ReplaceAll(call.ClassName, ".", "/"), call.FunctionName, call.Descriptor); declared {
+			return nil
+		}
+		return syntheticBoundErasureTypeVarQuery(ctx, cast.Value, cast.TargetType, query)
+	}
+	return nil
 }
 
 // retainedSourceValueType recovers the declared/inferred source type of an
@@ -1390,10 +1453,7 @@ func retainedSourceValueType(funcCtx *class_context.ClassContext, val JavaValue)
 				return x.typeVarView
 			}
 			if x.OriginalCheckCast {
-				if tv := SyntheticBoundErasureTypeVar(funcCtx, x.Value, x.TargetType); tv != nil {
-					x.ViewAsTypeVar(tv)
-					return tv
-				}
+				return SyntheticBoundErasureTypeVar(funcCtx, x.Value, x.TargetType)
 			}
 		}
 	}
@@ -4024,7 +4084,7 @@ func (f *FunctionCallExpression) sameClassFunctionalFormal(i int, funcCtx *class
 		return nil
 	}
 	sig := funcCtx.MethodSignatureByDesc(f.FunctionName, f.Descriptor)
-	if sig == "" {
+	if !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, sig, f.Descriptor) {
 		return nil
 	}
 	// A callee's own <T> is inferred independently from this class's <T>.
@@ -4053,6 +4113,24 @@ func (f *FunctionCallExpression) resolvedFunctionalFormalType(i int, funcCtx *cl
 	if inst := f.sameClassFunctionalFormal(i, funcCtx); inst != nil {
 		return inst
 	}
+	query := newReceiverTypeQuery()
+	params, _, formals, declaration := f.genericMethodSignatureQuery(funcCtx, query)
+	if len(formals) > 0 && len(params) == len(f.Arguments) && i < len(params) {
+		bindings := map[string]types.JavaType{}
+		if !f.bindOtherMethodArguments(funcCtx, params, formals, i, bindings, query, declaration) {
+			return nil
+		}
+		for _, name := range formals {
+			if bindings[name] == nil && javaTypeMentionsNames(params[i], []string{name}) {
+				return nil
+			}
+		}
+		target := types.SubstituteTypeVars(params[i], bindings)
+		if sourceDenotableJavaType(target, funcCtx) {
+			return target
+		}
+		return nil
+	}
 
 	var recvRaw string
 	var recvArgs []types.JavaType
@@ -4068,11 +4146,7 @@ func (f *FunctionCallExpression) resolvedFunctionalFormalType(i int, funcCtx *cl
 	}
 
 	if recvRaw != "" {
-		evidence := func(n string) (string, map[string]string, bool) { return invocationSignatureEvidence(funcCtx, n) }
-		params, _, methodFormals := types.ResolveInstantiatedSignatureExact(
-			funcCtx, evidence, recvRaw, recvArgs,
-			f.FunctionName, f.Descriptor, len(f.Arguments),
-		)
+		params, _, methodFormals := f.InstantiatedReceiverSignature(funcCtx, recvRaw, recvArgs)
 		if i < len(params) && params[i] != nil && !javaTypeMentionsNames(params[i], methodFormals) {
 			return params[i]
 		}
@@ -4090,20 +4164,29 @@ func (f *FunctionCallExpression) resolvedFunctionalFormalType(i int, funcCtx *cl
 // exactly the descriptor-selected parameter. It is consumed by reference-web
 // solving before rendering so a materialized lambda local receives the same
 // type javac used. No type is returned for non-denotable/foreign variables or a
-// mismatched erasure.=1.
+// mismatched erasure.
 func (f *FunctionCallExpression) FunctionalTargetParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
 	if f == nil || f.FuncType == nil ||
 		i < 0 || i >= len(f.FuncType.ParamTypes) {
 		return nil
 	}
 	descriptorType := f.FuncType.ParamTypes[i]
+	descriptorRaw, descriptorOK := types.RawClassFQN(descriptorType)
+	if !descriptorOK || isPrimitiveJavaType(descriptorType) || descriptorType.IsArray() ||
+		descriptorRaw == "java.lang.Object" || descriptorRaw == "java.lang.String" || descriptorRaw == "java.lang.Class" {
+		return nil
+	}
+	if funcCtx != nil && funcCtx.InvocationMetadata != nil {
+		if meta, known := funcCtx.InvocationMetadata(strings.ReplaceAll(descriptorRaw, ".", "/")); known && !meta.IsInterface {
+			return nil
+		}
+	}
 	target := f.resolvedFunctionalFormalType(i, funcCtx)
 	parameterized, ok := types.AsParameterizedType(target)
 	if !ok || parameterized == nil || !sourceDenotableJavaType(target, funcCtx) {
 		return nil
 	}
-	descriptorRaw, descriptorOK := types.RawClassFQN(descriptorType)
-	if !descriptorOK || !sameErasureClassName(descriptorRaw, parameterized.RawClassName) {
+	if !sameErasureClassName(descriptorRaw, parameterized.RawClassName) {
 		return nil
 	}
 	return target.Copy()
@@ -4132,6 +4215,13 @@ func javaTypeMentionsNames(typ types.JavaType, names []string) bool {
 			for _, arg := range raw.TypeArgs {
 				if visit(arg) {
 					return true
+				}
+			}
+			for _, owner := range raw.OwnerSegments {
+				for _, arg := range owner.TypeArgs {
+					if visit(arg) {
+						return true
+					}
 				}
 			}
 		case *types.JavaArrayType:
@@ -4258,23 +4348,106 @@ func sameErasureClassName(a, b string) bool {
 	return strings.ReplaceAll(a, "/", ".") == strings.ReplaceAll(b, "/", ".")
 }
 
+// A captured upper bound cannot consume an arbitrary non-null operand. Let the
+// erased-result planner independently prove the invocation on a raw receiver.
+func (f *FunctionCallExpression) hasCaptureInputConflict(ctx *class_context.ClassContext) bool {
+	if ctx == nil || f == nil || f.IsStatic || f.bindingPlanned || f.Object == nil || len(f.Arguments) == 0 || len(f.Arguments) > 255 || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil {
+		return false
+	}
+	raw, args := f.receiverParamTypeArgs(ctx)
+	captured := false
+	for _, arg := range args {
+		if w, ok := arg.(*types.JavaWildcardType); ok && w != nil && (w.Variant == "extends" || w.Variant == "") {
+			captured = true
+			break
+		}
+	}
+	if !captured {
+		return false
+	}
+	params, _, formals := f.InstantiatedReceiverSignature(ctx, raw, args)
+	if len(formals) != 0 || len(params) != len(f.Arguments) {
+		return false
+	}
+	for k, param := range params {
+		w, ok := param.(*types.JavaWildcardType)
+		if ok && sourceDenotableWildcard(w, ctx) && w.Variant != "super" && !isNilJavaValue(f.Arguments[k]) && !IsNullLiteral(valueUnwrapSlot(f.Arguments[k])) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *FunctionCallExpression) externalLowerBoundInput(ctx *class_context.ClassContext, params []string, result string, i int) types.JavaType {
+	if ctx == nil || !ctx.RetainUnprovedSource {
+		return nil
+	}
+	const object = "Ljava/lang/Object;"
+	owner := strings.ReplaceAll(f.ClassName, ".", "/")
+	if f.Kind != InvokeInterface || f.IsStatic || f.bindingPlanned || owner == "" || strings.HasPrefix(owner, "java/") ||
+		sameErasureClassName(owner, ctx.ClassName) || result != object || len(params) > 255 ||
+		ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, int64(len(params))+2) != nil {
+		return nil
+	}
+	for _, p := range params {
+		if p != object {
+			return nil
+		}
+	}
+	if ctx.SiblingClassSig != nil {
+		if _, _, known := ctx.SiblingClassSig(owner); known {
+			return nil
+		}
+	}
+	if ctx.InvocationMetadata != nil {
+		if _, known := ctx.InvocationMetadata(owner); known {
+			return nil
+		}
+	}
+	raw, args := f.receiverParamTypeArgs(ctx)
+	if !sameErasureClassName(raw, owner) || len(args) != len(params)+1 {
+		return nil
+	}
+	w, ok := args[i].(*types.JavaWildcardType)
+	arg := f.Arguments[i]
+	if !ok || w == nil || w.Variant != "super" || !sourceDenotableWildcard(w, ctx) ||
+		isNilJavaValue(arg) || IsNullLiteral(valueUnwrapSlot(arg)) {
+		return nil
+	}
+	actual := sourceArgumentType(ctx, arg, newReceiverTypeQuery())
+	if actual == nil || actual.String(ctx) == w.Bound.String(ctx) {
+		return nil
+	}
+	_, formal := bareInScopeTypeVarName(ctx, w.Bound)
+	bound, known := SourceTypeErasure(w.Bound, ctx)
+	word, typed := SourceTypeErasure(actual, ctx)
+	if !formal || !known || !typed || !callbinding.Assignable(word, bound, boundedAssignableProvider(ctx)) {
+		return nil
+	}
+	return w.Bound
+}
+
 // renderArgAt renders the i-th call argument, applying the generic-erasure parameter-type recovery and
 // the synthesized argument cast (`(V)`/`(T)`/primitive) that reproduce the original source. Factored
 // out of ArgumentStrings so the varargs-spread path can reuse it for the leading fixed arguments.
 func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.ClassContext) string {
 	arg := f.Arguments[i]
-	if funcCtx != nil && funcCtx.RetainUnprovedSource {
-		// Method parameter generics attach after bytecode simulation: recognise javac's
-		// synthetic bound-erasure CHECKCAST eagerly, before this argument's type is read.
-		if ce, ok := UnpackSoltValue(arg).(*CastExpression); ok && ce != nil && ce.typeVarView == nil && !ce.Binding && ce.OriginalCheckCast {
-			if tv := SyntheticBoundErasureTypeVar(funcCtx, ce.Value, ce.TargetType); tv != nil {
-				ce.ViewAsTypeVar(tv)
-			}
-		}
-	}
 	if funcCtx != nil && funcCtx.SourceGenericArgument != nil {
 		if source, known := funcCtx.SourceGenericArgument(f, i); known {
 			return source
+		}
+	}
+	if funcCtx != nil && funcCtx.RetainUnprovedSource {
+		// Use the source type of a synthetic bound-erasure cast only in this
+		// argument's rendering.
+		if ce, ok := UnpackSoltValue(arg).(*CastExpression); ok && ce != nil && ce.typeVarView == nil && !ce.Binding && ce.OriginalCheckCast {
+			if tv := SyntheticBoundErasureTypeVar(funcCtx, ce.Value, ce.TargetType); tv != nil {
+				view := *ce
+				view.typeVarView = tv
+				f = f.Clone()
+				arg = &view
+				f.Arguments[i] = arg
+			}
 		}
 	}
 	if f.uniqueDelegationNullArgument(i, funcCtx) {
@@ -4288,9 +4461,23 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	// The invocation descriptor fixes the computational category even when
 	// its source operand is a proven boolean. Synthetic accessors may have
 	// an I parameter and a Z result; changing that ABI breaks original callers.
-	if ps, _, err := callbinding.Descriptor(f.Descriptor); err == nil && len(ps) == len(f.Arguments) && ps[i] == "I" {
-		if condition, ok := boolOperandCondition(arg); ok {
-			return booleanStackWord(condition).String(funcCtx)
+	if ps, result, err := callbinding.Descriptor(f.Descriptor); err == nil && len(ps) == len(f.Arguments) {
+		switch ps[i] {
+		case "I":
+			if condition, ok := boolOperandCondition(arg); ok {
+				return booleanStackWord(condition).String(funcCtx)
+			}
+		case "Ljava/lang/Object;":
+			if inner, ok := valueUnwrapSlot(arg).(*FunctionCallExpression); ok && inner != nil && !inner.IsStatic && len(inner.Arguments) != 0 {
+				if proof, ok := boundedErasedResultContext(funcCtx); ok && inner.hasCaptureInputConflict(proof) {
+					if planned, ok := inner.PlanErasedClassResultUse(proof); ok && (proof.Work == nil || proof.Work.Err() == nil) {
+						return planned.String(funcCtx)
+					}
+				}
+			}
+			if target := f.externalLowerBoundInput(funcCtx, ps, result, i); target != nil {
+				return fmt.Sprintf("(%s)(%s)", target.String(funcCtx), arg.String(funcCtx))
+			}
 		}
 	}
 	if view := f.erasedClassArgumentResultView(funcCtx); view != nil {

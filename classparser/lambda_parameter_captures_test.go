@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -100,6 +101,59 @@ func TestNativeLambdaCaptureRegistrationRequiresCompleteOrderedMarkers(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			if got := lambdaParameterCaptureOrder(row.code, row.count, nil); got != row.known {
 				t.Fatalf("capture registration=%v", got)
+			}
+		})
+	}
+}
+
+func TestLambdaBeforeConstructorDelegation(t *testing.T) {
+	obj := &ClassObject{ThisClass: 1, SuperClass: 2, ConstantPool: []ConstantInfo{
+		&ConstantClassInfo{NameIndex: 3},
+		&ConstantClassInfo{NameIndex: 4},
+		&ConstantUtf8Info{Value: "example/Child"},
+		&ConstantUtf8Info{Value: "example/Parent"},
+		&ConstantUtf8Info{Value: "<init>"},
+		&ConstantUtf8Info{Value: "(J)V"},
+		&ConstantUtf8Info{Value: "make"},
+		&ConstantUtf8Info{Value: "(J)Ljava/lang/Runnable;"},
+		&ConstantNameAndTypeInfo{NameIndex: 7, DescriptorIndex: 8},
+		&ConstantInvokeDynamicInfo{NameAndTypeIndex: 9},
+		&ConstantUtf8Info{Value: "(Ljava/lang/Runnable;J)V"},
+		&ConstantNameAndTypeInfo{NameIndex: 5, DescriptorIndex: 11},
+		&ConstantMethodrefInfo{ConstantMemberrefInfo: ConstantMemberrefInfo{ClassIndex: 2, NameAndTypeIndex: 12}},
+		&ConstantUtf8Info{Value: "()V"},
+		&ConstantNameAndTypeInfo{NameIndex: 5, DescriptorIndex: 14},
+		&ConstantMethodrefInfo{ConstantMemberrefInfo: ConstantMemberrefInfo{ClassIndex: 2, NameAndTypeIndex: 15}},
+	}}
+	const (
+		loadThis = core.OP_ALOAD_0
+		loadWide = core.OP_LLOAD_1
+		indy     = core.OP_INVOKEDYNAMIC
+		init     = core.OP_INVOKESPECIAL
+	)
+	for _, tc := range []struct {
+		name string
+		code []byte
+		pc   int
+		want bool
+	}{
+		{"direct argument", []byte{loadThis, loadWide, indy, 0, 10, 0, 0, loadWide, init, 0, 13}, 2, true},
+		{"local alias", []byte{loadWide, indy, 0, 10, 0, 0, core.OP_ASTORE_3, loadThis, core.OP_ALOAD_3, loadWide, init, 0, 13}, 1, true},
+		{"unrelated fresh allocation", []byte{core.OP_NEW, 0, 2, core.OP_DUP, init, 0, 16, core.OP_POP, loadThis, loadWide, indy, 0, 10, 0, 0, loadWide, init, 0, 13}, 10, true},
+		{"discarded factory", []byte{loadThis, loadWide, indy, 0, 10, 0, 0, core.OP_POP, core.OP_ACONST_NULL, loadWide, init, 0, 13}, 2, false},
+		{"factory goes to fresh receiver", []byte{loadThis, core.OP_NEW, 0, 2, loadWide, indy, 0, 10, 0, 0, loadWide, init, 0, 13, core.OP_ACONST_NULL, loadWide, init, 0, 13}, 5, false},
+		{"factory after delegation", []byte{loadThis, init, 0, 16, loadWide, indy, 0, 10, 0, 0, core.OP_POP}, 5, false},
+		{"branch in prefix", []byte{core.OP_GOTO, 0, 3, loadThis, loadWide, indy, 0, 10, 0, 0, loadWide, init, 0, 13}, 5, false},
+		{"wrong factory opcode", []byte{loadThis, loadWide, indy, 0, 10, 0, 0, loadWide, init, 0, 13}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := &CodeAttribute{MaxLocals: 4, MaxStack: 8, Code: append(tc.code, core.OP_RETURN)}
+			factory := &lambdaSourceFactory{object: obj, method: &MemberInfo{NameIndex: 5, DescriptorIndex: 6}, code: code, pc: tc.pc}
+			if !factory.seal(nil) {
+				t.Fatal("could not seal factory fixture")
+			}
+			if got := lambdaBeforeConstructorDelegation(&lambdaParameterMetadata{object: obj, factory: factory}, nil); got != tc.want {
+				t.Fatalf("factory contributes to delegation = %t, want %t", got, tc.want)
 			}
 		})
 	}

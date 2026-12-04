@@ -527,6 +527,9 @@ func invocationSignatureEvidence(ctx *class_context.ClassContext, name string) (
 	if !ok || meta.Name != name || !meta.MembersComplete || !meta.ParentsComplete {
 		return "", nil, false
 	}
+	if ctx.Work.Charge(workbudget.CounterGraphEdges, int64(len(meta.Methods))+1) != nil {
+		return "", nil, false
+	}
 	m := make(map[string]string, len(meta.Methods))
 	for _, method := range meta.Methods {
 		m[class_context.MethodDescKey(method.Name, method.Desc)] = method.Signature

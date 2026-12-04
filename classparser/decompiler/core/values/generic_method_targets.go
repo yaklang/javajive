@@ -1,12 +1,15 @@
 package values
 
 import (
-	"github.com/yaklang/javajive/internal/workbudget"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 // bindMethodTypeArguments solves only structurally matching generic witnesses.
@@ -43,8 +46,19 @@ func bindMethodTypeArguments(pattern, actual types.JavaType, variables map[strin
 	}
 	if p, ok := types.AsParameterizedType(pattern); ok {
 		a, ok := types.AsParameterizedType(actual)
-		if !ok || !sameErasureClassName(p.RawClassName, a.RawClassName) || len(p.TypeArgs) != len(a.TypeArgs) {
+		if !ok || !sameErasureClassName(p.RawClassName, a.RawClassName) || len(p.TypeArgs) != len(a.TypeArgs) || len(p.OwnerSegments) != len(a.OwnerSegments) {
 			return false
+		}
+		for k := range p.OwnerSegments {
+			ps, as := p.OwnerSegments[k], a.OwnerSegments[k]
+			if !sameErasureClassName(ps.BinaryName, as.BinaryName) || len(ps.TypeArgs) != len(as.TypeArgs) {
+				return false
+			}
+			for j := range ps.TypeArgs {
+				if !bindMethodTypeArguments(ps.TypeArgs[j], as.TypeArgs[j], variables, bindings) {
+					return false
+				}
+			}
 		}
 		for i := range p.TypeArgs {
 			if !bindMethodTypeArguments(p.TypeArgs[i], a.TypeArgs[i], variables, bindings) {
@@ -65,7 +79,12 @@ func bindMethodTypeArguments(pattern, actual types.JavaType, variables map[strin
 // a nested invariant occurrence (`List<T>`) makes the problem non-bare and is
 // rejected so the strict structural binder remains authoritative there.
 func solveBareMethodTypeConstraints(params []types.JavaType, args []JavaValue, formals []string, ctx *class_context.ClassContext) (map[string]types.JavaType, bool) {
-	if len(params) != len(args) || len(formals) == 0 || ctx == nil {
+	return solveBareMethodTypeConstraintsQuery(params, args, formals, ctx, newReceiverTypeQuery())
+}
+
+func solveBareMethodTypeConstraintsQuery(params []types.JavaType, args []JavaValue, formals []string, ctx *class_context.ClassContext, query *receiverTypeQuery) (map[string]types.JavaType, bool) {
+	if len(params) != len(args) || len(params) > 255 || len(formals) == 0 || ctx == nil ||
+		ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, int64(len(params)+1)*int64(len(formals)+1)) != nil {
 		return nil, false
 	}
 	variables := methodVariableSet(formals)
@@ -97,13 +116,8 @@ func solveBareMethodTypeConstraints(params []types.JavaType, args []JavaValue, f
 		if IsNullLiteral(valueUnwrapSlot(args[i])) {
 			continue
 		}
-		actual := args[i].Type()
-		if ctx.RetainUnprovedSource {
-			if src := retainedSourceValueType(ctx, args[i]); src != nil {
-				actual = src
-			}
-		}
-		if actual == nil || isPrimitiveJavaType(actual) || IsNullLiteral(valueUnwrapSlot(args[i])) {
+		actual := sourceArgumentType(ctx, args[i], query)
+		if actual == nil || isPrimitiveJavaType(actual) {
 			return nil, false
 		}
 		bounds[name] = append(bounds[name], actual)
@@ -185,21 +199,103 @@ type receiverTypeQueryResult struct {
 // receiver results only for this operation; reference webs can change types
 // between operations, so persistent expression caches would be unsound.
 type receiverTypeQuery struct {
-	results map[*FunctionCallExpression]receiverTypeQueryResult
-	active  map[*FunctionCallExpression]bool
+	results        map[*FunctionCallExpression]receiverTypeQueryResult
+	active         map[*FunctionCallExpression]bool
+	inferred       map[*FunctionCallExpression]types.JavaType
+	inferredDone   map[*FunctionCallExpression]bool
+	inferredActive map[*FunctionCallExpression]bool
+	casts          map[*CastExpression]bool
+	castResults    map[*CastExpression]types.JavaType
+	steps          int
+}
+
+func (q *receiverTypeQuery) step() bool {
+	if q == nil {
+		return false
+	}
+	q.steps++
+	return q.steps <= 512
 }
 
 func newReceiverTypeQuery() *receiverTypeQuery {
-	return &receiverTypeQuery{results: map[*FunctionCallExpression]receiverTypeQueryResult{}, active: map[*FunctionCallExpression]bool{}}
+	return &receiverTypeQuery{
+		results:        map[*FunctionCallExpression]receiverTypeQueryResult{},
+		active:         map[*FunctionCallExpression]bool{},
+		inferred:       map[*FunctionCallExpression]types.JavaType{},
+		inferredDone:   map[*FunctionCallExpression]bool{},
+		inferredActive: map[*FunctionCallExpression]bool{},
+	}
+}
+
+func methodSignatureAgrees(ctx *class_context.ClassContext, owner, sig, descriptor string) bool {
+	if ctx == nil || sig == "" || len(owner)+len(sig) > 65535 || !erasedResultSignatureWork(ctx, sig, owner) {
+		return false
+	}
+	erased, _, ok := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{owner}, sig)
+	return ok && erased == descriptor
+}
+
+// InstantiatedReceiverSignature verifies the selected declaration in its original
+// scope before substituting the receiver's arguments through its hierarchy.
+func (f *FunctionCallExpression) InstantiatedReceiverSignature(ctx *class_context.ClassContext, raw string, args []types.JavaType) ([]types.JavaType, types.JavaType, []string) {
+	return f.instantiatedReceiverSignature(ctx, raw, args, nil)
+}
+
+func (f *FunctionCallExpression) instantiatedReceiverSignature(ctx *class_context.ClassContext, raw string, args []types.JavaType, declaration func(string, map[string]types.JavaType)) ([]types.JavaType, types.JavaType, []string) {
+	if ctx == nil || f == nil || raw == "" || f.Descriptor == "" {
+		return nil, nil, nil
+	}
+	key := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
+	arity := class_context.MethodSigKey(f.FunctionName, len(f.Arguments))
+	failed := false
+	evidence := func(n string) (string, map[string]string, bool) {
+		if failed || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+			failed = true
+			return "", nil, false
+		}
+		owner, methods, known := invocationSignatureEvidence(ctx, n)
+		sig, exact := methods[key]
+		if !exact {
+			sig = methods[arity]
+		}
+		if sig != "" && !methodSignatureAgrees(ctx, owner, sig, f.Descriptor) {
+			failed = true
+			return "", nil, false
+		}
+		return owner, methods, known
+	}
+	params, ret, formals := types.ResolveInstantiatedSignatureWithDeclaration(ctx, evidence, raw, args, f.FunctionName, f.Descriptor, len(f.Arguments), declaration)
+	if failed {
+		return nil, nil, nil
+	}
+	return params, ret, formals
 }
 
 func (f *FunctionCallExpression) genericMethodSignature(ctx *class_context.ClassContext) ([]types.JavaType, types.JavaType, []string) {
-	return f.genericMethodSignatureQuery(ctx, newReceiverTypeQuery())
+	// Non-generic this-calls also serve legacy overload selection, which
+	// supplies its own declaration and accessibility checks.
+	if f != nil && ctx != nil && !f.IsStatic && f.isCurrentClass(ctx) {
+		if ref, ok := valueUnwrapSlot(f.Object).(*JavaRef); ok && ref != nil && ref.IsThis {
+			sig := ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor)
+			if sig != "" && len(types.MethodFormalTypeParamNames(sig)) == 0 {
+				_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
+				return params, ret, nil
+			}
+		}
+	}
+	params, ret, formals, _ := f.genericMethodSignatureQuery(ctx, newReceiverTypeQuery())
+	return params, ret, formals
 }
 
-func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.ClassContext, query *receiverTypeQuery) ([]types.JavaType, types.JavaType, []string) {
+type calleeMethodDeclaration struct {
+	signature        string
+	receiverBindings map[string]types.JavaType
+}
+
+func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.ClassContext, query *receiverTypeQuery) ([]types.JavaType, types.JavaType, []string, calleeMethodDeclaration) {
+	var declaration calleeMethodDeclaration
 	if f == nil || ctx == nil || f.Descriptor == "" {
-		return nil, nil, nil
+		return nil, nil, nil, declaration
 	}
 	// The stable JDK factory signatures are absent from a jar's sibling index.
 	// Exact descriptors distinguish the optional executor overload.
@@ -211,27 +307,39 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 		if len(f.Arguments) == 2 {
 			params = append(params, types.NewJavaClass("java.util.concurrent.Executor"))
 		}
-		return params, types.NewParameterizedType("java.util.concurrent.CompletableFuture", []types.JavaType{v}), []string{"$factoryResult"}
+		return params, types.NewParameterizedType("java.util.concurrent.CompletableFuture", []types.JavaType{v}), []string{"$factoryResult"}, declaration
 	}
 	if f.IsStatic {
-		sig := ""
+		owner, sig := ctx.ClassSig, ""
 		if sameErasureClassName(f.ClassName, ctx.ClassName) {
 			sig = ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor)
 		}
 		if sig == "" {
-			_, methods, _ := invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
+			var methods map[string]string
+			owner, methods, _ = invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
 			sig = methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
 		}
-		if sig != "" {
+		if methodSignatureAgrees(ctx, owner, sig, f.Descriptor) {
 			_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
-			return params, ret, types.MethodFormalTypeParamNames(sig)
+			return params, ret, types.MethodFormalTypeParamNames(sig), calleeMethodDeclaration{signature: sig}
 		}
-		return nil, nil, nil
+		return nil, nil, nil, declaration
 	}
 	if ref, ok := UnpackSoltValue(f.Object).(*JavaRef); ok && ref.IsThis {
-		if sig := ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor); sig != "" && f.isCurrentClass(ctx) {
+		if sig := ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor); f.isCurrentClass(ctx) && methodSignatureAgrees(ctx, ctx.ClassSig, sig, f.Descriptor) {
 			_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
-			return params, ret, types.MethodFormalTypeParamNames(sig)
+			formals := types.MethodFormalTypeParamNames(sig)
+			declaration.signature = sig
+			if len(formals) > 0 {
+				declaration.receiverBindings = make(map[string]types.JavaType)
+				callerFormals := types.MethodFormalTypeParamNames(ctx.CurrentMethodSig)
+				for _, name := range types.ClassFormalTypeParamNames(ctx.ClassSig) {
+					if !slices.Contains(formals, name) && !slices.Contains(callerFormals, name) {
+						declaration.receiverBindings[name] = types.NewJavaTypeVariable(name)
+					}
+				}
+			}
+			return params, ret, formals, declaration
 		}
 	}
 	// Inspect the declaring owner before recursively solving a receiver chain.
@@ -239,19 +347,19 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 	// Traversing the same inner chain once for a speculative generic wrapper
 	// and again for ordinary receiver recovery causes exponential work.
 	if ctx.SiblingClassSig == nil && ctx.InvocationMetadata == nil {
-		return nil, nil, nil
+		return nil, nil, nil, declaration
 	}
 	ownerSig, ownerMethods, known := invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
 	if !known {
-		return nil, nil, nil
+		return nil, nil, nil, declaration
 	}
 	if sig, declared := ownerMethods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]; declared {
-		if sig == "" {
-			return nil, nil, nil
+		if !methodSignatureAgrees(ctx, ownerSig, sig, f.Descriptor) {
+			return nil, nil, nil, declaration
 		}
 		if len(types.ClassFormalTypeParamNames(ownerSig)) == 0 {
 			_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
-			return params, ret, types.MethodFormalTypeParamNames(sig)
+			return params, ret, types.MethodFormalTypeParamNames(sig), calleeMethodDeclaration{signature: sig}
 		}
 	}
 	raw, args := f.receiverParamTypeArgsQuery(ctx, query)
@@ -270,8 +378,10 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 			args = append(args, types.NewJavaTypeVariable(name))
 		}
 	}
-	evidence := func(n string) (string, map[string]string, bool) { return invocationSignatureEvidence(ctx, n) }
-	return types.ResolveInstantiatedSignatureExact(ctx, evidence, raw, args, f.FunctionName, f.Descriptor, len(f.Arguments))
+	params, ret, formals := f.instantiatedReceiverSignature(ctx, raw, args, func(sig string, receiverBindings map[string]types.JavaType) {
+		declaration = calleeMethodDeclaration{sig, receiverBindings}
+	})
+	return params, ret, formals, declaration
 }
 
 func methodVariableSet(names []string) map[string]bool {
@@ -338,10 +448,22 @@ func (f *FunctionCallExpression) inferredGenericMethodReturn(ctx *class_context.
 	return f.inferredGenericMethodReturnQuery(ctx, newReceiverTypeQuery())
 }
 
-func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_context.ClassContext, query *receiverTypeQuery) types.JavaType {
-	if f == nil || ctx == nil {
+func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_context.ClassContext, query *receiverTypeQuery) (result types.JavaType) {
+	if f == nil || ctx == nil || query == nil {
 		return nil
 	}
+	if query.inferredDone[f] {
+		return query.inferred[f]
+	}
+	if query.inferredActive[f] || len(query.inferredActive) >= 64 || !query.step() {
+		return nil
+	}
+	query.inferredActive[f] = true
+	defer func() {
+		delete(query.inferredActive, f)
+		query.inferredDone[f] = true
+		query.inferred[f] = result
+	}()
 	// Only a callee's own method variables can be solved by argument witnesses.
 	// An exact original declaration without method formals cannot contribute
 	// such a result, even when its declaring class has type parameters. Reject
@@ -354,43 +476,21 @@ func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_con
 			return nil
 		}
 	}
-	params, ret, formals := f.genericMethodSignatureQuery(ctx, query)
+	params, ret, formals, declaration := f.genericMethodSignatureQuery(ctx, query)
 	if ret == nil || len(formals) == 0 || len(params) != len(f.Arguments) {
 		return nil
 	}
 	bindings := map[string]types.JavaType{}
-	variables := methodVariableSet(formals)
 	// A bare-variable method such as `<T> T choose(T,T)` admits multiple lower
 	// bounds and meets at their LUB. Try that constraint solve first; nested
 	// invariant occurrences fall back to the strict structural binder below.
-	if solved, ok := solveBareMethodTypeConstraints(params, f.Arguments, formals, ctx); ok {
+	if solved, ok := solveBareMethodTypeConstraintsQuery(params, f.Arguments, formals, ctx, query); ok {
 		bindings = solved
-	} else {
-		// Solve invariant container/array constraints before erased bare variables,
-		// independently of their order in the selected original descriptor.
-		for i, p := range params {
-			if !javaTypeMentionsNames(p, formals) {
-				continue
-			}
-			if _, bare := bareMethodVariable(p, variables); bare {
-				continue
-			}
-			if f.Arguments[i] == nil || !bindMethodTypeArguments(p, f.Arguments[i].Type(), variables, bindings) {
-				return nil
-			}
+		if !declaration.acceptsBindings(ctx, formals, bindings) {
+			return nil
 		}
-		for i, p := range params {
-			name, bare := bareMethodVariable(p, variables)
-			if !bare {
-				continue
-			}
-			if f.Arguments[i] == nil {
-				return nil
-			}
-			if !bindMethodTypeArguments(p, f.Arguments[i].Type(), variables, bindings) && !f.erasedCallerArgumentAgrees(i, bindings[name], ctx) {
-				return nil
-			}
-		}
+	} else if !f.bindOtherMethodArguments(ctx, params, formals, -1, bindings, query, declaration) {
+		return nil
 	}
 
 	for _, name := range formals {
@@ -398,20 +498,148 @@ func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_con
 			return nil
 		}
 	}
-	result := types.SubstituteTypeVars(ret, bindings)
-	if !sourceDenotableJavaType(result, ctx) {
+	cand := types.SubstituteTypeVars(ret, bindings)
+	if !sourceDenotableJavaType(cand, ctx) {
 		return nil
 	}
-	return result
+	return cand
+}
+
+// Containers and arrays constrain invariant arguments before bare variables.
+func (f *FunctionCallExpression) bindOtherMethodArguments(ctx *class_context.ClassContext, params []types.JavaType, formals []string, skip int, bindings map[string]types.JavaType, query *receiverTypeQuery, declaration calleeMethodDeclaration) bool {
+	if len(params) != len(f.Arguments) || len(params) > 255 || (query != nil && !query.step()) || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, int64(len(params)+1)*int64(len(formals)+1)) != nil {
+		return false
+	}
+	variables := methodVariableSet(formals)
+	for _, barePass := range []bool{false, true} {
+		for j, p := range params {
+			name, bare := bareMethodVariable(p, variables)
+			if j == skip || bare != barePass || !javaTypeMentionsNames(p, formals) {
+				continue
+			}
+			arg := f.Arguments[j]
+			if isNilJavaValue(arg) {
+				return false
+			}
+			if skip >= 0 && IsNullLiteral(valueUnwrapSlot(arg)) {
+				continue
+			}
+			actual := sourceArgumentType(ctx, arg, query)
+			if actual == nil || bare && isPrimitiveJavaType(actual) {
+				return false
+			}
+			if !bindMethodTypeArguments(p, actual, variables, bindings) && !(bare && f.erasedCallerArgumentAgrees(j, bindings[name], ctx)) {
+				return false
+			}
+		}
+	}
+	return declaration.acceptsBindings(ctx, formals, bindings)
+}
+
+func (declaration calleeMethodDeclaration) acceptsBindings(ctx *class_context.ClassContext, formals []string, bindings map[string]types.JavaType) bool {
+	if len(bindings) == 0 || declaration.signature == "" {
+		return true
+	}
+	substitutions := bindings
+	if len(declaration.receiverBindings) > 0 {
+		substitutions = maps.Clone(declaration.receiverBindings)
+		maps.Copy(substitutions, bindings)
+	}
+	bounds := types.DeclaredFormalTypeParamBounds(declaration.signature)
+	for _, name := range formals {
+		actual := bindings[name]
+		if actual == nil || len(bounds[name]) == 0 {
+			continue
+		}
+		word, typed := SourceTypeErasure(actual, ctx)
+		if !typed {
+			return false
+		}
+		for _, bound := range bounds[name] {
+			head := bound
+			for head.IsArray() {
+				head = head.ElementType()
+			}
+			if variable, formal := types.TypeVariableName(head); formal && substitutions[variable] == nil {
+				return false
+			}
+			subBound := types.SubstituteTypeVars(bound, substitutions)
+			target, known := SourceTypeErasure(subBound, ctx)
+			if !known || !callbinding.Assignable(word, target, boundedAssignableProvider(ctx)) {
+				return false
+			}
+			if _, paramBound := types.AsParameterizedType(subBound); paramBound && !satisfiesParameterizedTypeBound(ctx, actual, subBound, 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func boundedAssignableProvider(ctx *class_context.ClassContext) callbinding.Provider {
+	if ctx == nil || ctx.InvocationMetadata == nil {
+		return nil
+	}
+	steps := 0
+	return func(name string) (callbinding.Class, bool) {
+		steps++
+		if steps > 256 || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+			return callbinding.Class{}, false
+		}
+		meta, ok := ctx.InvocationMetadata(name)
+		if !ok || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphEdges, int64(len(meta.Parents))+1) != nil {
+			return callbinding.Class{}, false
+		}
+		return meta, true
+	}
+}
+
+func satisfiesParameterizedTypeBound(ctx *class_context.ClassContext, actual, subBound types.JavaType, depth int) bool {
+	ptBound, ok := types.AsParameterizedType(subBound)
+	if !ok || ctx == nil || actual == nil || depth > 8 {
+		return false
+	}
+	provider := boundedAssignableProvider(ctx)
+	if ptActual, ok := types.AsParameterizedType(actual); ok {
+		if sameErasureClassName(ptActual.RawClassName, ptBound.RawClassName) {
+			return bindMethodTypeArguments(subBound, actual, nil, map[string]types.JavaType{})
+		}
+		projected, ok := types.ProjectInstantiatedSupertype(ctx, actual, strings.ReplaceAll(ptBound.RawClassName, ".", "/"), provider)
+		if !ok || projected == nil {
+			return false
+		}
+		return bindMethodTypeArguments(subBound, projected, nil, map[string]types.JavaType{})
+	}
+	if tvName, ok := bareInScopeTypeVarName(ctx, actual); ok {
+		for _, sig := range []string{ctx.CurrentMethodSig, ctx.ClassSig} {
+			if sig == "" || !slices.Contains(types.ClassFormalTypeParamNames(sig), tvName) {
+				continue
+			}
+			for _, declared := range types.DeclaredFormalTypeParamBounds(sig)[tvName] {
+				if satisfiesParameterizedTypeBound(ctx, declared, subBound, depth+1) {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	}
+	if jc, ok := actual.RawType().(*types.JavaClass); ok && jc != nil && !actual.IsArray() && !ctx.IsTypeParam(jc.Name) {
+		projected, ok := types.ProjectInstantiatedSupertype(ctx, actual, strings.ReplaceAll(ptBound.RawClassName, ".", "/"), provider)
+		if !ok || projected == nil {
+			return false
+		}
+		return bindMethodTypeArguments(subBound, projected, nil, map[string]types.JavaType{})
+	}
+	return false
 }
 
 func bareMethodVariable(t types.JavaType, variables map[string]bool) (string, bool) {
 	if t == nil {
 		return "", false
 	}
-	c, ok := t.RawType().(*types.JavaClass)
-	if ok && c != nil && variables[c.Name] {
-		return c.Name, true
+	if name, ok := types.TypeVariableName(t); ok && variables[name] {
+		return name, true
 	}
 	return "", false
 }
@@ -465,12 +693,12 @@ func (f *FunctionCallExpression) FunctionalReturnArgumentTargets(expected types.
 	if ctx == nil || !sourceDenotableJavaType(expected, ctx) {
 		return nil
 	}
-	params, ret, formals := f.genericMethodSignature(ctx)
+	params, ret, formals, declaration := f.genericMethodSignatureQuery(ctx, newReceiverTypeQuery())
 	if ret == nil || len(formals) == 0 || len(params) != len(f.Arguments) {
 		return nil
 	}
 	bindings := map[string]types.JavaType{}
-	if !bindMethodTypeArguments(ret, expected, methodVariableSet(formals), bindings) {
+	if !bindMethodTypeArguments(ret, expected, methodVariableSet(formals), bindings) || !declaration.acceptsBindings(ctx, formals, bindings) {
 		return nil
 	}
 	out := map[int]types.JavaType{}

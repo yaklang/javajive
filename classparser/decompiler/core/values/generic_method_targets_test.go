@@ -15,6 +15,7 @@ func TestGenericMethodReturnWitnesses(t *testing.T) {
 	}
 	ctx := &class_context.ClassContext{
 		ClassName: "example.Owner", TypeParams: []string{"K", "V"},
+		ClassSig: "<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;",
 		MethodSignaturesByDesc: map[string]string{
 			class_context.MethodDescKey("wrap", desc): "<T:Ljava/lang/Object;U:Ljava/lang/Object;R:Ljava/lang/Object;>(Ljava/util/function/BiFunction<-TT;-TU;+TR;>;)Ljava/util/function/BiFunction<-TT;-TU;+TR;>;",
 		},

@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/yaklang/javajive/classparser/decompiler"
@@ -12,8 +13,12 @@ import (
 )
 
 func TestActiveSSATierOneProductionBridge(t *testing.T) {
-	makeMethod := func(code []byte, desc string) *core.Decompiler {
-		d := core.NewDecompiler(code, nil)
+	makeMethod := func(code []byte, desc string, pool ...func(int) values.JavaValue) *core.Decompiler {
+		var getter func(int) values.JavaValue
+		if len(pool) > 0 {
+			getter = pool[0]
+		}
+		d := core.NewDecompiler(code, getter)
 		d.FunctionContext.ClassName = "Probe"
 		d.FunctionContext.FunctionName = "run"
 		d.FunctionContext.CurrentMethodDesc = desc
@@ -139,6 +144,46 @@ func TestActiveSSATierOneProductionBridge(t *testing.T) {
 		_, err := decompiler.ParseBytesCode(d)
 		if err != nil || d.ActiveSSA == nil || !d.ActiveSSA.DeadLocalStorePCs[1] || !d.ActiveSSA.DeadLocalStorePCs[3] {
 			t.Fatalf("dead store plan=%+v err=%v", d.ActiveSSA, err)
+		}
+	})
+	t.Run("solved primitive and reference evidence", func(t *testing.T) {
+		flag := types.NewJavaPrimer(types.JavaBoolean)
+		d := makeMethod([]byte{
+			core.OP_ICONST_0, core.OP_ISTORE_1, core.OP_ILOAD_1, core.OP_PUTSTATIC, 0, 1,
+			core.OP_ICONST_1, core.OP_ISTORE_1, core.OP_ILOAD_1, core.OP_IRETURN,
+		}, "()I", func(int) values.JavaValue {
+			return values.NewJavaClassMember("Probe", "flag", "Z", flag)
+		})
+		_, err := decompiler.ParseBytesCode(d)
+		p := d.ActiveSSA
+		if err != nil || p == nil {
+			t.Fatalf("missing primitive plan: %v", err)
+		}
+		boolWeb, intWeb := p.StoreWebByPC[1], p.StoreWebByPC[7]
+		if boolWeb <= 0 || intWeb <= 0 || boolWeb == intWeb ||
+			p.LoadWebByPC[2] != boolWeb || p.LoadWebByPC[8] != intWeb {
+			t.Fatalf("unexpected store/load web IDs: stores=%v loads=%v", p.StoreWebByPC, p.LoadWebByPC)
+		}
+		boolean, integer := p.Webs[boolWeb], p.Webs[intWeb]
+		if boolean.IntDescriptor != "Z" || !boolean.ProvenBoolean || boolean.MustBeNonBoolean ||
+			integer.IntDescriptor != "I" || integer.ProvenBoolean || !integer.MustBeNonBoolean ||
+			!p.BooleanWebs[boolWeb] || p.BooleanWebs[intWeb] || p.NonBooleanWebs[boolWeb] || !p.NonBooleanWebs[intWeb] {
+			t.Fatalf("boolean=%+v integer=%+v indexes=%v/%v", boolean, integer, p.BooleanWebs, p.NonBooleanWebs)
+		}
+
+		d = makeMethod([]byte{core.OP_ALOAD_0, core.OP_GETFIELD, 0, 1, core.OP_ASTORE_1, core.OP_ALOAD_1, core.OP_ARETURN},
+			"(LProbe;)LItem;", func(int) values.JavaValue {
+				return values.NewJavaClassMember("Probe", "item", "LItem;", types.NewJavaClass("Item"))
+			})
+		_, err = decompiler.ParseBytesCode(d)
+		p = d.ActiveSSA
+		if err != nil || p == nil {
+			t.Fatalf("missing reference plan: %v", err)
+		}
+		receiver, item := p.Webs[p.LoadWebByPC[0]], p.Webs[p.StoreWebByPC[4]]
+		if !slices.Equal(receiver.UpperClasses, []string{"Probe"}) || !slices.Equal(item.LowerClasses, []string{"Item"}) ||
+			!slices.Equal(item.UpperClasses, []string{"Item"}) || item.IntDescriptor != "" {
+			t.Fatalf("receiver=%+v item=%+v", receiver, item)
 		}
 	})
 	t.Run("exception handler", func(t *testing.T) {

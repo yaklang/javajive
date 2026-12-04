@@ -3790,47 +3790,24 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			runtimeStackSimulation.SetVar(slot, repaired)
 			oldRef = repaired
 		}
-		// Boolean default-init phi merge (Bug AI residual): a `boolean b = false; if(...){ b = expr; }
-		// return b;` slot whose `iconst_0/iconst_1` default initializer was typed int (the JVM has no
-		// boolean stack category) splits from the later boolean store into two variables, leaving the
-		// `return b` read out of scope. When the unique reaching definition is exactly that int-0/1
-		// default and a phi (shared downstream load) proves they are one variable, re-type the default
-		// to boolean (coercing its 0/1 literal to false/true) and continue it instead of minting.
-		if merged := d.reachingBoolDefaultMerge(opcode, slot, oldRef, value); merged != nil {
-			runtimeStackSimulation.SetVar(slot, merged)
-			oldRef = merged
-		}
-		// Boolean variable-copy sibling-arm phi (fastjson2 FieldWriterList.writeList /
-		// ObjectWriterImplList.writeList): one if/else arm copies an earlier boolean-default variable
-		// (`itemRefDetect = previous`, previous compiled to iconst_1/0) into the slot, and a SIBLING arm
-		// stores a genuinely boolean-typed value (`itemRefDetect = jsonWriter.isRefDetect()`). The copy
-		// arm's int-typed ref and the boolean arm's fresh boolean ref split one variable, and the
-		// post-merge use renders `int = boolean`. Re-type the copy arm (and its source default) to
-		// boolean when a phi proves they are one variable.=1.
-		if merged := d.reachingBoolVarCopyMerge(opcode, slot, oldRef, value); merged != nil {
-			runtimeStackSimulation.SetVar(slot, merged)
-			oldRef = merged
-		}
-		// Sibling-arm boolean phi (gson SqlTypesSupport.<clinit>): the second try/catch (or if/else) arm
-		// stores an int 0/1 literal onto a reaching def that an earlier sibling arm already made boolean.
-		// Continue that boolean def (coercing the literal to false/true) instead of splitting off an int
-		// variable, which would leave the merge read undefined on this arm's path. Kill-switch:
-		// legacy option.
-		if merged := d.reachingBoolSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
-			runtimeStackSimulation.SetVar(slot, merged)
-			oldRef = merged
-		}
-		// Boolean parameter reassignment phi (fastjson2 ObjectWriterProvider.getObjectWriterInternal):
-		// a boolean PARAMETER reassigned with an int 0/1 literal in a branch (`fieldBased = false;`)
-		// then read after the merge. The reaching definition is the method-entry parameter, NOT a
-		// store, so reachingBoolSiblingArmMerge's store-only phi gate cannot anchor on it and the
-		// int-0/1 store splits off a fresh int variable; the post-merge read then renders that int
-		// variable with the slot's depth-derived name, colliding with an unrelated same-depth local
-		// ("bad operand types: String != int"). Continue the boolean parameter instead. Kill-switch:
-		// legacy option.
-		if merged := d.reachingBoolParamReassignMerge(opcode, slot, oldRef, value); merged != nil {
-			runtimeStackSimulation.SetVar(slot, merged)
-			oldRef = merged
+		nonBooleanStore := d.storeIsProvenNonBoolean(opcode)
+		if !nonBooleanStore {
+			if merged := d.reachingBoolDefaultMerge(opcode, slot, oldRef, value); merged != nil {
+				runtimeStackSimulation.SetVar(slot, merged)
+				oldRef = merged
+			}
+			if merged := d.reachingBoolVarCopyMerge(opcode, slot, oldRef, value); merged != nil {
+				runtimeStackSimulation.SetVar(slot, merged)
+				oldRef = merged
+			}
+			if merged := d.reachingBoolSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
+				runtimeStackSimulation.SetVar(slot, merged)
+				oldRef = merged
+			}
+			if merged := d.reachingBoolParamReassignMerge(opcode, slot, oldRef, value); merged != nil {
+				runtimeStackSimulation.SetVar(slot, merged)
+				oldRef = merged
+			}
 		}
 		// Reference-type lazy-init phi merge (Bug AK): when the arm store widens the slot's reaching
 		// definition to a subtype (List <- ArrayList) and a phi proves they are one variable, continue
@@ -3992,39 +3969,11 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 				refPhiMerged = true
 			}
 		}
-		// Disjoint boolean-return slot split (guava LocalCache$Segment.replace): a boolean method's
-		// `return false/true` (iconst_0/1; istore S) reuses a slot a disjoint earlier range used as an
-		// int local. Coerce the 0/1 literal to boolean so AssignVarGuarded below mints a FRESH boolean
-		// variable instead of reusing the int ref (which IRETURN would later retype to boolean, breaking
-		// the int range's `count - 1` / `this.count = ...` uses). Inverse of the reachingBool*Merge
-		// family; fires only when the slot's current version is int. Kill-switch:
-		// legacy option.
-		if !refPhiMerged {
+		// A boolean consumer can establish a fresh local for a disjoint 0/1 store.
+		if !refPhiMerged && !nonBooleanStore {
 			d.reachingBoolReturnSlotSplit(opcode, slot, oldRef, value)
-		}
-		// Disjoint boolean-FIELD slot split (fastjson2 JSONPathTypedMultiIndexes.<init>): a `boolean`
-		// flag stored into a Z field (`this.duplicate = duplicate`) reuses a slot a disjoint earlier
-		// range used as an int loop counter. Same shape as reachingBoolReturnSlotSplit but the boolean
-		// sink is a putfield/putstatic Z rather than an ireturn (the method is a void <init>). Coerce the
-		// 0/1 literal to boolean so AssignVarGuarded mints a FRESH boolean variable, leaving the int loop
-		// counter intact.=1.
-		if !refPhiMerged {
 			d.reachingBoolFieldSlotSplit(opcode, slot, oldRef, value)
-		}
-		// Disjoint boolean-ACCUMULATOR slot split (spring ASM ClassWriter.toByteArray): a `boolean
-		// flag = false` initializer reuses a slot a disjoint earlier range used as an int loop counter,
-		// and the flag is later `flag |= someZcall()`. Same shape/gates as the field sibling but the
-		// boolean sink is a self ior/iand/ixor accumulate rather than a putfield. Kill-switch:
-		// legacy option.
-		if !refPhiMerged {
 			d.reachingBoolAccumulatorSlotSplit(opcode, slot, oldRef, value)
-		}
-		// Disjoint boolean-Z-STORE slot split (junit TemporaryFolder.newFolder): a
-		// `boolean flag = true; flag = file.mkdirs()` local reuses a slot a disjoint
-		// earlier range used as an int foreach index. Same shape as the accumulator
-		// sibling but the boolean sink is a later Z-returning invoke stored to the
-		// same slot (not `flag |= zcall`).=1.
-		if !refPhiMerged {
 			d.reachingBoolZStoreSlotSplit(opcode, slot, oldRef, value)
 		}
 		ref, isFirst := oldRef, false
@@ -4044,7 +3993,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		} else if refPhiMerged {
 			// oldRef is the unified dominating definition; the store is a plain reassignment of it.
 			ref, isFirst = oldRef, false
-		} else if d.primitiveStoreStartsDisjointWeb(opcode, oldRef, value) {
+		} else if d.primitiveStoreStartsDisjointWeb(opcode, oldRef, value) || d.referenceStoreStartsDisjointSSAWeb(opcode, oldRef, value) {
 			ref, isFirst = runtimeStackSimulation.NewVar(value), true
 			runtimeStackSimulation.SetVar(slot, ref)
 		} else if !reuseNullBranchStore {

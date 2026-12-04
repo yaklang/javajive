@@ -5,6 +5,7 @@ import (
 
 	"github.com/yaklang/javajive/internal/workbudget"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
@@ -995,12 +996,11 @@ func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaV
 	// The initializer must be an instance call on a jar-internal receiver; a wrapping cast (which would
 	// change the static type) unpacks to a non-call and bails.
 	call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression)
-	if !ok && funcCtx.RetainUnprovedSource {
+	if !ok {
 		// javac's synthetic erasure-bridge CHECKCAST of a type-variable-typed call is not a
 		// source cast: the local keeps the variable type (see SyntheticBoundErasureTypeVar).
 		if cast, isCast := values.UnpackSoltValue(value).(*values.CastExpression); isCast && cast != nil && !cast.Binding && cast.OriginalCheckCast {
-			if tv := values.SyntheticBoundErasureTypeVar(funcCtx, cast.Value, cast.TargetType); tv != nil {
-				cast.ViewAsTypeVar(tv)
+			if tv := cast.ProvedBoundTypeVar(funcCtx); tv != nil {
 				if name, named := types.TypeVariableName(tv); named && name != declStr {
 					return name
 				}
@@ -1028,7 +1028,10 @@ func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaV
 			recvArgs[i] = types.NewJavaTypeVariable(p)
 		}
 	} else {
-		return ""
+		recvRaw, recvArgs = call.ReceiverParamTypeArgs(funcCtx)
+		if recvRaw == "" {
+			return ""
+		}
 	}
 	// If any recovered receiver type argument is a type variable this class RAW-ERASES at render
 	// (a flattened inner class whose enclosing K/V are stripped from its override-method parameters,
@@ -1044,8 +1047,8 @@ func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaV
 			return ""
 		}
 	}
-	params, ret := types.ResolveInstantiatedSignature(funcCtx, funcCtx.SiblingClassSig, recvRaw, recvArgs, call.FunctionName, len(call.Arguments))
-	if ret == nil {
+	params, ret, formals := call.InstantiatedReceiverSignature(funcCtx, recvRaw, recvArgs)
+	if ret == nil || slices.Contains(formals, ret.String(funcCtx)) {
 		return ""
 	}
 	// A raw argument fed to a PARAMETERIZED formal (a bare `ReferenceEntry`/`Map` into a
@@ -3429,8 +3432,12 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// Instantiated generic returns are also source consumers. Recover this
 		// declaration before permitting an erased invocation view; doing so only
 		// after rendering would turn Object x = rawCall() into T x = rawCall().
-		if ref, local := a.LeftValue.(*values.JavaRef); local && ref.WebDeclType == nil {
-			if tv := typeVarLocalDeclName(funcCtx, a.LeftValue, a.JavaValue, declType); tv != "" {
+		if ref, local := a.LeftValue.(*values.JavaRef); local && (ref.WebDeclType == nil || a.Final) {
+			initializerType := declType
+			if ref.WebDeclType != nil {
+				initializerType = a.JavaValue.Type()
+			}
+			if tv := typeVarLocalDeclName(funcCtx, a.LeftValue, a.JavaValue, initializerType); tv != "" && (ref.WebDeclType == nil || ref.WebDeclType.String(funcCtx) == tv) {
 				declType = types.NewJavaTypeVariable(tv)
 				inferredFormalResult = true
 			}
