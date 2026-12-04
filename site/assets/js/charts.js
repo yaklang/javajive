@@ -1,0 +1,1073 @@
+/* =============================================================================
+   charts.js — Nature-Publication-Grade Vector SVG Figures & Booktabs Tables
+   Single source of truth for all verified JavaJive v1.0.0 GA & historical data.
+   Zero external dependencies; theme-aware (CSS variables) & bilingual (EN/ZH).
+   ============================================================================= */
+(function () {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // 1. Verified Benchmark Datasets (verbatim from BENCHMARK.md & v1.0.0 GA runs)
+  // ---------------------------------------------------------------------------
+  const JARS_V1 = [
+    // Known-13 (7,316 / 7,326 = 99.86%)
+    { name: "xz-1.9", java: "Java 8", wave: "known", clean: 116, total: 116, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 116, verErr: 0 },
+    { name: "jheaps-0.14", java: "Java 8", wave: "known", clean: 88, total: 88, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 88, verErr: 0 },
+    { name: "asm-9.7", java: "Java 8", wave: "known", clean: 38, total: 38, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 38, verErr: 0 },
+    { name: "asm-tree-9.7", java: "Java 8", wave: "known", clean: 38, total: 38, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 38, verErr: 0 },
+    { name: "asm-analysis-9.7", java: "Java 8", wave: "known", clean: 14, total: 14, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 14, verErr: 0 },
+    { name: "asm-commons-9.7", java: "Java 8", wave: "known", clean: 27, total: 27, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 27, verErr: 0 },
+    { name: "antlr4-runtime-4.13.1", java: "Java 8", wave: "known", clean: 215, total: 215, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 215, verErr: 0 },
+    { name: "RoaringBitmap-1.0.6", java: "Java 8", wave: "known", clean: 174, total: 174, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 174, verErr: 0 },
+    { name: "apfloat-1.10.1", java: "Java 8", wave: "known", clean: 340, total: 340, v015: 99.7, v100: 100.0, errLines: 0, stubs: 0, verOk: 340, verErr: 0 },
+    { name: "bcprov-jdk18on-1.78.1", java: "Java 8", wave: "known", clean: 4243, total: 4245, v015: 99.9, v100: 99.95, errLines: 2, stubs: 0, verOk: 4241, verErr: 0 },
+    { name: "jgrapht-core-1.5.2", java: "Java 11", wave: "known", clean: 687, total: 689, v015: 97.8, v100: 99.71, errLines: 2, stubs: 0, verOk: 542, verErr: 0 },
+    { name: "javaparser-core-3.25.10", java: "Java 8", wave: "known", clean: 664, total: 666, v015: 98.8, v100: 99.70, errLines: 2, stubs: 3, verOk: 659, verErr: 0 },
+    { name: "hipparchus-core-3.1", java: "Java 8", wave: "known", clean: 672, total: 676, v015: 97.6, v100: 99.41, errLines: 7, stubs: 2, verOk: 644, verErr: 0 },
+    // Wave-1 Holdout (8 pure Java + 1 pure Kotlin)
+    { name: "ejml-ddense-0.43.1", java: "Java 11", wave: "w1", clean: 148, total: 148, v015: 98.6, v100: 100.0, errLines: 0, stubs: 0, verOk: 148, verErr: 0 },
+    { name: "jts-core-1.19.0", java: "Java 8", wave: "w1", clean: 662, total: 662, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 662, verErr: 0 },
+    { name: "sat4j-core-2.3.6", java: "Java 7", wave: "w1", clean: 277, total: 277, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 277, verErr: 0 },
+    { name: "aircompressor-2.0.2", java: "Java 8", wave: "w1", clean: 125, total: 125, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 125, verErr: 0 },
+    { name: "janino-3.1.12", java: "Java 7", wave: "w1", clean: 517, total: 519, v015: 99.2, v100: 99.61, errLines: 4, stubs: 0, verOk: 108, verErr: 0 },
+    { name: "classgraph-4.8.174", java: "Java 7", wave: "w1", clean: 264, total: 266, v015: 98.9, v100: 99.25, errLines: 2, stubs: 0, verOk: 255, verErr: 0 },
+    { name: "ecj-3.38.0", java: "Java 17", wave: "w1", clean: 787, total: 793, v015: 99.0, v100: 99.24, errLines: 11, stubs: 2, verOk: 621, verErr: 0 },
+    { name: "vavr-0.10.4", java: "Java 8", wave: "w1", clean: 373, total: 384, v015: 93.2, v100: 97.14, errLines: 14, stubs: 0, verOk: 96, verErr: 0 },
+    { name: "kotlinx-coroutines-1.8.1", java: "Kotlin", wave: "kotlin", clean: 613, total: 867, v015: 70.4, v100: 70.70, errLines: 498, stubs: 81, verOk: 333, verErr: 0 },
+    // Wave-2 (3 JARs, 1,608 units)
+    { name: "jctools-core-4.0.5", java: "Java 6", wave: "w2", clean: 351, total: 351, v015: 97.4, v100: 100.0, errLines: 0, stubs: 0, verOk: 351, verErr: 0, note: "344/351 (98.0%) without optional OSGi annotations" },
+    { name: "hppc-0.10.0", java: "Java 11", wave: "w2", clean: 1040, total: 1040, v015: 98.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 1040, verErr: 0 },
+    { name: "snakeyaml-engine-2.8", java: "Java 8", wave: "w2", clean: 217, total: 217, v015: 100.0, v100: 100.0, errLines: 0, stubs: 0, verOk: 217, verErr: 0 },
+    // Wave-3 Untouched Blind Holdout (4 JARs, 773 units)
+    { name: "fastdoubleparser-2.0.1", java: "Java 8/MR", wave: "w3", clean: 89, total: 89, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 86, verErr: 0 },
+    { name: "commonmark-0.24.0", java: "Java 11", wave: "w3", clean: 185, total: 185, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 176, verErr: 0 },
+    { name: "re2j-1.8", java: "Java 6", wave: "w3", clean: 47, total: 47, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 47, verErr: 0 },
+    { name: "bcel-6.10.0", java: "Java 8", wave: "w3", clean: 452, total: 452, v015: null, v100: 100.0, errLines: 0, stubs: 0, verOk: 444, verErr: 0 }
+  ];
+
+  // Three-way comparison (8 JARs, outer-class unmasked metric)
+  const HEAD_TO_HEAD = [
+    { name: "commons-codec", classes: 106, outer: 72, jjDef: 0, jjPct: 100.0, vfDef: 2, vfOuter: 72, vfPct: 97.2, cfrDef: 10, cfrOuter: 72, cfrPct: 86.1 },
+    { name: "gson", classes: 195, outer: 73, jjDef: 0, jjPct: 100.0, vfDef: 16, vfOuter: 74, vfPct: 78.4, cfrDef: 24, cfrOuter: 73, cfrPct: 67.1 },
+    { name: "commons-lang3", classes: 345, outer: 198, jjDef: 0, jjPct: 100.0, vfDef: 6, vfOuter: 198, vfPct: 97.0, cfrDef: 46, cfrOuter: 198, cfrPct: 76.8 },
+    { name: "jsoup", classes: 238, outer: 51, jjDef: 0, jjPct: 100.0, vfDef: 2, vfOuter: 51, vfPct: 96.1, cfrDef: 5, cfrOuter: 51, cfrPct: 90.2 },
+    { name: "snakeyaml", classes: 231, outer: 122, jjDef: 0, jjPct: 100.0, vfDef: 2, vfOuter: 121, vfPct: 98.3, cfrDef: 10, cfrOuter: 123, cfrPct: 91.9 },
+    { name: "spring-core", classes: 978, outer: 649, jjDef: 0, jjPct: 100.0, vfDef: 74, vfOuter: 649, vfPct: 88.6, cfrDef: 117, cfrOuter: 649, cfrPct: 82.0 },
+    { name: "fastjson2", classes: 681, outer: 529, jjDef: 0, jjPct: 100.0, vfDef: 40, vfOuter: 529, vfPct: 92.4, cfrDef: 90, cfrOuter: 530, cfrPct: 83.0 },
+    { name: "guava", classes: 1892, outer: 558, jjDef: 0, jjPct: 100.0, vfDef: 66, vfOuter: 558, vfPct: 88.2, cfrDef: 154, cfrOuter: 558, cfrPct: 72.4 },
+    { name: "TOTAL", classes: 4666, outer: 2252, jjDef: 0, jjPct: 100.0, vfDef: 208, vfOuter: 2252, vfPct: 90.8, cfrDef: 456, cfrOuter: 2254, cfrPct: 79.8, isTotal: true }
+  ];
+
+  // 15-library differential runtime oracle
+  const RUNTIME_ORACLE = [
+    { name: "snakeyaml-engine-2.8", wave: "w2", lines: 13, bytes: 1370, rebuilt: 178, orig: 0, work: "YAML 1.2 load/dump, anchors/aliases, error boundaries" },
+    { name: "jts-core-1.19.0", wave: "w1", lines: 19, bytes: 920, rebuilt: 169, orig: 0, work: "Double-double, polygon overlay, buffer, Delaunay/Voronoi, STRtree" },
+    { name: "commonmark-0.24.0", wave: "w3", lines: 65, bytes: 1298, rebuilt: 149, orig: 0, work: "CommonMark AST parser + HTML renderer, inline escapes" },
+    { name: "vavr-0.10.4", wave: "w1", lines: 54, bytes: 2210, rebuilt: 96, orig: 26, work: "Persistent collections, Try/Option/Either, curried & memoized fns" },
+    { name: "sat4j-core-2.3.6", wave: "w1", lines: 46, bytes: 1809, rebuilt: 93, orig: 0, work: "Random 3-SAT, pigeonhole UNSAT, assumptions" },
+    { name: "xz-1.9", wave: "known", lines: 57, bytes: 6697, rebuilt: 88, orig: 0, work: "XZ/LZMA2 filter chains, corrupt streams, memory limits" },
+    { name: "apfloat-1.10.1", wave: "known", lines: 26, bytes: 2542, rebuilt: 87, orig: 0, work: "Arbitrary-precision int/rational/complex, domain errors" },
+    { name: "jgrapht-core-1.5.2", wave: "known", lines: 31, bytes: 1501, rebuilt: 83, orig: 24, work: "Dijkstra/Bellman-Ford, max-flow, SCC, PageRank, MST" },
+    { name: "asm-9.7 (+tree, analysis)", wave: "known", lines: 25, bytes: 1482, rebuilt: 66, orig: 0, work: "Class generation, tree round-trip, frame computation, verify failure" },
+    { name: "aircompressor-2.0.2", wave: "w1", lines: 376, bytes: 27884, rebuilt: 56, orig: 0, work: "LZ4/Snappy/LZO/Zstd round-trips, corrupt/truncated streams" },
+    { name: "jheaps-0.14", wave: "known", lines: 41, bytes: 2592, rebuilt: 41, orig: 0, work: "Seeded heap families: insert, decrease-key, extract order" },
+    { name: "hppc-0.10.0", wave: "w2", lines: 9, bytes: 493, rebuilt: 36, orig: 0, work: "IntArrayList, IntObjectHashMap, LongHashSet, ScatterMap" },
+    { name: "re2j-1.8", wave: "w3", lines: 18, bytes: 666, rebuilt: 36, orig: 0, work: "Regex compilation, Perl escapes, capture groups, replaceAll", bugCaught: true },
+    { name: "RoaringBitmap-1.0.6", wave: "known", lines: 82, bytes: 6518, rebuilt: 27, orig: 0, work: "Bitmap and/or/xor/andNot/flip/rank/select, serialization", bugCaught: true },
+    { name: "ejml-ddense-0.43.1", wave: "w1", lines: 75, bytes: 2607, rebuilt: 26, orig: 0, work: "Dense multiply, LU/QR/Cholesky, SVD, solve, index bounds" }
+  ];
+
+  // 11 Production Android APKs (91,386 classes)
+  const APKS = [
+    { name: "Magisk-v31.1.apk", dex: "2 (037)", classes: 4803, stubs: 91, pct: 95.9, unseen: false },
+    { name: "PdfViewer-33.apk", dex: "1 (038)", classes: 3092, stubs: 52, pct: 90.3, unseen: false },
+    { name: "KeePassDX-4.5.9-libre.apk", dex: "3 (035)", classes: 18278, stubs: 122, pct: 89.0, unseen: true },
+    { name: "mihon-v0.21.3-foss.apk", dex: "3 (038)", classes: 18505, stubs: 280, pct: 88.9, unseen: false },
+    { name: "NewPipe_v0.29.3.apk", dex: "3 (035)", classes: 11501, stubs: 124, pct: 87.0, unseen: true },
+    { name: "florisboard-0.5.2-stable.apk", dex: "1 (038)", classes: 6217, stubs: 89, pct: 84.6, unseen: true },
+    { name: "Seal-1.13.1-arm64.apk", dex: "1 (035)", classes: 6124, stubs: 102, pct: 83.2, unseen: false },
+    { name: "aegis-v3.4.3.apk", dex: "2 (035)", classes: 4405, stubs: 32, pct: 82.3, unseen: false },
+    { name: "Camera-94.apk", dex: "1 (039)", classes: 2622, stubs: 36, pct: 80.9, unseen: false },
+    { name: "gallery-foss-1.14.3.apk", dex: "1 (038)", classes: 7237, stubs: 97, pct: 75.9, unseen: false },
+    { name: "breezy-weather-v6.2.2.apk", dex: "1 (035)", classes: 8602, stubs: 125, pct: 73.5, unseen: false }
+  ];
+
+  // Single-thread throughput (darwin/arm64, 8 JARs)
+  const THROUGHPUT = [
+    { name: "gson", classes: 195, sec: 0.57, cps: 339 },
+    { name: "guava", classes: 1892, sec: 5.66, cps: 334 },
+    { name: "jsoup", classes: 238, sec: 0.88, cps: 270 },
+    { name: "spring-core", classes: 978, sec: 4.00, cps: 244 },
+    { name: "snakeyaml", classes: 231, sec: 0.97, cps: 237 },
+    { name: "commons-lang3", classes: 345, sec: 1.99, cps: 173 },
+    { name: "commons-codec", classes: 106, sec: 0.78, cps: 136 },
+    { name: "fastjson2", classes: 681, sec: 25.64, cps: 27, outlier: true }
+  ];
+
+  // Historical v0.3.0 34-JAR archive (18,759 / 18,759)
+  const HISTORICAL_34 = [
+    ["commons-codec", 106], ["gson", 183], ["commons-lang3", 339], ["jsoup", 148], ["snakeyaml", 231],
+    ["spring-core", 974], ["fastjson2", 681], ["guava", 1825], ["jackson-databind", 773], ["okhttp", 200],
+    ["commons-collections4", 524], ["netty-handler", 356], ["log4j-core", 1184], ["protobuf-java", 672], ["asm", 38],
+    ["joda-time", 247], ["commons-io", 346], ["commons-compress", 566], ["httpclient", 470], ["slf4j-api", 54],
+    ["logback-core", 453], ["caffeine", 687], ["rxjava", 1653], ["javassist", 426], ["xstream", 498],
+    ["commons-math3", 1280], ["HikariCP", 75], ["jedis", 748], ["junit", 346], ["assertj-core", 812],
+    ["picocli", 216], ["commons-pool2", 80], ["zxing-core", 260], ["freemarker", 1308]
+  ];
+
+  // ---------------------------------------------------------------------------
+  // 2. Bilingual Chart Strings & Helpers
+  // ---------------------------------------------------------------------------
+  const STR = {
+    en: {
+      waveKnown: "Known-13", waveW1: "Wave-1 Holdout", waveW2: "Wave-2", waveW3: "Wave-3 Blind", waveKotlin: "Kotlin Stress",
+      cleanRate: "Unit-clean compilation rate (%)",
+      defects: "Defective outer classes (count)",
+      rebuiltCls: "Executed classes (rebuilt vs fallback)",
+      apkLower: "Phantom-classpath javac clean lower bound (%)",
+      cpsAxis: "Single-thread end-to-end throughput (classes / sec)",
+      overall: "Overall", exclOutlier: "Excl. fastjson2 tail",
+      unseenTag: "unseen", bugTag: "oracle bug caught",
+      identical: "IDENTICAL", rebuiltOnly: "rebuilt-only", fallback: "fallback",
+      stageA: "Stage A · DEX → JVM", stageB: "Stage B · Decompile", stageC: "Stage C · Phantom javac",
+      p1TitleA: "Pure-Go Single-Binary Pipeline (CGO_ENABLED=0)",
+      p1TitleB: "Four-Dimension Anti-Overfitting Verification Harness",
+      fig2PanelA: "Per-JAR unit-clean rate (v1.0.0 GA, 0 syntax errors)",
+      fig2PanelB: "v0.15.0 → v1.0.0 convergence (zero regressions)",
+      fig2PanelC: "Cohort summary (29 JARs · 13,748 units · 29/29 -Xverify:all)",
+      fig3PanelA: "Clean outer-class rate (%, higher is better)",
+      fig3PanelB: "Defective outer classes (count, lower is better)",
+      fig4PanelA: "Classes executed under java -Xverify:all (15/15 byte-identical)",
+      fig5PanelA: "Per-APK phantom-classpath javac lower bound (11 apps · 91,386 classes)",
+      fig5PanelB: "Three-stage pipeline integrity across 91,386 classes",
+      fig6PanelA: "End-to-end throughput: unzip + decompile + dump (darwin/arm64)",
+      outlierNote: "1 oversized tail method (ObjectReaderBaseModule)",
+      kotlinSep: "Pure-Kotlin stress JAR (no Java syntax for JLS 3.8 / 8.1.5 + 81 invokeSuspend stubs)",
+      tipClean: "Clean / Total", tipDelta: "v0.15 → v1.0", tipVerify: "-Xverify:all", tipStubs: "Method stubs", tipErr: "Error lines",
+      tipOuter: "Outer classes", tipJJ: "JavaJive", tipVF: "Vineflower 1.10.1", tipCFR: "CFR 0.152",
+      tipRebuilt: "Rebuilt classes", tipOrig: "Original fallback", tipBytes: "Verified byte stream", tipMode: "Mode",
+      tipDex: "DEX entries", tipCls: "Total classes", tipLower: "Phantom javac ≥", tipSplit: "Cohort",
+      tipSec: "Elapsed time", tipCps: "Throughput"
+    },
+    zh: {
+      waveKnown: "已知 13 库", waveW1: "Wave-1 盲测", waveW2: "Wave-2", waveW3: "Wave-3 全新盲测", waveKotlin: "Kotlin 压力库",
+      cleanRate: "单元级干净重编译率 (%)",
+      defects: "缺陷外层类数量（越低越好）",
+      rebuiltCls: "执行加载类数（重编译 vs 原库回退）",
+      apkLower: "幻影类路径 javac 干净率保守下界 (%)",
+      cpsAxis: "单线程端到端吞吐（类 / 秒）",
+      overall: "整体均值", exclOutlier: "剔除 fastjson2 尾类",
+      unseenTag: "盲测", bugTag: "预言机捕获缺陷",
+      identical: "逐字节一致", rebuiltOnly: "仅重编译", fallback: "原库回退",
+      stageA: "Stage A · DEX → JVM", stageB: "Stage B · 反编译", stageC: "Stage C · 幻影重编译",
+      p1TitleA: "纯 Go 单二进制处理管线（CGO_ENABLED=0）",
+      p1TitleB: "四维防过拟合验证体系（Harness）",
+      fig2PanelA: "逐 JAR 单元级干净率（v1.0.0 GA，全集 0 语法错）",
+      fig2PanelB: "v0.15.0 → v1.0.0 收敛跃升（全集零回退）",
+      fig2PanelC: "各波次汇总（29 JAR · 13,748 单元 · 29/29 通过 -Xverify:all）",
+      fig3PanelA: "外层类干净率对比（%，越高越好）",
+      fig3PanelB: "缺陷外层类数量对比（越低越好）",
+      fig4PanelA: "java -Xverify:all 下实际执行类数（15/15 逐字节一致）",
+      fig5PanelA: "逐 APK 幻影类路径重编译保守下界（11 应用 · 91,386 类）",
+      fig5PanelB: "91,386 个类三阶段管线完整性漏斗",
+      fig6PanelA: "端到端吞吐：解包 + 反编译 + 落盘（darwin/arm64）",
+      outlierNote: "单个超大方法体尾类（ObjectReaderBaseModule）",
+      kotlinSep: "纯 Kotlin 压力库（受限于无 Java 语法的 JLS 3.8 / 8.1.5 及 81 个 invokeSuspend 桩）",
+      tipClean: "干净 / 总数", tipDelta: "v0.15 → v1.0", tipVerify: "-Xverify:all", tipStubs: "方法桩", tipErr: "错误行数",
+      tipOuter: "外层类数", tipJJ: "JavaJive", tipVF: "Vineflower 1.10.1", tipCFR: "CFR 0.152",
+      tipRebuilt: "重编译运行类", tipOrig: "原 JAR 回退类", tipBytes: "比对字节流", tipMode: "运行模式",
+      tipDex: "DEX 条目", tipCls: "总类数", tipLower: "幻影 javac ≥", tipSplit: "数据集分组",
+      tipSec: "耗时", tipCps: "吞吐速率"
+    }
+  };
+
+  function lang() {
+    return document.documentElement.getAttribute("data-lang") === "zh" ? "zh" : "en";
+  }
+  function t(k) {
+    const l = lang();
+    return (STR[l] && STR[l][k]) || STR.en[k] || k;
+  }
+  function fmtInt(n) {
+    return Number(n).toLocaleString("en-US");
+  }
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  function waveColor(wave) {
+    switch (wave) {
+      case "known":  return cssVar("--crimson");
+      case "w1":     return cssVar("--cerulean");
+      case "w2":     return cssVar("--indigo");
+      case "w3":     return cssVar("--teal");
+      case "kotlin": return cssVar("--ochre");
+      default:       return cssVar("--slate");
+    }
+  }
+  function waveLabel(wave) {
+    switch (wave) {
+      case "known":  return t("waveKnown");
+      case "w1":     return t("waveW1");
+      case "w2":     return t("waveW2");
+      case "w3":     return t("waveW3");
+      case "kotlin": return t("waveKotlin");
+      default:       return wave;
+    }
+  }
+
+  // Tooltip controller
+  let tipEl = null;
+  function ensureTip() {
+    if (!tipEl) {
+      tipEl = document.getElementById("chart-tooltip");
+      if (!tipEl) {
+        tipEl = document.createElement("div");
+        tipEl.id = "chart-tooltip";
+        tipEl.className = "chart-tooltip";
+        document.body.appendChild(tipEl);
+      }
+    }
+    return tipEl;
+  }
+  function showTip(evt, title, rows) {
+    const el = ensureTip();
+    let html = '<div class="tip-title">' + title + "</div>";
+    for (const r of rows) {
+      html += '<div class="tip-row"><span>' + r[0] + "</span><b>" + r[1] + "</b></div>";
+    }
+    el.innerHTML = html;
+    el.classList.add("visible");
+    moveTip(evt);
+  }
+  function moveTip(evt) {
+    if (!tipEl) return;
+    const pad = 14;
+    const rect = tipEl.getBoundingClientRect();
+    let x = evt.clientX + pad;
+    let y = evt.clientY + pad;
+    if (x + rect.width > window.innerWidth - 12) x = evt.clientX - rect.width - pad;
+    if (y + rect.height > window.innerHeight - 12) y = evt.clientY - rect.height - pad;
+    tipEl.style.left = Math.max(8, x) + "px";
+    tipEl.style.top = Math.max(8, y) + "px";
+  }
+  function hideTip() {
+    if (tipEl) tipEl.classList.remove("visible");
+  }
+
+  function bindInteractive(root, map) {
+    root.querySelectorAll("[data-tip-id]").forEach(function (el) {
+      const key = el.getAttribute("data-tip-id");
+      const data = map[key];
+      if (!data) return;
+      el.addEventListener("mouseenter", function (e) { showTip(e, data.title, data.rows); });
+      el.addEventListener("mousemove", moveTip);
+      el.addEventListener("mouseleave", hideTip);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. FIGURE 1: System Architecture & 4-Dimension Verification Schematic
+  // ---------------------------------------------------------------------------
+  function renderFig1() {
+    const el = document.getElementById("fig-arch");
+    if (!el) return;
+    const isZh = lang() === "zh";
+    const C = {
+      ink: cssVar("--ink"), ink2: cssVar("--ink-2"), ink3: cssVar("--ink-3"),
+      rule: cssVar("--rule-mid"), light: cssVar("--rule-light"),
+      paper: cssVar("--paper-card"), alt: cssVar("--paper-alt"),
+      crimson: cssVar("--crimson"), cSoft: cssVar("--crimson-soft"),
+      blue: cssVar("--cerulean"), bSoft: cssVar("--cerulean-soft"),
+      teal: cssVar("--teal"), tSoft: cssVar("--teal-soft"),
+      ochre: cssVar("--ochre"), oSoft: cssVar("--ochre-soft")
+    };
+
+    const svg = `
+<svg viewBox="0 0 1000 382" role="img" aria-label="JavaJive System Architecture and Verification Pipeline">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${C.ink2}"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="${C.crimson}"/>
+    </marker>
+  </defs>
+
+  <!-- Panel a -->
+  <text x="4" y="16" class="svg-panel-label">a</text>
+  <text x="24" y="16" class="svg-title">${t("p1TitleA")}</text>
+
+  <!-- Input Containers -->
+  <rect x="8" y="32" width="174" height="58" rx="3" fill="${C.alt}" stroke="${C.rule}" stroke-width="1"/>
+  <text x="18" y="50" class="svg-axis-label">${isZh ? "JVM 制品容器" : "JVM Artifacts"}</text>
+  <text x="18" y="65" class="svg-tick">.class · .jar · .war · .ear</text>
+  <text x="18" y="79" class="svg-tick">.aar · .jmod · .jimage</text>
+
+  <rect x="8" y="102" width="174" height="58" rx="3" fill="${C.alt}" stroke="${C.blue}" stroke-width="1"/>
+  <text x="18" y="120" class="svg-axis-label" style="fill:${C.blue}">${isZh ? "Android 容器 (035–039)" : "Android (DEX 035–039)"}</text>
+  <text x="18" y="135" class="svg-tick">.dex · .apk · .aab</text>
+  <text x="18" y="149" class="svg-tick">.apks · .xapk · .apkm</text>
+
+  <rect x="8" y="172" width="174" height="44" rx="3" fill="${C.alt}" stroke="${C.rule}" stroke-width="1"/>
+  <text x="18" y="190" class="svg-axis-label">${isZh ? "Java 序列化流" : "Java ObjectStream"}</text>
+  <text x="18" y="205" class="svg-tick">AC ED 00 05 ↔ JSON</text>
+
+  <!-- Stage A: Native DEX Lowering & Container Decoders -->
+  <rect x="216" y="32" width="190" height="58" rx="3" fill="${C.paper}" stroke="${C.rule}" stroke-width="1"/>
+  <text x="226" y="50" class="svg-axis-label">${isZh ? "魔数分类 + JImage 读取" : "Magic Classifier & JImage"}</text>
+  <text x="226" y="65" class="svg-tick">compact-cp · zip · nested</text>
+  <text x="226" y="79" class="svg-tick">~132 KiB JDK 8–21 catalog</text>
+
+  <rect x="216" y="102" width="190" height="58" rx="3" fill="${C.bSoft}" stroke="${C.blue}" stroke-width="1.2"/>
+  <text x="226" y="120" class="svg-axis-label" style="fill:${C.blue}">${isZh ? "Stage A · 原生 DEX2JAR" : "Stage A · Native DEX2JAR"}</text>
+  <text x="226" y="135" class="svg-tick">Poly-zero web splitting</text>
+  <text x="226" y="149" class="svg-tick">StackMapTable · 0 VerifyErr</text>
+
+  <!-- Stage B: Core Decompiler -->
+  <rect x="442" y="32" width="314" height="128" rx="3" fill="${C.cSoft}" stroke="${C.crimson}" stroke-width="1.4"/>
+  <text x="454" y="52" class="svg-axis-label" style="fill:${C.crimson}">${isZh ? "Stage B · 反编译与分析核（纯 Go）" : "Stage B · Pure-Go Decompiler Engine"}</text>
+  <line x1="454" y1="59" x2="744" y2="59" stroke="${C.crimson}" stroke-opacity="0.28" stroke-width="1"/>
+
+  <rect x="454" y="68" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
+  <text x="462" y="83" class="svg-val">MethodIR + SSA</text>
+  <text x="462" y="96" class="svg-sub">frametransfer · callbinding</text>
+
+  <rect x="604" y="68" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
+  <text x="612" y="83" class="svg-val">${isZh ? "CFG 与不可约图" : "CFG & Irreducible"}</text>
+  <text x="612" y="96" class="svg-sub">stack-carrier certs · dispatch</text>
+
+  <rect x="454" y="112" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
+  <text x="462" y="127" class="svg-val">${isZh ? "类型 / 泛型推导" : "Types & Generics"}</text>
+  <text x="462" y="140" class="svg-sub">LUB · erasure · JLS §4–18</text>
+
+  <rect x="604" y="112" width="140" height="36" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
+  <text x="612" y="127" class="svg-val">${isZh ? "双策略输出契约" : "Dual-Mode Policy"}</text>
+  <text x="612" y="140" class="svg-sub">Precision / Compatibility</text>
+
+  <!-- Outputs -->
+  <rect x="792" y="32" width="200" height="58" rx="3" fill="${C.tSoft}" stroke="${C.teal}" stroke-width="1.2"/>
+  <text x="802" y="50" class="svg-axis-label" style="fill:${C.teal}">${isZh ? "可重编译 Java 源码树" : "Compilable Java Source"}</text>
+  <text x="802" y="65" class="svg-tick">flat / --structured export</text>
+  <text x="802" y="79" class="svg-tick">0 syntax err · traceable stubs</text>
+
+  <rect x="792" y="102" width="200" height="58" rx="3" fill="${C.paper}" stroke="${C.rule}" stroke-width="1"/>
+  <text x="802" y="120" class="svg-axis-label">${isZh ? "确定性 JAR & 诊断元数据" : "Deterministic JAR & Inspect"}</text>
+  <text x="802" y="135" class="svg-tick">diagnostics.json · classinfo</text>
+  <text x="802" y="149" class="svg-tick">request-scoped WorkBudget</text>
+
+  <rect x="442" y="172" width="550" height="44" rx="3" fill="${C.paper}" stroke="${C.rule}" stroke-width="1"/>
+  <text x="454" y="190" class="svg-axis-label">${isZh ? "字节级保真 ObjectStream 解析器与重组器" : "Byte-Fidelity Java Serialization Engine"}</text>
+  <text x="454" y="205" class="svg-tick">ParseSerialized / Hex → SerializedToJSON → SerializedFromJSON → MarshalSerialized (lossless)</text>
+
+  <!-- Arrows Panel a -->
+  <line x1="182" y1="61" x2="214" y2="61" stroke="${C.ink2}" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="182" y1="131" x2="214" y2="131" stroke="${C.ink2}" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="406" y1="61" x2="440" y2="61" stroke="${C.crimson}" stroke-width="1.3" marker-end="url(#arr-red)"/>
+  <line x1="406" y1="131" x2="440" y2="131" stroke="${C.crimson}" stroke-width="1.3" marker-end="url(#arr-red)"/>
+  <line x1="756" y1="61" x2="790" y2="61" stroke="${C.ink2}" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="756" y1="131" x2="790" y2="131" stroke="${C.ink2}" stroke-width="1.2" marker-end="url(#arr)"/>
+  <line x1="182" y1="194" x2="440" y2="194" stroke="${C.ink2}" stroke-width="1.2" marker-end="url(#arr)"/>
+
+  <!-- Divider -->
+  <line x1="4" y1="236" x2="996" y2="236" stroke="${C.light}" stroke-width="1" stroke-dasharray="4 3"/>
+
+  <!-- Panel b -->
+  <text x="4" y="258" class="svg-panel-label">b</text>
+  <text x="24" y="258" class="svg-title">${t("p1TitleB")}</text>
+
+  <!-- 4 Verification Dimension Boxes -->
+  <rect x="8" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.crimson}" stroke-width="1.1"/>
+  <text x="18" y="294" class="svg-val" style="fill:${C.crimson}">D1 · ${isZh ? "多波次盲测 JAR" : "Multi-Wave Blind JARs"}</text>
+  <text x="18" y="312" class="svg-tick">13 Known + 9 W1 + 3 W2 + 4 W3</text>
+  <text x="18" y="328" class="svg-tick">28 pure-Java = 99.76% clean</text>
+  <text x="18" y="346" class="svg-sub">${isZh ? "硬断言 javac 语法错 = 0 防遮蔽" : "Hard syntax=0 avoids phase masking"}</text>
+
+  <rect x="258" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.blue}" stroke-width="1.1"/>
+  <text x="268" y="294" class="svg-val" style="fill:${C.blue}">D2 · ${isZh ? "JDK 21 + 幻影类路径" : "JDK 21 Verify & Phantom CP"}</text>
+  <text x="268" y="312" class="svg-tick">29/29 JARs · 0 VerifyError</text>
+  <text x="268" y="328" class="svg-tick">11 APKs (91,386 cls) · ≥85.4%</text>
+  <text x="268" y="346" class="svg-sub">${isZh ? "常量池自动合成保守下界存根" : "Constant-pool synthesized lower bound"}</text>
+
+  <rect x="508" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.teal}" stroke-width="1.1"/>
+  <text x="518" y="294" class="svg-val" style="fill:${C.teal}">D3 · ${isZh ? "运行时差分预言机" : "Differential Runtime Oracle"}</text>
+  <text x="518" y="312" class="svg-tick">15 / 15 libs byte-identical</text>
+  <text x="518" y="328" class="svg-tick">13 / 15 rebuilt-only (0 orig)</text>
+  <text x="518" y="346" class="svg-sub">${isZh ? "捕获过编译校验均通过的静默缺陷" : "Caught silent CFG bugs past verify"}</text>
+
+  <rect x="758" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.ochre}" stroke-width="1.1"/>
+  <text x="768" y="294" class="svg-val" style="fill:${C.ochre}">D4 · ${isZh ? "封闭纯 Go CI 门禁" : "Sealed Pure-Go CI Gates"}</text>
+  <text x="768" y="312" class="svg-tick">SHA-256 pinned corpus & hashes</text>
+  <text x="768" y="328" class="svg-tick">4,200+ classparser + race + fuzz</text>
+  <text x="768" y="346" class="svg-sub">${isZh ? "零 JDEC_* · 全平台交叉编译" : "Zero JDEC_* · linux/mac/win"}</text>
+</svg>`;
+    el.innerHTML = svg;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. FIGURE 2: Multi-Wave JAR Recompilation (Panels a, b, c)
+  // ---------------------------------------------------------------------------
+  let fig2Wave = "all";
+  let fig2Zoom = true;
+
+  function renderFig2() {
+    const el = document.getElementById("fig-jars");
+    if (!el) return;
+
+    const C = {
+      ink: cssVar("--ink"), ink2: cssVar("--ink-2"), ink3: cssVar("--ink-3"),
+      rule: cssVar("--rule-mid"), light: cssVar("--rule-light"), faint: cssVar("--rule-faint"),
+      crimson: cssVar("--crimson"), blue: cssVar("--cerulean"), teal: cssVar("--teal"),
+      indigo: cssVar("--indigo"), ochre: cssVar("--ochre"), slate: cssVar("--slate")
+    };
+
+    const filtered = JARS_V1.filter(function (d) {
+      if (fig2Wave === "all") return true;
+      if (fig2Wave === "w1") return d.wave === "w1" || d.wave === "kotlin";
+      return d.wave === fig2Wave;
+    });
+
+    const pureJava = filtered.filter(function (d) { return d.wave !== "kotlin"; });
+    const kotlinRows = filtered.filter(function (d) { return d.wave === "kotlin"; });
+
+    // Panel a geometry
+    const leftM = 178, rightM = 96, plotW = 470;
+    const totalW = leftM + plotW + rightM; // 744 for left half? No, let's stack Panel a + Panel b cleanly or 2-column for large screens!
+    // Even cleaner Nature layout: Full-width 960px SVG with Panel a (top-left, 560px) and Panel b (top-right, 380px) + Panel c (bottom summary strip)!
+    // Wait: 28 rows in Panel a at 18px row height = 504px tall. Putting Panel b (12 improved JARs dumbbell) + Panel c (Wave Summary) side-by-side on the right makes an ICONIC Nature full-page multi-panel figure with zero wasted whitespace!
+
+    const rowH = 19;
+    const xMin = fig2Zoom ? 95 : 0;
+    const xMax = 100;
+    const pALeft = 178, pAWidth = 282;
+    const pATop = 38;
+    const pureH = pureJava.length * rowH;
+    const kGap = kotlinRows.length > 0 ? 36 : 0;
+    const kH = kotlinRows.length * 24;
+    const pABottom = pATop + pureH + kGap + kH + 26;
+
+    const scaleA = function (v) {
+      const clamped = Math.max(xMin, Math.min(xMax, v));
+      return pALeft + ((clamped - xMin) / (xMax - xMin)) * pAWidth;
+    };
+    const scaleFull = function (v) {
+      return pALeft + (Math.max(0, Math.min(100, v)) / 100) * pAWidth;
+    };
+
+    const ticksA = fig2Zoom ? [95, 96, 97, 98, 99, 100] : [0, 25, 50, 75, 100];
+    const tips = {};
+
+    let sA = "";
+    // Grid lines for pure Java
+    for (const tk of ticksA) {
+      const x = scaleA(tk);
+      sA += `<line x1="${x.toFixed(1)}" y1="${pATop - 4}" x2="${x.toFixed(1)}" y2="${pATop + pureH + 4}" stroke="${tk === 100 ? C.rule : C.faint}" stroke-width="${tk === 100 ? 1 : 0.8}" ${tk === 100 ? 'stroke-dasharray="2 2"' : ""}/>`;
+      sA += `<text x="${x.toFixed(1)}" y="${pATop + pureH + 17}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
+    }
+    // Axis line
+    sA += `<line x1="${pALeft}" y1="${pATop + pureH + 4}" x2="${pALeft + pAWidth}" y2="${pATop + pureH + 4}" stroke="${C.ink2}" stroke-width="1"/>`;
+    sA += `<line x1="${pALeft}" y1="${pATop - 4}" x2="${pALeft}" y2="${pATop + pureH + 4}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    // Pure-Java rows (lollipop + slim bar)
+    pureJava.forEach(function (d, i) {
+      const y = pATop + i * rowH + rowH / 2;
+      const x1 = scaleA(d.v100);
+      const col = waveColor(d.wave);
+      const tipId = "f2a_" + i;
+      tips[tipId] = {
+        title: d.name + " (" + d.java + ")",
+        rows: [
+          [t("tipSplit"), waveLabel(d.wave)],
+          [t("tipClean"), fmtInt(d.clean) + " / " + fmtInt(d.total) + " (" + d.v100.toFixed(2) + "%)"],
+          [t("tipDelta"), d.v015 == null ? "Wave-3 new → " + d.v100.toFixed(1) + "%" : d.v015.toFixed(1) + "% → " + d.v100.toFixed(1) + "%"],
+          [t("tipVerify"), fmtInt(d.verOk) + " ok / " + d.verErr + " err"],
+          [t("tipStubs"), String(d.stubs)],
+          [t("tipErr"), String(d.errLines)]
+        ]
+      };
+      sA += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      sA += `<rect class="hover-bg" x="4" y="${(y - rowH / 2).toFixed(1)}" width="576" height="${rowH.toFixed(1)}" fill="transparent"/>`;
+      sA += `<text x="${pALeft - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="svg-row-label">${d.name}</text>`;
+      sA += `<line x1="${pALeft}" y1="${y.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${col}" stroke-width="3.2" stroke-opacity="0.32" stroke-linecap="round"/>`;
+      sA += `<circle cx="${x1.toFixed(1)}" cy="${y.toFixed(1)}" r="${d.v100 >= 100 ? 4.0 : 3.7}" fill="${col}" stroke="${cssVar("--paper-card")}" stroke-width="1"/>`;
+      const lbl = (d.v100 === 100 ? "100%" : d.v100.toFixed(1) + "%") + " " + d.clean + "/" + d.total;
+      sA += `<text x="${(pALeft + pAWidth + 8).toFixed(1)}" y="${(y + 3.5).toFixed(1)}" class="svg-tick" style="fill:${d.v100 >= 100 ? C.ink : C.ink2};font-weight:${d.v100 >= 100 ? 600 : 400}">${lbl}</text>`;
+      sA += `</g>`;
+    });
+
+    // Separate Kotlin subplot (0–100% scale so no misleading broken axis)
+    if (kotlinRows.length > 0) {
+      const ky = pATop + pureH + 34;
+      sA += `<line x1="8" y1="${ky - 10}" x2="578" y2="${ky - 10}" stroke="${C.light}" stroke-dasharray="3 3" stroke-width="1"/>`;
+      sA += `<text x="8" y="${ky + 2}" class="svg-sub" style="fill:${C.ochre};font-weight:600">${t("kotlinSep")} [0–100%]</text>`;
+      const d = kotlinRows[0];
+      const ry = ky + 21;
+      const xk = scaleFull(d.v100);
+      const tipId = "f2a_kotlin";
+      tips[tipId] = {
+        title: d.name + " (Kotlin)",
+        rows: [
+          [t("tipSplit"), waveLabel("kotlin")],
+          [t("tipClean"), fmtInt(d.clean) + " / " + fmtInt(d.total) + " (" + d.v100.toFixed(1) + "%)"],
+          [t("tipDelta"), d.v015.toFixed(1) + "% → " + d.v100.toFixed(1) + "%"],
+          [t("tipVerify"), fmtInt(d.verOk) + " ok / 0 err"],
+          [t("tipStubs"), String(d.stubs) + " (invokeSuspend)"]
+        ]
+      };
+      sA += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      sA += `<rect class="hover-bg" x="4" y="${ry - 10}" width="576" height="22" fill="transparent"/>`;
+      sA += `<text x="${pALeft - 8}" y="${ry + 3.5}" text-anchor="end" class="svg-row-label">${d.name}</text>`;
+      sA += `<rect x="${pALeft}" y="${ry - 4}" width="${pAWidth}" height="8" rx="1" fill="${C.faint}"/>`;
+      sA += `<rect x="${pALeft}" y="${ry - 4}" width="${(xk - pALeft).toFixed(1)}" height="8" rx="1" fill="${C.ochre}" fill-opacity="0.78"/>`;
+      sA += `<text x="${(pALeft + pAWidth + 8).toFixed(1)}" y="${ry + 3.5}" class="svg-tick" style="fill:${C.ochre};font-weight:600">70.7% 613/867</text>`;
+      sA += `</g>`;
+    }
+
+    // Panel b: v0.15.0 -> v1.0.0 Convergence Dumbbell (right column)
+    const improved = JARS_V1.filter(function (d) {
+      return d.v015 !== null && d.v100 > d.v015 && d.wave !== "kotlin";
+    }).sort(function (a, b) {
+      return (b.v100 - b.v015) - (a.v100 - a.v015);
+    });
+
+    const pBLeft = 716, pBWidth = 216, pBTop = 38, bRowH = 24;
+    const scaleB = function (v) {
+      return pBLeft + ((Math.max(92, Math.min(100, v)) - 92) / 8) * pBWidth;
+    };
+    const pBHeight = improved.length * bRowH;
+    let sB = `<text x="600" y="16" class="svg-panel-label">b</text>`;
+    sB += `<text x="618" y="16" class="svg-title">${t("fig2PanelB")}</text>`;
+    for (const tk of [92, 94, 96, 98, 100]) {
+      const x = scaleB(tk);
+      sB += `<line x1="${x.toFixed(1)}" y1="${pBTop - 4}" x2="${x.toFixed(1)}" y2="${pBTop + pBHeight + 4}" stroke="${tk === 100 ? C.rule : C.faint}" stroke-width="0.9"/>`;
+      sB += `<text x="${x.toFixed(1)}" y="${pBTop + pBHeight + 17}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
+    }
+    sB += `<line x1="${pBLeft}" y1="${pBTop + pBHeight + 4}" x2="${pBLeft + pBWidth}" y2="${pBTop + pBHeight + 4}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    improved.forEach(function (d, i) {
+      const y = pBTop + i * bRowH + bRowH / 2;
+      const x0 = scaleB(d.v015);
+      const x1 = scaleB(d.v100);
+      const delta = (d.v100 - d.v015).toFixed(1);
+      const col = waveColor(d.wave);
+      const tipId = "f2b_" + i;
+      tips[tipId] = {
+        title: d.name,
+        rows: [
+          ["v0.15.0", d.v015.toFixed(1) + "%"],
+          ["v1.0.0 GA", d.v100.toFixed(2) + "% (" + d.clean + "/" + d.total + ")"],
+          ["Δ gain", "+" + delta + " pp"]
+        ]
+      };
+      const shortName = d.name.replace(/-\d[\w.-]*$/, "");
+      sB += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      sB += `<rect class="hover-bg" x="600" y="${(y - bRowH / 2).toFixed(1)}" width="396" height="${bRowH}" fill="transparent"/>`;
+      sB += `<text x="${pBLeft - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" class="svg-row-label">${shortName}</text>`;
+      sB += `<line x1="${x0.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${col}" stroke-width="2.2"/>`;
+      sB += `<circle cx="${x0.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="${cssVar("--paper-card")}" stroke="${C.slate}" stroke-width="1.6"/>`;
+      sB += `<circle cx="${x1.toFixed(1)}" cy="${y.toFixed(1)}" r="4.0" fill="${col}"/>`;
+      sB += `<text x="${(pBLeft + pBWidth + 8).toFixed(1)}" y="${(y + 3.5).toFixed(1)}" class="svg-tick" style="fill:${C.teal};font-weight:700">+${delta}pp</text>`;
+      sB += `</g>`;
+    });
+
+    // Panel c: Cohort Summary Strip (right column below Panel b)
+    const pCTop = pBTop + pBHeight + 52;
+    const cohorts = [
+      { label: t("waveKnown") + " (13)", pct: 99.86, sub: "7,316 / 7,326", col: C.crimson },
+      { label: t("waveW1") + " (8 Java)", pct: 99.34, sub: "3,153 / 3,174", col: C.blue },
+      { label: t("waveW2") + " (3)", pct: 100.0, sub: "1,608 / 1,608 (99.56%†)", col: C.indigo },
+      { label: t("waveW3") + " (4)", pct: 100.0, sub: "773 / 773", col: C.teal },
+      { label: (lang() === "zh" ? "全部纯 Java" : "All Pure-Java") + " (28)", pct: 99.76, sub: "12,850 / 12,881", col: C.ink }
+    ];
+    let sC = `<text x="600" y="${pCTop - 14}" class="svg-panel-label">c</text>`;
+    sC += `<text x="618" y="${pCTop - 14}" class="svg-title">${t("fig2PanelC")}</text>`;
+    const cRowH = 34;
+    cohorts.forEach(function (c, i) {
+      const y = pCTop + i * cRowH;
+      sC += `<text x="604" y="${y + 11}" class="svg-axis-label">${c.label}</text>`;
+      sC += `<text x="992" y="${y + 11}" text-anchor="end" class="svg-val" style="fill:${c.col}">${c.pct.toFixed(2)}%  <tspan class="svg-sub">(${c.sub})</tspan></text>`;
+      sC += `<rect x="604" y="${y + 16}" width="388" height="6" rx="1" fill="${C.faint}"/>`;
+      sC += `<rect x="604" y="${y + 16}" width="${Math.max(12, ((c.pct - 95) / 5) * 388).toFixed(1)}" height="6" rx="1" fill="${c.col}"/>`;
+    });
+
+    const svgH = Math.max(pABottom + 10, pCTop + cohorts.length * cRowH + 14);
+    el.innerHTML = `<svg viewBox="0 0 1000 ${svgH}" role="img" aria-label="Multi-wave JAR recompilation benchmark">
+      <text x="4" y="16" class="svg-panel-label">a</text>
+      <text x="22" y="16" class="svg-title">${t("fig2PanelA")}</text>
+      ${sA}
+      <line x1="588" y1="8" x2="588" y2="${svgH - 8}" stroke="${C.light}" stroke-width="1"/>
+      ${sB}
+      ${sC}
+    </svg>`;
+    bindInteractive(el, tips);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. FIGURE 3: Head-to-Head vs Vineflower 1.10.1 & CFR 0.152
+  // ---------------------------------------------------------------------------
+  function renderFig3() {
+    const el = document.getElementById("fig-h2h");
+    if (!el) return;
+    const C = {
+      ink: cssVar("--ink"), ink2: cssVar("--ink-2"), ink3: cssVar("--ink-3"),
+      rule: cssVar("--rule-mid"), light: cssVar("--rule-light"), faint: cssVar("--rule-faint"),
+      crimson: cssVar("--crimson"), blue: cssVar("--cerulean"), slate: cssVar("--slate")
+    };
+
+    const rowH = 34;
+    const topM = 40;
+    const pALeft = 114, pAWidth = 350;
+    const pBLeft = 566, pBWidth = 326;
+    const h = topM + HEAD_TO_HEAD.length * rowH + 30;
+    const tips = {};
+
+    const scaleA = function (v) { return pALeft + (v / 100) * pAWidth; };
+    const scaleB = function (v) { return pBLeft + (Math.min(v, 160) / 160) * pBWidth; };
+
+    let out = "";
+    // Panel a headers & grid
+    out += `<text x="4" y="16" class="svg-panel-label">a</text>`;
+    out += `<text x="22" y="16" class="svg-title">${t("fig3PanelA")}</text>`;
+    for (const tk of [0, 25, 50, 75, 100]) {
+      const x = scaleA(tk);
+      out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${h - 26}" stroke="${tk === 100 ? C.rule : C.faint}" stroke-width="0.9"/>`;
+      out += `<text x="${x.toFixed(1)}" y="${h - 11}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
+    }
+    out += `<line x1="${pALeft}" y1="${h - 26}" x2="${pALeft + pAWidth}" y2="${h - 26}" stroke="${C.ink2}" stroke-width="1"/>`;
+    out += `<line x1="${pALeft}" y1="${topM - 4}" x2="${pALeft}" y2="${h - 26}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    // Panel b headers & grid (per-JAR defects; TOTAL row noted separately)
+    out += `<text x="524" y="16" class="svg-panel-label">b</text>`;
+    out += `<text x="542" y="16" class="svg-title">${t("fig3PanelB")}</text>`;
+    for (const tk of [0, 40, 80, 120, 160]) {
+      const x = scaleB(tk);
+      out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${h - 26 - rowH}" stroke="${C.faint}" stroke-width="0.9"/>`;
+      out += `<text x="${x.toFixed(1)}" y="${h - 11 - rowH}" text-anchor="middle" class="svg-tick">${tk}</text>`;
+    }
+    out += `<line x1="${pBLeft}" y1="${h - 26 - rowH}" x2="${pBLeft + pBWidth}" y2="${h - 26 - rowH}" stroke="${C.ink2}" stroke-width="1"/>`;
+    out += `<line x1="${pBLeft}" y1="${topM - 4}" x2="${pBLeft}" y2="${h - 26 - rowH}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    HEAD_TO_HEAD.forEach(function (d, i) {
+      const y0 = topM + i * rowH;
+      const tipId = "f3_" + i;
+      tips[tipId] = {
+        title: d.name + " (" + fmtInt(d.classes) + " classes)",
+        rows: [
+          [t("tipOuter"), fmtInt(d.outer)],
+          [t("tipJJ"), d.jjDef + "/" + d.outer + " (" + d.jjPct.toFixed(1) + "%)"],
+          [t("tipVF"), d.vfDef + "/" + d.vfOuter + " (" + d.vfPct.toFixed(1) + "%)"],
+          [t("tipCFR"), d.cfrDef + "/" + d.cfrOuter + " (" + d.cfrPct.toFixed(1) + "%)"]
+        ]
+      };
+      if (d.isTotal) {
+        out += `<line x1="4" y1="${y0 - 2}" x2="994" y2="${y0 - 2}" stroke="${C.rule}" stroke-width="1.1"/>`;
+      }
+      out += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      out += `<rect class="hover-bg" x="4" y="${y0}" width="990" height="${rowH - 2}" fill="transparent"/>`;
+      out += `<text x="${pALeft - 8}" y="${y0 + 19}" text-anchor="end" class="svg-row-label" style="font-weight:${d.isTotal ? 700 : 500}">${d.name}</text>`;
+
+      // Panel a: 3 slim grouped bars
+      const bh = 7;
+      out += `<rect x="${pALeft}" y="${y0 + 4}" width="${(scaleA(d.jjPct) - pALeft).toFixed(1)}" height="${bh}" fill="${C.crimson}"/>`;
+      out += `<rect x="${pALeft}" y="${y0 + 12}" width="${(scaleA(d.vfPct) - pALeft).toFixed(1)}" height="${bh}" fill="${C.blue}" fill-opacity="0.85"/>`;
+      out += `<rect x="${pALeft}" y="${y0 + 20}" width="${(scaleA(d.cfrPct) - pALeft).toFixed(1)}" height="${bh}" fill="${C.slate}" fill-opacity="0.72"/>`;
+      out += `<text x="${(pALeft + pAWidth + 6).toFixed(1)}" y="${y0 + 11}" class="svg-tick" style="fill:${C.crimson};font-weight:700">${d.jjPct.toFixed(0)}%</text>`;
+      out += `<text x="${(pALeft + pAWidth + 6).toFixed(1)}" y="${y0 + 20}" class="svg-tick" style="fill:${C.blue}">${d.vfPct.toFixed(1)}%</text>`;
+      out += `<text x="${(pALeft + pAWidth + 6).toFixed(1)}" y="${y0 + 29}" class="svg-tick" style="fill:${C.slate}">${d.cfrPct.toFixed(1)}%</text>`;
+
+      // Panel b: defect count bars (for individual JARs; summary callout for TOTAL)
+      if (!d.isTotal) {
+        out += `<circle cx="${pBLeft}" cy="${y0 + 8}" r="3.4" fill="${C.crimson}"/>`;
+        out += `<rect x="${pBLeft}" y="${y0 + 13}" width="${Math.max(2, scaleB(d.vfDef) - pBLeft).toFixed(1)}" height="6.5" fill="${C.blue}" fill-opacity="0.85"/>`;
+        out += `<rect x="${pBLeft}" y="${y0 + 21}" width="${Math.max(2, scaleB(d.cfrDef) - pBLeft).toFixed(1)}" height="6.5" fill="${C.slate}" fill-opacity="0.72"/>`;
+        out += `<text x="${(scaleB(d.cfrDef) + 8).toFixed(1)}" y="${y0 + 26}" class="svg-tick">${d.jjDef} / ${d.vfDef} / ${d.cfrDef}</text>`;
+      } else {
+        out += `<rect x="${pBLeft}" y="${y0 + 5}" width="424" height="24" rx="2" fill="${cssVar("--paper-alt")}" stroke="${C.light}"/>`;
+        out += `<text x="${pBLeft + 10}" y="${y0 + 21}" class="svg-val">TOTAL: <tspan fill="${C.crimson}">0</tspan> vs <tspan fill="${C.blue}">208</tspan> (Vineflower) vs <tspan fill="${C.slate}">456</tspan> (CFR)</text>`;
+      }
+      out += `</g>`;
+    });
+
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="Head to head comparison vs Vineflower and CFR">${out}</svg>`;
+    bindInteractive(el, tips);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. FIGURE 4: 15-Library Differential Runtime Equivalence Oracle
+  // ---------------------------------------------------------------------------
+  function renderFig4() {
+    const el = document.getElementById("fig-oracle");
+    if (!el) return;
+    const C = {
+      ink: cssVar("--ink"), ink2: cssVar("--ink-2"), ink3: cssVar("--ink-3"),
+      rule: cssVar("--rule-mid"), light: cssVar("--rule-light"), faint: cssVar("--rule-faint"),
+      blue: cssVar("--cerulean"), teal: cssVar("--teal"), ochre: cssVar("--ochre"), crimson: cssVar("--crimson")
+    };
+    const rowH = 22.5;
+    const topM = 36, leftM = 186, plotW = 460;
+    const h = topM + RUNTIME_ORACLE.length * rowH + 32;
+    const maxCls = 190;
+    const scaleX = function (v) { return leftM + (v / maxCls) * plotW; };
+    const tips = {};
+    let out = `<text x="4" y="16" class="svg-panel-label">a</text>`;
+    out += `<text x="22" y="16" class="svg-title">${t("fig4PanelA")}</text>`;
+
+    for (const tk of [0, 50, 100, 150]) {
+      const x = scaleX(tk);
+      out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${h - 28}" stroke="${C.faint}" stroke-width="0.9"/>`;
+      out += `<text x="${x.toFixed(1)}" y="${h - 12}" text-anchor="middle" class="svg-tick">${tk}</text>`;
+    }
+    out += `<line x1="${leftM}" y1="${h - 28}" x2="${leftM + plotW}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
+    out += `<line x1="${leftM}" y1="${topM - 4}" x2="${leftM}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    RUNTIME_ORACLE.forEach(function (d, i) {
+      const y = topM + i * rowH;
+      const wReb = scaleX(d.rebuilt) - leftM;
+      const wOrig = scaleX(d.rebuilt + d.orig) - scaleX(d.rebuilt);
+      const tipId = "f4_" + i;
+      tips[tipId] = {
+        title: d.name,
+        rows: [
+          [t("tipSplit"), waveLabel(d.wave)],
+          [t("tipRebuilt"), fmtInt(d.rebuilt)],
+          [t("tipOrig"), fmtInt(d.orig)],
+          [t("tipMode"), d.orig === 0 ? t("rebuiltOnly") : t("fallback")],
+          [t("tipBytes"), d.lines + " lines / " + fmtInt(d.bytes) + " B"]
+        ]
+      };
+      out += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      out += `<rect class="hover-bg" x="4" y="${y}" width="992" height="${rowH}" fill="transparent"/>`;
+      out += `<text x="${leftM - 8}" y="${y + 15}" text-anchor="end" class="svg-row-label">${d.name}</text>`;
+      out += `<rect x="${leftM}" y="${y + 5}" width="${wReb.toFixed(1)}" height="12" rx="1.5" fill="${C.blue}"/>`;
+      if (d.orig > 0) {
+        out += `<rect x="${(leftM + wReb).toFixed(1)}" y="${y + 5}" width="${wOrig.toFixed(1)}" height="12" rx="1.5" fill="${C.ochre}"/>`;
+      }
+      const xEnd = leftM + wReb + wOrig + 8;
+      const clsTxt = d.orig === 0 ? `${d.rebuilt} / 0` : `${d.rebuilt} / ${d.orig}`;
+      out += `<text x="${xEnd.toFixed(1)}" y="${y + 15}" class="svg-tick">${clsTxt}  <tspan fill="${C.ink3}">(${fmtInt(d.bytes)} B)</tspan></text>`;
+      // Status badge on right
+      out += `<text x="990" y="${y + 15}" text-anchor="end" class="svg-tick" style="fill:${C.teal};font-weight:700">✓ ${t("identical")}</text>`;
+      if (d.bugCaught) {
+        out += `<rect x="768" y="${y + 3}" width="118" height="16" rx="2" fill="${cssVar("--crimson-soft")}" stroke="${C.crimson}" stroke-width="0.7"/>`;
+        out += `<text x="827" y="${y + 14.5}" text-anchor="middle" class="svg-tick" style="fill:${C.crimson};font-size:9.2px;font-weight:700">${t("bugTag")}</text>`;
+      }
+      out += `</g>`;
+    });
+
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="15-library differential runtime equivalence oracle">${out}</svg>`;
+    bindInteractive(el, tips);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. FIGURE 5: Production Android APKs (11 Apps, 91,386 Classes)
+  // ---------------------------------------------------------------------------
+  function renderFig5() {
+    const el = document.getElementById("fig-apks");
+    if (!el) return;
+    const C = {
+      ink: cssVar("--ink"), ink2: cssVar("--ink-2"), ink3: cssVar("--ink-3"),
+      rule: cssVar("--rule-mid"), light: cssVar("--rule-light"), faint: cssVar("--rule-faint"),
+      crimson: cssVar("--crimson"), blue: cssVar("--cerulean"), teal: cssVar("--teal"), ochre: cssVar("--ochre")
+    };
+    const rowH = 25, topM = 38, leftM = 186, plotW = 308;
+    const h = topM + APKS.length * rowH + 34;
+    const scaleX = function (v) { return leftM + ((Math.max(60, v) - 60) / 40) * plotW; };
+    const tips = {};
+    let out = `<text x="4" y="16" class="svg-panel-label">a</text>`;
+    out += `<text x="22" y="16" class="svg-title">${t("fig5PanelA")}</text>`;
+
+    for (const tk of [60, 70, 80, 90, 100]) {
+      const x = scaleX(tk);
+      out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${h - 28}" stroke="${C.faint}" stroke-width="0.9"/>`;
+      out += `<text x="${x.toFixed(1)}" y="${h - 12}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
+    }
+    // Overall mean vertical dashed line (85.4%)
+    const xMean = scaleX(85.4);
+    out += `<line x1="${xMean.toFixed(1)}" y1="${topM - 6}" x2="${xMean.toFixed(1)}" y2="${h - 28}" stroke="${C.crimson}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
+    out += `<text x="${(xMean + 4).toFixed(1)}" y="${topM - 8}" class="svg-tick" style="fill:${C.crimson};font-weight:700">${t("overall")} 85.4%</text>`;
+    out += `<line x1="${leftM}" y1="${h - 28}" x2="${leftM + plotW}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
+    out += `<line x1="${leftM}" y1="${topM - 4}" x2="${leftM}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    APKS.forEach(function (d, i) {
+      const y = topM + i * rowH;
+      const bw = scaleX(d.pct) - leftM;
+      const col = d.unseen ? C.teal : C.blue;
+      const tipId = "f5_" + i;
+      tips[tipId] = {
+        title: d.name,
+        rows: [
+          [t("tipSplit"), d.unseen ? t("unseenTag") : (lang() === "zh" ? "已知" : "Known")],
+          [t("tipDex"), d.dex],
+          [t("tipCls"), fmtInt(d.classes)],
+          ["DEX stubs / VerifyError", "0 / 0"],
+          [t("tipStubs"), fmtInt(d.stubs)],
+          [t("tipLower"), d.pct.toFixed(1) + "%"]
+        ]
+      };
+      out += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      out += `<rect class="hover-bg" x="4" y="${y}" width="596" height="${rowH}" fill="transparent"/>`;
+      out += `<text x="${leftM - 8}" y="${y + 16}" text-anchor="end" class="svg-row-label">${d.name.replace(/\.apk$/, "")}</text>`;
+      out += `<rect x="${leftM}" y="${y + 6}" width="${bw.toFixed(1)}" height="12" rx="1.5" fill="${col}" fill-opacity="0.86"/>`;
+      out += `<text x="${(leftM + bw + 6).toFixed(1)}" y="${y + 16}" class="svg-tick" style="fill:${col};font-weight:700">${d.pct.toFixed(1)}%</text>`;
+      out += `<text x="598" y="${y + 16}" text-anchor="end" class="svg-sub">${fmtInt(d.classes)} cls</text>`;
+      out += `</g>`;
+    });
+
+    // Panel b: 3-Stage Reliability Funnel (right side)
+    const bx = 628, bw = 364;
+    out += `<line x1="612" y1="8" x2="612" y2="${h - 8}" stroke="${C.light}" stroke-width="1"/>`;
+    out += `<text x="${bx}" y="16" class="svg-panel-label">b</text>`;
+    out += `<text x="${bx + 18}" y="16" class="svg-title">${t("fig5PanelB")}</text>`;
+
+    const stages = [
+      {
+        title: t("stageA"), pct: 100, col: C.teal, bg: cssVar("--teal-soft"),
+        m1: "91,386 / 91,386 (100.0%)",
+        m2: lang() === "zh" ? "0 类壳 · 0 DEX 方法桩 · 0 JVM VerifyError" : "0 class shells · 0 DEX stubs · 0 JVM VerifyError"
+      },
+      {
+        title: t("stageB"), pct: 100, col: C.blue, bg: cssVar("--cerulean-soft"),
+        m1: "91,386 .java · 0 syntax errors",
+        m2: lang() === "zh" ? "0 整类桩 · 99.6%+ 实体方法结构化（1,150 桩）" : "0 whole-class stubs · 99.6%+ methods structured (1,150 stubs)"
+      },
+      {
+        title: t("stageC"), pct: 85.4, col: C.crimson, bg: cssVar("--crimson-soft"),
+        m1: "78,052 / 91,386 (≥ 85.4%)",
+        m2: lang() === "zh" ? "纯常量池幻影类路径保守下界（盲测 89.0 / 87.0 / 84.6%）" : "Constant-pool phantom lower bound (unseen: 89.0 / 87.0 / 84.6%)"
+      }
+    ];
+    stages.forEach(function (st, i) {
+      const sy = 44 + i * 96;
+      out += `<rect x="${bx}" y="${sy}" width="${bw}" height="78" rx="3" fill="${st.bg}" stroke="${st.col}" stroke-width="1.1"/>`;
+      out += `<text x="${bx + 12}" y="${sy + 20}" class="svg-axis-label" style="fill:${st.col}">${st.title}</text>`;
+      out += `<text x="${bx + 12}" y="${sy + 40}" class="svg-val" style="font-size:12.5px">${st.m1}</text>`;
+      out += `<text x="${bx + 12}" y="${sy + 57}" class="svg-sub">${st.m2}</text>`;
+      out += `<rect x="${bx + 12}" y="${sy + 65}" width="${bw - 24}" height="5" rx="1" fill="${cssVar("--paper-card")}"/>`;
+      out += `<rect x="${bx + 12}" y="${sy + 65}" width="${((st.pct / 100) * (bw - 24)).toFixed(1)}" height="5" rx="1" fill="${st.col}"/>`;
+      if (i < 2) {
+        out += `<text x="${bx + bw / 2}" y="${sy + 92}" text-anchor="middle" class="svg-tick">↓</text>`;
+      }
+    });
+
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="Production Android APK evaluation across 91,386 classes">${out}</svg>`;
+    bindInteractive(el, tips);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8. FIGURE 6: Single-Thread Decompilation Throughput
+  // ---------------------------------------------------------------------------
+  function renderFig6() {
+    const el = document.getElementById("fig-throughput");
+    if (!el) return;
+    const C = {
+      ink: cssVar("--ink"), ink2: cssVar("--ink-2"), ink3: cssVar("--ink-3"),
+      rule: cssVar("--rule-mid"), light: cssVar("--rule-light"), faint: cssVar("--rule-faint"),
+      crimson: cssVar("--crimson"), blue: cssVar("--cerulean"), ochre: cssVar("--ochre")
+    };
+    const leftM = 128, topM = 36, plotW = 650, rowH = 26;
+    const h = topM + THROUGHPUT.length * rowH + 34;
+    const scaleX = function (v) { return leftM + (v / 360) * plotW; };
+    const tips = {};
+    let out = `<text x="4" y="16" class="svg-panel-label">a</text>`;
+    out += `<text x="22" y="16" class="svg-title">${t("fig6PanelA")}</text>`;
+
+    for (const tk of [0, 100, 200, 300, 360]) {
+      const x = scaleX(tk);
+      out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${h - 28}" stroke="${C.faint}" stroke-width="0.9"/>`;
+      out += `<text x="${x.toFixed(1)}" y="${h - 12}" text-anchor="middle" class="svg-tick">${tk}</text>`;
+    }
+    const xOverall = scaleX(115);
+    const xExcl = scaleX(268);
+    out += `<line x1="${xOverall.toFixed(1)}" y1="${topM - 6}" x2="${xOverall.toFixed(1)}" y2="${h - 28}" stroke="${C.ochre}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
+    out += `<text x="${(xOverall + 4).toFixed(1)}" y="${topM - 8}" class="svg-tick" style="fill:${C.ochre};font-weight:700">${t("overall")}: 115 cls/s</text>`;
+    out += `<line x1="${xExcl.toFixed(1)}" y1="${topM - 6}" x2="${xExcl.toFixed(1)}" y2="${h - 28}" stroke="${C.blue}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
+    out += `<text x="${(xExcl + 4).toFixed(1)}" y="${topM - 8}" class="svg-tick" style="fill:${C.blue};font-weight:700">${t("exclOutlier")}: ~268 cls/s</text>`;
+    out += `<line x1="${leftM}" y1="${h - 28}" x2="${leftM + plotW}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
+    out += `<line x1="${leftM}" y1="${topM - 4}" x2="${leftM}" y2="${h - 28}" stroke="${C.ink2}" stroke-width="1"/>`;
+
+    THROUGHPUT.forEach(function (d, i) {
+      const y = topM + i * rowH;
+      const bw = scaleX(d.cps) - leftM;
+      const col = d.outlier ? C.ochre : C.crimson;
+      const tipId = "f6_" + i;
+      tips[tipId] = {
+        title: d.name,
+        rows: [
+          [t("tipCls"), fmtInt(d.classes)],
+          [t("tipSec"), d.sec.toFixed(2) + " s"],
+          [t("tipCps"), d.cps + " classes/s"]
+        ]
+      };
+      out += `<g class="svg-interactive" data-tip-id="${tipId}">`;
+      out += `<rect class="hover-bg" x="4" y="${y}" width="992" height="${rowH}" fill="transparent"/>`;
+      out += `<text x="${leftM - 8}" y="${y + 17}" text-anchor="end" class="svg-row-label">${d.name}</text>`;
+      out += `<rect x="${leftM}" y="${y + 6}" width="${bw.toFixed(1)}" height="13" rx="1.5" fill="${col}" fill-opacity="0.86"/>`;
+      out += `<text x="${(leftM + bw + 8).toFixed(1)}" y="${y + 17}" class="svg-tick" style="fill:${col};font-weight:700">${d.cps} cls/s <tspan fill="${C.ink3}" font-weight="400">(${d.classes} cls · ${d.sec.toFixed(2)}s)${d.outlier ? " — " + t("outlierNote") : ""}</tspan></text>`;
+      out += `</g>`;
+    });
+
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="Single-thread end-to-end decompile throughput">${out}</svg>`;
+    bindInteractive(el, tips);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9. Auto-rendered LaTeX booktabs Raw Data Tables
+  // ---------------------------------------------------------------------------
+  function renderTables() {
+    const isZh = lang() === "zh";
+
+    // Table 1: All 29 JARs (v1.0.0 GA)
+    const tJars = document.getElementById("tbl-jars-body");
+    if (tJars) {
+      let html = "";
+      JARS_V1.forEach(function (d) {
+        const cls = d.wave === "known" ? "wave-known" : d.wave === "w1" ? "wave-w1" : d.wave === "w2" ? "wave-w2" : d.wave === "w3" ? "wave-w3" : "wave-kotlin";
+        html += `<tr>
+          <td><code>${d.name}</code> <span class="wave-badge ${cls}">${waveLabel(d.wave)}</span></td>
+          <td>${d.java}</td>
+          <td class="num-col col-hi">${fmtInt(d.clean)} / ${fmtInt(d.total)}</td>
+          <td class="num-col">${d.v015 == null ? "—" : d.v015.toFixed(1) + "%"}</td>
+          <td class="num-col ${d.v100 === 100 ? "col-ok" : ""}">${d.v100.toFixed(2)}%</td>
+          <td class="num-col">${d.errLines}</td>
+          <td class="num-col">0</td>
+          <td class="num-col">${d.stubs}</td>
+          <td class="num-col col-ok">${fmtInt(d.verOk)} / 0</td>
+        </tr>`;
+      });
+      html += `<tr class="row-subtotal">
+        <td colspan="2">${isZh ? "28 个纯 Java JAR 合计" : "All 28 Pure-Java JARs"}</td>
+        <td class="num-col col-hi">12,850 / 12,881</td>
+        <td class="num-col">—</td>
+        <td class="num-col col-ok">99.76%</td>
+        <td class="num-col">44</td>
+        <td class="num-col">0</td>
+        <td class="num-col">7</td>
+        <td class="num-col col-ok">28 / 28 (0 err)</td>
+      </tr>
+      <tr class="row-total">
+        <td colspan="2">${isZh ? "全部 29 个 JAR 合计（含纯 Kotlin）" : "All 29 JARs Total (incl. Kotlin)"}</td>
+        <td class="num-col col-hi">13,463 / 13,748</td>
+        <td class="num-col">—</td>
+        <td class="num-col">97.93%</td>
+        <td class="num-col">542</td>
+        <td class="num-col">0</td>
+        <td class="num-col">88</td>
+        <td class="num-col col-ok">29 / 29 (0 err)</td>
+      </tr>`;
+      tJars.innerHTML = html;
+    }
+
+    // Table 2: Head-to-Head vs CFR & Vineflower
+    const tH2H = document.getElementById("tbl-h2h-body");
+    if (tH2H) {
+      tH2H.innerHTML = HEAD_TO_HEAD.map(function (d) {
+        return `<tr class="${d.isTotal ? "row-total" : ""}">
+          <td>${d.isTotal ? (isZh ? "合计" : "Total") : "<code>" + d.name + "</code> (" + fmtInt(d.classes) + ")"}</td>
+          <td class="num-col col-hi">${d.jjDef}/${fmtInt(d.outer)} (${d.jjPct.toFixed(1)}%)</td>
+          <td class="num-col">${d.vfDef}/${fmtInt(d.vfOuter)} (${d.vfPct.toFixed(1)}%)</td>
+          <td class="num-col">${d.cfrDef}/${fmtInt(d.cfrOuter)} (${d.cfrPct.toFixed(1)}%)</td>
+        </tr>`;
+      }).join("");
+    }
+
+    // Table 3: 15-library Runtime Oracle
+    const tOr = document.getElementById("tbl-oracle-body");
+    if (tOr) {
+      tOr.innerHTML = RUNTIME_ORACLE.map(function (d) {
+        const mode = d.orig === 0 ? `<span class="col-ok">${t("rebuiltOnly")}</span>` : t("fallback");
+        return `<tr>
+          <td><code>${d.name}</code></td>
+          <td>${d.work}</td>
+          <td class="num-col">${d.lines} / ${fmtInt(d.bytes)}</td>
+          <td class="num-col">${d.rebuilt} / ${d.orig}</td>
+          <td>${mode}</td>
+          <td class="num-col col-ok">✓ ${t("identical")}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    // Table 4: 11 APKs
+    const tApk = document.getElementById("tbl-apks-body");
+    if (tApk) {
+      let html = APKS.map(function (d) {
+        return `<tr>
+          <td><code>${d.name}</code>${d.unseen ? ' <span class="wave-badge wave-w3">' + t("unseenTag") + "</span>" : ""}</td>
+          <td class="num-col">${d.dex}</td>
+          <td class="num-col">${fmtInt(d.classes)}</td>
+          <td class="num-col col-ok">0 / 0</td>
+          <td class="num-col col-ok">0</td>
+          <td class="num-col">${d.stubs}</td>
+          <td class="num-col">0</td>
+          <td class="num-col col-hi">${d.pct.toFixed(1)}%</td>
+        </tr>`;
+      }).join("");
+      html += `<tr class="row-total">
+        <td>${isZh ? "合计 (11 应用)" : "Total (11 APKs)"}</td>
+        <td class="num-col">19 (035–039)</td>
+        <td class="num-col">91,386</td>
+        <td class="num-col col-ok">0 / 0</td>
+        <td class="num-col col-ok">0</td>
+        <td class="num-col">1,150</td>
+        <td class="num-col">0</td>
+        <td class="num-col col-hi">85.4%</td>
+      </tr>`;
+      tApk.innerHTML = html;
+    }
+
+    // Table 5: Historical 34 JARs (v0.3.0)
+    const tHist = document.getElementById("tbl-hist-body");
+    if (tHist) {
+      let html = HISTORICAL_34.map(function (r) {
+        return `<tr><td><code>${r[0]}</code></td><td class="num-col">${fmtInt(r[1])} / ${fmtInt(r[1])}</td><td class="num-col col-ok">100.0%</td><td class="num-col">0</td><td class="num-col">0</td><td class="num-col col-ok">YES</td></tr>`;
+      }).join("");
+      html += `<tr class="row-total"><td>${isZh ? "合计 (34 库)" : "Total (34 JARs)"}</td><td class="num-col">18,759 / 18,759</td><td class="num-col col-ok">100.0%</td><td class="num-col">0</td><td class="num-col">0</td><td class="num-col col-ok">34 / 34</td></tr>`;
+      tHist.innerHTML = html;
+    }
+  }
+
+  function renderAll() {
+    renderFig1();
+    renderFig2();
+    renderFig3();
+    renderFig4();
+    renderFig5();
+    renderFig6();
+    renderTables();
+  }
+
+  function bindFigControls() {
+    document.querySelectorAll("[data-fig2-wave]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        fig2Wave = btn.getAttribute("data-fig2-wave");
+        document.querySelectorAll("[data-fig2-wave]").forEach(function (b) {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        renderFig2();
+      });
+    });
+    document.querySelectorAll("[data-fig2-scale]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        fig2Zoom = btn.getAttribute("data-fig2-scale") === "zoom";
+        document.querySelectorAll("[data-fig2-scale]").forEach(function (b) {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        renderFig2();
+      });
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    bindFigControls();
+    renderAll();
+
+    // Re-render SVG charts whenever theme or language changes
+    const obs = new MutationObserver(function () {
+      renderAll();
+    });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-lang"]
+    });
+  });
+
+  window.JavaJiveCharts = { renderAll: renderAll };
+})();
