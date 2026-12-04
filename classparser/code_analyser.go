@@ -3,7 +3,6 @@ package javaclassparser
 import (
 	"fmt"
 
-	"github.com/samber/lo"
 	"github.com/yaklang/javajive/classparser/decompiler"
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -390,16 +389,12 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 			CatchType: entry.CatchType,
 		})
 	}
-	attrInterfaces := lo.Filter(dumper.obj.Attributes, func(item AttributeInfo, index int) bool {
-		_, ok := item.(*BootstrapMethodsAttribute)
-		return ok
-	})
-	attrs := lo.Map(attrInterfaces, func(item AttributeInfo, index int) *BootstrapMethodsAttribute {
-		return item.(*BootstrapMethodsAttribute)
-	})
 	var bootstrapMethod []*BootstrapMethod
-	if len(attrs) > 0 {
-		bootstrapMethod = attrs[0].BootstrapMethods
+	for _, attribute := range dumper.obj.Attributes {
+		if methods, ok := attribute.(*BootstrapMethodsAttribute); ok {
+			bootstrapMethod = methods.BootstrapMethods
+			break
+		}
 	}
 	for _, method := range bootstrapMethod {
 		val := GetValueFromCP(pool, int(method.BootstrapMethodRef))

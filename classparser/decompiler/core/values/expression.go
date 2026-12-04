@@ -28,17 +28,9 @@ type NewExpression struct {
 	Length             []JavaValue
 	ArgumentsGetter    func() string
 	Initializer        []JavaValue
-	// ConstructorCall holds the invokespecial `<init>` call whose arguments this `new T(...)`
-	// renders through ArgumentsGetter. The arguments live ONLY inside that closure (string
-	// rendering), so without this back-reference any value-tree traversal — most importantly
-	// RewriteVar's idReplaceMap ReplaceVar pass — cannot reach the argument SlotValues. A
-	// constructor argument that is a freshly-bound local then keeps the stale slot-derived
-	// `varN` name minted before renaming while its declaration is renamed, so the call site and
-	// the declaration disagree and a colliding `varN` resolves to the wrong same-name variable
-	// (commons-codec DaitchMokotoffSoundex: `new Rule(p, q, parts, ...)` instead of
-	// `new Rule(p, q, r, ...)`). ReplaceVar recurses into ConstructorCall.Arguments only, never
-	// its Object (which is this same NewExpression — recursing it would loop). Kill-switch:
-	// legacy option.
+	// ConstructorCall keeps a traversable reference to the invokespecial operands used by
+	// ArgumentsGetter. Variable replacement can then reach constructor arguments rendered by the
+	// closure.
 	ConstructorCall *FunctionCallExpression
 }
 
@@ -479,21 +471,11 @@ func (j *JavaExpression) String(funcCtx *class_context.ClassContext) string {
 	case GT, SUB:
 		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("(%s) %s (%s)", vs[0], j.Op, vs[1]))
 	default:
-		// `field != genericCall()` incomparable-generics repair: when one operand is a same-class field
-		// whose declared generic type is `X<typevar>` and the other is a same-raw method call that javac
-		// infers standalone (a generic method with a free return type var, e.g. Cut.aboveAll() inferring
-		// `Cut<Comparable>`), the == / != operands are mutually incomparable (`Cut<C>` vs `Cut<Comparable>`).
-		// A raw cast on the call operand restores comparability and is always safe on ==. See
-		// incomparableGenericFieldVsCallCast..
+		// A same-erasure generic invocation may infer arguments that make
+		// it incomparable with the other operand under JLS 15.21.3.
 		if j.Op == EQ || j.Op == NEQ {
-			// Boolean-vs-int-ternary comparison collapse (spring-core ASM MethodVisitor.visitMethodInsn,
-			// MethodWriter.putAttributes): javac materializes a boolean sub-expression that feeds an int
-			// comparison as `cond ? 1 : 0`, and a boolean local/param compared against it renders
-			// `(boolVar) != ((cond) ? (1) : (0))`, which javac rejects ("incomparable types: boolean and
-			// int"). Since the `? 1 : 0` (resp. `? 0 : 1`) ternary IS the int form of the boolean `cond`
-			// (resp. `!cond`), the comparison is exactly `boolVar <op> cond`. Collapse it. Only fires when
-			// one operand is boolean-typed and the other is a literal-0/1 boolean-materialization ternary,
-			// so it can only fix, never alter, semantics.=1.
+			// javac can materialize a boolean as 0 or 1 for integer comparison. Recover a boolean
+			// comparison when the other operand is already boolean.
 			if collapsed, ok := boolVsIntTernaryCollapse(j.Values[0], j.Values[1], j.Op, funcCtx); ok {
 				return finishExpressionRender(funcCtx, guard, collapsed)
 			}
@@ -623,17 +605,8 @@ func boolMaterializationCondition(v JavaValue, funcCtx *class_context.ClassConte
 	return nil, false
 }
 
-// incomparableGenericFieldVsCallCast detects the `field <op> genericCall()` (op ∈ {==, !=}) shape where
-// one operand is a SAME-CLASS field whose declared generic type is `X<..typevar..>` and the OTHER is a
-// method call of the SAME raw erasure. In source such a call is a poly expression, but in a bare
-// == / != there is NO target type, so javac infers the method's free return type variable to its bound
-// (guava's `<C extends Comparable<?>> Cut<C> aboveAll()` -> `Cut<Comparable>`), which is incomparable
-// with the field's `Cut<C>` ("incomparable types: Cut<C> and Cut<Comparable>"). The original source used
-// an explicit type witness (`Cut.<C>aboveAll()`) that bytecode erases. A raw cast to the shared erasure
-// on the call operand restores comparability and is ALWAYS safe on == / != (raw and parameterized of the
-// same type are mutually comparable), so it can only fix, never break, a comparison. Returns the raw
-// erasure name to cast to and the index (0 or 1) of the operand to wrap, or ("", -1). Kill-switch
-// legacy option.
+// incomparableGenericFieldVsCallCast restores comparability when invariant type arguments make
+// a same-erasure field and call result incomparable under JLS 15.21.3.
 func (j *JavaExpression) incomparableGenericFieldVsCallCast(funcCtx *class_context.ClassContext) (string, int) {
 
 	if funcCtx == nil || len(j.Values) != 2 {
@@ -650,10 +623,8 @@ func (j *JavaExpression) incomparableGenericFieldVsCallCast(funcCtx *class_conte
 	return "", -1
 }
 
-// incomparableClassCmpRawCast detects `Class<A> == Class<B>` / `!=` where A and B differ
-// (jackson NumberSerializer `this.handledType() == BigDecimal.class`: Class<Number> vs
-// Class<BigDecimal>). A raw `(Class)` on the non-literal operand restores comparability.
-// .
+// incomparableClassCmpRawCast restores reference comparability between distinct
+// parameterizations of Class.
 func (j *JavaExpression) incomparableClassCmpRawCast(funcCtx *class_context.ClassContext) (string, int) {
 	if funcCtx == nil || len(j.Values) != 2 {
 		return "", -1
@@ -755,7 +726,7 @@ func genericFieldVsCallRaw(funcCtx *class_context.ClassContext, fieldCand, callC
 }
 
 // hasTopLevelTypeParamArg reports whether the outermost type-argument list of a rendered generic type
-// string (e.g. "Cut<C>", "Map<K, V>", "Entry<Range<K>, V>") contains at least one bare argument that is
+// string (e.g. "Box<C>", "Map<K, V>", "Entry<List<K>, V>") contains at least one bare argument that is
 // an in-scope type variable. Nested arguments are split at depth 0 only.
 func hasTopLevelTypeParamArg(funcCtx *class_context.ClassContext, s string) bool {
 	open := strings.IndexByte(s, '<')
@@ -783,7 +754,7 @@ func hasTopLevelTypeParamArg(funcCtx *class_context.ClassContext, s string) bool
 	return funcCtx.IsTypeParam(strings.TrimSpace(inner[start:]))
 }
 
-// erasureNameLocal strips a rendered generic type string to its raw name ("Cut<C>" -> "Cut"). It is the
+// erasureNameLocal strips a rendered generic type string to its raw name ("Box<C>" -> "Box"). It is the
 // values-package twin of the statements-package erasureName helper.
 func erasureNameLocal(s string) string {
 	if i := strings.IndexByte(s, '<'); i >= 0 {
@@ -918,20 +889,8 @@ func NewBinaryExpression(value1, value2 JavaValue, op string, typ types.JavaType
 	}
 }
 
-// promoteBinaryNumericResult applies JLS 5.6.2 binary numeric promotion to the result type of an
-// arithmetic/bitwise/shift binary operator: when both operands are in the int computational category
-// (byte/char/short/int) the operation is evaluated in int and yields int — never the narrower operand
-// type. The bytecode confirms this (iadd/iand/ishl/... consume and produce the int stack category;
-// there is NO byte/short/char arithmetic opcode), so reporting a narrow operand type for the result
-// disagrees with javac. That disagreement defeated both the slot-merge in AssignVar (a `byte + 256`
-// reassign looked byte-typed, matched the slot type, and never widened the slot to int) and the
-// store/return narrowing-cast rendering (which keys off an int-typed value), producing uncompilable
-// "possible lossy conversion from int to byte" stores (commons-codec Base32/Base64
-// `byte b = in[i++]; if (b < 0) b = b + 256;`). The narrowing cast is reintroduced precisely at the
-// byte/short/char-typed use sites (declaration/return/arg/array-store). Only a byte/char/short result
-// is promoted: int stays int and long/float/double already carry the wider category via `typ`. The
-// boolean &|^ case (handled just above) and comparison operators are left untouched. Kill-switch:
-// legacy option.
+// promoteBinaryNumericResult implements JLS 5.6 binary numeric promotion. Byte, char and short
+// operands produce an int result.
 func promoteBinaryNumericResult(op string, resultType types.JavaType) types.JavaType {
 	switch op {
 	case ADD, SUB, MUL, DIV, REM, AND, OR, XOR, SHL, SHR, USHR:
@@ -1062,13 +1021,8 @@ func (f *FunctionCallExpression) replaceVarBudget(oldId *utils.VariableId, newId
 }
 
 func (f *FunctionCallExpression) Type() types.JavaType {
-	// Phase 3 (generic.go) limited generic instantiation (Bug AH): the descriptor return type is
-	// erased (Iterable<T>.iterator() -> raw Iterator, Iterator<T>.next() -> Object), so a slot typed
-	// from such a call loses its element type and later uses fail to recompile (`Object cannot be
-	// converted to T`, guava PairwiseEquivalence). When the receiver carries concrete type arguments
-	// and the method is a known JDK container method, substitute the receiver's args into the JDK
-	// signature to recover the instantiated return (Iterator<T>, then T). Kill-switch:
-	// legacy option. Conservative: only the small provably-correct JDK table fires.
+	// A method descriptor erases generic class arguments. Substitute the receiver's type arguments
+	// before using a generic invocation's source result.
 	if inst := f.instantiatedReturnType(); inst != nil {
 		return inst.Copy()
 	}
@@ -1136,7 +1090,7 @@ func (f *FunctionCallExpression) receiverParamTypeArgsQuery(funcCtx *class_conte
 			return raw, args
 		}
 	case *CastExpression:
-		if raw, args := expandReceiverReturnType(funcCtx, provedCastTypeVar(funcCtx, x, query)); raw != "" {
+		if raw, args := expandReceiverReturnType(funcCtx, provedSourceValueTypeQuery(funcCtx, x, query)); raw != "" {
 			return raw, args
 		}
 	}
@@ -1353,6 +1307,9 @@ func provedSourceValueTypeQuery(funcCtx *class_context.ClassContext, val JavaVal
 		}
 	case *CastExpression:
 		if x != nil && x.OriginalCheckCast && !x.Binding {
+			if target := x.parameterizedCheckCast(funcCtx, query); target != nil {
+				return target
+			}
 			return provedCastTypeVar(funcCtx, x, query)
 		}
 	}
@@ -1460,19 +1417,8 @@ func retainedSourceValueType(funcCtx *class_context.ClassContext, val JavaValue)
 	return nil
 }
 
-// RecoverThisFieldInstantiatedType recovers the real, instantiated generic type of a `this.field` read
-// (fieldRead is the field-access value, a RefMember whose object is `this`). It returns the field's
-// same-class generic Signature when present (`funcCtx.FieldSignature`), else -- for an INHERITED field
-// whose Signature lives in a superclass and is therefore absent from the current class's
-// FieldSignatures -- it walks the class hierarchy with type-argument substitution
-// (types.ResolveInstantiatedFieldType). `this` starts at the current class with an IDENTITY
-// type-argument mapping (each class formal -> itself, built from the authoritative class Signature), so
-// the recovered field type's args are the current class's own in-scope variables (denotable at the use
-// site). Canonical cases: guava RegularContiguousSet<C> `this.domain` -> `DiscreteDomain<C>` (feeds
-// receiverParamTypeArgs) and RegularImmutableSortedSet<E> `this.comparator` -> `Comparator<? super E>`
-// (feeds the inherited-field return cast). Returns nil when fieldRead is not a `this.field` read, the
-// field has no recoverable generic Signature, or the hierarchy leaves the jar. Kill-switch
-// legacy optiongates the inherited (cross-class) leg only; the same-class leg is always on.
+// RecoverThisFieldInstantiatedType resolves a this field through its declaring class's
+// Signature and substitutes any inherited formals.
 func RecoverThisFieldInstantiatedType(funcCtx *class_context.ClassContext, fieldRead JavaValue) types.JavaType {
 	if funcCtx == nil || fieldRead == nil {
 		return nil
@@ -1503,13 +1449,8 @@ func RecoverThisFieldInstantiatedType(funcCtx *class_context.ClassContext, field
 	return nil
 }
 
-// instantiatedParamType applies InstantiateJDKMethodParam using the receiver's parameterized type to
-// recover the generic type of the i-th parameter (which the descriptor erases to its bound), or nil
-// to keep the erased descriptor parameter. Feeding the instantiated type back into ArgumentStrings
-// lets the existing cast logic re-emit the source's `(V)`/`(T)` argument cast (the fastjson2
-// BiConsumer.accept / Map.put generic-erasure blocker). The receiver may be a parameterized local /
-// parameter / this, OR a same-class parameterized field (see receiverParamTypeArgs). Kill-switch
-// legacy option.
+// instantiatedParamType projects the chosen platform formal through the receiver's generic
+// type so argument rendering can restore an erased source conversion.
 func (f *FunctionCallExpression) instantiatedParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
 	instantiated, _ := f.instantiatedParamTypeInfo(i, funcCtx)
 	return instantiated
@@ -1542,25 +1483,14 @@ func (f *FunctionCallExpression) instantiatedParamTypeInfo(i int, funcCtx *class
 	return inst, lowerBound
 }
 
-// sameClassMethodParamType recovers the i-th formal parameter type of a call to a same-class generic
-// method on `this` (e.g. `this.tailSet(objVal)` where the current class declares
-// `SortedSet<E> tailSet(E)`), so the descriptor-erased `(E)` argument cast can be re-emitted (guava
-// Forwarding* / collection family: `Object cannot be converted to E/K/V/N/C`). It reads the callee's
-// generic Signature from funcCtx.MethodSignatures (recorded per class in the dumper) and parses it on
-// demand. SAFETY: returns the type ONLY when the formal is a bare CLASS-scope type variable -- never a
-// method-scope `<T>` parameter (which is not in scope at the call site, so a `(T)` cast there would not
-// compile) and never a concrete type (a real mismatch must not be blanket-cast). Kill-switch
-// legacy option.
+// sameClassMethodParamType recovers a generic this-invocation formal from the selected
+// same-class method Signature.
 func (f *FunctionCallExpression) sameClassMethodParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
 	if f.IsStatic || f.Object == nil || funcCtx == nil {
 		return nil
 	}
-	// A `super.m()` call (invokespecial to a NON-current class) must not be treated as a same-class
-	// call -- its signature lives in the superclass, not funcCtx.MethodSignatures. But a PRIVATE
-	// same-class method is ALSO invokespecial (its target class IS the current class), and its
-	// signature IS in funcCtx.MethodSignatures, so it must still be handled (guava AbstractBiMap
-	// `this.updateInverseMap(k, b, objVal, v)` where param 3 is V -> needs `(V) objVal`). Focused
-	// sub-switch legacy optionrestores the legacy blanket-skip of invokespecial.
+	// Private same-class invokespecial calls can use the current class's Signature. A superclass
+	// invokespecial uses its own declaration.
 	if f.IsSpecialInvoke {
 		// funcCtx.ClassName may be empty in some method rendering contexts; fall back to checking
 		// whether the call's target class matches the class whose type params are in funcCtx
@@ -1584,15 +1514,8 @@ func (f *FunctionCallExpression) sameClassMethodParamType(i int, funcCtx *class_
 		sig = funcCtx.MethodSignatureByDesc(f.FunctionName, f.Descriptor)
 	}
 	if sig == "" {
-		// Fallback: the method has no Signature attribute (non-generic method), but its descriptor
-		// formal is raw `java.lang.Class` and the declaring class has exactly one type variable.
-		// The decompiler renders the formal as `Class<L>` (from the class Signature), so a raw `Class`
-		// argument (e.g. from getComponentType()'s erased descriptor return) cannot convert to
-		// `Class<L>` without an unchecked cast ("Class<CAP#1> cannot be converted to Class<L>";
-		// commons-lang3 EventListenerSupport.readObject `this.initializeTransientFields(
-		// var2.getClass().getComponentType(), ...)` where the formal is `Class<L>`). Construct
-		// `Class<L>` from the class Signature's single type variable so the arg-cast logic re-emits
-		// the source's `(Class<L>)` cast..
+		// If the method has no Signature, recover the known parameterized Class formal from the
+		// declaring class's sole formal when the descriptor permits the source view.
 		if f.FuncType != nil && i >= 0 && i < len(f.FuncType.ParamTypes) {
 			pt := f.FuncType.ParamTypes[i]
 			if pt != nil {
@@ -1624,10 +1547,7 @@ func (f *FunctionCallExpression) sameClassMethodParamType(i int, funcCtx *class_
 	if jc, ok := raw.(*types.JavaClass); ok && funcCtx.IsTypeParam(jc.Name) {
 		return params[i]
 	}
-	// A parameterized formal whose raw class is java.lang.Class and whose single type argument is a
-	// class-scope type variable (e.g. `Class<L>`) is also denotable — a raw `Class` argument needs an
-	// unchecked `(Class<L>)` cast (commons-lang3 EventListenerSupport.readObject). Return it so
-	// resolvedParameterizedArgCast handles the same-erasure cast.
+	// A Class<L> formal with an in-scope L can supply a denotable unchecked argument cast.
 	if pt, ok := raw.(*types.JavaParameterizedType); ok && pt.RawClassName == "java.lang.Class" && len(pt.TypeArgs) == 1 {
 		if tvJC, isJC := pt.TypeArgs[0].RawType().(*types.JavaClass); isJC && funcCtx.IsTypeParam(tvJC.Name) {
 			return params[i]
@@ -1636,16 +1556,8 @@ func (f *FunctionCallExpression) sameClassMethodParamType(i int, funcCtx *class_
 	return nil
 }
 
-// ctorWildcardArgCast returns the parameterized formal type to cast the i-th argument of a SAME-CLASS
-// `this(...)` constructor self-call, when that formal is a wildcard parameterization MENTIONING a class
-// type variable and the argument erases to the same raw type but is NOT that exact parameterization. The
-// bytecode erases both to the raw class and emits no checkcast, dropping the source's unchecked cast; javac
-// then rejects the call (gson LinkedTreeMap `this((Comparator<? super K>) NATURAL_ORDER)`, NATURAL_ORDER
-// being `Comparator<Comparable>` -> "Comparator<Comparable> cannot be converted to Comparator<? super K>").
-// This mirrors statements.wildcardFieldStoreCast for an argument position. Returns "" unless every gate
-// passes. The constructor signature comes from funcCtx.ConstructorSignatures, which is recorded only when
-// offset-safe (no synthetic this$0 parameter), so an inner-class `this(...)` self-call never mis-indexes.
-// (the same switch that gates recording the signature).
+// ctorWildcardArgCast adapts a same-erasure argument in a this constructor delegation to the
+// declared wildcard formal.
 func (f *FunctionCallExpression) ctorWildcardArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if funcCtx == nil || f.FunctionName != "<init>" {
 		return ""
@@ -1655,12 +1567,8 @@ func (f *FunctionCallExpression) ctorWildcardArgCast(i int, funcCtx *class_conte
 	if f.ClassName != funcCtx.ClassName {
 		return ""
 	}
-	// MUST be an actual `this(...)` constructor self-call (receiver is `this`), NOT a `new CurrentClass(...)`
-	// expression -- which is also an `<init>` invocation whose ClassName equals the current class but may
-	// appear in a STATIC factory method where the class type variables are OUT OF SCOPE (a
-	// `(Comparator<? super K>)` cast there fails "cannot find symbol: class K"; guava TreeMultimap.create,
-	// Maps$FilteredEntrySortedMap). A `this(...)` self-call only ever runs inside an instance constructor,
-	// where the class type parameters are always in scope, so the recovered cast is denotable.
+	// Require delegation through the original this receiver. A fresh allocation can occur where
+	// class formals are out of scope.
 	if ref, ok := UnpackSoltValue(f.Object).(*JavaRef); !ok || !ref.IsThis {
 		return ""
 	}
@@ -1707,17 +1615,8 @@ func (f *FunctionCallExpression) ctorWildcardArgCast(i int, funcCtx *class_conte
 	return paramTypeStr
 }
 
-// thisCtorTypeVarArgCast returns the class-scope type-variable NAME to cast the i-th argument of a
-// SAME-CLASS `this(...)` constructor self-call to, or "" when no cast is needed. It is the bare-type-variable
-// analogue of ctorWildcardArgCast: it fires when the target constructor's i-th formal is a BARE class type
-// variable (`T`, recovered from the recorded constructor Signature) and the argument's static type is the
-// erased bound (typically Object, e.g. a synthesized `new Object()`) rather than that type variable. The
-// source passed a `(T)`-cast value (`this(name, (T) new Object())`); the bytecode erased it to Object and
-// emitted no checkcast, so the decompiler renders a bare `this(name, new Object())` that javac rejects
-// against the ctor's `(String, T)` signature ("Object cannot be converted to T"; spring PropertySource).
-// Re-emitting the `(T)` unchecked cast makes it recompile. A `this(...)` self-call only runs inside an
-// instance constructor, where the class type parameters are always in scope, so the cast is denotable.
-// .
+// thisCtorTypeVarArgCast recovers the bare class formal that a this constructor delegation
+// consumes through its erased argument.
 func (f *FunctionCallExpression) thisCtorTypeVarArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if funcCtx == nil || f.FunctionName != "<init>" {
 		return ""
@@ -1765,22 +1664,8 @@ func (f *FunctionCallExpression) thisCtorTypeVarArgCast(i int, funcCtx *class_co
 	return paramTypeStr
 }
 
-// sameClassStaticMethodTypeVarArgCast returns the class-scope type-variable NAME to cast the i-th
-// argument of a SAME-CLASS STATIC generic method call to, or "" when no cast is needed. It is the
-// static-method analogue of thisCtorTypeVarArgCast: it fires when the callee is a static method
-// declared in the CURRENT class (e.g. commons-lang3 `Range.<T>between(T, T, Comparator<T>)` called
-// from the instance method `intersectionWith`), the i-th formal is a BARE class-scope type variable
-// (`T`, recovered from the recorded method Signature), and the argument's static type is the erased
-// bound (typically Object -- a field read at its erased type, or a ternary whose arms are such field
-// reads) rather than that type variable. The source passed a `(T)`-cast value (or a value javac
-// attributed to T); the bytecode erased T to Object and emitted no checkcast, so the decompiler
-// renders a bare argument that javac feeds as Object to the generic `between`, breaking inference
-// ("incompatible bounds: T#3 has equal constraint T#1, lower bounds T#1, Object"; Range.intersectionWith
-// `between(var2, ..., this.getComparator())` where var2 is a ternary of `this.minimum`/`var1.minimum`
-// read at the erased Object field type). Re-emitting the `(T)` unchecked cast makes the argument bind
-// to T and inference resolve. The cast is denotable because a same-class static method's class type
-// variables are in scope at any instance-method call site of the same class. Kill-switch
-// legacy option.
+// sameClassStaticMethodTypeVarArgCast recovers an erased operand cast to an in-scope class
+// formal for a same-class generic call.
 func (f *FunctionCallExpression) sameClassStaticMethodTypeVarArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if funcCtx == nil || !f.IsStatic {
 		return ""
@@ -1788,10 +1673,7 @@ func (f *FunctionCallExpression) sameClassStaticMethodTypeVarArgCast(i int, func
 	if f.ClassName != funcCtx.ClassName {
 		return ""
 	}
-	// The CALL SITE must be an INSTANCE method: the class-scope type variable T is only denotable there.
-	// A static enclosing method has no `this`, so its class type variables are out of scope and a `(T)`
-	// cast fails ("non-static type variable T cannot be referenced from a static context"; guava
-	// ImmutableSortedMap.access$000 `of((K)(var1),(V)(var2))` -- a synthetic static bridge).
+	// A class formal is available to this helper only inside an instance method.
 	if funcCtx.IsStatic {
 		return ""
 	}
@@ -1834,121 +1716,47 @@ func (f *FunctionCallExpression) sameClassStaticMethodTypeVarArgCast(i int, func
 	return paramTypeStr
 }
 
-// enclosingTypeVarArgCast returns the in-scope type-variable name to wrap argument i in when the
-// callee's i-th formal is a type variable of that same name and the argument erased to Object.
-// Canonical: guava AbstractMapBasedMultimap$AsMap.wrapEntry
-// `Maps.immutableEntry(objKey, wrapCollection(objKey, col))` where both formals are K and K is
-// AsMap's class type parameter. Without `(K)` javac infers immutableEntry's K from Object
-// ("inference variable K#1 has incompatible bounds"). SiblingClassSig recovers the callee
-// Signature (jar path); a single-class decompile without resolver does not fire.
-// .
-func (f *FunctionCallExpression) enclosingTypeVarArgCast(i int, funcCtx *class_context.ClassContext) string {
-	if funcCtx == nil ||
-		funcCtx.SiblingClassSig == nil {
+// enclosingTypeVarArgCast restores a source cast erased from an invocation
+// operand. Bind the formal from the receiver or independent operands before
+// comparing the caller variable's erasure with the original descriptor.
+func (f *FunctionCallExpression) enclosingTypeVarArgCast(i int, ctx *class_context.ClassContext) string {
+	if ctx == nil || len(ctx.TypeParams) == 0 || !f.HasOriginPC || i < 0 || i >= len(f.Arguments) || isNilJavaValue(f.Arguments[i]) {
 		return ""
-	}
-	if i < 0 || i >= len(f.Arguments) {
-		return ""
-	}
-	// Tightly gated so this does not subsume genericMethodWitnessArgParamType
-	// (CrossWitnessSeed pick(N, Object) must stay on legacy option).
-	// immediateFuture: guava LocalCache$LoadingValueReference ternary
-	// `set(v) ? futureValue : Futures.immediateFuture(obj)` infers ListenableFuture<Object>
-	// vs ListenableFuture<V> ("bad type in conditional expression").
-	if f.FunctionName != "immutableEntry" && f.FunctionName != "wrapCollection" &&
-		f.FunctionName != "immediateFuture" && f.FunctionName != "newEntry" &&
-		f.FunctionName != "closed" {
-		return ""
-	}
-	internal := strings.ReplaceAll(f.ClassName, ".", "/")
-	classSig, methodSigs, ok := funcCtx.SiblingClassSig(internal)
-	if !ok || methodSigs == nil {
-		return ""
-	}
-	sig := ""
-
-	sig = methodSigs[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
-
-	if sig == "" {
-		sig = methodSigs[class_context.MethodSigKey(f.FunctionName, len(f.Arguments))]
-	}
-	if sig == "" {
-		return ""
-	}
-	if !f.methodParamIsTypeVar(sig, classSig, i, funcCtx) {
-		return ""
-	}
-	_, params, _ := types.ParseMethodSignatureFull(sig, funcCtx)
-	if i >= len(params) || params[i] == nil {
-		return ""
-	}
-	paramStr := params[i].String(funcCtx)
-	if strings.Contains(paramStr, "<") || !funcCtx.IsTypeParam(paramStr) {
-		return ""
-	}
-	// Class type variables are not in scope inside static methods
-	// (`non-static type variable C cannot be referenced from a static context`).
-	// ContiguousSet.closed(int,int) is static and was wrapping Integer args as
-	// (C) after Range.closed was added to this helper. Method-owned type vars
-	// (create's own <C>) stay eligible.
-	if funcCtx.IsStatic {
-		owned := false
-		for _, n := range types.MethodFormalTypeParamNames(funcCtx.CurrentMethodSig) {
-			if n == paramStr {
-				owned = true
-				break
-			}
-		}
-		if !owned {
-			return ""
-		}
 	}
 	arg := f.Arguments[i]
-	if lit, ok := UnpackSoltValue(arg).(*JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if IsNullLiteral(UnpackSoltValue(arg)) {
 		return ""
 	}
-	vt := arg.Type()
-	if vt == nil {
+	query := newReceiverTypeQuery()
+	params, _, formals, declaration := f.genericMethodSignatureQuery(ctx, query)
+	if declaration.signature == "" || i >= len(params) {
 		return ""
 	}
-	raw := vt.RawType()
-	if raw == nil {
+	target := params[i]
+	if name, methodFormal := bareMethodVariable(target, methodVariableSet(formals)); methodFormal {
+		bindings := map[string]types.JavaType{}
+		if !f.bindOtherMethodArguments(ctx, params, formals, i, bindings, query, declaration) {
+			return ""
+		}
+		target = bindings[name]
+	}
+	name, inScope := bareInScopeTypeVarName(ctx, target)
+	words, _, err := callbinding.Descriptor(f.Descriptor)
+	if !inScope || err != nil || i >= len(words) || !sameSourceDescriptor(ctx, target, words[i]) {
 		return ""
 	}
-	if _, isPrim := raw.(*types.JavaPrimer); isPrim {
+	actual := sourceArgumentType(ctx, arg, query)
+	if actual == nil || !sameSourceDescriptor(ctx, actual, words[i]) {
 		return ""
 	}
-	jc, ok := raw.(*types.JavaClass)
-	if !ok {
+	if _, variable := types.TypeVariableName(actual); variable || isParameterizedReference(actual) {
 		return ""
 	}
-	if funcCtx.IsTypeParam(jc.Name) || jc.Name == paramStr {
-		return ""
-	}
-	// immutableEntry/wrapCollection/immediateFuture: Object-erased keys/values.
-	// newEntry: the next-entry formal is E (in scope) but the arg is the erased bound
-	// InternalEntry (guava MapMakerInternalMap$Segment.put).
-	// closed: Range.closed(C,C) fed Comparable (erased bound of C extends Comparable)
-	// after Ordering.natural().max/min (guava RegularContiguousSet.intersection).
-	if f.FunctionName != "newEntry" && f.FunctionName != "closed" && jc.Name != "java.lang.Object" {
-		return ""
-	}
-	return paramStr
+	return name
 }
 
-// comparatorRawArgCast returns the raw `Comparator` cast string for the i-th argument when the call is a
-// JDK sort/search static (Arrays.sort / Arrays.binarySearch / Collections.sort / Collections.binarySearch)
-// and the i-th DESCRIPTOR parameter is java.util.Comparator. The array/list companion argument's element
-// type is frequently erased to Object (the source's `(K[])` array cast erases to `(Object[])`), so a
-// `Comparator<? super K>` argument no longer satisfies the method's `Comparator<? super T>` capture and
-// javac rejects the call ("no suitable method for sort(Object[], Comparator<CAP#1>)"; guava
-// ImmutableSortedMap$Builder.build / ImmutableSortedMultiset$Builder / ImmutableList.sortedCopyOf). A raw
-// `Comparator` cast turns the call into an unchecked (behaviour-preserving) invocation that resolves; it
-// is always compilation-safe even when the companion array was NOT erased (a redundant raw cast still
-// binds to sort(T[], Comparator<? super T>) with an unchecked warning, never an error), so it never
-// regresses a currently-compiling call. Identifying the Comparator position by the stable descriptor
-// parameter type (not the argument's own possibly-erased static type) makes detection robust. Kill-switch
-// legacy option.
+// comparatorRawArgCast recognizes platform sort and search declarations where a comparator and
+// an erased companion operand require an unchecked call.
 func (f *FunctionCallExpression) comparatorRawArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if !f.IsStatic {
 		return ""
@@ -1970,31 +1778,16 @@ func (f *FunctionCallExpression) comparatorRawArgCast(i int, funcCtx *class_cont
 	if !ok || jc.Name != "java.util.Comparator" {
 		return ""
 	}
-	// NEVER raw-cast a lambda / method-reference argument: a raw `(Comparator)` target erases the SAM to
-	// compare(Object, Object), so the lambda's parameters are inferred as Object and a body that uses them
-	// at a more specific type fails ("cannot find symbol" / "incompatible types"). Only a plain value
-	// (a field / variable Comparator, e.g. `this.comparator`) is safe to widen to raw. fastjson2 passes
-	// lambdas to Arrays.sort, so this exclusion is load-bearing for zero cross-jar regression.
+	// Keep the functional target of a lambda or a method reference. A raw comparator target erases
+	// the SAM argument types.
 	if cv, ok := UnpackSoltValue(f.Arguments[i]).(*CustomValue); ok && cv.Flag == "lambda" {
 		return ""
 	}
 	return types.NewJavaClass("java.util.Comparator").String(funcCtx)
 }
 
-// comparatorRawReceiverCast reports whether a `recv.compare(a, b)` call must render its RECEIVER as a raw
-// `((Comparator)(recv))` cast. The receiver is a `Comparator<?>` / `Comparator<? super X>` /
-// `Comparator<? extends X>` (a wildcard parameterization), so `compare` binds to `compare(CAP, CAP)`; the
-// arguments -- read from a raw container or an Object[] -- are Object, which the capture rejects
-// ("Object cannot be converted to CAP#1"; guava ImmutableSortedSet.unsafeCompare `var0.compare(v1, v2)`
-// with `var0: Comparator<?>`, TreeMultiset `this.comparator().compare(...)`, ImmutableSortedMap$Builder
-// `this.comparator.compare(...)`). Widening the receiver to raw `Comparator` makes it an unchecked,
-// behaviour-preserving `compare(Object, Object)` that accepts the Object arguments. The three receiver
-// shapes (parameterized local/param value, `this.field`, `this.method()`) are exactly what
-// receiverParamTypeArgs already recovers. A lambda receiver is excluded (it is rendered with its own
-// functional-interface cast in renderCall, and raw would erase its inferred parameter types). The
-// existing non-wildcard `Comparator<E>.compare` path (InstantiateJDKMethodParam) already casts the
-// ARGUMENTS to `(E)`, so this fires ONLY for the wildcard receiver it declines. Kill-switch
-// legacy option.
+// comparatorRawReceiverCast recovers an erased view of a wildcard comparator receiver when its
+// captured formal cannot accept the bytecode arguments.
 func (f *FunctionCallExpression) comparatorRawReceiverCast(funcCtx *class_context.ClassContext) bool {
 	if f.IsStatic || f.Object == nil {
 		return false
@@ -2013,16 +1806,8 @@ func (f *FunctionCallExpression) comparatorRawReceiverCast(funcCtx *class_contex
 	return types.IsWildcardType(typeArgs[0])
 }
 
-// collectionAddWildcardReceiverRawCast reports whether a `recv.add(x)` / `recv.offer(x)` call must render
-// its RECEIVER as a raw `((Collection)(recv))` cast (rendered to the receiver's own raw class). The
-// receiver is a wildcard `Collection<? super E>` (the JDK "consumer" collection shape), so add/offer bind
-// to `add(CAP)` and reject an Object argument read from a raw container / Object[] ("Object cannot be
-// converted to CAP#1"; guava Queues.drainUninterruptibly `var1.add(var7)`, FluentIterable.copyInto
-// `var1.add(var3.next())`, both with `var1: Collection<? super E>`). Widening the receiver to its raw
-// class makes it an unchecked, behaviour-preserving `add(Object)`. This mirrors comparatorRawReceiverCast
-// (a wildcard receiver whose SOLE value parameter is the captured element type variable). It fires only
-// for the JDK Iterable family, for a wildcard-parameterized receiver, and never for a lambda receiver.
-// Returns the raw class name to cast to, or ""..
+// collectionAddWildcardReceiverRawCast adapts collection invocations whose erased operand
+// cannot convert to the wildcard capture.
 func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *class_context.ClassContext) string {
 	if f.IsStatic || f.Object == nil {
 		return ""
@@ -2046,12 +1831,8 @@ func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *c
 	return raw
 }
 
-// wildcardArgInvariantAddCast returns the raw element class to wrap argument i in when `recv.add(x)`
-// has an INVARIANT parameterized element type (`List<Cell<R,C,V>>`) and the argument is a
-// WILDCARD parameterization of the same raw class (`Cell<? extends R, ? extends C, ? extends V>`).
-// javac captures the wildcard to CAP#1 and rejects the add; a raw `(Cell)` cast is an unchecked
-// conversion. Real hit: guava ImmutableTable$Builder.put(Cell) `this.cells.add(var1)`.
-// .
+// wildcardArgInvariantAddCast restores the raw argument view when an invariant element formal
+// cannot accept the source wildcard parameterization.
 func (f *FunctionCallExpression) wildcardArgInvariantAddCast(i int, funcCtx *class_context.ClassContext) string {
 	if f.IsStatic || f.Object == nil {
 		return ""
@@ -2096,16 +1877,8 @@ func (f *FunctionCallExpression) wildcardArgInvariantAddCast(i int, funcCtx *cla
 	return elemPT.RawClassName
 }
 
-// superCtorTypeVarArgCast returns the type-variable name to cast the i-th argument of a `super(...)` call
-// to, or "" when no cast is needed. It fires when the SUPERCLASS constructor's i-th parameter is a bare
-// type variable (recovered from the super ctor's generic Signature via SiblingCtorSig) that the subclass
-// binds to one of its OWN in-scope type variables (via the `extends Super<...>` clause), and the argument's
-// static type is the erased bound rather than that type variable. The source passed a type-variable-typed
-// value with no cast (`super(graph, node)` where node is N); the bytecode erased the value to Object/the
-// bound and emitted no checkcast, so the decompiler renders a bare `super(..., objVal)` that javac rejects
-// against the super ctor's `(..., N)` signature ("Object cannot be converted to N/CAP#1"; guava graph
-// IncidentEdgeSet subclasses, RegularContiguousSet anonymous iterators). Re-emitting the erased `(N)` cast
-// makes it recompile (unchecked, behaviour-preserving)..
+// superCtorTypeVarArgCast substitutes the superclass's type arguments into a constructor
+// formal and recovers a denotable erased cast.
 func (f *FunctionCallExpression) superCtorTypeVarArgCast(i int, funcCtx *class_context.ClassContext) string {
 
 	if funcCtx == nil || funcCtx.SiblingCtorSig == nil || funcCtx.ClassSig == "" {
@@ -2272,14 +2045,8 @@ func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context
 	if f.IsStatic || f.Object == nil || funcCtx == nil || funcCtx.SiblingClassSig == nil {
 		return nil
 	}
-	// A `super.m()` invokespecial to a NON-current class binds to the SUPERTYPE's declaration. Recover
-	// the superclass's PARAMETERIZED type from the current class Signature's extends clause (e.g. guava
-	// MutableClassToInstanceMap$1<B> extends ForwardingMapEntry<Class<? extends B>, B>) and resolve the
-	// param there: setValue(V) -> V maps to B, so `super.setValue(objArg)` re-emits the source's `(B)`
-	// cast (`Object cannot be converted to B`). The receiver is `this`; starting the hierarchy walk at
-	// the DIRECT super with its actual args correctly binds to the super declaration (skipping the
-	// current class's override) and, via ResolveInstantiatedParamType, follows deeper chains too.
-	// restores the legacy skip.
+	// Resolve superclass invokespecial parameters from the parameterized extends clause and the
+	// selected superclass declaration.
 	if f.IsSpecialInvoke && !f.isCurrentClass(funcCtx) {
 		ref, ok := UnpackSoltValue(f.Object).(*JavaRef)
 		if !ok || !ref.IsThis {
@@ -2356,20 +2123,8 @@ func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context
 	return types.ResolveInstantiatedParamType(funcCtx, funcCtx.SiblingClassSig, recvRaw, recvArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
 }
 
-// genericMethodWitnessArgParamType recovers the instantiated type of the i-th argument of a SAME-CLASS
-// call to a GENERIC method whose i-th formal is a bare METHOD-scope type variable (e.g. the `N` in
-// `<N> ... connectionsOf(Graph<N> graph, N node)`), by INFERRING that type variable from a "witness"
-// argument -- another formal `SomeClass<...N...>` whose actual argument carries a concrete type argument
-// at N's position. The witness pins N to a caller-scope type (guava ImmutableGraph.getNodeConnections
-// `connectionsOf(var0, var3)` / Graphs `reachableNodes(var0, var3)`: `var0` is `Graph<N>` so N binds to
-// the caller's N, but `var3` was read as `Object` from a raw `nodes().iterator()` -> "Object cannot be
-// converted to N"). Neither sameClassMethodParamType (class-scope vars only, skips static) nor
-// resolvedParamType (instance receivers only) covers this method-scope, witness-inferred case.
-//
-// The recovered type is only returned when it is a type variable IN SCOPE at the call site
-// (funcCtx.IsTypeParam), so the emitted `(N)` cast is always denotable, and only for a SAME-CLASS callee
-// whose generic Signature is available (arity- or descriptor-keyed). Kill-switch
-// legacy option.
+// genericMethodWitnessArgParamType recovers an in-scope argument type from another operand of
+// the same generic invocation.
 func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
 	if funcCtx == nil {
 		return nil
@@ -2380,9 +2135,7 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 	if f.IsSpecialInvoke && !f.isCurrentClass(funcCtx) {
 		return nil // super.m() binds to a supertype declaration -- leave it to other paths.
 	}
-	// Resolve the callee's generic Signature: same-class from funcCtx's tables (arity- or descriptor-keyed),
-	// cross-class from the sibling resolver's (name, arity)-keyed method signatures (guava EndpointPair
-	// `<N> ordered(N, N)` called `EndpointPair.ordered(var1, capturedObj)`).
+	// Look up the generic callee signature in the current class or sibling metadata.
 	sig := ""
 	if f.ClassName == funcCtx.ClassName {
 		if sig = funcCtx.MethodSignature(f.FunctionName, len(f.Arguments)); sig == "" {
@@ -2431,14 +2184,8 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 	if !isMethodTypeParam {
 		return nil
 	}
-	// Find a WITNESS formal j (j != i) that pins tvName from its actual argument, in either shape:
-	//   (a) `SomeClass<...tvName...>` -> binding = arg j's type argument at tvName's position;
-	//   (b) a BARE `tvName` -> binding = arg j's whole static type (guava `ordered(N nodeU, N nodeV)`:
-	//       nodeU=var1 is typed N, so N binds to the caller's N and nodeV's Object arg gets `(N)`);
-	//   (c) a 1-D array `tvName[]` -> binding = arg j's source/static element type.
-	// The binding is only accepted when it is itself a type variable IN SCOPE at the call site
-	// (funcCtx.IsTypeParam), so the emitted cast is denotable; a concrete-class witness is skipped
-	// (casting to it could be wrong -- the real inferred type may be a supertype/LUB).
+	// Bind the formal from another operand's matching invariant argument, bare type variable or
+	// array element type.
 	for j := 0; j < len(params) && j < len(f.Arguments); j++ {
 		if j == i || params[j] == nil {
 			continue
@@ -2595,18 +2342,8 @@ func typeArgVar(ta types.JavaType) (types.JavaType, string, bool) {
 	return nil, "", false
 }
 
-// varargsTypeVarArrayArgParamType recovers the instantiated type of the trailing argument of a call to a
-// GENERIC method whose last formal is a VARARGS array of a METHOD-scope type variable (`E... == E[]`),
-// when that slot receives a single reference array of a DIFFERENT element type (e.g. an `Object[]`). The
-// method type variable E is INFERRED from a "witness" formal `SomeClass<...E...>` -- including a
-// `? super E` / `? extends E` wildcard bound -- whose actual argument pins E to a caller-scope type
-// variable (guava ImmutableSortedSet.construct `(Comparator<? super E>, int, E...)` called with an
-// `Object[]`: without the `(E[])` cast javac over-constrains E to both Object (from the array) and the
-// caller's E (from the comparator) -> "method construct cannot be applied to given types"). The recovered
-// `Ecaller[]` is returned so ArgumentStrings re-emits the erased `(E[])` cast. Only fires when the
-// binding is itself an IN-SCOPE type variable (denotable). Neither genericMethodWitnessArgParamType (bare
-// type-var formal only, skips arrays) nor the other resolvers cover a varargs type-var array formal.
-// .
+// varargsTypeVarArrayArgParamType uses other operands to recover a generic varargs element
+// type when the trailing array arrives erased.
 func (f *FunctionCallExpression) varargsTypeVarArrayArgParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
 	if funcCtx == nil {
 		return nil
@@ -2681,9 +2418,7 @@ func (f *FunctionCallExpression) varargsTypeVarArrayArgParamType(i int, funcCtx 
 		}
 		aj := UnpackSoltValue(f.Arguments[j]).Type()
 		if _, okp := types.AsParameterizedType(aj); !okp {
-			// A raw field read (guava ImmutableSortedSet$Builder `this.comparator` renders as raw
-			// Comparator): recover its instantiated generic type `Comparator<? super E>` so the witness
-			// pins E to the builder's class-scope E.
+			// Recover the field's Signature before using its type arguments as inference constraints.
 			if rec := RecoverThisFieldInstantiatedType(funcCtx, f.Arguments[j]); rec != nil {
 				aj = rec
 			}
@@ -2720,8 +2455,7 @@ func (f *FunctionCallExpression) thisCtorTypeVarArrayParamType(i int, funcCtx *c
 	if f.FunctionName != "<init>" || f.ClassName != funcCtx.ClassName || f.Descriptor == "" {
 		return nil
 	}
-	// Only a `this(...)` self-call: `new CurrentClass((T[]) ...)` in a STATIC field /
-	// factory cannot mention T (guava Iterators$ArrayItr.EMPTY).
+	// Restrict this cast to constructor delegation where the class formal is in scope.
 	if ref, ok := UnpackSoltValue(f.Object).(*JavaRef); !ok || !ref.IsThis {
 		return nil
 	}
@@ -2915,16 +2649,8 @@ func (f *FunctionCallExpression) typeVarArrayArgCast(ok1, resolvedGeneric bool, 
 	return at != nil && at.IsArray()
 }
 
-// arrayParamRefArgCast reports whether the argument needs a synthesized cast to an ARRAY parameter type
-// because the parameter is an array (`byte[]`) while the argument's static type is a NON-array reference
-// class (typically `java.lang.Object`, from a null-initialized local). The class-vs-class arg-cast
-// branch never reaches this case: an array parameter's RawType() is *JavaArrayType, not *JavaClass, so
-// ok1 is false. A non-array reference is not assignable to an array parameter in Java source ("Object
-// cannot be converted to byte[]"; spring ASM Attribute.computeAttributesSize/putAttributes pass an
-// `Object cattrs = null` into a `byte[]` overload). The value already occupies the array slot in bytecode
-// (a null or a checkcast), so the `(byte[])` cast is behaviour-preserving. Tightly gated: array parameter
-// + non-array reference argument whose erasure is Object (a concrete-class argument to an array parameter
-// would be a genuine type error we must not paper over).=1.
+// arrayParamRefArgCast recognizes a reference argument that needs an explicit array
+// conversion.
 func arrayParamRefArgCast(argType types.JavaType, arg JavaValue, funcCtx *class_context.ClassContext) bool {
 
 	if argType == nil || arg == nil || !argType.IsArray() {
@@ -2941,19 +2667,8 @@ func arrayParamRefArgCast(argType types.JavaType, arg JavaValue, funcCtx *class_
 	return ajc.Name == "java.lang.Object"
 }
 
-// resolvedParameterizedArgCast reports whether the i-th argument needs a synthesized `(X<...>)` cast
-// because a generic resolver recovered the formal as a PARAMETERIZED type (e.g.
-// NavigableMap<Cut<C>,Range<C>>.tailMap's key formal resolves to `Cut<C>`) whose RAW class differs from
-// the argument's erased static type. The normal (ok1 && ok2) class-vs-class arg-cast branch can never
-// reach this case: a parameterized type's RawType() is not a *JavaClass (ok1 is false). The descriptor
-// erases the formal to its bound, so a differently-erased argument (an Object read from a raw entry)
-// flows in without the source's `(Cut<C>)` cast and javac -- re-resolving against the field's real
-// generic type -- rejects it ("Object cannot be converted to Cut<C>"). Only fires for a RECOVERED
-// (resolvedGeneric) parameterized formal whose raw class both differs from the argument's raw class and
-// is not itself Object, and never when the argument is a bare in-scope type variable (casting `C` to a
-// concrete `Cut<C>` would be a spurious over-cast, cf. suppressTypeVarArgCast). guava
-// TreeRangeSet$RangesByUpperBound / $SubRangeSetRangesByLowerBound `rangesByLowerBound.tailMap/headMap`.
-// .
+// resolvedParameterizedArgCast uses the resolved generic formal when the operand's erased
+// source type cannot supply it implicitly.
 func resolvedParameterizedArgCast(funcCtx *class_context.ClassContext, argType types.JavaType, resolvedGeneric, lowerBound bool, arg JavaValue) bool {
 	if funcCtx == nil {
 		return false
@@ -2981,19 +2696,14 @@ func resolvedParameterizedArgCast(funcCtx *class_context.ClassContext, argType t
 		if lowerBound {
 			return true
 		}
-		// Same erasure, but a raw `Class` argument fed to a `Class<L>` formal (L a class-scope type
-		// variable) cannot convert without an unchecked cast ("Class<CAP#1> cannot be converted to
-		// Class<L>"; commons-lang3 EventListenerSupport.readObject). The source carried an unchecked
-		// `(Class<L>)` cast (erased to a no-op checkcast on raw Class); re-emit it. `Class` ->
-		// `Class<L>` is always a legal unchecked conversion. Gated on the formal being a single
-		// type-variable parameterization of java.lang.Class whose type argument is an in-scope CLASS
-		// type variable, and the argument being raw java.lang.Class (not already parameterized).
+		// A Class wildcard capture may need an unchecked Class<L> conversion. Preserve the recovered
+		// formal when its type variable is in scope.
 		if pt.RawClassName == "java.lang.Class" && len(pt.TypeArgs) == 1 {
 			if tvJC, isJC := pt.TypeArgs[0].RawType().(*types.JavaClass); isJC && funcCtx.IsTypeParam(tvJC.Name) {
 				return true
 			}
 		}
-		return false // same erasure -- no cast needed (already a Cut / raw Cut).
+		return false // The erased types agree.
 	}
 	if funcCtx.IsTypeParam(ajc.Name) {
 		return false // bare in-scope type variable argument: casting to a concrete parameterization is a spurious over-cast.
@@ -3001,29 +2711,17 @@ func resolvedParameterizedArgCast(funcCtx *class_context.ClassContext, argType t
 	return true
 }
 
-// calleeParamIsErasedTypeVar reports whether the called method's i-th formal parameter is a TYPE
-// VARIABLE in the callee's own generic Signature (so the JVM descriptor erased it to merely that
-// variable's bound). Synthesizing a cast to that erased bound is a no-op UPCAST (the argument flowed
-// into the parameter in bytecode, so it is already assignable to the bound) that DESTROYS javac's
-// call-site type inference: e.g. for `<C extends Comparable> Range<C> closed(C, C)` the decompiler
-// would emit `Range.closed((Comparable)Integer.valueOf(x), ...)`, javac then infers C=Comparable and
-// `ContiguousSet.create(Range<C>, DiscreteDomain<Integer>)` no longer applies ("method create cannot
-// be applied"). Returning true lets ArgumentStrings DROP the cast so the precise argument type
-// (Integer) drives inference. Only consulted when no generic resolver recovered a concrete/denotable
-// instantiated parameter type (those casts are wanted). Restricted to JAR-INTERNAL callees whose
-// Signature is available via SiblingClassSig (JDK callees stay on the descriptor). Kill-switch:
-// legacy option.
+// calleeParamIsErasedTypeVar identifies an erased formal whose source
+// type remains a variable. Casting an operand to its descriptor bound can
+// discard the type information the invocation needs for inference.
 func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *class_context.ClassContext) bool {
 	if funcCtx == nil || funcCtx.SiblingClassSig == nil {
 		return false
 	}
 	internal := strings.ReplaceAll(f.ClassName, ".", "/")
 	classSig, methodSigs, ok := funcCtx.SiblingClassSig(internal)
-	// For a constructor call (<init>), MethodSignatures deliberately skips <init>, so SiblingClassSig's
-	// methodSigs will never contain it. Recover the ctor Signature from SiblingCtorSig instead (keyed by
-	// arity), which reads the <init> Signature attribute directly. This runs even when SiblingClassSig
-	// returns ok=false (a non-generic class still has generic ctors, e.g. guava Invokable's
-	// `<M extends AccessibleObject & Member> Invokable(M)`), so do not bail early on ok=false for <init>.
+	// Constructor signatures are indexed separately. Recover the constructor's formals from its
+	// own Signature attribute.
 	if f.FunctionName == "<init>" && funcCtx.SiblingCtorSig != nil {
 		if ctorSig, ctorOk := funcCtx.SiblingCtorSig(internal, len(f.Arguments)); ctorOk && ctorSig != "" {
 			return f.methodParamIsTypeVar(ctorSig, classSig, i, funcCtx)
@@ -3032,10 +2730,7 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 	if !ok || methodSigs == nil {
 		return false
 	}
-	// Prefer the DESCRIPTOR-keyed Signature (exact overload) over the arity-keyed one, which is
-	// dropped when overloads collide on arity (e.g. SortedLists.binarySearch's two 5-arg overloads) --
-	// without it this method could not tell that the erased formal is a type variable. Kill-switch
-	// legacy optionrestores the arity-only lookup for A/B isolation.
+	// The descriptor distinguishes same-arity overloads.
 	sig := ""
 
 	sig = methodSigs[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
@@ -3134,14 +2829,8 @@ func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startIntern
 	return false
 }
 
-// methodParamIsTypeVar parses a method Signature and reports whether the i-th formal parameter is a
-// type variable (a method-scope formal type parameter or a class-scope type parameter of the
-// declaring class). A type-variable formal is erased to its bound in the descriptor, so the arg-cast
-// logic would synthesize a spurious upcast to the bound that breaks the type variable's inference (e.g.
-// an intersection type `<M extends AccessibleObject & Member>` erased to AccessibleObject: casting the
-// argument to AccessibleObject loses the Member bound, and javac rejects "constructor X cannot be
-// applied"; guava Invokable$MethodInvokable `super((AccessibleObject)(var1))`). Returning true lets the
-// caller DROP the cast so the argument's real type drives inference.
+// methodParamIsTypeVar identifies a variable owned by the method or declaring class. A
+// descriptor-bound cast can otherwise erase an intersection needed by inference.
 func (f *FunctionCallExpression) methodParamIsTypeVar(sig, classSig string, i int, funcCtx *class_context.ClassContext) bool {
 	_, params, _ := types.ParseMethodSignatureFull(sig, funcCtx)
 	if i < 0 || i >= len(params) || params[i] == nil {
@@ -3165,24 +2854,8 @@ func (f *FunctionCallExpression) methodParamIsTypeVar(sig, classSig string, i in
 	return false
 }
 
-// jdkCalleeParamIsErasedTypeVar is the JDK companion to calleeParamIsErasedTypeVar, for the small set of
-// JDK generic methods whose formal parameter is the class's own type variable erased to a NON-Object
-// bound (so the existing java.lang.Object guard does not already skip the synthesized cast). The
-// canonical case is java.lang.Enum<E>.compareTo(E): its descriptor erases E to the bound `java.lang.Enum`,
-// so the arg-cast logic upcasts the concrete enum constant to raw `Enum` -- breaking compareTo's real
-// signature compareTo(E) and yielding javac "Enum cannot be converted to <ConcreteEnum>" (guava
-// AbstractService / ServiceManager `state().compareTo(State.RUNNING)`). The argument is the same concrete
-// enum that flowed into the parameter in bytecode, so it is already assignable; dropping the cast is
-// behaviour-preserving and lets javac infer E. JDK callees are invisible to SiblingClassSig, hence this
-// descriptor-keyed companion.=1.
-//
-// The second case is java.util.EnumSet.of(E first, ...): every overload's formals are the method-scope
-// `E extends Enum<E>` erased to `java.lang.Enum` in the descriptor, so the arg-cast logic upcasts the
-// concrete enum constant to raw `(Enum)` -- collapsing javac's inference of E and breaking overload
-// resolution ("no suitable method found for of(Enum,TaskOption[])"; spring ConcurrentReferenceHashMap$Task
-// `EnumSet.of(options[0], options)`). Same reasoning: the argument already flowed into E in bytecode, so
-// dropping the cast is behaviour-preserving and lets javac infer E. Keyed on the exact callee class
-// (java.util.EnumSet) + method (of) + the Enum-erased formal.=1.
+// jdkCalleeParamIsErasedTypeVar recognizes platform formals whose non-Object erasure can
+// introduce a spurious argument cast.
 func jdkCalleeParamIsErasedTypeVar(className, method string, paramIndex, argc int, paramType types.JavaType, funcCtx *class_context.ClassContext) bool {
 	if paramType == nil {
 		return false
@@ -3218,11 +2891,8 @@ func (f *FunctionCallExpression) enumValueOfClassArgCast(funcCtx *class_context.
 	return "Class"
 }
 
-// enumSetNoneOfClassArgCast returns the raw `Class` cast EnumSet.noneOf needs when the
-// argument is Class<?> / Class<X> rather than Class<E extends Enum<E>>. javac rejects
-// `noneOf(Class<?>)` ("cannot be applied"). A raw Class argument is an unchecked
-// invocation. Real hit: jackson EnumSetDeserializer.constructSet.
-// .
+// enumSetNoneOfClassArgCast restores the unchecked Class view required by the platform's
+// recursive enum bound.
 func (f *FunctionCallExpression) enumSetNoneOfClassArgCast(funcCtx *class_context.ClassContext) string {
 	if f == nil {
 		return ""
@@ -3237,11 +2907,8 @@ func (f *FunctionCallExpression) enumSetNoneOfClassArgCast(funcCtx *class_contex
 	return "Class"
 }
 
-// thisCtorOverloadArgCast wraps a `this(...)` argument whose static type would bind to
-// the ENCLOSING constructor (more specific overload) rather than the bytecode target.
-// jackson TypeFactory: LRUMap ctor does `this(var1)` intending LookupCache, but LRUMap
-// is a subtype so javac picks the same ctor ("recursive constructor invocation").
-// .
+// thisCtorOverloadArgCast preserves the bytecode-selected delegating constructor when overload
+// resolution would otherwise select a more specific declaration.
 func (f *FunctionCallExpression) thisCtorOverloadArgCast(i int, funcCtx *class_context.ClassContext) string {
 	if f == nil || funcCtx == nil {
 		return ""
@@ -3326,173 +2993,101 @@ func (f *FunctionCallExpression) thisCtorOverloadArgCast(i int, funcCtx *class_c
 	return raw
 }
 
-// wildcardObjectParamRawCast wraps an argument whose static type is a WILDCARD or RAW
-// parameterization (`JsonDeserializer<?>`) passed to a same-erasure concrete parameterization
-// (`JsonDeserializer<Object>`). javac captures the wildcard to CAP#1. A raw `(JsonDeserializer)`
-// cast is an unchecked conversion..
-func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, funcCtx *class_context.ClassContext) string {
-	if f == nil || i < 0 || i >= len(f.Arguments) {
+// wildcardObjectParamRawCast recovers an unchecked argument conversion when a wildcard capture
+// cannot meet an invariant formal.
+func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_context.ClassContext) string {
+	if f == nil || ctx == nil || i < 0 || i >= len(f.Arguments) || isNilJavaValue(f.Arguments[i]) {
 		return ""
-	}
-
-	var pt types.JavaType
-	if f.FuncType != nil && i < len(f.FuncType.ParamTypes) {
-		pt = f.FuncType.ParamTypes[i]
-	}
-	// Same-class `new CurrentClass(...)`: descriptor params are erased; recover the generic
-	// constructor Signature so JsonDeserializer<Object> formals are visible (jackson
-	// CollectionDeserializer.withResolved).
-	if funcCtx != nil && f.FunctionName == "<init>" && f.ClassName == funcCtx.ClassName {
-		if sig := funcCtx.ConstructorSignature(len(f.Arguments)); sig != "" {
-			_, params, _ := types.ParseMethodSignatureFull(sig, funcCtx)
-			if i < len(params) && params[i] != nil {
-				pt = params[i]
-			}
-		}
-	}
-	// `super(...)` into a jar-internal superclass ctor (jackson StdScalarSerializer
-	// `super(Class<?>)` -> StdSerializer(Class<T>)). SiblingCtorSig recovers the generic formals.
-	if funcCtx != nil && f.FunctionName == "<init>" && f.ClassName == funcCtx.SupperClassName && funcCtx.SiblingCtorSig != nil {
-		internal := strings.ReplaceAll(f.ClassName, ".", "/")
-		if sig, ok := funcCtx.SiblingCtorSig(internal, len(f.Arguments)); ok && sig != "" {
-			_, params, _ := types.ParseMethodSignatureFull(sig, funcCtx)
-			if i < len(params) && params[i] != nil {
-				pt = params[i]
-			}
-		}
-	}
-	// Recover the generic formal the descriptor erased: same-class methods (static or
-	// instance), then the cross-class sibling walk, then a static call on another
-	// jar-internal class (jackson EnumValues.constructFromName).
-	if funcCtx != nil && f.FunctionName != "<init>" {
-		if f.IsStatic {
-			if sig := funcCtx.MethodSignature(f.FunctionName, len(f.Arguments)); sig != "" {
-				_, params, _ := types.ParseMethodSignatureFull(sig, funcCtx)
-				if i < len(params) && params[i] != nil {
-					pt = params[i]
-				}
-			}
-		} else if inst := f.sameClassMethodParamType(i, funcCtx); inst != nil {
-			pt = inst
-		} else if inst := f.resolvedParamType(i, funcCtx); inst != nil {
-			pt = inst
-		}
-		if pt == nil || !strings.Contains(pt.String(funcCtx), "<") {
-			if f.IsStatic && f.ClassName != "" && funcCtx.SiblingClassSig != nil {
-				internal := strings.ReplaceAll(f.ClassName, ".", "/")
-				_, methodSigs, ok := funcCtx.SiblingClassSig(internal)
-				if ok && methodSigs != nil {
-					if msig := methodSigs[class_context.MethodSigKey(f.FunctionName, len(f.Arguments))]; msig != "" {
-						_, params, _ := types.ParseMethodSignatureFull(msig, funcCtx)
-						if i < len(params) && params[i] != nil {
-							pt = params[i]
-						}
-					}
-				}
-			}
-		}
 	}
 	arg := f.Arguments[i]
-	if pt == nil || arg == nil || arg.Type() == nil {
+	switch value := UnpackSoltValue(arg).(type) {
+	case *JavaClassValue:
 		return ""
-	}
-	// A raw/parameterized cast on a method reference or lambda pins the SAM and
-	// defeats poly inference ("invalid method reference") -- commons-lang3
-	// ObjectUtils/StringUtils/ThreadUtils and spring AnnotatedElementUtils.
-	if cv, ok := UnpackSoltValue(arg).(*CustomValue); ok && cv != nil && (cv.IsMethodRef || cv.Flag == "lambda") {
-		return ""
-	}
-	if _, ok := UnpackSoltValue(arg).(*JavaClassValue); ok {
-		return ""
-	}
-	pStr := pt.String(funcCtx)
-	aStr := arg.Type().String(funcCtx)
-	// Retained source: a parameter's erased descriptor type hides its generic Signature
-	// type (`Continuation<? super X> p`). Recover it so the wildcard capture below is seen.
-	if funcCtx != nil && funcCtx.RetainUnprovedSource && !strings.Contains(aStr, "<") {
-		if ref, ok := UnpackSoltValue(arg).(*JavaRef); ok {
-			if gen := recoverParameterGenericType(funcCtx, ref); gen != nil {
-				aStr = gen.String(funcCtx)
-			}
-		}
-	}
-	argHasWildEarly := strings.Contains(aStr, "?")
-	pErasure := erasureNameOf(pStr)
-	aErasure := erasureNameOf(aStr)
-	// JLS 8.8.7.1: an explicit `super(...)` is a statement, not a poly expression, and
-	// never infers the superclass header's type arguments. A wildcard-parameterized
-	// argument bound to the superclass constructor's erased formal of the same class is
-	// the bytecode's unchecked conversion; only a raw cast reproduces it.
-	if funcCtx != nil && funcCtx.RetainUnprovedSource && f.FunctionName == "<init>" &&
-		f.ClassName != "" && f.ClassName != "java.lang.Object" && f.ClassName == funcCtx.SupperClassName &&
-		!strings.Contains(pStr, "<") && pErasure != "" && pErasure == aErasure && argHasWildEarly {
-		return pErasure
-	}
-	if pErasure != aErasure || pStr == aStr {
-		// UnmodifiableBoundedCollection: BoundedCollection<? extends E> passed to
-		// AbstractCollectionDecorator(Collection<E>). Erasures differ; a raw
-		// `(Collection)` is still an unchecked conversion.
-		if !(f.FunctionName == "<init>" && argHasWildEarly &&
-			(pErasure == "Collection" || strings.HasSuffix(pErasure, ".Collection"))) {
+	case *CustomValue:
+		if value != nil && (value.IsMethodRef || value.Flag == "lambda") {
 			return ""
 		}
 	}
-	raw := pErasure
-	if raw == "" || strings.Contains(raw, "Flux") || strings.Contains(raw, "Mono") {
-		return ""
-	}
-	if !strings.Contains(pStr, "<") {
-		return ""
-	}
-	argHasWild := strings.Contains(aStr, "?")
-	paramWild := strings.Contains(pStr, "?")
-	// Type-variable formals (`Comparator<? super K>`, `Class<T>`) belong to other reconstructs,
-	// EXCEPT:
-	//   - Class<T> vs Class<?> / raw Class: a raw `(Class)` is the only legal super/ctor
-	//     argument (jackson StdScalarSerializer `super(Class<?>)` -> StdSerializer(Class<T>)).
-	//   - <init> Collection<E> vs Collection<? extends E> / Map<K,V> vs Map<? extends K,? extends V>
-	//     / AbstractHashedMap<K,Object> vs AbstractHashedMap<K,?>: javac captures the wildcard to
-	//     CAP#1 ("Collection<CAP#1> cannot be converted to Collection<E>"; commons-collections4
-	//     UnmodifiableCollection / UnmodifiableMap / KeySetIterator). A raw `(Collection)` is an
-	//     unchecked conversion.
-	if funcCtx != nil && (mentionsAnyTypeParamToken(pStr, funcCtx.ClassTypeParams) || mentionsAnyTypeParamToken(pStr, funcCtx.TypeParams)) {
-		if f.FunctionName == "<init>" && (raw == "Class" || strings.HasSuffix(raw, ".Class")) &&
-			(argHasWild || !strings.Contains(aStr, "<")) {
-			return "Class"
+
+	var formal types.JavaType
+	constructor := f.FunctionName == "<init>"
+	if constructor {
+		if f.FuncType != nil && i < len(f.FuncType.ParamTypes) {
+			formal = f.FuncType.ParamTypes[i]
 		}
-		if f.FunctionName == "<init>" && argHasWild {
-			return raw
+		var signature string
+		if f.isCurrentClass(ctx) {
+			signature = ctx.ConstructorSignature(len(f.Arguments))
+		} else if f.ClassName == ctx.SupperClassName && ctx.SiblingCtorSig != nil {
+			signature, _ = ctx.SiblingCtorSig(strings.ReplaceAll(f.ClassName, ".", "/"), len(f.Arguments))
+		}
+		if signature != "" {
+			_, params, _ := types.ParseMethodSignatureFull(signature, ctx)
+			if i < len(params) {
+				formal = params[i]
+			}
+		}
+	} else {
+		params, _, formals, declaration := f.genericMethodSignatureQuery(ctx, newReceiverTypeQuery())
+		if declaration.signature == "" || i >= len(params) || javaTypeMentionsNames(params[i], formals) {
+			return ""
+		}
+		formal = params[i]
+	}
+	if formal == nil || formal.IsArray() {
+		return ""
+	}
+	source := sourceArgumentType(ctx, arg, newReceiverTypeQuery())
+	if call, ok := UnpackSoltValue(arg).(*FunctionCallExpression); ok {
+		// A nested invocation can still receive a target type here.
+		if !call.HasInvariantInvocationReturnConflict(ctx, formal) {
+			return ""
+		}
+		source = call.SourceInvocationResultType(ctx)
+	}
+	actual, parameterized := types.AsParameterizedType(source)
+	raw, known := types.RawClassFQN(formal)
+	if !parameterized || source.IsArray() || !known {
+		return ""
+	}
+	target, parameterized := types.AsParameterizedType(formal)
+	if !parameterized {
+		if constructor && ctx.RetainUnprovedSource && f.ClassName == ctx.SupperClassName &&
+			sameErasureClassName(raw, actual.RawClassName) && strings.Contains(source.String(ctx), "?") {
+			return ctx.ShortTypeName(raw)
 		}
 		return ""
 	}
-	// Foo<Object> / Foo<Enum<?>> param vs Foo<?> arg (jackson EnumValues.constructFromName).
-	// javac captures `Class<?>` to CAP#1. A RAW `Class` argument is already an unchecked
-	// conversion (warning, not error) -- wrapping it with `(Class)` breaks dump reconstructs
-	// (spring AnnotationUtils `getDefaultValues(var1).forEach(var0::putIfAbsent)`) and
-	// erases Flux/Mono inference. Do NOT fire on merely-raw args.
-	if argHasWild {
-		return raw
+	if !sameErasureClassName(raw, actual.RawClassName) {
+		if !constructor || ctx.InvocationMetadata == nil {
+			return ""
+		}
+		projected, proved := types.ProjectInstantiatedSupertype(ctx, source, raw, ctx.InvocationMetadata)
+		if !proved {
+			return ""
+		}
+		actual, parameterized = types.AsParameterizedType(projected)
+		if !parameterized {
+			return ""
+		}
 	}
-	// Foo<?> (captured to CAP#1) param vs Foo<Concrete> arg (jackson Linked.withNext).
-	if paramWild && strings.Contains(aStr, "<") {
-		return raw
+	if len(target.TypeArgs) != len(actual.TypeArgs) {
+		return ""
+	}
+	for i, required := range target.TypeArgs {
+		if required == nil || actual.TypeArgs[i] == nil || types.IsWildcardType(required) {
+			continue
+		}
+		provided := actual.TypeArgs[i].String(ctx)
+		if strings.Contains(provided, "?") && provided != required.String(ctx) {
+			return ctx.ShortTypeName(raw)
+		}
 	}
 	return ""
 }
 
-// classLiteralArgToClassParam reports whether arg is a class literal `X.class` being passed to a
-// `java.lang.Class` parameter. A class literal is a `Class<X>` value, but JavaClassValue.Type() reports
-// the REPRESENTED class X (so a static call on the literal renders `X.method()` rather than
-// `Class.method()`), which makes the arg-cast mismatch check above see "X != Class" and wrap it as
-// `(Class)(X.class)`. That raw cast is not merely redundant -- it ERASES the generic and collapses the
-// callee's type inference: e.g. `new ObjectReaderImplFromString((Class)(Duration.class), Duration::parse)`
-// turns the `<T> (Class<T>, Function<String,T>)` constructor into a raw invocation, so the
-// `Function<String,T>` parameter degrades to raw `Function` and javac rejects the method reference
-// ("incompatible types: invalid method reference"). A class literal already satisfies any `Class<...>`
-// parameter it was passed to in bytecode (the bytecode type-checked it), and dropping the cast lets javac
-// infer the callee's type argument from the literal. Tightly gated to a class-literal argument against a
-// java.lang.Class parameter so no other argument cast is affected. Kill-switch:
-// legacy option.
+// classLiteralArgToClassParam identifies a Class<T> operand. Casting the
+// literal to raw Class discards T as an argument-inference witness.
 func classLiteralArgToClassParam(arg JavaValue, expect *types.JavaClass, funcCtx *class_context.ClassContext) bool {
 
 	if expect == nil || expect.Name != "java.lang.Class" {
@@ -3578,25 +3173,8 @@ func rawDescriptorTypeEqual(a, b types.JavaType, depth int) bool {
 	return false
 }
 
-// lambdaArgFunctionalCast returns the functional-interface cast that a lambda / method-reference
-// argument needs when the call's RECEIVER is a generic type used RAW. Calling any method through a
-// raw-typed reference erases the ENTIRE method signature (JLS 4.8), even parts that never mention the
-// class type variable, so a functional-interface parameter `Consumer<FieldReader>` collapses to raw
-// `Consumer` (SAM `accept(Object)`). An explicitly-typed lambda `(FieldReader l0) -> ...` then fails
-// ("incompatible parameter types in lambda expression"), and a body dereferencing the parameter fails
-// even with an implicit parameter (it would be typed Object). The original source guards this with an
-// explicit `(Consumer<FieldReader>) e -> {...}` cast; the decompiler drops it because the descriptor
-// parameter type is already erased. Re-emit it, casting to the lambda VALUE's own instantiated
-// functional-interface type (recovered from the invokedynamic instantiatedMethodType by
-// inferLambdaTypeFromInstantiated, e.g. Consumer<FieldReader>). Canonical case: fastjson2
-// JSONSchema.of `((ObjectReaderAdapter) reader).apply((Consumer<FieldReader>) e -> ...)`.
-//
-// This is the method-call companion of genericCtorDiamond (which fixes the same raw-erasure defect for
-// `new Generic(lambda)` via the diamond). Gated to (a) a lambda / method-ref argument, (b) a receiver
-// whose static type is a jar-internal GENERIC class used raw (SiblingClassSig confirms formal type
-// params AND the receiver carries no type arguments -- a parameterized receiver keeps the SAM param
-// intact and needs no cast), and (c) a lambda value whose upgraded type is a denotable parameterized
-// functional interface.=1.
+// lambdaArgFunctionalCast recovers the functional target required by an invocation through a
+// raw generic receiver under JLS 4.8.
 func (f *FunctionCallExpression) lambdaArgFunctionalCast(i int, funcCtx *class_context.ClassContext) string {
 	if f.IsStatic || f.Object == nil ||
 		funcCtx == nil || funcCtx.SiblingClassSig == nil {
@@ -3689,20 +3267,8 @@ var jdkGenericCtorDiamondClasses = map[string]bool{
 	"java.util.TreeSet":       true,
 }
 
-// newRecvJDKGenericDiamond renders a RAW JDK-generic `new X(args)` receiver with the diamond restored
-// (`new X<>(args)`) when THIS call passes a lambda / method reference. Calling a lambda-taking method
-// (forEach/removeIf/compute...) through a raw-typed receiver erases the functional-interface parameter's
-// SAM to Object (JLS 4.8), so the lambda's parameters degrade to Object and a body dereferencing them
-// fails ("Object cannot be converted to String"; spring SimpleAliasRegistry
-// `new HashMap(this.aliasMap).forEach((l0, l1) -> {... var1.resolveStringValue(l0) ...})`). The source
-// necessarily had a parameterized `new HashMap<>(...)` (or explicit args) for the lambda body to
-// compile; the diamond lets javac re-infer the type arguments from the constructor argument (a typed
-// map -> HashMap<String,String>), rebinding the lambda parameters. Verified against javac: the diamond
-// also compiles with a RAW/empty constructor argument (inference falls back to Object), so this cannot
-// introduce a new error. Tightly gated: (a) receiver is a non-array `new` of a whitelisted concrete JDK
-// generic collection rendered RAW, (b) at least one argument of THIS call is a lambda/method reference.
-// Returns the rendered receiver string, or "" to keep the legacy raw rendering. Kill-switch:
-// legacy option.
+// newRecvJDKGenericDiamond restores type arguments on an allocation receiver so the
+// invocation's functional parameter can retain its target type.
 func (f *FunctionCallExpression) newRecvJDKGenericDiamond(ne *NewExpression, funcCtx *class_context.ClassContext) string {
 	if ne == nil || ne.IsArray() {
 		return ""
@@ -3731,19 +3297,8 @@ func (f *FunctionCallExpression) newRecvJDKGenericDiamond(ne *NewExpression, fun
 	return s[:idx] + "<>" + s[idx:]
 }
 
-// lambdaArgRawJDKReceiverCast is the JDK-receiver companion of lambdaArgFunctionalCast. It re-adds the
-// functional-interface cast a lambda / method-reference argument needs when the call's RECEIVER is a
-// KNOWN JDK GENERIC type used RAW (java.util.stream.Stream / java.util.Optional). Such a receiver arises
-// when its source was raw -- e.g. `rawList.stream().filter(...).map((FieldWriter l0) -> ...)` where
-// rawList is a raw java.util.List (a cross-class getFieldWriters() whose List<FieldWriter> return the
-// descriptor erased). Calling through the raw Stream erases Stream.map's `Function<? super T,? extends R>`
-// to raw Function (SAM apply(Object)), so the explicit `(FieldWriter l0)` fails ("incompatible parameter
-// types in lambda expression"). The original source's Stream WAS parameterized, so the invokedynamic
-// recorded the lambda's instantiated functional type (Function<FieldWriter, Object>) -- re-emit that cast,
-// which binds the explicit parameter and stays assignable to the raw Function parameter (unchecked,
-// legal). Canonical: fastjson2 JSONPathSegment$CycleNameSegment$MapRecursive. This is a pure re-add of a
-// cast the source had; it cannot introduce a type the descriptor did not already permit. Kill-switch:
-// legacy option.
+// lambdaArgRawJDKReceiverCast recovers the functional target when a platform receiver's raw
+// invocation erases the selected SAM signature.
 func (f *FunctionCallExpression) lambdaArgRawJDKReceiverCast(i int, funcCtx *class_context.ClassContext) string {
 	if f.IsStatic || f.Object == nil {
 		return ""
@@ -3753,21 +3308,8 @@ func (f *FunctionCallExpression) lambdaArgRawJDKReceiverCast(i int, funcCtx *cla
 	if !ok || cv.Flag != "lambda" {
 		return ""
 	}
-	// A method reference binds NATURALLY to the raw SAM when its impl-method arity matches the
-	// raw SAM arity (bound instance refs `obj::method`, static refs `Type::method`). But an
-	// UNBOUND instance method reference (`Type::method` where method is an instance method)
-	// takes the receiver as its first parameter — its arity is ONE MORE than the raw SAM's,
-	// so the bare method ref is "invalid method reference" ("actual and formal argument lists
-	// differ in length"). The source's `(Function<Method, String>) Method::toString` cast
-	// re-targets the SAM to the correct parameterized FI whose first type arg matches the
-	// receiver type. So: allow the cast for unbound instance method references (detected by
-	// the InstantiatedMtdDesc's first param being a concrete class, not Object — a static
-	// method ref's first param already matches the raw SAM's Object). Skip all other method
-	// references (bound refs, static refs) AND skip refs whose FI return type is a raw
-	// `java.util.stream.Stream` (the nested wildcard SAM `Function<? super T, ? extends
-	// Stream<? extends R>>` cannot accept a pinned concrete parameterization).
-	// (fastjson2 ObjectReaderCreator.toFieldReaderArray `flatMap(Collection::stream)` skips;
-	// commons-lang3 MethodUtils `map(Method::toString)` fires.)
+	// An unbound method reference supplies its receiver through the first SAM parameter. The
+	// instantiated target must preserve that receiver type.
 	if cv.IsMethodRef {
 		// Only fire for unbound instance method references whose instantiated method descriptor
 		// has a first parameter that is NOT java.lang.Object (the receiver type is concrete).
@@ -3789,15 +3331,8 @@ func (f *FunctionCallExpression) lambdaArgRawJDKReceiverCast(i int, funcCtx *cla
 		if !strings.HasPrefix(firstParam, "L") || strings.HasPrefix(firstParam, "Ljava/lang/Object;") {
 			return ""
 		}
-		// Only fire when the method name is one inherited from java.lang.Object (toString,
-		// hashCode, equals, getClass, clone, finalize). These are the methods where javac
-		// tries to bind the reference to Object's version (0 args) instead of the unbound
-		// instance form (1 arg = receiver), causing "invalid method reference" on a raw
-		// Stream whose SAM provides an Object parameter. For other methods (e.g.
-		// `MergedAnnotation::withNonMergedAttributes`), javac resolves the unbound form
-		// correctly (Object has no such method), and adding a cast breaks downstream type
-		// inference (spring AnnotatedElementUtils). Canonical: commons-lang3
-		// MethodUtils `map(Method::toString)`.
+		// Object methods can overlap the name of an unbound instance reference. Check the SAM receiver
+		// shape before restoring the functional cast.
 		refStr := cv.String(&class_context.ClassContext{})
 		methodName := ""
 		if idx := strings.LastIndex(refStr, "::"); idx >= 0 {
@@ -3832,16 +3367,8 @@ func (f *FunctionCallExpression) lambdaArgRawJDKReceiverCast(i int, funcCtx *cla
 	return lamType.String(funcCtx)
 }
 
-// doPrivilegedFunctionalCast returns the functional-interface cast a lambda / method-reference argument
-// needs when passed to java.security.AccessController.doPrivileged. That JDK method is OVERLOADED on two
-// SAM parameter types -- PrivilegedAction<T> and PrivilegedExceptionAction<T> -- and a bare lambda /
-// method reference (a poly expression) is applicable to BOTH, so javac rejects the bare form as
-// "reference to doPrivileged is ambiguous". The bytecode's invokedynamic result type records EXACTLY
-// which functional interface the source targeted (recovered onto the argument's CustomValue.Type()), so
-// re-emit the source's `(PrivilegedAction) ...` cast to select that same overload. The doPrivileged
-// result is always outer-cast at the call site (e.g. `(ProtectionDomain)(AccessController.doPrivileged(
-// ...))`), so even a raw functional-interface cast is faithful. Canonical: fastjson2 DynamicClassLoader
-// / JSONFactory static initializers.=1.
+// doPrivilegedFunctionalCast preserves the bytecode-selected functional overload with an
+// explicit SAM target.
 func (f *FunctionCallExpression) doPrivilegedFunctionalCast(i int, funcCtx *class_context.ClassContext) string {
 
 	if f.FunctionName != "doPrivileged" || f.ClassName != "java.security.AccessController" {
@@ -3863,27 +3390,8 @@ func (f *FunctionCallExpression) doPrivilegedFunctionalCast(i int, funcCtx *clas
 	return ""
 }
 
-// LambdaAssignFunctionalCast returns the parameterized functional-interface cast an explicitly-typed
-// lambda or a method-reference right-hand side needs when REASSIGNED into a slot that is declared with
-// the RAW form of that functional interface. A raw target's SAM erases to `apply(Object)` (etc.), so an
-// explicitly-typed lambda `(Collection l0) -> ...` or a method reference `Collections::unmodifiable*`
-// cannot bind ("incompatible parameter types in lambda expression" / "invalid method reference"). This
-// arises when the slot was FIRST declared from a RAW-typed source -- a getfield of a raw generic field
-// such as `Function builder = this.builder;` -- and only LATER reassigned the lambda; bootstrap_methods
-// upgrades the lambda VALUE's type and a slot whose FIRST store is the lambda adopts it, but not this
-// field-first shape. The javac-visible source ALWAYS spells these casts out (verified against fastjson2
-// 2.0.43 ObjectReaderImplList: `builder = (Function<Collection, Collection>) Collections::unmodifiable*`
-// and `builder = (Function<Collection, Collection>) ((Collection list) -> Collections.singleton(...))`).
-//
-// The cast target is the lambda's OWN recovered instantiated type (from the invokedynamic
-// instantiatedMethodType), which is exactly the type the original source cast to, so the explicit
-// parameters / method reference bind and the value stays assignable to the raw slot (unchecked, legal).
-// inferLambdaTypeFromInstantiated only ever parameterizes standard JDK functional interfaces, so the
-// recovered type is denotable. Fires only when at least one recovered type argument is more specific
-// than java.lang.Object (a `Function<Object,Object>`-shaped lambda already binds to the raw SAM and must
-// be left untouched to avoid pointless casts). Applied by AssignStatement only on REASSIGNMENT, never on
-// the first declaration (which adopts the parameterized type directly). Kill-switch:
-// legacy option.
+// LambdaAssignFunctionalCast restores the instantiated target on reassignment to a raw
+// functional interface local.
 func LambdaAssignFunctionalCast(left, right JavaValue, funcCtx *class_context.ClassContext) string {
 	if right == nil {
 		return ""
@@ -3919,26 +3427,8 @@ func LambdaAssignFunctionalCast(left, right JavaValue, funcCtx *class_context.Cl
 	return lamType.String(funcCtx)
 }
 
-// ctorRawFISAMMethodRefCast re-adds the parameterized functional-interface cast a METHOD REFERENCE
-// argument needs when passed to a constructor (or static method) whose i-th formal is a RAW functional
-// interface. A raw `BiConsumer`'s SAM is `accept(Object,Object)`, so an unbound instance method
-// reference `Throwable::setStackTrace` (impl arity `(Throwable, StackTraceElement[])`) fails to bind --
-// "invalid method reference" -- because javac matches against the raw (Object,Object) SAM. The source
-// carried `(BiConsumer<Throwable,StackTraceElement[]>) Throwable::setStackTrace`; recover it from the
-// method reference's carried instantiatedMethodType descriptor (3rd LambdaMetafactory bootstrap arg).
-// The cast target is `<FIRawClass><<instantiated param types>>`.
-//
-// Tightly gated: (a) constructor OR static-method call (no instance receiver erasure involved),
-// (b) argument is a method reference carrying an instantiatedMethodType descriptor,
-// (c) the i-th formal is one of the known raw JDK functional interfaces whose SAM takes >=2 params
-//
-//	(the >=2-param SAMs are where a raw form breaks an unbound instance-method ref's arity),
-//
-// (d) the recovered concrete param types differ from the raw `Object` SAM params (else the bare ref
-//
-//	already binds and the cast is noise).=1.
-//
-// Canonical: fastjson2 ObjectReaderCreator `new FieldReaderStackTrace(..., Throwable::setStackTrace)`.
+// ctorRawFISAMMethodRefCast restores the instantiated SAM target for a method reference
+// supplied to a raw formal.
 func (f *FunctionCallExpression) ctorRawFISAMMethodRefCast(i int, funcCtx *class_context.ClassContext) string {
 	if i >= len(f.FuncType.ParamTypes) {
 		return ""
@@ -4200,11 +3690,16 @@ func javaTypeMentionsNames(typ types.JavaType, names []string) bool {
 	for _, name := range names {
 		set[name] = true
 	}
+	seen := map[types.JavaType]bool{}
+	steps := 0
+	const maxSteps = 512
 	var visit func(types.JavaType) bool
 	visit = func(current types.JavaType) bool {
-		if current == nil {
+		if current == nil || seen[current] || steps >= maxSteps {
 			return false
 		}
+		seen[current] = true
+		steps++
 		if wildcard, ok := current.(*types.JavaWildcardType); ok {
 			return visit(wildcard.Bound)
 		}
@@ -4511,11 +4006,7 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		raw := types.NewJavaClass("java.util.function.Function").String(funcCtx)
 		return fmt.Sprintf("(%s)(%s)(%s)", bridge.String(funcCtx), raw, arg.String(funcCtx))
 	}
-	// Enum.valueOf(Class<T extends Enum<T>>, String) rejects a Class<?> / raw Class argument
-	// ("method valueOf in class Enum<E> cannot be applied"). The source carried an unchecked
-	// `(Class)` cast that bytecode drops as a no-op checkcast on Class. Re-emit it. Real hit:
-	// spring MergedAnnotationReadingVisitor.visitEnum(ClassUtils.resolveClassName(...), name).
-	//.
+	// Enum.valueOf can require an unchecked Class conversion to satisfy the recursive enum bound.
 	if i == 0 {
 		if cast := f.enumValueOfClassArgCast(funcCtx); cast != "" {
 			return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
@@ -4542,14 +4033,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if cast := f.wildcardObjectParamRawCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
-	// A METHOD REFERENCE passed to a constructor whose i-th formal is a RAW functional interface
-	// (raw BiConsumer.accept(Object,Object) etc.) fails to bind ("invalid method reference"): the
-	// impl method's arity (e.g. Throwable.setStackTrace(StackTraceElement[]) is 1-arg as an UNBOUND
-	// instance ref -> (Throwable, StackTraceElement[])) does not match the raw SAM's (Object,Object).
-	// The source carried `(FI<ConcreteTypes>) Type::method`; recover it from the method ref's carried
-	// instantiatedMethodType. Must precede the lambda/raw-receiver cast helpers (which all no-op on a
-	// method reference anyway, but ordering keeps the method-ref path explicit). fastjson2
-	// ObjectReaderCreator `new FieldReaderStackTrace(..., Throwable::setStackTrace)`.
+	// An erased functional formal can reject a method reference whose instantiated SAM has a typed
+	// receiver or argument.
 	if cast := f.ctorRawFISAMMethodRefCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
@@ -4568,26 +4053,16 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if cast := f.doPrivilegedFunctionalCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
-	// A same-class `this(...)` constructor self-call whose i-th formal is a wildcard parameterization
-	// mentioning a class type variable, fed an argument that erases to the same raw type but a different
-	// parameterization, lost the source's unchecked cast to generic erasure -- re-add it (gson
-	// LinkedTreeMap / LinkedHashTreeMap `this((Comparator<? super K>) NATURAL_ORDER)`).
+	// Restore the wildcard conversion erased from a same-class constructor delegation argument.
 	if cast := f.ctorWildcardArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
-	// A same-class `this(...)` constructor self-call whose i-th formal is a BARE class type variable
-	// (`T`), fed a value erased to the bound (`new Object()`), lost the source's unchecked `(T)` cast --
-	// re-add it (spring PropertySource `this(name, (T) new Object())`).
+	// Restore the bare class formal erased from a same-class constructor delegation argument.
 	if cast := f.thisCtorTypeVarArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
-	// A `Comparator<? super K>`-typed argument passed to a JDK sort/search static (Arrays.sort /
-	// Arrays.binarySearch / Collections.sort / Collections.binarySearch) alongside a companion array/
-	// list argument whose element type erased to Object (the source's `(K[])` cast became `(Object[])`)
-	// no longer satisfies the method's `Comparator<? super T>` capture -- javac rejects it
-	// ("no suitable method for sort(Object[], Comparator<CAP#1>)"; guava ImmutableSortedMap$Builder /
-	// ImmutableSortedMultiset$Builder / ImmutableList). A raw `(Comparator)` cast makes the call an
-	// unchecked (behaviour-preserving) invocation that resolves cleanly. Re-add it.
+	// Recover the raw comparator view when an erased companion operand prevents inference for the
+	// selected platform sort or search method.
 	if cast := f.comparatorRawArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
@@ -4597,19 +4072,12 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if cast := f.superCtorTypeVarArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
-	// A same-class STATIC generic method's argument feeding a bare class-scope type-variable formal
-	// (`T`) lost the source's `(T)` cast to erasure (the value was read at the erased Object field type,
-	// e.g. a ternary of `this.minimum`/`other.minimum`); re-emit it so javac binds the argument to T
-	// instead of Object and the method's type inference resolves (commons-lang3 Range.intersectionWith
-	// `between((T) var2, (T) ..., this.getComparator())`).
+	// Recover an erased cast when the selected generic declaration and enclosing class constrain
+	// the argument to a bare formal.
 	if cast := f.sameClassStaticMethodTypeVarArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
-	// An Object-typed argument feeding a callee formal that is a type variable whose NAME is
-	// in scope at the call site (AsMap's K passed to Maps.immutableEntry(K,V) / wrapCollection(K,...)):
-	// the source's `(K)` cast erased to a no-op. Re-emit it so javac infers the factory from K
-	// rather than Object ("inference variable K#1 has incompatible bounds").
-	//.
+	// Bind an erased argument cast from the receiver or independent operands.
 	if cast := f.enclosingTypeVarArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
@@ -4662,19 +4130,16 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		argType = inst
 		resolvedGeneric = true
 	} else if inst := f.genericMethodWitnessArgParamType(i, funcCtx); inst != nil {
-		// Same-class generic method whose formal is a METHOD-scope type variable inferred from a witness
-		// argument (guava connectionsOf/reachableNodes `(Graph<N>, N)` fed an Object read from a raw
-		// iterator): re-emit the `(N)` cast the erasure dropped.
+		// Independent operands can recover the caller's type variable for an erased generic argument.
 		argType = inst
 		resolvedGeneric = true
 	} else if inst := f.varargsTypeVarArrayArgParamType(i, funcCtx); inst != nil {
-		// Generic method whose trailing formal is a varargs type-var array `E...` fed a bare Object[]
-		// (guava ImmutableSortedSet.construct `(Comparator<? super E>, int, E...)`): re-emit `(E[])`.
+		// Restore the generic element type of a varargs array when the invocation witnesses prove it.
 		argType = inst
 		resolvedGeneric = true
 	} else if inst := f.thisCtorTypeVarArrayParamType(i, funcCtx); inst != nil {
-		// Same-class this(...) whose i-th formal is a class type-var array `K[]` fed Object[]
-		// (commons-collections4 MultiKey `this((K[]) new Object[]{k1,k2}, false)`).
+		// A same-class constructor delegation can recover its declared generic array formal from the
+		// constructor Signature.
 		argType = inst
 		resolvedGeneric = true
 	}
@@ -4716,11 +4181,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			return f.renderProvenArgumentCast(i, cast, arg, funcCtx)
 		}
 	} else if resolvedParameterizedArgCast(funcCtx, argType, resolvedGeneric, lowerBoundedParam, arg) {
-		// A generic resolver recovered the formal as a PARAMETERIZED type (e.g.
-		// NavigableMap<Cut<C>,Range<C>>.tailMap's key formal -> `Cut<C>`) whose raw class differs from
-		// the argument's erased static type. The (ok1 && ok2) class-vs-class branch never fires because a
-		// parameterized type's RawType() is not a *JavaClass. Re-emit the erased `(Cut<C>)` cast (guava
-		// TreeRangeSet$RangesByUpperBound `this.rangesByLowerBound.tailMap((Cut<C>) var2.getKey(), true)`).
+		// Compare an instantiated parameterized formal with its erased operand even when it bypasses
+		// class-only checks.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
 		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
@@ -4729,16 +4191,7 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			return argType
 		})
 	} else if arrayParamRefArgCast(argType, arg, funcCtx) {
-		// The parameter is an ARRAY type (`byte[]`) but the argument's static type is a non-array
-		// reference class (`Object`) -- the (ok1 && ok2) class-vs-class branch never fires because an
-		// array type's RawType() is *JavaArrayType, not *JavaClass. A non-array reference is not
-		// assignable to an array parameter in source, so javac rejects `foo(objVar)` ("Object cannot be
-		// converted to byte[]"). This is the shape of a null-initialized local typed Object that is only
-		// ever passed to a typed array parameter (spring ASM Attribute.computeAttributesSize/putAttributes
-		// `Object cattrs = null; ...computeAttributesSize(..., cattrs, ...)` where the overload takes
-		// `byte[]`). The value already flowed into the array parameter in bytecode (a checkcast or a
-		// null), so an explicit `(byte[])` cast is behaviour-preserving. Kill-switch:
-		// legacy option.
+		// A scalar reference needs an array view when the selected descriptor consumes an array.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
 		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
@@ -4747,13 +4200,7 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			return argType
 		})
 	} else if f.typeVarArrayArgCast(ok1, resolvedGeneric, expectClassType, arg, funcCtx) {
-		// The resolver recovered the formal as a denotable type variable T (in scope here) but the
-		// ARGUMENT is a reference ARRAY -- the (ok1 && ok2) class-vs-class branch above never fires
-		// because JavaArrayType.RawType() is not a *JavaClass. A reference array is never directly
-		// assignable to a bare type variable, so the source carried an unchecked `(T)` cast that
-		// erased to a no-op (the array already satisfied T's Object bound in bytecode); re-emit it.
-		// fastjson2 CSVReader.readLineObjectAll: `consumer.accept((T) values)` where `values` is the
-		// `Object[]` returned by readLineValues and `consumer` is `Consumer<T>`.
+		// A reference array argument can require an unchecked conversion to a denotable bare formal.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
 		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
@@ -4802,18 +4249,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			})
 		}
 	}
-	// A `null` literal argument fed to an OVERLOADED same-arity method whose other overload takes a
-	// different reference type at this slot is ambiguous to javac (null is assignable to both Object and
-	// String, so `m(Field,null,boolean)` resolves to both `m(Field,Object,boolean)` and
-	// `m(Object,String,boolean)` — neither is more specific). The bytecode descriptor pins the EXACT
-	// chosen formal type; casting `null` to that formal forces javac to pick the bytecode-selected
-	// overload (the cast type is no longer assignable to the OTHER overload's formal). Re-emit the
-	// source's `(FormalType) null` (commons-lang3 FieldUtils.readStaticField → readField(field,(Object)
-	// null,forceAccess); writeStaticField/writeDeclaredStaticField → writeField(...,(Object) null,...)).
-	// GATED on genuine overload ambiguity (HasOverloadedSameArity) so a NON-overloaded method's `null`
-	// argument is NOT cast — an ungated `(Object) null` smashes javac's type-variable inference on
-	// generic calls and changes overload selection (fastjson2 JSONReader.readBytes regression). The
-	// formal is the bytecode-pinned type so behaviour is preserved.=1.
+	// Restore the descriptor-selected null argument when multiple arity-compatible reference
+	// overloads would bind.
 
 	if castType := f.nullArgDisambiguationCast(i, argType, arg, funcCtx); castType != "" {
 		argStr := arg.String(funcCtx)
@@ -4839,19 +4276,8 @@ func renderPlainArg(arg JavaValue, funcCtx *class_context.ClassContext) string {
 	return argStr
 }
 
-// nullArgDisambiguationCast reports the cast type to apply to a `null` literal argument at position i so
-// javac's overload resolution picks the bytecode-selected method. Returns "" when no cast is wanted.
-// `argType` is the already-resolved i-th formal parameter type (FuncType.ParamTypes[i], possibly refined
-// by the generic resolvers above). The cast is emitted ONLY when ALL of:
-//   - the argument is a bare `null` literal;
-//   - the formal is a reference type (class/array; primitives never receive null in valid bytecode);
-//   - the callee genuinely has another same-arity overload with a DIFFERENT descriptor (real ambiguity).
-//
-// The last gate (HasOverloadedSameArity) is what makes this safe: a non-overloaded method's `null` arg is
-// left bare so javac's type-variable inference is untouched (ungated `(Object) null` smashes generic
-// calls — fastjson2 JSONReader.readBytes regressed). For Object the cast is `(Object) null`, which
-// re-selects the Object-formal overload over a String/sibling overload since `(Object) null` is not
-// assignable to String. The formal is the bytecode-pinned type so behaviour is preserved.
+// nullArgDisambiguationCast recovers the reference target that selects the original descriptor
+// for a null operand.
 func (f *FunctionCallExpression) nullArgDisambiguationCast(i int, argType types.JavaType, arg JavaValue, funcCtx *class_context.ClassContext) string {
 	if argType == nil {
 		return ""
@@ -5575,17 +5001,8 @@ func (f *FunctionCallExpression) varargsSpreadHasOneSourceDeclaration(ctx *class
 	return true
 }
 
-// polymorphicSignatureCastType reports the explicit cast a signature-polymorphic MethodHandle call
-// needs at SOURCE level. MethodHandle.invoke / invokeExact are declared `Object invoke(Object...)`
-// with @PolymorphicSignature: javac synthesizes a per-call-site descriptor (e.g.
-// `invokeExact:()Ljava/util/function/BiFunction;`) so the bytecode return type is the REAL one, but
-// the SOURCE-apparent return type is always Object - the original source therefore carries an explicit
-// `(BiFunction) handle.invokeExact()` cast. The decompiler reads the call's return type from the
-// (real) descriptor, so it declares `BiFunction var = handle.invokeExact()` with no cast and javac
-// rejects it ("incompatible types: Object cannot be converted to BiFunction" - fastjson2
-// JSONReader$BigIntegerCreator / JdbcSupport / DoubleToDecimal, all `LambdaMetafactory...getTarget()
-// .invokeExact()`). Re-emit the cast to the descriptor return type. Object/void returns need no cast.
-// =1.
+// polymorphicSignatureCastType recovers the return cast needed to reproduce a
+// signature-polymorphic call's original descriptor under JLS 15.12.3.
 func (f *FunctionCallExpression) polymorphicSignatureCastType(funcCtx *class_context.ClassContext) (string, bool) {
 
 	if f.FunctionName != "invoke" && f.FunctionName != "invokeExact" {
@@ -5649,14 +5066,7 @@ func (f *FunctionCallExpression) String(funcCtx *class_context.ClassContext) (so
 	}
 
 	if castType, ok := f.polymorphicSignatureCastType(funcCtx); ok {
-		// Self-parenthesize the polymorphic-signature return cast, exactly like OP_CHECKCAST does, so it
-		// keeps correct precedence when it becomes the receiver of a member access / method call. Without
-		// the outer parens `(T)(x).m()` parses as `(T)((x).m())` -- a cast binds LOOSER than a call -- so
-		// `(Boolean)(mh.invoke(...)).booleanValue()` tries to call booleanValue() on the (Object) invoke
-		// result ("cannot find symbol: method booleanValue()"; fastjson2 JSONReader:3130
-		// `METHOD_HANDLE_HAS_NEGATIVE.invoke(...)` unboxed to boolean). Extra parens are valid Java in
-		// every position, so this never harms assignment/argument uses. Kill-switch:
-		// legacy optionrestores the single-paren form.
+		// Parenthesize the signature-polymorphic cast before member selection to preserve precedence.
 
 		return fmt.Sprintf("((%s)(%s))", castType, f.renderCall(funcCtx))
 	}
@@ -5732,18 +5142,12 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		return fmt.Sprintf("((%s)(%s)).%s(%s)", view.String(funcCtx), receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
 	}
 
-	// A non-constructor invokespecial whose receiver is `this` and whose target is a DIFFERENT class
-	// (the superclass / an ancestor, never the current class which would be a private same-class call)
-	// is a `super.method(...)` call. Rendering it as `this.method(...)` re-dispatches virtually to the
-	// overriding method and recurses forever (guava CaseFormat constant bodies' `super.convert(...)`).
+	// Select super for a non-constructor invokespecial on this whose target is a superclass
+	// declaration. Virtual dispatch could call the overriding method.
 	if f.IsSpecialInvoke && f.FunctionName != "<init>" && f.ClassName != "" && !f.isCurrentClass(funcCtx) {
 		if ref, ok := UnpackSoltValue(f.Object).(*JavaRef); ok && ref != nil && (ref.IsThis || ref.IsThisAlias) {
-			// A `super.m()` invokespecial whose target is a directly-implemented INTERFACE (not the
-			// superclass) is an interface-default super call, which Java spells `Iface.super.m()`. A bare
-			// `super.m()` dispatches to the SUPERCLASS, which does not declare the interface's default
-			// method -> "cannot find symbol" (spring StandardAnnotationMetadata/StandardMethodMetadata/
-			// SimpleAnnotationMetadata `super.getAnnotationTypes()` etc., where getAnnotationTypes is an
-			// AnnotationMetadata default and the superclass is StandardClassMetadata).
+			// A default-method invokespecial on a direct superinterface uses the qualified interface super
+			// form.
 			if q := f.interfaceDefaultSuperQualifier(funcCtx); q != "" {
 				return fmt.Sprintf("%s.super.%s(%s)", q, functionName, strings.Join(paramStrs, ","))
 			}
@@ -5807,11 +5211,9 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		// interface the value carries: `((Supplier)(() -> x)).get()`.
 		return fmt.Sprintf("((%s)(%s)).%s(%s)", cv.Type().String(funcCtx), receiverSource(cv.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
 	}
-	// A RAW `new HashMap(typedMap)` used directly as the receiver of a lambda-taking call erases the
-	// method's functional-interface parameter (raw receiver, JLS 4.8), so the lambda's parameters
-	// degrade to Object and a body dereferencing them fails ("Object cannot be converted to String",
-	// spring SimpleAliasRegistry `new HashMap(this.aliasMap).forEach((l0, l1) -> ...)`). Restore the
-	// source's diamond so javac re-infers the type arguments from the constructor argument.
+	// A raw allocation receiver erases functional parameters under JLS 4.8. Recover the
+	// allocation's type arguments when the constructor operands and selected invocation prove
+	// them.
 	if ne, ok := obj.(*NewExpression); ok {
 		if s := f.newRecvJDKGenericDiamond(ne, funcCtx); s != "" {
 			return fmt.Sprintf("%s.%s(%s)", receiverSource(s), functionName, strings.Join(paramStrs, ","))
@@ -5823,18 +5225,8 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		// tighter than +, so `a + b.getBytes()` is wrong; parenthesize the receiver.
 		return fmt.Sprintf("(%s).%s(%s)", receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
 	default:
-		// A member access on a java.lang.Object-typed local whose bytecode invoke target is a
-		// DIFFERENT concrete reference type (the slot was null-initialized as Object but the JVM store
-		// path feeds a String/typed value; the null-init's Object declaration never adopted the concrete
-		// type because the slot is reused across disjoint variables). javac resolves the member against
-		// Object and rejects it ("cannot find symbol: method length(), location: variable var24_1 of type
-		// Object"); the bytecode invoke's target class is the REAL receiver type. Cast the receiver to the
-		// invoke target class so the member resolves (commons-lang3 StrSubstitutor.substitute
-		// `var24_1.length()` where the bytecode is `aload 24; invokevirtual String.length`). The cast
-		// mirrors what javac would have synthesized for a checkcast the source carried (or the declared
-		// String type the slot should have had). Gated: receiver must be a plain Object-typed local ref,
-		// target class a concrete non-Object/non-array reference, and the method non-<init>. Kill-switch:
-		// legacy option.
+		// Recover the verified receiver class for a concrete invocation whose local source view is
+		// Object.
 
 		if castCls := f.objectReceiverInvokeCast(funcCtx); castCls != "" {
 			return fmt.Sprintf("((%s)(%s)).%s(%s)", castCls, receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
@@ -5945,18 +5337,8 @@ func IntrinsicBooleanValue(v JavaValue) bool {
 	return false
 }
 
-// structurallyBooleanForIntCoerce reports whether v produces a boolean 0/1 BY CONSTRUCTION -- a
-// comparison (`a == b`), a boolean-typed connective/unary expression (`a || b`, `a && b`, `!a`, folded
-// from a short-circuit materialization), or a call to a method whose descriptor return type is boolean
-// (`Z`) -- as opposed to a bare variable/slot reference. The distinction is critical: a bare boolean-
-// typed ref may be a slot MISTYPED boolean while actually holding an arbitrary int (LocalCache$Segment
-// `this.count = var13`), where wrapping `? 1 : 0` would corrupt any non-0/1 value; but a comparison /
-// boolean expression / Z-returning method GENUINELY yields 0/1, so `int x = <it>` was necessarily
-// `x = <it> ? 1 : 0` in source (or x should be boolean) and re-inserting `? 1 : 0` is behaviourally
-// identical. The stored value at `istore` is minted int during the linear pass; the boolean structure
-// (short-circuit `||`, comparison) is reconstructed by later CFG structuring, leaving `int x = <bool>`
-// which javac rejects (fastjson2 FieldWriterObject.getObjectWriter: `int typeMatch = a==b || ...` and
-// `typeMatch = TypeUtils.typeMatch(..)` returning Z).
+// structurallyBooleanForIntCoerce recognizes operations whose result is intrinsically
+// restricted to boolean values.
 func structurallyBooleanForIntCoerce(v JavaValue, funcCtx *class_context.ClassContext) bool {
 	u := UnpackSoltValue(v)
 	if u == nil {
@@ -5977,20 +5359,8 @@ func structurallyBooleanForIntCoerce(v JavaValue, funcCtx *class_context.ClassCo
 	return false
 }
 
-// CoerceIntAssignRHS wraps rhs as `(rhs) ? (1) : (0)` when an INTRINSICALLY-boolean value is assigned to
-// an int-typed target. javac compiles `int x = c1 & c2;` (and other non-short-circuit boolean
-// connectives / boolean ternaries originally written `cond ? 1 : 0`) by leaving the boolean -- already
-// 0/1 on the operand stack -- without a branch, so the decompiler recovers a boolean RHS that javac then
-// rejects ("boolean cannot be converted to int", guava DoubleMath/LongMath log2, ImmutableSortedMap
-// copyOfInternal). Re-inserting the explicit `? 1 : 0` restores a compilable, behaviourally-identical
-// form. It fires ONLY on IntrinsicBooleanValue (never a bare boolean-typed ref/slot), so a slot mistyped
-// boolean but holding an int (LocalCache$Segment `this.count = var13`) is left untouched -- avoiding a
-// silent miscompilation.=1.
-//
-// The structural extension (short-circuit `||`/`&&` / comparison / Z-returning method call, gated by
-// legacy option) covers the same defect on values whose boolean-ness is by
-// CONSTRUCTION rather than a bare typed ref -- see structurallyBooleanForIntCoerce. Both exclude bare
-// refs, so the mistyped-boolean-int-slot miscompilation risk is avoided.
+// CoerceIntAssignRHS renders the integer 0 or 1 used by the JVM when a boolean expression
+// feeds an int assignment.
 func CoerceIntAssignRHS(leftType types.JavaType, rhs JavaValue, funcCtx *class_context.ClassContext) JavaValue {
 	if rhs == nil || leftType == nil {
 		return rhs

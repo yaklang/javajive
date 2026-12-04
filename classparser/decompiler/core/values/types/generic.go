@@ -438,11 +438,8 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 			return paramIndex
 		}
 	case "java.util.Comparator":
-		// Comparator<T>.compare(T, T): a single type arg shared by BOTH parameters. The descriptor
-		// erases both to Object, so an Object-typed argument (e.g. a raw `Iterator.next()` value) is
-		// passed without the source's `(T)` cast and javac -- re-resolving against compare(T,T) --
-		// rejects it ("Object cannot be converted to T"; guava Comparators.isInOrder/isInStrictOrder,
-		// TopKSelector). Both params resolve to the same single type arg.
+		// Comparator<T>.compare(T, T) erases both arguments to Object. Each source formal still uses
+		// the receiver's single type argument.
 		if method == "compare" && argc == 2 && ntype == 1 && (paramIndex == 0 || paramIndex == 1) {
 			return 0
 		}
@@ -454,13 +451,9 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 			return paramIndex
 		}
 	}
-	// SortedMap/NavigableMap<K,V> navigation methods whose KEY parameter positions are the receiver's K
-	// (type arg 0). The descriptor erases K to Object, so an Object-typed key argument is passed without
-	// the source's `(K)` cast and javac -- re-resolving against e.g. headMap(K) -- rejects it ("Object
-	// cannot be converted to K"; guava Maps$FilteredEntrySortedMap.lastKey `sortedMap().headMap(objKey)`).
-	// Only KEY positions resolve to K; NavigableMap's boolean inclusivity flags and the value-typed
-	// get/remove/containsKey(Object) are left as fixed (fall through to -1). Kill-switch
-	// legacy option.
+	// Navigation methods on SortedMap and NavigableMap recover their key argument from receiver
+	// type parameter zero. The boolean inclusivity flags and Object-typed lookup parameters retain
+	// their declared types.
 	if jdkSortedMapFamily[rawClass] && ntype == 2 {
 		switch method {
 		case "headMap", "tailMap":
@@ -489,36 +482,19 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 	if (method == "add" || method == "offer") && argc == 1 && ntype == 1 && paramIndex == 0 && jdkIterableFamily[rawClass] {
 		return 0
 	}
-	// Deque<E>.addFirst/addLast/offerFirst/offerLast/push(E): a single type-arg element parameter (the
-	// descriptor erases E to its bound, so an Object-typed value flows in without the source's `(E)` cast;
-	// guava Iterators$ConcatenatedIterator `this.metaIterators.addFirst(rawDeque.removeLast())`).
+	// The single-argument deque insertion methods consume the receiver's element type, which the
+	// descriptor erases to its bound.
 	if (method == "addFirst" || method == "addLast" || method == "offerFirst" || method == "offerLast" || method == "push") &&
 		argc == 1 && ntype == 1 && paramIndex == 0 && jdkDequeFamily[rawClass] {
 		return 0
 	}
-	// List<E>.set(int, E) / add(int, E): the SECOND parameter is the element type arg (the first is the
-	// int index). The descriptor erases the element to Object, so an Object-typed value (e.g. a
-	// `List<T>.get(i)` result the decompiler declared as Object) is passed without the source's `(E)`
-	// cast and javac -- re-resolving against set(int, E) -- rejects it ("Object cannot be converted to
-	// T"; guava Iterables.removeIfFromRandomAccessList `var0.set(var3, var4)`, var0=`List<T>`). Gated to
-	// the List sub-family: only List declares 2-arg set/add(int, E); Set/Queue/Deque never do, so a
-	// same-named 2-arg call on them cannot exist in verified bytecode, but the family gate keeps it
-	// provably scoped.
+	// List<E>.set(int, E) and add(int, E) consume the element type in the second argument. Keep
+	// the index typed as int.
 	if (method == "set" || method == "add") && argc == 2 && ntype == 1 && paramIndex == 1 && jdkListFamily[rawClass] {
 		return 0
 	}
-	// AtomicReference<V>: the V-typed value-parameter methods whose descriptor erases V to Object. The
-	// canonical case is `compareAndSet(V, V)` / `weakCompareAndSet(V, V)` (argc 2, both params V) and
-	// `getAndSet(V)` / `set(V)` / `lazySet(V)` (argc 1, param 0 V); the accumulator pair
-	// `getAndAccumulate(V, BinaryOperator<V>)` / `accumulateAndGet(V, BinaryOperator<V>)` carry V only at
-	// param 0 (param 1 is the operator). An Object-typed argument (a `reference.get()` read typed Object)
-	// flows in without the source's `(V)` cast and javac -- re-resolving against the generic signature --
-	// rejects it ("Object cannot be converted to T"; commons-lang3 AtomicInitializer<T>
-	// `this.reference.compareAndSet(null, var1)` where reference is `AtomicReference<T>`). V is the sole
-	// type arg, so all qualifying params map to 0. Restricted to ntype==1 (a bare or
-	// non-wildcard-parameterized AtomicReference<V>); the existing wildcard gate in
-	// InstantiateJDKMethodParam already returns nil for `AtomicReference<?>`. Kill-switch
-	// legacy option.
+	// AtomicReference<V> value parameters use the receiver's single type argument. Functional
+	// accumulator parameters keep their separate declared target.
 	if rawClass == "java.util.concurrent.atomic.AtomicReference" && ntype == 1 {
 		switch method {
 		case "compareAndSet", "weakCompareAndSet", "weakCompareAndSetPlain":
@@ -539,17 +515,9 @@ func jdkMethodParamTypeArgIndex(rawClass, method string, argc, paramIndex, ntype
 	return -1
 }
 
-// InstantiateJDKMethodParam returns the generic type of the parameter at paramIndex for a small,
-// provably-correct set of JDK generic methods, instantiated with the receiver's actual type args.
-// Bytecode erases such parameters to their bound (e.g. BiConsumer<T,V>.accept(T,V) erases to
-// accept(Object,Object)), so an argument whose static type is a concrete value (BigDecimal, or the
-// erased Object) is passed without the cast the source carried, and javac -- re-resolving the call
-// against the generic signature -- rejects it ("BigDecimal/Object cannot be converted to V"). Feeding
-// the instantiated parameter type back lets the existing ArgumentStrings cast logic re-emit the
-// original `(V)` / `(T)` cast (unchecked but behavior-preserving, matching CFR/Fernflower). Returns
-// nil (caller keeps the erased descriptor param) for raw receivers, non-consumer wildcards, or
-// anything outside the table. A selected `? super X` argument is a consumer position and therefore
-// accepts X; X is the source-level cast target erased by the descriptor.
+// InstantiateJDKMethodParam restores generic formal types for recognized platform
+// declarations. A lower-bounded wildcard in a consumer position accepts the variable named by
+// its lower bound.
 func InstantiateJDKMethodParam(rawClass, method string, argc, paramIndex int, typeArgs []JavaType) JavaType {
 	instantiated, _ := InstantiateJDKMethodParamInfo(rawClass, method, argc, paramIndex, typeArgs)
 	return instantiated
@@ -877,19 +845,8 @@ func ParseMethodSignatureWithThrows(sig string) ([]JavaType, JavaType, []JavaTyp
 	return params, retType, throws
 }
 
-// ParseClassSignature extracts the type parameters declaration from a class
-// signature, e.g. from "<T:Ljava/lang/Object;>Ljava/lang/Object;" returns
-// "<T>". Also handles bounds like "<T::Ljava/lang/Comparable<TT;>;>" -> "<T extends Comparable<T>>".
-// Returns "" if the class has no type parameters or parsing fails.
-//
-// funcCtx (when non-nil) is the REAL render context of the class being emitted; the type-variable
-// BOUND types (`A extends Annotation` -> java.lang.annotation.Annotation) are rendered against it so
-// their imports are REGISTERED. Rendering a bound against a throwaway `&ClassContext{}` (the historical
-// behaviour, preserved for a nil funcCtx) yields the correct SHORT spelling but registers the import on
-// the discarded context, so a bound in a non-java.lang package (`java.lang.annotation.Annotation`,
-// `java.lang.reflect.Type`) recompiles as "cannot find symbol" (spring MergedAnnotationSelector /
-// MergedAnnotationPredicates$FirstRunOfPredicate class headers). Passing the real context fixes the
-// missing import while keeping the identical short spelling.
+// ParseClassSignature renders a class's formal type parameters and bounds. Using the active
+// context records imports for reference types mentioned in the bounds.
 func ParseClassSignature(sig string, funcCtx *class_context.ClassContext) string {
 	if len(sig) == 0 || sig[0] != '<' {
 		return ""
@@ -1031,7 +988,7 @@ type TypeParamBound struct {
 // ClassFormalTypeParamBounds parses a class signature's leading formal type-parameter section and maps
 // each type-variable NAME to its recovered bound (see TypeParamBound). It is the bound-carrying analogue
 // of ClassFormalTypeParamNames: a flattened non-static inner class loses its enclosing type variables'
-// DECLARATIONS, so injecting them as bare `<C>` drops the bound and a `Range<C>` use (where Range needs
+// DECLARATIONS, so injecting them as bare `<C>` drops the bound and a `Box<C>` use (where Box needs
 // `C extends Comparable`) fails javac with "type argument C is not within bounds of type-variable C".
 // Recovering the enclosing class's `<C extends Comparable<?>>` clause fixes it. A sole Object bound
 // produces no entry (the canonical bare `<C>`). Bounds render with funcCtx so other-package bound
@@ -1256,12 +1213,8 @@ func TypeVarRefsInFieldSig(sig string) []string {
 	return out
 }
 
-// TypeVarRefsInMethodSig returns the type-variable names referenced in a METHOD signature's parameter
-// types, return type and throws clause, EXCLUDING the method's own leading formal type parameters
-// (`<E:...>`). E.g. "(LRef<TK;TV;>;)TT;" -> ["K","V","T"]; "<E:Ljava/lang/Object;>(TE;)V" -> [] (E is
-// the method's own formal, filtered out). Used to recover enclosing type variables a flattened inner
-// class references ONLY in its method signatures (not fields/supertype), e.g. spring-core
-// ConcurrentReferenceHashMap$Task<T>.execute(...Reference<K,V>...), so they can be raw-erased at render.
+// TypeVarRefsInMethodSig finds references to enclosing formals in method parameters, return
+// types and throws clauses. Method-owned formals are excluded.
 func TypeVarRefsInMethodSig(sig string) []string {
 	rest := sig
 	own := map[string]bool{}
@@ -1308,11 +1261,8 @@ func TypeVarRefsInMethodSig(sig string) []string {
 	return dedupExcluding(raw, own)
 }
 
-// TypeVarRefsInMethodParams is TypeVarRefsInMethodSig restricted to the PARAMETER types (it ignores
-// the return type and throws clause), excluding the method's own leading formal type parameters. It is
-// used to raw-erase enclosing type variables that a flattened inner class references only in its method
-// PARAMETER positions, which must match the (also-erased) overridden/parent method's parameter erasure
-// (e.g. the ConcurrentReferenceHashMap$Task subclass family $1..$5 overriding execute(Reference<K,V>...)).
+// TypeVarRefsInMethodParams restricts the enclosing-formal scan to parameter positions, where
+// flattened overrides must preserve the superclass method's erasure.
 func TypeVarRefsInMethodParams(sig string) []string {
 	rest := sig
 	own := map[string]bool{}
@@ -1722,9 +1672,10 @@ func resolveParamWalk(funcCtx *class_context.ClassContext, provider ClassSigProv
 	// signature shadow an override).
 	if methodSigs != nil {
 		// An exact concrete declaration is authoritative even without a generic
-		// Signature. Do not walk past LazyStringList.add(ByteString) and mistake
-		// it for the inherited List<String>.add(E). buildSiblingClassSig records
-		// exact descriptor keys with an empty value for such declarations.
+		// Signature. Do not walk past an unparameterized concrete overload and
+		// mistake it for an inherited generic method with the same name and arity.
+		// buildSiblingClassSig records exact descriptor keys with an empty value
+		// for such declarations.
 		if descriptor != "" {
 			if msig, declared := methodSigs[class_context.MethodDescKey(method, descriptor)]; declared {
 				if msig == "" {
@@ -1840,8 +1791,7 @@ func resolveParamWalk(funcCtx *class_context.ClassContext, provider ClassSigProv
 // type arguments through the composed type-parameter map. Returns nil when the callee is JDK/external
 // (not in jar), declares no generic Signature for (method, argc) anywhere in the hierarchy, or the
 // receiver args are unresolvable. Companion of ResolveInstantiatedParamType; used to recover a
-// covariant/erased return whose descriptor is raw (e.g. `ListMultimap<K,V>.asMap()` -> `Map<K,
-// Collection<V>>`, which inherits Multimap's declaration). Unlike the param resolver it applies NO
+// covariant or erased return whose generic Signature is inherited. It applies no
 // denotability gate: callers compare the recovered erasure/args and decide the cast themselves.
 func ResolveInstantiatedReturnType(funcCtx *class_context.ClassContext, provider ClassSigProvider, recvRaw string, recvArgs []JavaType, method string, argc int) JavaType {
 	if funcCtx == nil || provider == nil || recvRaw == "" || method == "" {
@@ -2158,19 +2108,9 @@ func resolveSourceBridgeSignature(ctx *class_context.ClassContext, provider Clas
 // the parser (mirrors ClassSigProvider).
 type FieldSigProvider func(internalName, fieldName string) (fieldSig string, ok bool)
 
-// ResolveInstantiatedFieldType recovers the generic type of a field accessed on a receiver whose static
-// type is `recvRaw<recvArgs>`, by walking the receiver's generic supertype hierarchy (via classProvider)
-// and composing the type-argument substitution along each `extends/implements Super<...>` edge until the
-// field's declaring class is reached (via fieldProvider). It is the field analogue of
-// ResolveInstantiatedParamType, added to recover an INHERITED parameterized field whose Signature lives
-// in a superclass -- funcCtx.FieldSignature is CURRENT-class only, so an inherited field degrades to its
-// raw descriptor and every downstream receiver/param resolver loses the type arguments. Canonical case:
-// guava RegularContiguousSet<C>'s `this.domain` is declared `DiscreteDomain<C>` in the superclass
-// ContiguousSet, so `this.domain.distance(this.first(), var1)` could not recover the erased `(C)` cast on
-// var1 ("Comparable cannot be converted to C"). Returns nil when the field is not found in any
-// generic-signature ancestor, the chain leaves the jar (provider miss), or the parse fails. Applies NO
-// denotability gate: the sole caller (receiverParamTypeArgs) only consumes a parameterized result, whose
-// type args are the current class's own (in-scope) variables. See resolveFieldWalk.
+// ResolveInstantiatedFieldType projects a receiver through its declared supertypes and
+// substitutes class formals into the field's Signature. The receiver's serialized field
+// descriptor carries only the erasure.
 func ResolveInstantiatedFieldType(funcCtx *class_context.ClassContext, classProvider ClassSigProvider, fieldProvider FieldSigProvider, recvRaw string, recvArgs []JavaType, fieldName string) JavaType {
 	if funcCtx == nil || classProvider == nil || fieldProvider == nil || recvRaw == "" || fieldName == "" {
 		return nil
@@ -2282,11 +2222,8 @@ func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType,
 		}
 	}
 	res := SubstituteTypeVars(param, sigma)
-	// A formal that substitutes to a lower-bounded wildcard `? super X` (consumer position) accepts an X:
-	// the source cast the erased `Object` argument to X. Recover X (the lower bound) as the cast target,
-	// restricted to an in-scope class type variable -- the guava Predicate<? super E>.apply(E) /
-	// Function<? super F,...>.apply(F) / Collections2$FilteredCollection family. A concrete or out-of-scope
-	// bound is rarer and riskier, so it stays nil.
+	// A lower-bounded wildcard in a consumer formal accepts its lower bound. An in-scope variable
+	// provides a denotable cast target with the original erasure.
 	if w, isW := lowerBoundedWildcard(res); isW {
 
 		if bjc, okb := w.Bound.RawType().(*JavaClass); okb && funcCtx.IsTypeParam(bjc.Name) {

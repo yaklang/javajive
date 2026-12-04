@@ -53,7 +53,10 @@ func TestCoverageRestoresDeclarationOfExplicitLocalDefinition(t *testing.T) {
 				store.LeftValue = values.NewRefMember(ref, "field", typ)
 			}
 			before := len(root)
-			coverUndeclaredGeneratedLocals(&root)
+			if kind == "multiple arms" || kind == "escaping read" {
+				before++
+			}
+			placeLocalDeclarations(&root, -1, nil, nil)
 			want := kind == "primitive" || kind == "reference" || kind == "sibling names"
 			if len(root) != before || store.IsFirst != want {
 				t.Fatalf("inline declaration restored=%v want=%v", store.IsFirst, want)
@@ -67,7 +70,7 @@ func TestCoverageRestoresDeclarationOfExplicitLocalDefinition(t *testing.T) {
 				}
 			}
 			count := len(root)
-			coverUndeclaredGeneratedLocals(&root)
+			placeLocalDeclarations(&root, -1, nil, nil)
 			if len(root) != count {
 				t.Fatal("declaration recovery is not idempotent")
 			}

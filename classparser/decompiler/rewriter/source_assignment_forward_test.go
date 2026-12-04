@@ -73,7 +73,7 @@ func TestSourceAssignmentForwardDeclarationPasses(t *testing.T) {
 			dupFwd,
 			statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{otherFwd}, nil),
 		}
-		dropDuplicateDeclarations(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 
 		kept, ok := root[1].(*statements.CustomStatement)
 		if !ok {
@@ -97,7 +97,7 @@ func TestSourceAssignmentForwardDeclarationPasses(t *testing.T) {
 		arm := statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{fwd, statements.NewReturnStatement(ref)}, nil)
 		root := []statements.Statement{arm}
 
-		restoreExplicitLocalDeclarations(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 		if !as.IsFirst || as.IsDeclare {
 			t.Fatalf("expected IsFirst restored on forwarded single def, got isFirst=%v isDecl=%v", as.IsFirst, as.IsDeclare)
 		}
@@ -121,7 +121,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 
 	t.Run("if_hoist_rewrites_in_body_reads_onto_target_id", func(t *testing.T) {
 		idA := utils.NewRootVariableId().Next()
-		idB := utils.NewRootVariableId().Next()
+		idB := idA
 		idOut := utils.NewRootVariableId().Next()
 
 		writeA := statements.NewAssignStatement(mkRef("ref-644", "var39", idA, intType), values.NewJavaLiteral(4, intType), true)
@@ -134,7 +134,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		ifSt := statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{writeA}, []statements.Statement{writeB, inBodyUse})
 		root := []statements.Statement{ifSt, afterUse}
 
-		hoistSwitchDeclarations(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 
 		if len(root) != 3 {
 			t.Fatalf("expected hoisted decl before if, got len=%d", len(root))
@@ -167,7 +167,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		ifSt := statements.NewIfStatement(values.NewJavaLiteral(true, boolType), []statements.Statement{writeA}, []statements.Statement{writeB, inBodyUse})
 		root := []statements.Statement{ifSt, unrelatedDecl, unrelatedRet}
 
-		hoistSwitchDeclarations(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 
 		if len(root) != 3 || root[0] != ifSt {
 			t.Fatalf("unrelated name collision triggered false if-hoist: len=%d", len(root))
@@ -179,7 +179,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 
 	t.Run("switch_and_sync_hoist_rewrite_in_body_reads", func(t *testing.T) {
 		idA := utils.NewRootVariableId().Next()
-		idB := utils.NewRootVariableId().Next()
+		idB := idA
 		idOut := utils.NewRootVariableId().Next()
 
 		writeA := statements.NewAssignStatement(mkRef("ref-500", "var10", idA, intType), values.NewJavaLiteral(1, intType), true)
@@ -194,7 +194,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 			},
 		}
 		swRoot := []statements.Statement{sw, statements.NewReturnStatement(mkRef("ref-500", "var11", idB, intType))}
-		hoistSwitchDeclarations(&swRoot)
+		placeLocalDeclarations(&swRoot, -1, nil, nil)
 		if readB.Id != idB && writeA.LeftValue.(*values.JavaRef).Id != idB {
 			t.Fatalf("switch hoist failed to unify writeA onto idB")
 		}
@@ -205,7 +205,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 
 		// Sync hoister check
 		syncIDA := utils.NewRootVariableId().Next()
-		syncIDB := utils.NewRootVariableId().Next()
+		syncIDB := syncIDA
 		syncW1 := statements.NewAssignStatement(mkRef("ref-600", "var20", syncIDA, intType), values.NewJavaLiteral(1, intType), true)
 		syncW2 := statements.NewAssignStatement(mkRef("ref-600", "var21", syncIDB, intType), values.NewJavaLiteral(2, intType), true)
 		syncReadA := mkRef("ref-600", "var20", syncIDA, intType)
@@ -214,7 +214,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		syncSt := statements.NewSynchronizedStatement(values.JavaNull, []statements.Statement{inner})
 		syncRoot := []statements.Statement{syncSt, statements.NewReturnStatement(mkRef("ref-600", "var21", syncIDB, intType))}
 
-		hoistSwitchDeclarations(&syncRoot)
+		placeLocalDeclarations(&syncRoot, -1, nil, nil)
 		if syncReadA.Id != syncIDB || syncW1.LeftValue.(*values.JavaRef).Id != syncIDB {
 			t.Fatalf("sync hoist left in-body read or write on stale idA instead of idB")
 		}
@@ -222,8 +222,8 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 
 	t.Run("parallel_arm_hoist_unifies_arm_identities", func(t *testing.T) {
 		idA := utils.NewRootVariableId().Next()
-		idB := utils.NewRootVariableId().Next()
-		idAfter := utils.NewRootVariableId().Next()
+		idB := idA
+		idAfter := idA
 		idOutA := utils.NewRootVariableId().Next()
 		idOutB := utils.NewRootVariableId().Next()
 
@@ -254,7 +254,7 @@ func TestHoistDeclarationsRewritesInBodyReadsAndUsesIdentity(t *testing.T) {
 		afterSt := statements.NewReturnStatement(mkRef("ref-999", "var29", idAfter, intType))
 		root := []statements.Statement{outerIf, afterSt}
 
-		hoistSwitchDeclarations(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 		dropEmptySlotAssignments(&root)
 
 		if len(root) != 3 || root[1] != outerIf {

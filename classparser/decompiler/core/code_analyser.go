@@ -76,22 +76,24 @@ type RecordComponent struct {
 type Decompiler struct {
 	SSATier         SSATier
 	ActiveSSA       *ActiveSSAPlan
+	localBindings   *ActiveSSAPlan
 	mutableReceiver *values.JavaRef
+	parameterCopies []statements.Statement
 	// OriginalOwnStaticFinalStore proves the exact original CP field identity
 	// and own blank-final declaration for a PUTSTATIC. Display names alone
 	// cannot certify a nonthrowing store (MUTF-8 names may share a source view).
-	OriginalOwnStaticFinalStore  func(pc int, owner, name, descriptor string) bool
-	stackValueProducers          map[values.JavaValue]*OpCode
-	stackLifetimeUseViews        map[values.JavaValue][]*values.SlotValue
-	stackLifetimeCopies          map[values.JavaValue]*values.JavaRef
-	comparisonWordInputs         map[*OpCode][]*statements.AssignStatement
-	effectfulStackPhiEdges       map[*OpCode]*statements.AssignStatement
-	carriedPrimitivePhiSeeds     map[*OpCode]*statements.AssignStatement
-	stackPhiSources              map[*values.SlotValue]*OpCode
-	stackPhiTypes                map[*values.SlotValue]types.JavaType
-	stackPhiDefinitions          map[*values.JavaRef]*values.SlotValue
-	evaluationSnapshots          map[*OpCode][]EvaluationSnapshot
-	constructorInitialized       bool
+	OriginalOwnStaticFinalStore    func(pc int, owner, name, descriptor string) bool
+	stackValueProducers            map[values.JavaValue]*OpCode
+	stackLifetimeUseViews          map[values.JavaValue][]*values.SlotValue
+	stackLifetimeCopies            map[values.JavaValue]*values.JavaRef
+	comparisonWordInputs           map[*OpCode][]*statements.AssignStatement
+	effectfulStackPhiEdges         map[*OpCode]*statements.AssignStatement
+	carriedPrimitivePhiSeeds       map[*OpCode]*statements.AssignStatement
+	stackPhiSources                map[*values.SlotValue]*OpCode
+	stackPhiTypes                  map[*values.SlotValue]types.JavaType
+	stackPhiDefinitions            map[*values.JavaRef]*values.SlotValue
+	evaluationSnapshots            map[*OpCode][]EvaluationSnapshot
+	constructorInitialized         bool
 	constructorDelegationPC        int
 	constructorDelegationKnown     bool
 	unsupportedConstructorPrefix   string
@@ -131,18 +133,13 @@ type Decompiler struct {
 	FunctionContext     *class_context.ClassContext
 	varTable            map[int]*values.JavaRef
 	opcodeIdToRef       map[*OpCode][][2]any
-	reachWalk           reachWalkScratch
+
 	branchArrayCalls    []branchArrayCall
 	branchArrayLeaves   []branchArrayLeaf
 	ternaryArmResults   map[*OpCode][]ternaryArmResult
 	valueTernaryMerges  map[*values.TernaryExpression]*OpCode
 	factoredValueRoutes map[*values.TernaryExpression]factoredValueRoute
-	// refToCreatingStore records, per *JavaRef pointer, the FIRST local-store opcode whose simulation
-	// created that ref (isFirst=true). It lets the boolean-copy merge deterministically recover the
-	// store that defined a slot's current ref without scanning opcodeIdToRef (a map whose iteration
-	// order is non-deterministic, and where several stores can share a reused ref pointer). Only stores
-	// where the ref was freshly minted are recorded, so a later same-type store reusing an existing ref
-	// never overwrites the creator. Populated alongside opcodeIdToRef in the OP_*STORE handler.
+	// refToCreatingStore identifies the originating assignment during expression folding.
 	refToCreatingStore map[*values.JavaRef]*OpCode
 	// dupConvertedRefValue records, per dup-family opcode and in the SAME order as the
 	// opcodeIdToRef entries appended by checkAndConvertRef, the actual value each synthesized
@@ -160,11 +157,7 @@ type Decompiler struct {
 	// inlineCheckcast marks a cast kept directly in the operand expression when its next
 	// instruction is an exact-owner zero-argument instance call.
 	inlineCheckcast map[*OpCode]bool
-	// invokeFuncCall records, per invoke-family opcode, the FunctionCallExpression it produced (for
-	// value-returning invokes, the FCE is pushed on the phase-1 stack and consumed later; the FCE's
-	// receiver and arguments were bound at phase-1 time when opcodeIdToRef was incomplete). The
-	// phase-1-post pass rebindIncompatibleInvokeArgs walks this map to rebind incompatible
-	// receivers/arguments using the now-complete opcodeIdToRef. Populated in the phase-1 invoke handler.
+	// invokeFuncCall retains original invocation expressions for later source proofs.
 	invokeFuncCall                map[*OpCode]*values.FunctionCallExpression
 	bytecodes                     []byte
 	opcodeCodeLength              int // PC space of the current opcode list, including jsr expansion
@@ -223,10 +216,7 @@ type Decompiler struct {
 	// in a ternary/expression branch and break structuring (multiple next).
 	selfOpFoldedRefs map[string]bool
 	slotStoreTrace   map[int]slotStoreTraceInfo
-	// slotStoreValue records, per local-store opcode, the value committed into the slot. It lets the
-	// reaching-definition passes inspect a definition's RHS (e.g. recognize an `iconst_0`/`iconst_1`
-	// default initializer that must be re-typed when its slot is later proven boolean). Used by the
-	// boolean default-init phi merge (Bug AI residual).
+	// slotStoreValue retains the original RHS of each local store.
 	slotStoreValue   map[*OpCode]values.JavaValue
 	nonThisAliasUids map[string]bool
 	thisAliasRefs    map[string][]*values.JavaRef
@@ -356,6 +346,17 @@ func (d *Decompiler) GetValueFromPool(index int) values.JavaValue {
 
 func (d *Decompiler) GetMethodFromPool(index int) *values.JavaClassMember {
 	return d.constantPoolGetter(index).(*values.JavaClassMember)
+}
+
+// Operand-stack arguments arrive in reverse descriptor order. Keep integer
+// storage intact and project a boolean only at a boolean formal.
+func bindInvocationArguments(call *values.FunctionCallExpression) {
+	call.Arguments = funk.Reverse(call.Arguments).([]values.JavaValue)
+	for i, arg := range call.Arguments {
+		if values.IsBooleanStackNarrowing(call.FuncType.ParamTypes[i], arg) {
+			call.Arguments[i] = values.NarrowBooleanStackWord(arg)
+		}
+	}
 }
 
 // stampInvokeWitness records invoke-kind and origin PC on a call so overload
@@ -675,15 +676,7 @@ func (d *Decompiler) scanJmpUnchecked() error {
 	return nil
 }
 
-// anchorJumpEnteredTryCatch records try-catch anchors for protected regions whose try body is entered
-// via a jump (a guard `if (x==null) return;` before the try, a try as a loop/branch body, a try right
-// after a return/throw). For those the try-start opcode is the first opcode of a fresh walkNode
-// invocation, so the inline scan in ScanJmp saw pre==nil and skipped the anchor; the handler then had
-// no predecessor edge and was pruned as unreachable in DropUnreachableOpcode, dropping the entire try
-// (a bare call that silently leaks a checked exception, e.g. commons-codec QCodec.encode). The
-// method-entry try is unaffected because a synthetic OP_START supplies a non-nil pre there. This runs
-// as a post-pass (after the full CFG is built) so a try-start that is ALSO reached by fall-through keeps
-// its inline pre-based anchor and is never double-anchored.=1.
+// anchorJumpEnteredTryCatch records jump entries into protected regions so checked exceptions stay inside their handlers.
 func (d *Decompiler) anchorJumpEnteredTryCatch() {
 
 	anchored := map[*OpCode]struct{}{}
@@ -880,7 +873,7 @@ func (d *Decompiler) tryFoldPostIncDec(stack StackSimulation, storedValue, desti
 // This is an IR analysis, not a source consumer: rendering here could execute
 // deferred lexical/constructor callbacks before their source scope is wired.
 // Unknown dependencies retain the temporary instead of guessing from Java text.
-//=1.
+// =1.
 func (d *Decompiler) foldReordersSideEffect(val values.JavaValue, node *Node, foldedRef *values.JavaRef) bool {
 
 	if val == nil || node == nil || node.Statement == nil {
@@ -938,430 +931,6 @@ func refIsPrimitive(ref *values.JavaRef) bool {
 	return isPrim
 }
 
-// rebindIncompatibleLoadForSink is the two-pass load rebinding for the catch-slot / switch-case
-// slot-reuse family (fastjson2 JDKUtils.<clinit>: one JVM slot carries Boolean + Predicate +
-// MethodHandle across disjoint live ranges, linked through shared putstatic reads). By pass 2 the
-// forward simulation is complete, so opcodeIdToRef holds every store's committed ref. When a sink
-// (putfield/putstatic/areturn) consumes a local-load value (SlotValue wrapping a JavaRef) whose
-// resolved type is INCOMPATIBLE with the sink's declared type, the load bound the wrong branch ref
-// (the single global slot table parked a DFS-stale ref in `current`). The load's TRUE reaching
-// definition -- found by the structural reachingStoresOf walk (Source edges, no simulation order) --
-// carries a type-compatible ref; rebind the sink to that ref via a fresh SlotValue so the assignment
-// reads the branch-correct variable.
-//
-// Safety: it fires ONLY when (1) the value is a local-load SlotValue wrapping a JavaRef; (2) the
-// resolved ref type and the sink type are BOTH non-primitive reference classes (not Object, not type
-// variables) of DIFFERENT names; (3) neither is a bridged subtype of the other (a genuine
-// incompatible pair); (4) a reaching store exists whose committed ref type IS the sink type (exact
-// name match) -- proving the compatible branch was actually minted. This never widens or casts; it
-// merely re-points the read at the already-minted compatible ref. Kill-switch:
-// legacy option.
-func (d *Decompiler) rebindIncompatibleLoadForSink(sink *OpCode, value values.JavaValue, sinkType types.JavaType) values.JavaValue {
-
-	if value == nil || sinkType == nil || sink == nil {
-		return value
-	}
-	// The value must be a local-load SlotValue wrapping a JavaRef.
-	ref, ok := slotValueJavaRef(value)
-	if !ok || ref == nil {
-		return value
-	}
-	vt := ref.Type()
-	if vt == nil {
-		return value
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return value
-	}
-	if _, isPrim := sinkType.RawType().(*types.JavaPrimer); isPrim {
-		return value
-	}
-	vtFQN, vtOK := types.ClassFQNOf(vt)
-	ttFQN, ttOK := types.ClassFQNOf(sinkType)
-	if !vtOK || !ttOK {
-		// An ARRAY-typed value flowing into a non-array reference sink (or vice versa) is an obvious
-		// incompatible pair (e.g. Class[] value into a Field sink). ClassFQNOf returns false for arrays,
-		// so this branch lets the array-vs-class case through to the reaching-store lookup below instead
-		// of bailing. fastjson2 TypeUtils.<clinit>: slot 0 null-initialized as Class[] (DFS-corruption
-		// from a later array reuse) but the true reaching store is getDeclaredField → Field.
-		vtIsArray := vt.IsArray()
-		ttIsArray := sinkType.IsArray()
-		if vtIsArray == ttIsArray {
-			return value
-		}
-		// One is array, the other isn't: genuine incompatibility. Synthesize FQNs so the store lookup
-		// below can match against the non-array side (the sink type).
-		if !ttOK {
-			return value
-		}
-		vtFQN = "" // mark as unknown-array so the subtype checks below skip
-	}
-	if vtFQN == ttFQN {
-		return value
-	}
-	if vtFQN == ttFQN {
-		return value
-	}
-	isObject := func(n string) bool { return n == "java.lang.Object" }
-	// Allow an Object-typed value (a null-adopted or merge-widened slot) flowing into a specific
-	// reference sink: the slot may carry a branch whose type matches the sink (fastjson2 JSON:82
-	// `var6 = var5` where var5 is Object but the true branch is JSONObject). The exact-match reaching
-	// store gate below proves the compatible branch exists. Reject only when the SINK is Object (no
-	// specific target to match).
-	if isObject(ttFQN) {
-		return value
-	}
-	provider := func() types.SuperTypeProvider {
-		if fc := d.FunctionContext; fc != nil {
-			return fc.SiblingSuperTypes
-		}
-		return nil
-	}()
-	// Genuine incompatible pair (Boolean vs Predicate, etc.): neither assignable to the other. For an
-	// Object-typed value the downcast direction (target <: value) is allowed through -- the exact-match
-	// reaching store gate below is the safety net.
-	if !isObject(vtFQN) {
-		if types.IsReferenceSubtypeBridged(vtFQN, ttFQN, provider) {
-			return value
-		}
-		if types.IsReferenceSubtypeBridged(ttFQN, vtFQN, provider) {
-			return value
-		}
-	}
-	// Find the load that produced this value: it is the Source opcode of the sink whose value was
-	// pushed by an aload. Walk back one Source hop to the load, then use reachingStoresOf (structural,
-	// simulation-order-independent) to find the TRUE reaching store on this path.
-	if len(sink.Source) == 0 {
-		return value
-	}
-	load := sink.Source[0]
-	if load == nil || !isLocalLoadOpcode(load.Instr.OpCode) {
-		return value
-	}
-	slot := GetRetrieveIdx(load)
-	if slot < 0 {
-		return value
-	}
-	stores, _ := d.reachingStores(load, slot)
-	for _, st := range stores {
-		refs, ok := d.opcodeIdToRef[st]
-		if !ok || len(refs) == 0 {
-			continue
-		}
-		last := refs[len(refs)-1]
-		if len(last) == 0 {
-			continue
-		}
-		stRef, ok := last[0].(*values.JavaRef)
-		if !ok || stRef == nil {
-			continue
-		}
-		stType := stRef.Type()
-		if stType == nil {
-			continue
-		}
-		stFQN, stOK := types.ClassFQNOf(stType)
-		if !stOK {
-			continue
-		}
-		// Exact name match to the sink type: this is the branch-correct ref.
-		if stFQN == ttFQN && stRef.VarUid != ref.VarUid {
-			// Rebind: a fresh SlotValue wrapping the compatible ref, so the sink reads the correct branch.
-			sv := values.NewSlotValue(stRef, stType)
-			// Register a var-user for the rebound ref so the var-fold user-count reflects this read.
-			// Without this, the rebound ref may look single-use (its phase-1 user count excludes this
-			// phase-2 sink), and var-fold would single-use-fold it away — dropping its declaration and
-			// leaving the sink reading an undeclared variable (fastjson2 TypeUtils.<clinit>
-			// FIELD_JSON_OBJECT_1x_map: the getDeclaredField store is folded into setAccessible, and the
-			// putstatic sink that was rebound to read it then sees no declaration).
-			users := d.varUserMap.GetMust(stRef)
-			d.varUserMap.Set(stRef, append(users, &VarFoldRule{
-				Replace: func(v values.JavaValue) {
-					sv.ResetValue(v)
-				},
-				CurrentOpcode: sink,
-			}))
-			return sv
-		}
-	}
-	return value
-}
-
-// rebindCheckcastInnerArgs is the phase-2 post-pass for checkcast-wrapped local-loads whose resolved
-// type is incompatible with the cast target. fastjson2 JDKUtils:318: `metafactory(trustedLookup((Class)
-// (var22_1)), ..., (MethodHandle)(var21_1), ...)` where var22_1 is MethodHandle (cast to Class fails)
-// and var21_1 is Throwable (cast to MethodHandle fails). Each cast wraps an aload SlotValue; the cast's
-// ref type (the checkcast target) differs from the slot's parked DFS-stale ref. By phase 2 the
-// simulation is complete, so use the structural reachingStoresOf walk (Source edges) on the checkcast's
-// source aload to find the TRUE reaching store whose committed ref type matches the cast target, and
-// rebind the inner SlotValue to that ref. This makes the cast wrap the branch-correct variable. Kill-
-// switch: legacy option (shared with legacy option).
-func (d *Decompiler) rebindCheckcastInnerArgs() {
-
-	for checkcastOp, innerArg := range d.checkcastInnerArg {
-		if checkcastOp == nil || innerArg == nil {
-			continue
-		}
-		cv, ok := d.constantPoolGetter(int(Convert2bytesToInt(checkcastOp.Data))).(*values.JavaClassValue)
-		if !ok || cv == nil {
-			continue
-		}
-		castType := cv.Type()
-		if castType == nil {
-			continue
-		}
-		ctFQN, ctOK := types.ClassFQNOf(castType)
-		if !ctOK || ctFQN == "java.lang.Object" {
-			continue
-		}
-		innerRef, ok := slotValueJavaRef(innerArg)
-		if !ok || innerRef == nil {
-			continue
-		}
-		vt := innerRef.Type()
-		if vt == nil {
-			continue
-		}
-		if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-			continue
-		}
-		vtFQN, vtOK := types.ClassFQNOf(vt)
-		if !vtOK {
-			continue
-		}
-		if vtFQN == ctFQN {
-			continue
-		}
-		provider := func() types.SuperTypeProvider {
-			if fc := d.FunctionContext; fc != nil {
-				return fc.SiblingSuperTypes
-			}
-			return nil
-		}()
-		if types.IsReferenceSubtypeBridged(vtFQN, ctFQN, provider) {
-			continue
-		}
-		if types.IsReferenceSubtypeBridged(ctFQN, vtFQN, provider) {
-			continue
-		}
-		// Find the source aload of the checkcast (the load that fed the cast).
-		if len(checkcastOp.Source) == 0 {
-			continue
-		}
-		load := checkcastOp.Source[0]
-		if load == nil || !isLocalLoadOpcode(load.Instr.OpCode) {
-			continue
-		}
-		slot := GetRetrieveIdx(load)
-		if slot < 0 {
-			continue
-		}
-		stores, _ := d.reachingStores(load, slot)
-		var matchRef *values.JavaRef
-		for _, st := range stores {
-			refs, ok := d.opcodeIdToRef[st]
-			if !ok || len(refs) == 0 {
-				continue
-			}
-			last := refs[len(refs)-1]
-			if len(last) == 0 {
-				continue
-			}
-			stRef, ok := last[0].(*values.JavaRef)
-			if !ok || stRef == nil {
-				continue
-			}
-			stType := stRef.Type()
-			if stType == nil {
-				continue
-			}
-			stFQN, stOK := types.ClassFQNOf(stType)
-			if !stOK {
-				continue
-			}
-			if stFQN == ctFQN && stRef.VarUid != innerRef.VarUid {
-				matchRef = stRef
-				break
-			}
-		}
-		if matchRef == nil {
-			continue
-		}
-		// Rebind the inner SlotValue to the matched branch ref. ResetValue replaces the SlotValue's
-		// inner value, so the cast now wraps the branch-correct variable.
-		if sv, ok := innerArg.(*values.SlotValue); ok && sv != nil {
-			sv.ResetValue(matchRef)
-		}
-	}
-}
-
-// rebindIncompatibleInvokeArgs is the phase-1-post pass for value-returning invokes whose receiver or
-// argument is a local-load bound (at phase-1 time, when opcodeIdToRef was incomplete) to a DFS-stale
-// wrong-type ref. By phase 1's end opcodeIdToRef is fully populated, so the structural reachingStoresOf
-// walk can find the TRUE reaching store whose ref type matches the callee's declaring class (receiver)
-// or the declared parameter type (argument), and the FCE's SlotValue is reset to that ref.
-//
-// Canonical case: fastjson2 ObjectReaderBaseModule:793 `var7.getParameters()` where var7 resolved as
-// Annotation[] (DFS corruption from a null-init sharing slot 7 with a later Constructor store); the
-// true reaching store is a Constructor, and rebindIncompatibleLoadForSink cannot fire because the
-// value-returning invokevirtual pushes its FCE on the phase-1 stack and the receiver is embedded in it,
-// never reaching a phase-2 putstatic/putfield sink.=1
-// (shared with rebindIncompatibleLoadForSink / rebindCheckcastInnerArgs).
-func (d *Decompiler) rebindIncompatibleInvokeArgs() {
-
-	provider := func() types.SuperTypeProvider {
-		if fc := d.FunctionContext; fc != nil {
-			return fc.SiblingSuperTypes
-		}
-		return nil
-	}()
-	for invokeOp, fce := range d.invokeFuncCall {
-		if invokeOp == nil || fce == nil {
-			continue
-		}
-		// Rebind the receiver (non-static invokes only).
-		if !fce.IsStatic && fce.Object != nil {
-			if fce.ClassName != "" {
-				if recvType := types.NewJavaClass(fce.ClassName); recvType != nil {
-					if better := d.rebindInvokeOperand(invokeOp, fce.Object, recvType, provider); better != nil {
-						fce.Object = better
-					}
-				}
-			}
-		}
-		// Rebind arguments against the declared parameter types.
-		if fce.FuncType != nil {
-			for i, arg := range fce.Arguments {
-				if i >= len(fce.FuncType.ParamTypes) {
-					break
-				}
-				pt := fce.FuncType.ParamTypes[i]
-				if pt == nil {
-					continue
-				}
-				if better := d.rebindInvokeOperand(invokeOp, arg, pt, provider); better != nil {
-					fce.Arguments[i] = better
-				}
-			}
-		}
-	}
-}
-
-// rebindInvokeOperand checks whether a single invoke operand (receiver or argument) is a local-load
-// SlotValue whose resolved type is incompatible with `sinkType` (the declaring class or declared
-// parameter type), and if so rebinds it to a reaching-store ref whose type matches sinkType. Returns
-// the rebound value (a fresh SlotValue) or nil to keep the original. Mirrors
-// rebindIncompatibleLoadForSink's gate logic but operates on the FCE operand directly.
-func (d *Decompiler) rebindInvokeOperand(invokeOp *OpCode, operand values.JavaValue, sinkType types.JavaType, provider types.SuperTypeProvider) values.JavaValue {
-	if operand == nil || sinkType == nil {
-		return nil
-	}
-	sv, ok := operand.(*values.SlotValue)
-	if !ok || sv == nil {
-		return nil
-	}
-	ref, ok := slotValueJavaRef(sv)
-	if !ok || ref == nil {
-		return nil
-	}
-	vt := ref.Type()
-	if vt == nil {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := sinkType.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	vtFQN, vtOK := types.ClassFQNOf(vt)
-	ttFQN, ttOK := types.ClassFQNOf(sinkType)
-	if !vtOK || !ttOK {
-		vtIsArray := vt.IsArray()
-		ttIsArray := sinkType.IsArray()
-		if vtIsArray == ttIsArray {
-			return nil
-		}
-		if !ttOK {
-			return nil
-		}
-		vtFQN = ""
-	}
-	if vtFQN == ttFQN {
-		return nil
-	}
-	if ttFQN == "java.lang.Object" {
-		return nil
-	}
-	if vtFQN != "" {
-		if types.IsReferenceSubtypeBridged(vtFQN, ttFQN, provider) {
-			return nil
-		}
-		if types.IsReferenceSubtypeBridged(ttFQN, vtFQN, provider) {
-			return nil
-		}
-	}
-	// Find the load that fed this operand. For a value-returning invokevirtual, the receiver load is
-	// NOT a direct Source of the invoke (the FCE was pushed on the phase-1 stack and consumed later).
-	// Instead, scan all opcodes for the local-load whose opcodeIdToRef entry matches this ref's VarUid.
-	load := d.findLoadByRef(ref)
-	if load == nil {
-		// Fallback: walk the invoke's Source chain.
-		load = d.findLocalLoadInSource(invokeOp, ref)
-	}
-	if load == nil {
-		return nil
-	}
-	// The found opcode may be a STORE (opcodeIdToRef is keyed by stores) or a LOAD (from the Source
-	// chain fallback). Extract the slot accordingly.
-	slot := -1
-	if isLocalStoreOpcode(load.Instr.OpCode) {
-		slot = GetStoreIdx(load)
-	} else if isLocalLoadOpcode(load.Instr.OpCode) {
-		slot = GetRetrieveIdx(load)
-	}
-	if slot < 0 {
-		return nil
-	}
-	stores, _ := d.reachingStores(load, slot)
-
-	for _, st := range stores {
-		refs, ok := d.opcodeIdToRef[st]
-		if !ok || len(refs) == 0 {
-			continue
-		}
-		last := refs[len(refs)-1]
-		if len(last) == 0 {
-			continue
-		}
-		stRef, ok := last[0].(*values.JavaRef)
-		if !ok || stRef == nil {
-			continue
-		}
-		stType := stRef.Type()
-		if stType == nil {
-			continue
-		}
-		stFQN, stOK := types.ClassFQNOf(stType)
-		if !stOK {
-			continue
-		}
-		if stFQN == ttFQN && stRef.VarUid != ref.VarUid {
-			newSV := values.NewSlotValue(stRef, stType)
-			// Register a var-user so var-fold doesn't single-use-fold the rebound ref away.
-			users := d.varUserMap.GetMust(stRef)
-			d.varUserMap.Set(stRef, append(users, &VarFoldRule{
-				Replace: func(v values.JavaValue) {
-					newSV.ResetValue(v)
-				},
-				CurrentOpcode: invokeOp,
-			}))
-			return newSV
-		}
-	}
-	return nil
-}
-
 // findLoadByRef scans all opcodes for the local-LOAD opcode (aload/iload/etc.) whose opcodeIdToRef
 // entry matches the given ref's VarUid. This is used to locate the load that fed a value-returning
 // invoke's receiver or argument (whose load is not a direct Source of the invoke because the FCE was
@@ -1391,418 +960,6 @@ func (d *Decompiler) findLoadByRef(ref *values.JavaRef) *OpCode {
 	return nil
 }
 
-// findLocalLoadInSource walks the invoke opcode's Source chain (transitively) to find the local-load
-// opcode whose slot matches the ref's slot. For a value-returning invokevirtual, the receiver load is
-// an ancestor Source of the invoke (the load was consumed by the invokevirtual in phase 1). Loads are
-// NOT registered in opcodeIdToRef (only stores are), so we match by slot number: the first local-load
-// in the Source chain whose GetRetrieveIdx matches the slot of any store whose ref matches the given
-// ref. Returns nil if no matching local-load is found.
-func (d *Decompiler) findLocalLoadInSource(invoke *OpCode, ref *values.JavaRef) *OpCode {
-	if invoke == nil || ref == nil {
-		return nil
-	}
-	// Find the slot of the ref: scan stores in opcodeIdToRef for one whose ref matches.
-	refSlot := -1
-	for _, op := range d.opCodes {
-		if op == nil || op.Instr == nil || !isLocalStoreOpcode(op.Instr.OpCode) {
-			continue
-		}
-		if refs, ok := d.opcodeIdToRef[op]; ok && len(refs) > 0 {
-			last := refs[len(refs)-1]
-			if len(last) > 0 {
-				if lr, ok := last[0].(*values.JavaRef); ok && lr != nil && lr.VarUid == ref.VarUid {
-					if s := GetStoreIdx(op); s >= 0 {
-						refSlot = s
-						break
-					}
-				}
-			}
-		}
-	}
-	if refSlot < 0 {
-		return nil
-	}
-	// BFS the invoke's Source chain for the first local-load of that slot.
-	visited := map[*OpCode]bool{invoke: true}
-	queue := append([]*OpCode{}, invoke.Source...)
-	for depth := 0; depth < 8 && len(queue) > 0; depth++ {
-		nextQueue := []*OpCode{}
-		for _, cur := range queue {
-			if cur == nil || visited[cur] {
-				continue
-			}
-			visited[cur] = true
-			if isLocalLoadOpcode(cur.Instr.OpCode) {
-				if GetRetrieveIdx(cur) == refSlot {
-					return cur
-				}
-			}
-			nextQueue = append(nextQueue, cur.Source...)
-		}
-		queue = nextQueue
-	}
-	return nil
-}
-
-// reachingSlotVersionOnMismatch repairs a stale slot read produced by the single global varTable.
-// See the call site in loadVarBySlot for the root cause. We trigger ONLY on the unambiguous
-// corruption signal: the load opcode's category (reference vs primitive) disagrees with the
-// resolved ref's type. In that case the global table holds a later, wrong-path version of the slot,
-// so we recompute the true reaching definition by walking Source edges backward to the nearest
-// version-defining local store of the same slot whose ref category matches the load. Returns nil
-// (caller keeps the original ref) when the categories already agree or no matching definition is
-// found, keeping the blast radius to genuinely corrupted reads only.
-//=1.
-func (d *Decompiler) reachingSlotVersionOnMismatch(load *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-
-	if load == nil || !isLocalLoadOpcode(load.Instr.OpCode) {
-		return nil
-	}
-	if current == nil || current.Type() == nil {
-		return nil
-	}
-	wantRef := isReferenceLoadOpcode(load.Instr.OpCode)
-	if wantRef != refIsPrimitive(current) {
-		// wantRef==true && current primitive  -> mismatch (proceed)
-		// wantRef==false && current reference -> mismatch (proceed)
-		// otherwise the categories already agree, nothing to repair.
-		// Note: the boolean encodes (wantRef) vs (current is primitive); they mismatch exactly when
-		// wantRef == refIsPrimitive(current).
-		return nil
-	}
-	return d.reachingSlotVersionByCategory(load, slot, wantRef)
-}
-
-// reachingSlotVersionByCategory walks Source edges backward from start to the nearest version-
-// defining local store of `slot` whose ref category (reference vs primitive) matches wantRef, and
-// returns that store's ref. The first same-slot store on each path dominates it, so the search does
-// not expand past a same-slot store of the WRONG category (it just stops that path). Returns nil
-// when no matching reaching definition is found. Shared by the load-mismatch repair
-// (reachingSlotVersionOnMismatch) and the iinc repair, both of which fight the same single-global
-// slot-table corruption introduced by DFS traversal order.
-func (d *Decompiler) reachingSlotVersionByCategory(start *OpCode, slot int, wantRef bool) *values.JavaRef {
-	if start == nil {
-		return nil
-	}
-	visited := map[*OpCode]bool{start: true}
-	queue := append([]*OpCode{}, start.Source...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			// A version-defining store for this slot shadows anything earlier on this path. Adopt
-			// its ref when the category matches; otherwise stop expanding past it (its own
-			// definition dominates this path, so an earlier same-slot store is not reachable here)
-			// and keep searching other paths.
-			if refs, ok := d.opcodeIdToRef[cur]; ok && len(refs) > 0 {
-				if ref, ok2 := refs[len(refs)-1][0].(*values.JavaRef); ok2 && ref != nil && ref.Type() != nil {
-					if wantRef != refIsPrimitive(ref) {
-						return ref
-					}
-				}
-			}
-			continue
-		}
-		queue = append(queue, cur.Source...)
-	}
-	return nil
-}
-
-// reachingSlotStoreRefs walks Source edges backward from start and collects, per backward path, the
-// ref of the NEAREST version-defining local store of `slot` (the reaching definition on that path).
-// A same-slot store dominates everything earlier on its path, so the search stops expanding past it.
-// The result is keyed by VarUid so distinct logical variables are de-duplicated. Used by the general
-// reaching-definition read repair (reachingSlotVersionGeneral).
-func (d *Decompiler) reachingSlotStoreRefs(start *OpCode, slot int) map[string]*values.JavaRef {
-	out := map[string]*values.JavaRef{}
-	if start == nil {
-		return out
-	}
-	visited := map[*OpCode]bool{start: true}
-	queue := append([]*OpCode{}, start.Source...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			if refs, ok := d.opcodeIdToRef[cur]; ok && len(refs) > 0 {
-				if ref, ok2 := refs[len(refs)-1][0].(*values.JavaRef); ok2 && ref != nil {
-					out[ref.VarUid] = ref
-				}
-			}
-			// This store dominates its path; an earlier same-slot store is not reachable here.
-			continue
-		}
-		queue = append(queue, cur.Source...)
-	}
-	return out
-}
-
-// reachWalkScratch reuses the visited map and work queue of consecutive
-// backward reaching-store queries. The Decompiler is method-local and the
-// query is not re-entrant, so generation stamps replace clearing the map.
-type reachWalkScratch struct {
-	visited    map[*OpCode]uint64
-	queue      []*OpCode
-	generation uint64
-}
-
-// reachingSlotStoreRefUnique answers the only question the read/store repair
-// passes ask: is there exactly one distinct reaching same-slot definition, and
-// is it different from current? It stops as soon as it encounters current (the
-// read/store already continues correctly) or a second distinct definition (a
-// real merge). The map-returning form explored the entire backward graph even
-// when the nearest store was already current; on a large token-manager method
-// that was tens of millions of visited opcodes.
-func (d *Decompiler) reachingSlotStoreRefUnique(start *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-	if start == nil {
-		return nil
-	}
-	// The sparse reaching solver already has the per-slot definition sets. Use
-	// them when the CFG knows this opcode; only an unavailable node falls back
-	// to the structural Source walk.
-	if d.semanticCFG != nil {
-		if _, ok := d.semanticCFG.indexOfNodeCached(start); ok {
-			stores, _ := d.reachingStores(start, slot)
-			var found *values.JavaRef
-			for _, store := range stores {
-				refs, ok := d.opcodeIdToRef[store]
-				if !ok || len(refs) == 0 {
-					continue
-				}
-				ref, ok := refs[len(refs)-1][0].(*values.JavaRef)
-				if !ok || ref == nil {
-					continue
-				}
-				if current != nil && ref.VarUid == current.VarUid {
-					return nil
-				}
-				if found == nil {
-					found = ref
-					continue
-				}
-				if found.VarUid != ref.VarUid {
-					return nil
-				}
-			}
-			return found
-		}
-	}
-	sc := &d.reachWalk
-	if sc.visited == nil {
-		sc.visited = make(map[*OpCode]uint64)
-	}
-	sc.generation++
-	if sc.generation == 0 {
-		clear(sc.visited)
-		sc.generation = 1
-	}
-	gen := sc.generation
-	sc.visited[start] = gen
-	queue := append(sc.queue[:0], start.Source...)
-	var found *values.JavaRef
-	visits := 0
-	for head := 0; head < len(queue); head++ {
-		cur := queue[head]
-		if cur == nil || sc.visited[cur] == gen {
-			continue
-		}
-		sc.visited[cur] = gen
-		visits++
-		if d.Work != nil && visits%128 == 0 {
-			if err := d.Work.Charge(workbudget.CounterGraphScans, 128); err != nil {
-				// The budget remains latched and fails the method at its next
-				// boundary; never continue an unbounded repair search.
-				sc.queue = queue[:0]
-				return nil
-			}
-		}
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			refs, ok := d.opcodeIdToRef[cur]
-			if !ok || len(refs) == 0 {
-				continue
-			}
-			ref, ok := refs[len(refs)-1][0].(*values.JavaRef)
-			if !ok || ref == nil {
-				continue
-			}
-			if current != nil && ref.VarUid == current.VarUid {
-				// current is a genuine reaching definition; no repair is safe.
-				sc.queue = queue[:0]
-				return nil
-			}
-			if found == nil {
-				found = ref
-				continue
-			}
-			if found.VarUid != ref.VarUid {
-				// Distinct reaching definitions form a real merge.
-				sc.queue = queue[:0]
-				return nil
-			}
-			// Match the map form, which keeps the last ref seen for a VarUid.
-			found = ref
-			continue
-		}
-		queue = append(queue, cur.Source...)
-	}
-	sc.queue = queue[:0]
-	return found
-}
-
-// reachingSlotVersionGeneral repairs a slot read that the single global slot table resolved to a ref
-// whose defining store does NOT reach the load along the CFG — a later/disjoint-branch version that
-// leaked in through DFS traversal order, EVEN WHEN the category (reference vs primitive) agrees so
-// the narrower reachingSlotVersionOnMismatch cannot see it. The canonical case is the String-switch
-// receiver: `switch(s){case "X": ...}` desugars to `aload <s-slot>; equals; ...` inside each case,
-// but a LATER second switch reuses that slot for a different reference, and the first switch's case
-// reads resolve to the later variable (fastjson2 TypeUtils.loadClass `varN.equals(...)`, Bug AI).
-//
-// It only fires on the unambiguous corruption signal: the resolved ref is NOT among the reaching
-// definitions AND there is exactly ONE distinct reaching same-slot definition. When current is
-// itself a reaching def (correct read) or several distinct defs reach (a genuine merge/phi we must
-// not rewrite), it returns nil and the caller keeps the original ref — keeping the blast radius to
-// genuinely corrupted reads.=1 (shared).
-func (d *Decompiler) reachingSlotVersionGeneral(load *OpCode, slot int, current *values.JavaRef) *values.JavaRef {
-
-	if load == nil || !isLocalLoadOpcode(load.Instr.OpCode) || current == nil {
-		return nil
-	}
-	ref := d.reachingSlotStoreRefUnique(load, slot, current)
-	if ref == nil || ref.VarUid == current.VarUid {
-		// current is a genuine reaching definition, no definition reaches, or
-		// multiple distinct definitions form a real merge.
-		return nil
-	}
-	return ref
-}
-
-// reachingStoreVersion repairs the SAME single-global-slot-table DFS corruption as
-// reachingSlotVersionGeneral, but on the STORE side. When a store would continue the prior value of
-// its slot (the JVM reused the slot for a value of the SAME declared type, e.g. the String-switch
-// index slot `int idx = -1; ...; idx = N;`), the reuse decision in AssignVarGuarded depends on the
-// global slot version matching the stored value's type. If DFS order left a wrong-typed version in
-// the slot, AssignVar mints a fresh phantom local instead (fastjson2 TypeUtils.loadClass renders the
-// case-body `idx = N` as a brand new `int varK = N`, so the following `switch(idx)` always reads the
-// untouched `-1` initializer and falls through to default — compiles but is semantically dead).
-//
-// It fires ONLY on that exact corruption signature: the current global version's type does NOT match
-// the stored value (so AssignVar would mint), while there is a UNIQUE reaching same-slot definition
-// whose type DOES match (so continuing it is correct). Returns that definition to install before
-// AssignVar; nil in every other case (current already continues, no/multiple reaching defs, type
-// still mismatches).=1.
-func (d *Decompiler) reachingStoreVersion(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || val == nil || val.Type() == nil {
-		return nil
-	}
-	typ := slotDeclType(val)
-	if typ == nil {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	typStr := typ.String(ctx)
-	if current != nil && current.Type() != nil && current.Type().String(ctx) == typStr {
-		// The current global version already continues this store correctly; leave it alone.
-		return nil
-	}
-	ref := d.reachingSlotStoreRefUnique(store, slot, current)
-	if ref == nil || ref.Type() == nil {
-		return nil
-	}
-	if current != nil && ref.VarUid == current.VarUid {
-		return nil
-	}
-	if ref.Type().String(ctx) == typStr {
-		return ref
-	}
-	return nil
-}
-
-// nullInitDefDominates reports whether the slot's current null-initialized store (the unique
-// same-slot store carrying nullRef, call it D) DOMINATES the store opcode N, i.e. every path from
-// method entry to N passes through D. Dominance is decided by the textbook "remove D and check
-// reachability" test run backward: walk Source edges backward from N treating every same-slot
-// store of nullRef as removed (a wall we never traverse). If method entry becomes reachable, some
-// entry->N path bypasses D, so D does not dominate (the slot value at N leaked from a sibling /
-// disjoint branch through the single global slot table by DFS order — e.g. a try-with-resources
-// synthetic `primaryExc = null` in one branch reusing the slot of an else-branch local). When
-// entry is unreachable without crossing D, D dominates and the `T x = null; ...; x = v` adoption is
-// the genuine single-variable idiom. Plain reachability is insufficient because loop back-edges let
-// a sibling-branch null init reach N across iterations.=1
-// (always reports dominated, i.e. the old unconditional adoption behavior).
-func (d *Decompiler) nullInitDefDominates(store *OpCode, slot int, nullRef *values.JavaRef) bool {
-
-	if store == nil || nullRef == nil {
-		return true
-	}
-	var entry *OpCode
-	if len(d.opCodes) > 0 {
-		entry = d.opCodes[0]
-	}
-	isNullDefWall := func(op *OpCode) bool {
-		if !isLocalStoreOpcode(op.Instr.OpCode) || GetStoreIdx(op) != slot {
-			return false
-		}
-		if refs, ok := d.opcodeIdToRef[op]; ok && len(refs) > 0 {
-			if ref, ok2 := refs[len(refs)-1][0].(*values.JavaRef); ok2 && ref != nil {
-				return ref.VarUid == nullRef.VarUid && values.IsNullLiteral(d.slotStoreValue[op])
-			}
-		}
-		return false
-	}
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Source...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isNullDefWall(cur) {
-			// D is removed from the graph; do not traverse through it.
-			continue
-		}
-		if cur == entry || cur.CurrentOffset == 0 {
-			// Reached the real method entry without crossing D: some entry->N path bypasses D,
-			// so D does not dominate N. Only the genuine entry counts; other source-less nodes
-			// (e.g. exception-handler roots reached via non-Source edges) are dead-ended to avoid
-			// over-splitting legitimate single-variable idioms inside try blocks.
-			return false
-		}
-		queue = append(queue, cur.Source...)
-	}
-	return true
-}
-
-// reachingSlotStoreOps is the opcode-returning sibling of reachingSlotStoreRefs: per backward path it
-// collects the NEAREST version-defining local store of `slot` (the reaching definition), keyed by the
-// VarUid of the ref that store committed. It lets a reaching-definition pass recover not just the ref
-// but the defining opcode, so the store's RHS (recorded in slotStoreValue) can be inspected.
-func (d *Decompiler) reachingSlotStoreOps(start *OpCode, slot int) map[string]*OpCode {
-	out := map[string]*OpCode{}
-	if start == nil {
-		return out
-	}
-	stores, _ := d.reachingStores(start, slot)
-	for _, cur := range stores {
-		if refs := d.opcodeIdToRef[cur]; len(refs) > 0 {
-			if ref, ok := refs[len(refs)-1][0].(*values.JavaRef); ok && ref != nil {
-				out[ref.VarUid] = cur
-			}
-		}
-	}
-	return out
-}
-
 // isExactPrimer reports whether t is exactly the named primitive type (e.g. boolean, int).
 func isExactPrimer(t types.JavaType, name string) bool {
 	if t == nil {
@@ -1827,744 +984,6 @@ func intLiteral01(v values.JavaValue) (*values.JavaLiteral, bool) {
 		return nil, false
 	}
 	return lit, true
-}
-
-// slotDefPhiReachesLoad reports whether some load of `slot` is reachable forward from `store` (across
-// the fall-through/branch CFG, stopping at any redefining store of `slot`) AND that same load also has
-// `defUid` among its backward reaching definitions. That is exactly the phi/diamond shape proving the
-// reaching definition `defUid` (a default init) and the value about to be stored at `store` denote ONE
-// source variable: both arms flow into a common downstream read. Used to gate the boolean default-init
-// merge so it fires ONLY on genuinely-shared variables (rejecting `int a=0; use(a); boolean b=...;
-// return b;`, where the int default and the boolean store reach disjoint loads).
-func (d *Decompiler) slotDefPhiReachesLoad(store *OpCode, slot int, defUid string) bool {
-	if store == nil {
-		return false
-	}
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Target...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			// A redefinition kills `store`'s value; do not look past it on this path.
-			continue
-		}
-		if isLocalLoadOpcode(cur.Instr.OpCode) && GetRetrieveIdx(cur) == slot {
-			if _, ok := d.reachingSlotStoreRefs(cur, slot)[defUid]; ok {
-				return true
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return false
-}
-
-// reachingBoolDefaultMerge handles the boolean default-init slot split (Bug AI residual). javac emits
-// `boolean b = false;` as `iconst_0; istore S` whose pushed constant is an int (the JVM operand stack
-// has no boolean category), so the default initializer is typed int. A later `b = <boolean expr>`
-// (e.g. inside an `if` arm) stores a boolean-typed value into the SAME slot; AssignVarGuarded refuses
-// to merge int with boolean (Java has no int<->boolean conversion) and mints a fresh block-scoped
-// variable, leaving the trailing `return b` reading the inner variable out of scope ("cannot find
-// symbol", commons-codec Metaphone.regionMatch / MatchRatingApproachEncoder).
-//
-// It fires ONLY on that exact, provably-safe signature:
-//   - the value being stored is boolean-typed;
-//   - the slot has a UNIQUE reaching definition, and that definition's RHS is an int 0/1 literal
-//     (a default initializer that can be re-typed to false/true losslessly);
-//   - a phi (shared downstream load reached by both the default and this store) proves the two are
-//     one source variable — this rejects the disjoint-variable counter-example where the int default
-//     is read as int before an unrelated boolean reuse of the slot.
-//
-// On a match it re-types the default's ref AND its 0/1 literal to boolean (so the declaration renders
-// `boolean b = false`) and returns that ref to continue, so the boolean store reuses it instead of
-// minting. Returns nil in every other case.=1.
-func (d *Decompiler) reachingBoolDefaultMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || val == nil || val.Type() == nil {
-		return nil
-	}
-	if !isExactPrimer(val.Type(), types.JavaBoolean) {
-		return nil
-	}
-	defOps := d.reachingSlotStoreOps(store, slot)
-	if len(defOps) != 1 {
-		return nil
-	}
-	for uid, defOp := range defOps {
-		if current != nil && current.VarUid == uid {
-			// The store already continues this definition; no split would occur.
-		}
-		refs, ok := d.opcodeIdToRef[defOp]
-		if !ok || len(refs) == 0 {
-			return nil
-		}
-		defRef, _ := refs[len(refs)-1][0].(*values.JavaRef)
-		if defRef == nil || !isExactPrimer(defRef.Type(), types.JavaInteger) {
-			return nil
-		}
-		lit, ok := intLiteral01(d.slotStoreValue[defOp])
-		if !ok {
-			return nil
-		}
-		if !d.slotDefPhiReachesLoad(store, slot, uid) {
-			return nil
-		}
-		if d.storeWebHasNumericConsumer(defOp) || d.storeWebHasNumericConsumer(store) {
-			return nil
-		}
-		boolType := types.NewJavaPrimer(types.JavaBoolean)
-		defRef.ResetVarType(boolType)
-		lit.JavaType = boolType
-		return defRef
-	}
-	return nil
-}
-
-// reachingBoolVarCopyMerge repairs the if/else (or switch-case) sibling-arm split where one arm copies
-// an earlier `boolean previous = (expr) != 0` (compiled to `iconst_1/0; istore`, typed int) into the
-// slot (`itemRefDetect = previous`) and a SIBLING arm stores a genuinely boolean-typed value
-// (`itemRefDetect = jsonWriter.isRefDetect()`, a Z-returning call or a boolean comparison). javac emits
-// the copy as `iload previous; istore S`, so the copied value carries the source's int-typed ref; the
-// sibling boolean store then sees int-vs-boolean and AssignVarGuarded (no int<->boolean conversion)
-// mints a FRESH boolean variable, splitting one source variable into `int varN` (the copy arm) and
-// `boolean varN_1` (the boolean arm). The post-merge use (`if (itemRefDetect)`, `previous = itemRefDetect`)
-// then renders as `int = boolean` / `boolean != int` and javac rejects it ("boolean cannot be converted
-// to int"). fastjson2 FieldWriterList.writeList / ObjectWriterImplList.writeList.
-//
-// reachingBoolDefaultMerge cannot anchor here: the copy arm's reaching definition is NOT an int-0/1
-// literal RHS but an `iload` of ANOTHER slot, and the two arms are siblings (neither reaches the other
-// through Source edges), so neither the single-reaching-def gate nor the literal-RHS check matches.
-// reachingBoolSiblingArmMerge is the role-inverse (value int-literal, current boolean) and likewise
-// does not fire.
-//
-// This handler anchors on the boolean store: when the value being stored is boolean-typed and the slot's
-// CURRENT ref (the copy arm's, still parked in the global slot table) was itself defined by copying a
-// slot whose OWN definition is an int-0/1 literal default initializer (the canonical bool-default shape
-// reachingBoolDefaultMerge would re-type), it re-types the copy arm's ref to boolean. The two arms then
-// denote one boolean variable and the merge read stays consistently typed. Gated by a phi (the copy
-// def and this store share a downstream load), which rejects genuine disjoint slot reuse. Kill-switch:
-// legacy option.
-func (d *Decompiler) reachingBoolVarCopyMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil || val.Type() == nil {
-		return nil
-	}
-	// The value being stored must be genuinely boolean-typed (a Z-returning call / boolean comparison),
-	// not an int-0/1 literal (that is reachingBoolSiblingArmMerge's domain).
-	if !isExactPrimer(val.Type(), types.JavaBoolean) {
-		return nil
-	}
-	// The slot's current version must be a plain int local (the copy arm's ref AssignVarGuarded would
-	// refuse to merge with a boolean value).
-	if current.IsParam || !isExactPrimer(current.Type(), types.JavaInteger) {
-		return nil
-	}
-	// Find the store that defined `current` (the sibling arm's ref parked in the global slot table by
-	// DFS order). The reaching-definition analysis walks Source edges backward and CANNOT see a sibling
-	// branch's definition (no path), so reachingBoolDefaultMerge (which uses reachingSlotStoreOps) bails
-	// here even though the bool-default shape matches; `current` carries the sibling ref directly.
-	copyStore := d.findStoreDefiningRef(current)
-	if copyStore == nil {
-		return nil
-	}
-	// The sibling arm's RHS must prove the value is really a boolean the JVM widened to int. Two shapes:
-	//   (a) an int-0/1 literal default initializer — the canonical bool-default `(expr) != 0` compiled to
-	//       iconst_1/0 (fastjson2 ObjectWriterImplList.write: `(itemClassRefDetect && isRefDetect()) ? 1 : 0`);
-	//   (b) a copy of ANOTHER slot whose OWN definition is such an int-0/1 literal default (fastjson2
-	//       FieldWriterList.writeList: `itemRefDetect = previous`, where previous defaulted to iconst_1/0).
-	// A genuine int (non-0/1 literal, or a copy of a real int) is left untouched so it is not mis-typed.
-	copyVal := d.slotStoreValue[copyStore]
-	boolType := types.NewJavaPrimer(types.JavaBoolean)
-	var litToRetype *values.JavaLiteral
-	var srcStore *OpCode
-	// Shape (a): the sibling arm's own RHS is an int-0/1 literal.
-	if lit, ok := intLiteral01(copyVal); ok {
-		litToRetype = lit
-	} else {
-		// Shape (b): the sibling arm's RHS is a copy of another slot; that source must itself be an
-		// int-0/1 literal default initializer.
-		srcRef, ok := slotValueJavaRef(copyVal)
-		if !ok || srcRef == nil {
-			return nil
-		}
-		srcStore = d.findStoreDefiningRef(srcRef)
-		if srcStore == nil {
-			return nil
-		}
-		srcLit, ok := intLiteral01(d.slotStoreValue[srcStore])
-		if !ok {
-			return nil
-		}
-		litToRetype = srcLit
-	}
-	// A phi must prove the copy arm and this boolean store are ONE source variable: both reach a common
-	// downstream load of `slot`. Genuine disjoint reuse (the copy arm's value is consumed before this
-	// store, no shared load) shares no load and is left to split.
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	if d.storeWebHasNumericConsumer(copyStore) || d.storeWebHasNumericConsumer(store) {
-		return nil
-	}
-	if srcStore != nil && d.storeWebHasNumericConsumer(srcStore) {
-		litToRetype = nil
-	}
-	// Re-type the copy arm's ref (and the proven-boolean default's int-0/1 literal) to boolean, so both
-	// arms denote one boolean variable. This mirrors reachingBoolDefaultMerge's lossless re-typing of an
-	// int-0/1 default to false/true.
-	current.ResetVarType(boolType)
-	if litToRetype != nil {
-		litToRetype.JavaType = boolType
-	}
-	return current
-}
-
-// findStoreDefiningRef recovers the store opcode that FIRST created `ref` (pointer identity), using the
-// refToCreatingStore index populated alongside opcodeIdToRef. The global slot table parks a sibling arm's
-// ref in the slot; this recovers the store that produced it so its RHS can be inspected. Returns nil when
-// no such store is recorded yet (e.g. the ref is a parameter or was minted outside a store).
-func (d *Decompiler) findStoreDefiningRef(ref *values.JavaRef) *OpCode {
-	if ref == nil {
-		return nil
-	}
-	return d.refToCreatingStore[ref]
-}
-
-// slotValueJavaRef unwraps a SlotValue whose underlying value is a *JavaRef (the `iload srcSlot` copy
-// pattern `dst = src`). Returns the source ref and ok=false for any other shape. It does NOT use
-// UnpackSoltValue (which recurses past the SlotValue to the inner ref); it needs the SlotValue layer
-// itself to confirm the value was a slot-load copy rather than an inline ref.
-func slotValueJavaRef(v values.JavaValue) (*values.JavaRef, bool) {
-	v = values.OriginalStackLifetimeUse(v)
-	sv, ok := v.(*values.SlotValue)
-	if !ok || sv == nil {
-		return nil, false
-	}
-	inner := sv.GetValue()
-	if inner == nil {
-		return nil, false
-	}
-	ref, ok := inner.(*values.JavaRef)
-	return ref, ok
-}
-
-// reachingBoolSiblingArmMerge handles the sibling-arm boolean phi that reachingBoolDefaultMerge cannot
-// (gson SqlTypesSupport.<clinit>): `boolean b; try { ...; b = true; } catch (...) { b = false; }
-// USE(b);`. javac compiles both `b = true/false` as `iconst_1/iconst_0; istore S` (int category), and
-// the two stores live on DISJOINT arms (try body vs catch handler) so NEITHER reaches the other --
-// there is no dominating default initializer for reachingBoolDefaultMerge to anchor on. The DFS visits
-// one arm first, mints an int ref; the post-arm merge load binds it; a later boolean USE (here the
-// `putstatic SUPPORTS_SQL_TYPES:Z`) re-types that ref to boolean. Then the SECOND arm's int-0/1 store
-// sees current=<boolean ref> but val=int, and AssignVarGuarded (no int<->boolean conversion) splits off
-// a fresh int variable. The first arm's boolean ref is read at the merge but is undefined on the second
-// arm's path, so a safety-net pass synthesizes `Object b = null;` and the boolean field assignment
-// fails javac ("Object cannot be converted to boolean").
-//
-// It fires ONLY on the provably-safe signature, mirroring reachingBoolDefaultMerge with the operand
-// roles swapped:
-//   - the value being stored is an int 0/1 literal (a boolean true/false the JVM widened to int);
-//   - the slot's CURRENT version (the global slot ref committed by the DFS-earlier sibling arm) is
-//     already boolean-typed;
-//   - a phi (a downstream load reached by BOTH this store and current's def) proves the two arms denote
-//     ONE source variable -- disjoint slot reuse shares no such load and is left to split.
-//
-// On a match it coerces the 0/1 literal to boolean (so it renders false/true) and returns current to
-// continue, so the second arm becomes a plain `b = true` reassignment and the merge read stays in
-// scope and definitely assigned.=1.
-func (d *Decompiler) reachingBoolSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if !isExactPrimer(current.Type(), types.JavaBoolean) {
-		return nil
-	}
-	lit, ok := intLiteral01(val)
-	if !ok {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	if d.storeWebHasNumericConsumer(store) {
-		return nil
-	}
-	lit.JavaType = types.NewJavaPrimer(types.JavaBoolean)
-	return current
-}
-
-// reachingBoolParamReassignMerge handles the boolean-PARAMETER reassignment phi that
-// reachingBoolSiblingArmMerge cannot (fastjson2 ObjectWriterProvider.getObjectWriterInternal:
-// `boolean fieldBased` reassigned `fieldBased = false;` inside an `if`, then read in a later
-// `fieldBased ? cacheFieldBased.get : cache.get`). javac compiles `fieldBased = false` as
-// `iconst_0; istore S` (int category). The slot's reaching definition is the method-entry PARAMETER,
-// which is not a store opcode, so reachingBoolSiblingArmMerge's store-only phi gate
-// (slotDefPhiReachesLoad -> reachingSlotStoreRefs) can never match it: the int-0/1 store therefore
-// splits off a fresh int variable, and the post-merge read renders that int with the slot's
-// depth-derived `varN` name, colliding with an unrelated same-depth reference local ("bad operand
-// types for '!=': String, int" x7 in this one method).
-//
-// It fires ONLY on the provably-safe parameter-phi signature, mirroring reachingBoolSiblingArmMerge
-// with the reaching def being the parameter rather than a sibling store:
-//   - the slot's current version is a boolean-typed PARAMETER (the live-in def);
-//   - the value being stored is an int 0/1 literal (a boolean false/true the JVM widened to int);
-//   - a downstream load of the slot is reachable forward from this store AND, via reachingStoresOf,
-//     also reaches method entry on a store-free path -- i.e. the parameter arm and the store arm flow
-//     into one common read. A read can observe both the original parameter and this store only when
-//     they are one source variable; a genuine disjoint slot reuse (the parameter dead, the slot
-//     re-purposed for a fresh int) has every read dominated by its own store, so no load reaches
-//     entry and this declines.
-//
-// On a match it coerces the 0/1 literal to boolean (rendering false/true) and returns the parameter
-// ref to continue, so the store becomes a plain `fieldBased = false` reassignment and every read
-// binds to the single in-scope boolean parameter.=1.
-func (d *Decompiler) reachingBoolParamReassignMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if !current.IsParam || !isExactPrimer(current.Type(), types.JavaBoolean) {
-		return nil
-	}
-	lit, ok := intLiteral01(val)
-	if !ok {
-		return nil
-	}
-	if !d.slotStoreReachesParamPhiLoad(store, slot) {
-		return nil
-	}
-	lit.JavaType = types.NewJavaPrimer(types.JavaBoolean)
-	return current
-}
-
-// slotStoreReachesParamPhiLoad reports whether some load of `slot` is reachable forward from `store`
-// (stopping at any redefining store of the slot) that ALSO reaches method entry on a store-free path
-// (reachingStoresOf .reachesEntry). That is the parameter-phi shape: the store arm and the original
-// parameter arm flow into one common read. The store-free entry path provably does not pass through
-// `store`, so it is a genuine merge of two distinct arms, not a trivial store->load chain.
-func (d *Decompiler) slotStoreReachesParamPhiLoad(store *OpCode, slot int) bool {
-	if store == nil {
-		return false
-	}
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Target...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || cur.Instr == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			// A redefinition kills `store`'s value; do not look past it on this path.
-			continue
-		}
-		if isLocalLoadOpcode(cur.Instr.OpCode) && GetRetrieveIdx(cur) == slot {
-			if _, reachesEntry := d.reachingStores(cur, slot); reachesEntry {
-				return true
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return false
-}
-
-// reachingBoolReturnSlotSplit fixes the disjoint slot-reuse where a boolean method's `return
-// false/true` reuses a JVM slot that a DISJOINT earlier live range used as an `int` local (guava
-// LocalCache$Segment.replace / MapMakerInternalMap$Segment.replace:
-// `int newCount = this.count - 1; ...; this.count = newCount;` inside `if (valueRef.isActive())`,
-// then `return false;`). javac compiles `return false` as `iconst_0; istore S`, so the boolean
-// false/true is an int-0/1 literal on the stack; AssignVarGuarded sees it as int-compatible with the
-// slot's current int ref and REUSES that ref, merging the two disjoint ranges into one variable. The
-// IRETURN then retypes the shared ref to boolean (resetReturnValueTypeSafe), so the earlier int uses
-// (`newCount = count - 1`, `this.count = newCount`) render as `boolean = int` / `int = boolean` and
-// javac rejects them ("int cannot be converted to boolean" x2 + "boolean cannot be converted to int").
-//
-// The two ranges are PROVABLY distinct source variables, witnessed by the reaching-definition web: the
-// int store's value is consumed by a putfield BEFORE this store (its own web); this store's value is
-// consumed only by the boolean IRETURN AFTER it (a separate web). On a match it coerces the 0/1 literal
-// to boolean so AssignVarGuarded mints a FRESH boolean variable for the return range, leaving the int
-// range on its own ref. This is the inverse of the reachingBool*Merge family (which CONTINUES a boolean
-// def for an int-0/1 store); it fires only when the slot's current version is an `int` local, so the two
-// never overlap.=1.
-func (d *Decompiler) reachingBoolReturnSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-
-	if store == nil || current == nil || val == nil {
-		return
-	}
-	// The slot's current version must be a plain int local (the one AssignVarGuarded would reuse for
-	// an int-0/1 store). Parameters and non-int types are handled elsewhere / are not this shape.
-	if current.IsParam || !isExactPrimer(current.Type(), types.JavaInteger) {
-		return
-	}
-	lit, ok := intLiteral01(val)
-	if !ok {
-		return
-	}
-	if !d.functionReturnsBoolean() {
-		return
-	}
-	// This store's value must be the boolean result: a forward path reaches a load of the slot that
-	// is returned (ireturn), with no intervening redefinition. This excludes a dead int store whose
-	// value feeds a putfield rather than the return.
-	if !d.slotStoreFeedsReturn(store, slot) {
-		return
-	}
-	// And the slot's current int range must be a DIFFERENT reaching-definition web (a genuine disjoint
-	// reuse), so reusing its ref would merge two distinct variables. A same-web continuation declines.
-	if !d.slotStoreDisjointFromCurrentWeb(store, slot, current) {
-		return
-	}
-	if d.storeWebHasNumericConsumer(store) {
-		return
-	}
-	// Coerce false/true so AssignVarGuarded sees a boolean value (not int-category) and mints a fresh
-	// boolean variable, splitting the return range off the int range.
-	lit.JavaType = types.NewJavaPrimer(types.JavaBoolean)
-}
-
-// reachingBoolFieldSlotSplit is the boolean-FIELD-sink sibling of reachingBoolReturnSlotSplit. It fixes
-// the disjoint slot-reuse where a boolean local stored into a `boolean` field reuses a JVM slot that a
-// DISJOINT earlier live range used as an `int` local. fastjson2 JSONPathTypedMultiIndexes.<init>:
-//
-//	int[] indexes = new int[paths.length];
-//	for (int i = 0; i < indexPaths.length; i++) indexes[i] = ((JSONPathSingleIndex) indexPaths[i]).index; // slot 11 = i (int)
-//	this.indexes = indexes;
-//	boolean duplicate = false;                          // slot 11 REUSED (iconst_0; istore 11)
-//	int maxIndex = -1;
-//	for (int j = 0; ...) { ...; if (...) { duplicate = true; break; } }
-//	this.duplicate = duplicate;                          // putfield duplicate:Z
-//
-// `duplicate = false` is `iconst_0; istore 11`, an int-0/1 literal on the stack; AssignVarGuarded sees
-// it as int-compatible with the (now-dead) int loop counter `i` still parked in slot 11's global table
-// entry and REUSES that ref, merging the two disjoint ranges. The slot's type later resolves to boolean
-// (from `putfield duplicate:Z` / the `!duplicate` test), so the earlier loop uses render as
-// `boolean < int` / `array[boolean]` / `boolean++` and javac rejects them ("bad operand types",
-// "boolean cannot be converted to int", "bad operand type boolean for unary operator '++'").
-//
-// The two ranges are PROVABLY distinct source variables (the reaching-definition web partitions the int
-// loop counter from the boolean flag). The boolean-ness here is witnessed not by an IRETURN (the method
-// is a void <init>) but by the value flowing into a `boolean` field via putfield/putstatic. On a match
-// it coerces the 0/1 literal to boolean so AssignVarGuarded mints a FRESH boolean variable for the flag,
-// leaving the int loop counter on its own ref. Same gates as reachingBoolReturnSlotSplit (int current +
-// int-0/1 value + disjoint web), only the sink differs.=1.
-func (d *Decompiler) reachingBoolFieldSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-
-	if store == nil || current == nil || val == nil {
-		return
-	}
-	if current.IsParam || !isExactPrimer(current.Type(), types.JavaInteger) {
-		return
-	}
-	lit, ok := intLiteral01(val)
-	if !ok {
-		return
-	}
-	// This store's value must flow forward (no intervening redefinition) into a boolean field, proving
-	// it is a boolean flag rather than an int reused by some other consumer.
-	if !d.slotStoreFeedsBooleanField(store, slot) {
-		return
-	}
-	// If this store phi-merges with current's def at a common downstream load, the two are ONE source
-	// variable, not a disjoint reuse -- e.g. a boolean flag assigned in BOTH a try arm and a catch arm
-	// (iconst_1/iconst_0; istore) that both flow into the same `putstatic ...:Z` via a shared post-merge
-	// load (gson SqlTypesSupport.<clinit>). The Z-field sink alone cannot tell that legitimate
-	// sibling-arm merge apart from a genuine int-counter/boolean-flag reuse; the phi proves sameness, so
-	// decline and let reachingBoolSiblingArmMerge keep them as one boolean. The genuine split target
-	// (int loop counter `i` then boolean `duplicate`) shares NO load, so the phi is absent and it fires.
-	if d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return
-	}
-	// And the slot's current int range must be a DIFFERENT reaching-definition web (genuine disjoint
-	// reuse), so reusing its ref would merge two distinct variables.
-	if !d.slotStoreDisjointFromCurrentWeb(store, slot, current) {
-		return
-	}
-	if d.storeWebHasNumericConsumer(store) {
-		return
-	}
-	lit.JavaType = types.NewJavaPrimer(types.JavaBoolean)
-}
-
-// reachingBoolAccumulatorSlotSplit is the boolean-ACCUMULATOR-sink sibling of reachingBoolFieldSlotSplit.
-// It fixes the disjoint slot-reuse where a `boolean flag = false; flag |= boolCall()` accumulator reuses
-// a JVM slot a DISJOINT earlier live range used as an `int` loop counter. spring ASM ClassWriter.toByteArray:
-//
-//	for (int i = 0; i < interfaceCount; i++) out.putShort(interfaces[i]);   // slot 12 = i (int)
-//	...
-//	boolean hasFrames = false;                                              // slot 12 REUSED (iconst_0; istore 12)
-//	for (MethodWriter mw = firstMethod; mw != null; ...) hasFrames |= mw.hasFrames();  // iload 12; invoke ...:Z; ior; istore 12
-//
-// `hasFrames = false` is `iconst_0; istore 12`, an int-0 literal AssignVarGuarded sees as int-compatible
-// with the (now-dead) int loop counter `i` still parked in slot 12's table entry, so it REUSES that ref
-// and merges the two disjoint ranges. The slot's type later resolves to boolean (from the `flag |= Zcall`
-// accumulate), so the earlier loop uses render as `boolean < int` / `array[boolean]` / `boolean++` and
-// javac rejects them ("bad operand types", "boolean cannot be converted to int", "bad operand type
-// boolean for unary operator '++'"). The boolean-ness is witnessed by the value flowing into a self
-// `ior/iand/ixor` accumulate (`slot = slot OP Zexpr; istore slot`) whose sibling operand is a boolean
-// (Z-returning) invoke. Same disjoint-web / phi gates as the field sibling; on a match it coerces the 0
-// literal to boolean so AssignVarGuarded mints a FRESH boolean flag, leaving the int loop counter on its
-// own ref.=1.
-func (d *Decompiler) reachingBoolAccumulatorSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-
-	if store == nil || current == nil || val == nil {
-		return
-	}
-	if current.IsParam || !isExactPrimer(current.Type(), types.JavaInteger) {
-		return
-	}
-	lit, ok := intLiteral01(val)
-	if !ok {
-		return
-	}
-	if !d.slotStoreFeedsBooleanAccumulate(store, slot) {
-		return
-	}
-	if d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return
-	}
-	if !d.slotStoreDisjointFromCurrentWeb(store, slot, current) {
-		return
-	}
-	if d.storeWebHasNumericConsumer(store) {
-		return
-	}
-	lit.JavaType = types.NewJavaPrimer(types.JavaBoolean)
-}
-
-// reachingBoolZStoreSlotSplit is the boolean-Z-STORE sibling of reachingBoolAccumulatorSlotSplit.
-// It fixes the disjoint slot-reuse where a `boolean flag = true; flag = file.mkdirs()` local reuses
-// a JVM slot a DISJOINT earlier live range used as an `int` foreach index. junit TemporaryFolder.newFolder:
-//
-//	for (String path : paths) { if (new File(path).isAbsolute()) throw ...; }  // slot 5 = i (int)
-//	boolean lastMkdirsCallSuccessful = true;                                   // slot 5 REUSED (iconst_1; istore 5)
-//	for (String path : paths) { ...; lastMkdirsCallSuccessful = file.mkdirs(); } // invoke mkdirs()Z; istore 5
-//
-// `lastMkdirsCallSuccessful = true` is `iconst_1; istore 5`, an int-1 literal AssignVarGuarded sees as
-// int-compatible with the (now-dead) int loop counter still parked in slot 5, so it REUSES that ref
-// and merges the two disjoint ranges. The slot's type later resolves to boolean (from the Z store /
-// ifne), so the earlier loop renders as `boolean < int` / `array[boolean]` / `boolean++`.
-//
-// The boolean-ness is witnessed by a later store to the same slot whose value is a Z-returning invoke
-// (or a load of the slot feeding ifeq/ifne), with no intervening iinc of the slot. Same disjoint-web
-// / phi gates as the accumulator sibling.=1.
-func (d *Decompiler) reachingBoolZStoreSlotSplit(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) {
-
-	if store == nil || current == nil || val == nil {
-		return
-	}
-	if current.IsParam || !isExactPrimer(current.Type(), types.JavaInteger) {
-		return
-	}
-	lit, ok := intLiteral01(val)
-	if !ok {
-		return
-	}
-	if !d.slotStoreFollowedByBooleanZStore(store, slot) {
-		return
-	}
-	if d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return
-	}
-	if !d.slotStoreDisjointFromCurrentWeb(store, slot, current) {
-		return
-	}
-	if d.storeWebHasNumericConsumer(store) {
-		return
-	}
-	lit.JavaType = types.NewJavaPrimer(types.JavaBoolean)
-}
-
-// slotStoreFollowedByBooleanZStore reports whether, after `store`, the same slot is later stored
-// from a Z-returning invoke (or loaded into ifeq/ifne) without an intervening iinc of the slot.
-// The iinc gate keeps a live int loop counter from being mistaken for a boolean flag init.
-// A zero test is only a candidate: it must not return before the remaining live
-// paths are checked. JVM ifeq/ifne accepts integers too, so a later iinc disproves
-// boolean typing regardless of branch enumeration order. A same-slot store ends
-// this definition; an increment beyond that store belongs to a different value.
-func (d *Decompiler) slotStoreFollowedByBooleanZStore(store *OpCode, slot int) bool {
-	if store == nil {
-		return false
-	}
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Target...)
-	sawBooleanUse := false
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || cur.Instr == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		op := cur.Instr.OpCode
-		if op == OP_IINC && GetStoreIdx(cur) == slot {
-			return false
-		}
-		if isLocalStoreOpcode(op) && GetStoreIdx(cur) == slot {
-			if d.storeFedByBooleanInvoke(cur) {
-				sawBooleanUse = true
-			}
-			continue
-		}
-		if isLocalLoadOpcode(op) && GetRetrieveIdx(cur) == slot {
-			for _, t := range cur.Target {
-				if t != nil && t.Instr != nil && (t.Instr.OpCode == OP_IFEQ || t.Instr.OpCode == OP_IFNE) {
-					sawBooleanUse = true
-				}
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return sawBooleanUse
-}
-
-func (d *Decompiler) storeFedByBooleanInvoke(store *OpCode) bool {
-	if store == nil {
-		return false
-	}
-	for _, src := range store.Source {
-		if src == nil || src.Instr == nil {
-			continue
-		}
-		switch src.Instr.OpCode {
-		case OP_INVOKEVIRTUAL, OP_INVOKEINTERFACE, OP_INVOKESTATIC, OP_INVOKESPECIAL:
-			if d.opcodeInvokeReturnsBoolean(src) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// slotStoreFeedsBooleanAccumulate reports whether `store`'s value flows forward (no intervening
-// redefinition of the slot) to a load of the slot that feeds a self `ior`/`iand`/`ixor` accumulate back
-// into the same slot, with a boolean (Z-returning) invoke supplying the sibling operand -- i.e. the
-// stored 0 initializes a `boolean flag` that is later `flag |= someZcall()`. This proves the value is a
-// boolean flag rather than an int reused by an arithmetic consumer.
-func (d *Decompiler) slotStoreFeedsBooleanAccumulate(store *OpCode, slot int) bool {
-	if store == nil {
-		return false
-	}
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Target...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || cur.Instr == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			continue // a redefinition kills this value; do not look past it on this path
-		}
-		if isLocalLoadOpcode(cur.Instr.OpCode) && GetRetrieveIdx(cur) == slot {
-			if d.loadFeedsBooleanAccumulate(cur, slot) {
-				return true
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return false
-}
-
-// loadFeedsBooleanAccumulate walks the linear successor chain from an `iload slot` and reports whether it
-// reaches an `ior`/`iand`/`ixor` whose result is stored straight back into `slot` (a self-accumulate),
-// with a Z-returning invoke seen in between (the boolean sibling operand). Bounded and single-successor:
-// the accumulate lives entirely inside one basic block (`iload slot; <sibling>; ior; istore slot`).
-func (d *Decompiler) loadFeedsBooleanAccumulate(load *OpCode, slot int) bool {
-	cur := load
-	sawBoolInvoke := false
-	for i := 0; i < 32 && cur != nil; i++ {
-		if len(cur.Target) != 1 {
-			return false // a branch/return: not the straight-line accumulate shape
-		}
-		cur = cur.Target[0]
-		if cur == nil || cur.Instr == nil {
-			return false
-		}
-		switch cur.Instr.OpCode {
-		case OP_INVOKEVIRTUAL, OP_INVOKEINTERFACE, OP_INVOKESTATIC, OP_INVOKESPECIAL:
-			if d.opcodeInvokeReturnsBoolean(cur) {
-				sawBoolInvoke = true
-			}
-		case OP_IOR, OP_IAND, OP_IXOR:
-			t := cur.Target
-			if len(t) == 1 && t[0] != nil && t[0].Instr != nil &&
-				isLocalStoreOpcode(t[0].Instr.OpCode) && GetStoreIdx(t[0]) == slot {
-				return sawBoolInvoke
-			}
-			return false
-		default:
-			if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-				return false // stored back before an accumulate op: not this shape
-			}
-		}
-	}
-	return false
-}
-
-// opcodeInvokeReturnsBoolean reports whether an invoke opcode targets a method whose descriptor return
-// type is exactly boolean (`()Z`).
-func (d *Decompiler) opcodeInvokeReturnsBoolean(op *OpCode) bool {
-	if op == nil || len(op.Data) < 2 || d.constantPoolGetter == nil {
-		return false
-	}
-	idx := int(Convert2bytesToInt(op.Data[:2]))
-	m, ok := d.constantPoolGetter(idx).(*values.JavaClassMember)
-	if !ok || m == nil {
-		return false
-	}
-	rp := strings.LastIndex(m.Description, ")")
-	if rp < 0 || rp+1 >= len(m.Description) {
-		return false
-	}
-	return m.Description[rp+1] == 'Z'
-}
-
-// slotStoreFeedsBooleanField reports whether `store`'s value flows forward (no intervening redefinition
-// of the slot) to a load of the slot that is stored into a `boolean` field (putfield / putstatic of a
-// Z-descriptor field), with no intervening iinc or numeric consumer on any reachable path.
-func (d *Decompiler) slotStoreFeedsBooleanField(store *OpCode, slot int) bool {
-	if store == nil {
-		return false
-	}
-	webs := d.slotWebs()
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Target...)
-	sawBoolField := false
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || cur.Instr == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		op := cur.Instr.OpCode
-		if op == OP_IINC && GetStoreIdx(cur) == slot {
-			return false
-		}
-		if isLocalStoreOpcode(op) && GetStoreIdx(cur) == slot {
-			continue // a redefinition kills this value; do not look past it on this path
-		}
-		if isLocalLoadOpcode(op) && GetRetrieveIdx(cur) == slot {
-			for _, t := range cur.Target {
-				if t != nil && t.Instr != nil &&
-					(t.Instr.OpCode == OP_PUTFIELD || t.Instr.OpCode == OP_PUTSTATIC) &&
-					d.opcodeStoresBooleanField(t) {
-					sawBoolField = true
-				}
-			}
-			if d.loadOrCopyHasNumericConsumer(cur, webs) {
-				return false
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return sawBoolField
 }
 
 // opcodeStoresBooleanField reports whether a putfield/putstatic opcode targets a field whose declared
@@ -2594,981 +1013,11 @@ func (d *Decompiler) functionReturnsBoolean() bool {
 	return isExactPrimer(ft.ReturnType, types.JavaBoolean)
 }
 
-// slotStoreFeedsReturn reports whether `store`'s value flows forward (no intervening redefinition of
-// the slot) to a load of the slot that is immediately returned (ireturn), with no intervening iinc or
-// numeric consumer on any reachable path.
-func (d *Decompiler) slotStoreFeedsReturn(store *OpCode, slot int) bool {
-	if store == nil {
-		return false
-	}
-	webs := d.slotWebs()
-	visited := map[*OpCode]bool{store: true}
-	queue := append([]*OpCode{}, store.Target...)
-	sawReturn := false
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur == nil || cur.Instr == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		op := cur.Instr.OpCode
-		if op == OP_IINC && GetStoreIdx(cur) == slot {
-			return false
-		}
-		if isLocalStoreOpcode(op) && GetStoreIdx(cur) == slot {
-			continue // a redefinition kills this value; do not look past it on this path
-		}
-		if isLocalLoadOpcode(op) && GetRetrieveIdx(cur) == slot {
-			for _, t := range cur.Target {
-				if t != nil && t.Instr != nil && t.Instr.OpCode == OP_IRETURN {
-					sawReturn = true
-				}
-			}
-			if d.loadOrCopyHasNumericConsumer(cur, webs) {
-				return false
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return sawReturn
-}
-
-// slotStoreDisjointFromCurrentWeb reports whether `current` (the slot's current ref) is defined in a
-// DIFFERENT reaching-definition web than `store`, i.e. `store` does not continue `current`'s variable.
-// It checks whether any prior same-slot definition reaching `store` that lies in store's OWN web
-// resolves to current's VarUid; if one does, store continues current (same variable, not disjoint) and
-// this returns false. Returns false when the web partition is unavailable (legacy option), so
-// the split declines rather than guessing.
-func (d *Decompiler) slotStoreDisjointFromCurrentWeb(store *OpCode, slot int, current *values.JavaRef) bool {
-	webs := d.slotWebs()
-	if webs == nil || store == nil || current == nil {
-		return false
-	}
-	storeWeb, ok := webs.webOf[store]
-	if !ok {
-		return false
-	}
-	stores, _ := d.reachingStores(store, slot)
-	for _, st := range stores {
-		if w, ok := webs.webOf[st]; !ok || w != storeWeb {
-			continue
-		}
-		refs, ok := d.opcodeIdToRef[st]
-		if !ok || len(refs) == 0 {
-			continue
-		}
-		ref, ok := refs[len(refs)-1][0].(*values.JavaRef)
-		if !ok || ref == nil {
-			continue
-		}
-		if ref.VarUid == current.VarUid {
-			return false // store continues current in the same web: not a disjoint reuse
-		}
-	}
-	return true
-}
-
-// reachingRefSlotPhiMerge handles the lazy-init reference-slot split (Bug AK phi half), the
-// reference-type analogue of reachingBoolDefaultMerge. The ubiquitous idiom
-//
-//	List r = map.get(k); if (r == null) { r = new ArrayList(); map.put(k, r); } r.add(v);
-//
-// stores two values into ONE slot: the first carries the declared type (List, from map.get) and the
-// second, inside the if-arm, carries a SUBTYPE (ArrayList). AssignVarGuarded sees the differing types
-// and -- the slot being neither null-initialized, a parameter, nor int-category -- mints a fresh
-// block-scoped variable for the arm store. The trailing `r.add(v)` then binds (via the single global
-// slot table, DFS order) to that arm variable and renders out of scope ("cannot find symbol"), and
-// the arm store's value, looking single-use, is otherwise dropped by the single-use fold.
-//
-// It fires ONLY on the provably-safe phi signature:
-//   - the value being stored is a reference (non-primitive) type, of a type DIFFERENT from the slot's
-//     reaching definition (a same-type store already reuses via AssignVarGuarded / reachingStoreVersion);
-//   - the slot has a UNIQUE reaching definition D, also a non-null reference type;
-//   - a phi (a downstream load reachable forward from this store AND backward-reached by D) proves the
-//     two denote ONE source variable: the fall-through (D) and the arm (this store) flow into a common
-//     later read. A single source-level read can observe two slot versions only when they are the same
-//     variable, so the phi is sufficient proof, and since the original compiled this store's value is
-//     assignable to D's declared type.
-//
-// On a match it returns D's ref to continue (keeping D's broader declared type), so the arm store
-// becomes a plain reassignment `r = new ArrayList()` and every read binds to the one in-scope variable.
-//=1.
-func (d *Decompiler) reachingRefSlotPhiMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || val == nil {
-		return nil
-	}
-	// Arm value must be a freshly-ALLOCATED object (`new X()`, non-array). A `new X()` has exactly
-	// static type X, and because the original compiled, X is assignable to the variable's declared
-	// type (= the dominating def D's type), so continuing D (keeping D's type) is provably type-safe.
-	// Method-call / field arm values (`= this.readObject()`, `= cl.getParent()`) carry a type that may
-	// be a SIBLING or SUPERtype of D and would break the merge ("List cannot be converted to Map",
-	// "ClassLoader cannot be converted to DynamicClassLoader"); the lazy-init idiom always allocates,
-	// so this gate keeps the merge to the safe, common `if (r == null) r = new ArrayList();` shape.
-	if ne, ok := values.UnpackSoltValue(val).(*values.NewExpression); !ok || ne == nil || ne.IsArray() {
-		return nil
-	}
-	typ := slotDeclType(val)
-	if typ == nil {
-		return nil
-	}
-	if _, isPrim := typ.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	valTypeStr := typ.String(ctx)
-	defOps := d.reachingSlotStoreOps(store, slot)
-	if len(defOps) != 1 {
-		return nil
-	}
-	for uid, defOp := range defOps {
-		refs, ok := d.opcodeIdToRef[defOp]
-		if !ok || len(refs) == 0 {
-			return nil
-		}
-		defRef, _ := refs[len(refs)-1][0].(*values.JavaRef)
-		if defRef == nil || defRef.Type() == nil {
-			return nil
-		}
-		if _, isPrim := defRef.Type().RawType().(*types.JavaPrimer); isPrim {
-			return nil
-		}
-		if defRef.IsNullInitialized() {
-			// The null-initialized idiom is handled by the null-adopt dominator test in the caller.
-			return nil
-		}
-		if defRef.Type().String(ctx) == valTypeStr {
-			// Same declared type: no split occurs (AssignVarGuarded reuses on type match).
-			return nil
-		}
-		// Tight structural gate: the dominating def D must be IMMEDIATELY null-checked on its own slot
-		// (`astore S; aload S; ifnull/ifnonnull`), i.e. the arm store is control-dependent on D being
-		// null. This is the exact lazy-init signature and excludes Object-dispatch slot reuse (where
-		// one slot holds Map/List/Number/String on instanceof-guarded branches): there D carries a
-		// narrow type and is NOT self-null-checked, so merging onto D's type would wrongly narrow the
-		// variable (`List cannot be converted to Map`). Without this gate the merge over-fires and
-		// regresses such reuse (fastjson2 JSONReader / JSONPathSegment*).
-		if !d.defFollowedBySelfNullCheck(defOp, slot) {
-			return nil
-		}
-		if !d.slotDefPhiReachesLoad(store, slot, uid) {
-			return nil
-		}
-		return defRef
-	}
-	return nil
-}
-
-// reachingRefSlotSiblingArmMerge handles the SIBLING-ARM reference phi that neither AssignVarGuarded
-// nor reachingRefSlotPhiMerge covers: two DISJOINT arms store SIBLING reference types (neither a
-// subtype of the other, but sharing a non-Object JDK supertype) into one slot, and both flow into a
-// common downstream use. fastjson2 FieldWriter.compareTo:
-//
-//	Member m1;                       // source declares the LUB
-//	if (cond) { m1 = this.method; }  // arm 1: Method
-//	else      { m1 = this.field;  }  // arm 2: Field
-//	... if (m1 instanceof Method) ((Method) m1).getReturnType() ...   // polymorphic post-merge uses
-//
-// In bytecode order arm1 stores first (the DFS mints a Method ref R1); arm2 then stores a Field with
-// current=R1. AssignVarGuarded sees the differing type strings and -- the slot being neither null-init,
-// param, nor int-category -- mints a fresh Field-typed variable. The post-merge polymorphic uses then
-// bind to a Field-typed name and javac rejects them ("inconvertible types: Field cannot be converted to
-// Method", x16 in this one method) since a Field can never be a Method.
-//
-// The source variable's true type is the LUB of the arms (Member). This is the reference-type analogue
-// of reachingBoolSiblingArmMerge (boolean sibling arms) and the sibling counterpart of
-// reachingRefSlotPhiMerge (which handles only SUBTYPE arms via a self-null-check). It fires ONLY on the
-// provably-safe sibling-phi signature:
-//   - current (the DFS-earlier arm's ref) and val are BOTH non-null, non-param, non-primitive refs of
-//     DIFFERENT declared types;
-//   - they have a JDK-table common supertype L that is neither Object nor either arm itself (a strict
-//     sibling). CommonSuperType already returns nil for unknown types and for an Object-only LUB, so
-//     Object-dispatch slot reuse (one slot holding Map/List/Number/String on instanceof branches, whose
-//     only shared ancestor is Object) is excluded -- those are genuinely distinct variables;
-//   - a phi (a downstream load reached by BOTH this store and current's def) proves the two arms denote
-//     ONE source variable; a disjoint slot reuse shares no such load.
-//
-// On a match it widens current's declared type to L and returns current to continue, so both arms store
-// into one L-typed variable and every (cast-guarded) polymorphic use compiles. Because the original
-// compiled, every arm value is assignable to L, and every type-specific use is already a checkcast the
-// dumper renders as an explicit `((Method) m1)` cast, so widening to L is type-safe. Kill-switch:
-// legacy option.
-func (d *Decompiler) reachingRefSlotSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if current.IsNullInitialized() {
-		// The null-initialized idiom is handled by the null-adopt path in the caller.
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	ctName := ct.String(ctx)
-	vtName := vt.String(ctx)
-	if ctName == vtName {
-		return nil
-	}
-	lub := types.CommonSuperType(ct, vt)
-	if lub == nil {
-		return nil
-	}
-	lubName := lub.String(ctx)
-	// Strict sibling only: a subtype relation (LUB == one of the arms) is handled by AssignVarGuarded /
-	// reachingRefSlotPhiMerge, not here.
-	if lubName == ctName || lubName == vtName {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	current.ResetVarType(lub)
-	return current
-}
-
-// reachingRefSlotExecutableArmMerge handles sequential Method|Constructor stores into one slot.
-// spring ObjectToObjectConverter.getValidatedExecutable types the local from determineToMethod's
-// Method return, then reassigns determineFactoryConstructor's Constructor<?>. Parameterized
-// Constructor is invisible to classNameOf, so sibling merge cannot compute a LUB and javac
-// rejects "Constructor<CAP#1> cannot be converted to Method". The denotable LUB is
-// java.lang.reflect.Executable (Method and Constructor both extend it; Field does not, so
-// Method|Field ternaries stay Member). Phi-gated. Kill-switch:
-// legacy option.
-func (d *Decompiler) reachingRefSlotExecutableArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	ck := types.ReflectExecKind(current.Type())
-	vk := types.ReflectExecKind(slotDeclType(val))
-	if ck == "" || vk == "" || ck == vk {
-		return nil
-	}
-	// Any pair in {Method, Constructor, Executable} that isn't already the same kind.
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	current.ResetVarType(types.NewJavaClass("java.lang.reflect.Executable"))
-	return current
-}
-
-// reachingRefSlotSubtypeArmMerge handles the SUBTYPE-arm reference phi for instanceof-dispatch slot
-// reuse across JAR-INTERNAL types that neither reachingRefSlotPhiMerge nor reachingRefSlotSiblingArmMerge
-// covers. gson JsonAdapterAnnotationTypeAdapterFactory.getTypeAdapter:
-//
-//	TypeAdapter ta;                                     // source declares the supertype
-//	if (o instanceof TypeAdapter)             ta = (TypeAdapter) o;            // arm: supertype
-//	else if (o instanceof TypeAdapterFactory) ta = ((TypeAdapterFactory) o).create(...); // supertype
-//	else if (o instanceof JsonSerializer||..) ta = new TreeTypeAdapter(...);  // arm: SUBTYPE
-//	else                                      throw new IllegalArgumentException(...);
-//	if (ta != null && annotation.nullSafe()) ta = ta.nullSafe();             // post-merge use
-//	return ta;
-//
-// The arms are DISJOINT (each `astore S; goto MERGE`), so no arm's def reaches another: the
-// backward-reaching-def anchor of reachingRefSlotPhiMerge (len(defOps)==1) is EMPTY and its lazy-init
-// self-null-check signature is absent. In DFS order the first arms mint a supertype ref (TypeAdapter);
-// the TreeTypeAdapter arm then stores a SUBTYPE onto current=that ref. AssignVarGuarded sees the
-// differing type strings and -- the slot being neither null-init, param, nor int-category -- mints a
-// fresh TreeTypeAdapter variable, so the post-merge `ta` read is never assigned on that path (javac:
-// "variable ta might not have been initialized"). reachingRefSlotSiblingArmMerge cannot help either:
-// its CommonSuperType is JDK-only, so a JAR-internal subtype relation reads as nil, and even with a LUB
-// it bails the moment the LUB equals one arm (the explicit "strict sibling only" gate).
-//
-// Fix: when val's type is a (transitive, jar-internal) STRICT SUBTYPE of current's declared type
-// (resolved via funcCtx.SiblingSuperTypes / CrossClassDirectLUB, so the relation must be proven from
-// the jar's own class bytes, never guessed) AND a phi proves they denote one source variable, return
-// current keeping its BROADER declared type. Widening the subtype arm to the supertype is always
-// type-safe (the subtype is assignable to it) and the original compiled. Gates:
-//   - current and val both non-null, non-param, non-primitive refs of DIFFERENT declared types;
-//   - CrossClassDirectLUB(ct, vt) == ct (val strictly subtypes current; the primitive never Object);
-//   - a downstream load reached by BOTH this store and current's def (slotDefPhiReachesLoad), the same
-//     convergence discriminator the sibling/bool merges use, so genuine disjoint slot reuse (no shared
-//     load) still splits.
-//
-//=1.
-func (d *Decompiler) reachingRefSlotSubtypeArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	funcCtx := d.FunctionContext
-	if funcCtx == nil || funcCtx.SiblingSuperTypes == nil {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	ctName := ct.String(ctx)
-	if ctName == vt.String(ctx) {
-		return nil
-	}
-	// val must be a strict jar-internal subtype of current (the direct-LUB resolves to current's own
-	// type). CrossClassDirectLUB returns the supertype arm, walks only the jar's RAW super_class /
-	// interface chain, and never returns java.lang.Object, so an unknown or sibling relation yields nil.
-	lub := types.CrossClassDirectLUB(ct, vt, funcCtx.SiblingSuperTypes)
-	if lub == nil || lub.String(ctx) != ctName {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	return current
-}
-
-// reachingRefSlotCrossClassSiblingArmMerge is the jar-internal SIBLING-arm reference phi: two disjoint
-// arms store SIBLING jar-internal types (neither a subtype of the other, sharing a jar-internal
-// ancestor) into one slot, both flowing into a common post-merge use. jsoup HtmlTreeBuilder.insert:
-//
-//	Node node;
-//	if (isScriptOrStyle) node = new DataNode(...);   // arm: DataNode
-//	else                 node = new TextNode(...);   // arm: TextNode  (sibling: both extend LeafNode)
-//	this.currentElement().appendChild((Node) node);  // post-merge read
-//
-// The JDK sibling merge (reachingRefSlotSiblingArmMerge) can't see the relation (CommonSuperType is
-// JDK-table-only), and the jar-internal subtype merge (reachingRefSlotSubtypeArmMerge) needs one arm to
-// subtype the other. So the DFS-later arm splits off a fresh variable and the post-merge read is left
-// unassigned on that path ("variable var3 might not have been initialized"). Widen the shared ref to the
-// arms' nearest jar-internal common ancestor (LeafNode), proven from the jar's own class bytes via
-// CrossClassCommonSuperType, so both arms become plain reassignments of one variable. Phi-gated
-// (slotDefPhiReachesLoad) exactly like the sibling merges, so genuine disjoint slot reuse still splits.
-// Every arm value is assignable to the ancestor and type-specific uses carry their own checkcast, so the
-// widening is behavior-safe.=1.
-func (d *Decompiler) reachingRefSlotCrossClassSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	funcCtx := d.FunctionContext
-	if funcCtx == nil || funcCtx.SiblingSuperTypes == nil {
-		return nil
-	}
-	// Restrict to a bare object ALLOCATION arm (`new TextNode(...)`), the lazy-dispatch shape this
-	// targets. This deliberately EXCLUDES enum-constant / static-field arms (`cond ? UNSAFE_LITTLE_ENDIAN
-	// : UNSAFE_BIG_ENDIAN`, guava LittleEndianByteArray), where the arms are anonymous enum subclasses
-	// whose reconstructed ternary javac types against the enum itself -- widening the slot to their raw
-	// common ancestor there produced "bad type in conditional expression".
-	if ne, ok := values.UnpackSoltValue(val).(*values.NewExpression); !ok || ne == nil || ne.IsArray() {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	if ct.String(ctx) == vt.String(ctx) {
-		return nil
-	}
-	lub := types.CrossClassCommonSuperType(ct, vt, funcCtx.SiblingSuperTypes)
-	if lub == nil {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	current.ResetVarType(lub)
-	return current
-}
-
-// reachingRefSlotJDKSubtypeArmMerge is the JDK-hierarchy counterpart of reachingRefSlotSubtypeArmMerge:
-// one disjoint arm stores a JDK SUBTYPE value (`new HashMap()`) onto a slot whose DFS-earlier arm holds
-// a JDK supertype (`Map`, from a checkcast get), and both arms flow into a common post-merge use. The
-// jar-internal subtype merge cannot see the relation (CrossClassDirectLUB only walks the jar's own class
-// bytes), and the sibling merge computes CommonSuperType but bails the moment the LUB equals one arm
-// (its explicit "strict sibling only" gate). So the subtype arm splits off a fresh variable and the
-// post-merge read is left unassigned on that path -- javac "variable var6 might not have been
-// initialized" (jsoup Whitelist.addProtocols/addAttributes:
-//
-//	Map v; if (m.containsKey(k)) v = (Map) m.get(k); else { v = new HashMap(); m.put(k, v); }
-//	v.containsKey(..)                                    // post-merge read needs BOTH arms to assign v
-//
-// Fires only on the provably-safe signature: current and val are non-param, non-primitive JDK classes of
-// DIFFERENT names whose CommonSuperType equals current's own type (val strictly subtypes current; the
-// helper never returns an Object LUB so Object-dispatch slot reuse stays split), plus the same phi gate
-// (a downstream load reached by both defs) all the arm merges use. On a match it continues current
-// UNCHANGED -- no type is widened (val is assignable to current by construction), the subtype arm merely
-// becomes a plain reassignment -- so it can never regress a type-specific use. Kill-switch:
-// legacy option.
-func (d *Decompiler) reachingRefSlotJDKSubtypeArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	// Narrow to the lazy-initialization idiom: the subtype arm must be a bare object ALLOCATION
-	// (`new HashMap()`), not a method-return or cast value. This is the only shape where a JDK subtype
-	// is stored as one arm of a diamond whose other arm is a supertype read, and it keeps the merge from
-	// touching fastjson2 slots whose disjoint reuse must stay split (a broader gate regressed those).
-	if ne, ok := values.UnpackSoltValue(val).(*values.NewExpression); !ok || ne == nil || ne.IsArray() {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	ctName := ct.String(ctx)
-	if ctName == vt.String(ctx) {
-		return nil
-	}
-	// val must be a strict JDK subtype of current: the symmetric LUB collapsing to current's own type
-	// proves it. CommonSuperType returns nil for unknown classes and for an Object-only LUB, so this
-	// never fires on unrelated types or Object-dispatch reuse. The supertype-val direction (LUB == vt)
-	// is deliberately NOT handled: it would require widening current's declared type, which can regress
-	// reads the dumper already bound to the narrower type without a cast.
-	lub := types.CommonSuperType(ct, vt)
-	if lub == nil || lub.String(ctx) != ctName {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	return current
-}
-
-// reachingRefSlotThrowableArmMerge is the try/catch counterpart of the arm merges, restricted to the
-// java.lang.Throwable family. A try/catch (or multi-catch) with several handlers writes each caught
-// exception into ONE JVM slot; the post-catch read is a single logical `Throwable`/superclass variable
-// whose type is the LUB of the caught types. spring core codec Decoder.decode / Encoder.encode:
-//
-//	Throwable cause;
-//	try { return future.get(); }
-//	catch (ExecutionException e) { cause = e.getCause(); }   // arm: Throwable (getCause)
-//	catch (InterruptedException e) { cause = e; }            // arm: InterruptedException (SUBTYPE)
-//	throw cause instanceof CodecException ? (CodecException) cause : new DecodingException(...);
-//
-// The two handlers are DISJOINT arms storing DIFFERENT-typed values (Throwable, InterruptedException)
-// into one slot. In DFS order the InterruptedException arm mints the slot's var; the getCause() arm then
-// stores the SUPERTYPE Throwable onto it. AssignVarGuarded splits off a fresh Throwable var, so the read
-// binds to the InterruptedException var and `cause instanceof CodecException` / `(CodecException) cause`
-// fail javac ("InterruptedException cannot be converted to CodecException"). The existing subtype merge
-// keeps `current` only when val SUBTYPES current; here val is the SUPERTYPE, which the strict-sibling
-// merge also declines (LUB == one arm). Widening the caught-exception slot to its LUB is provably safe:
-// a merged catch variable's only uses are Throwable-level (instanceof / cast / getMessage / getCause /
-// rethrow), so this never regresses a narrower uncast use the way widening an ordinary local to Object
-// did. Gated to BOTH arms being hierarchy-known Throwable subtypes, val the strict supertype (LUB == vt),
-// and the shared-load phi.=1.
-func (d *Decompiler) reachingRefSlotThrowableArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	// Extract the FQN class names (jdkSuperEdges / IsThrowableRooted are keyed by dot-form FQN, which
-	// ct.String on a bare ClassContext does not necessarily produce).
-	ctc, ok1 := ct.RawType().(*types.JavaClass)
-	vtc, ok2 := vt.RawType().(*types.JavaClass)
-	if !ok1 || !ok2 || ctc == nil || vtc == nil {
-		return nil
-	}
-	ctName, vtName := ctc.Name, vtc.Name
-	if ctName == vtName {
-		return nil
-	}
-	// Both arms must be hierarchy-known Throwable subtypes: this is what makes widening safe (a merged
-	// catch variable's uses are all Throwable-level) and keeps the merge off non-exception slots.
-	if !types.IsThrowableRooted(ctName) || !types.IsThrowableRooted(vtName) {
-		return nil
-	}
-	// val must be a strict SUPERTYPE of current (the LUB collapses to val's own type). This is the
-	// widening direction the subtype/sibling merges deliberately leave alone.
-	lub := types.CommonSuperType(ct, vt)
-	if lub == nil {
-		return nil
-	}
-	if lc, ok := lub.RawType().(*types.JavaClass); !ok || lc == nil || lc.Name != vtName {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	current.ResetVarType(vt)
-	return current
-}
-
-// reachingRefSlotObjectArmMerge handles the SUPERTYPE-arm reference phi where the slot's current
-// variable is declared exactly java.lang.Object (the universal supertype) and a disjoint arm reassigns
-// it with a more specific reference value, all arms flowing into a common post-merge use. It is the
-// Object-edge complement of the sibling/subtype merges: CrossClassDirectLUB (subtype-arm) deliberately
-// never returns java.lang.Object, and CommonSuperType (sibling-arm) computes Object but then BAILS on
-// its "strict sibling only" gate the moment the LUB equals one arm -- which is exactly when current IS
-// Object. So neither covers the Object-current edge, and the specific arm splits off, breaking the use.
-//
-// fastjson2 ObjectWriterAdapter.toJSONObject (slot 8, LVT confirms one `Object fieldValue`):
-//
-//	Object fieldValue = fieldWriter.getFieldValue(object);                       // current = Object
-//	if (fieldClass == Date.class) fieldValue = DateUtils.format((Date) fieldValue, format);  // store String
-//	...
-//	if (fieldValue instanceof Map) jsonObject.putAll((Map) fieldValue);         // post-merge: (Map) on String -> error
-//	else if (Collection.class.isAssignableFrom(fieldClass) ...) c = (Collection) fieldValue;
-//
-// In DFS order the Object init mints the Object var; the String reformat arms then split off a String
-// var, and the post-merge instanceof/cast reads bind to it, so `(Map) stringVar` / `(Collection)
-// stringVar` fail javac ("String cannot be converted to Map").
-//
-// Fix: when current is exactly java.lang.Object and val is any non-primitive reference type OTHER than
-// Object, and a phi proves the Object def and this store reach a common load, continue current (keep
-// Object) -- the specific store becomes a plain reassignment. This NEVER changes any variable's declared
-// type (current is already Object); it only stops the split, so it cannot widen a specific local into
-// Object behind a type-specific uncast use. The phi gate is the disjointness discriminator: a genuinely
-// disjoint slot reuse (an Object var dead before an unrelated specific var) shares no load reached by
-// both defs and still splits. The symmetric "current == specific, store == Object" shape is deliberately
-// NOT handled here: widening a specific local to Object (ResetVarType) regressed unrelated reads that the
-// dumper had bound to the specific type without a cast ("Object cannot be converted to String", new cfs).
-//=1.
-func (d *Decompiler) reachingRefSlotObjectArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	isObjectName := func(n string) bool { return n == "java.lang.Object" || n == "Object" }
-	// current must be exactly java.lang.Object; val must be a more specific reference type.
-	if !isObjectName(ct.String(ctx)) || isObjectName(vt.String(ctx)) {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	// PROVISIONAL-Object narrowing: current's java.lang.Object type is SPURIOUS when current was
-	// minted by copying a null-initialized ref that has not yet committed a concrete type. This is the
-	// cache-writer idiom (fastjson2 ObjectWriterImplList/ObjectWriterArray/... writeArrayMappingJSONB):
-	//
-	//	ObjectWriter prev = null;                 // slot P: null-init, type provisionally Object
-	//	...loop...
-	//	ObjectWriter cur;                          // slot C
-	//	if (cls == prevCls) cur = prev;            // DFS-first arm: mints cur by COPYING prev (Object)
-	//	else { cur = jw.getObjectWriter(cls); prev = cur; }  // arm computing prev/cur's real type
-	//	cur.writeXxx(...);                          // uncast use -> needs ObjectWriter, not Object
-	//
-	// DFS visits the fall-through `cur = prev` arm first, so cur is minted Object (a copy of the
-	// not-yet-adopted null-init prev); this Object-arm merge would then FREEZE cur at Object when the
-	// else arm stores the concrete ObjectWriter, and prev later adopts Object from `prev = cur`. The
-	// whole cycle collapses to Object and the uncast `cur.writeXxx()` / `this.field = cur` fail
-	// ("cannot find symbol" / "Object cannot be converted to ObjectWriter"). Unlike the genuine
-	// polymorphic Object variable (ObjectWriterAdapter.toJSONObject `var7`, used ONLY through
-	// `instanceof`/`(Map)`/`(Collection)` casts, whose real defs' LUB truly is Object), here every real
-	// definition is the concrete arm type, so narrowing current to it is behaviourally identical and
-	// makes the uncast uses compile; the null-init source then adopts the same type from its own
-	// `prev = cur` store. Gate: current's minting value is an un-adopted null-init ref.
-	//=1.
-
-	if src, ok := UnpackSoltValue(current.Val).(*values.JavaRef); ok &&
-		src.IsNullInitialized() && !src.NullTypeAdopted() {
-		current.ResetVarType(vt)
-		return current
-	}
-
-	return current
-}
-
-// reachingRefSlotArrayCovariantArmMerge handles the COVARIANT-ARRAY arm phi where two disjoint arms
-// store reference ARRAY values of covariantly-related element types into one slot, and both flow into a
-// common downstream use. It is the array-element analogue of the sibling/subtype/object ref merges,
-// which all bail on arrays (classNameOf -- the basis of CommonSuperType and CrossClassDirectLUB --
-// returns false for array types, and the Object-arm gate compares the slot's type string to
-// "java.lang.Object", never "...[]"). fastjson2 CSVReaderUTF8/UTF16.readLineValues (slot 2, LVT
-// confirms ONE `Object[] values`):
-//
-//	Object[] values = null;                          // null-init; slot 2
-//	if (strings) values = new String[size];          // arm: String[] (subtype array)
-//	else         values = new Object[size];          // arm: Object[] (supertype array)
-//	...
-//	if (values != null) { if (i < values.length) values[i] = value; }  // post-merge uses
-//	return values;
-//
-// In DFS order the null init adopts String[] from the first arm (null-adopt-once), so the slot's ref
-// is typed String[]; the Object[] arm then stores onto current=that ref. AssignVarGuarded has no
-// array-covariance rule (the int-category and raw-generic merges don't apply, and null-adopt is spent),
-// so it mints a FRESH Object[] variable; the post-merge uses bind to the String[] ref and
-// `values[i] = (Object) value` fails javac ("Object cannot be converted to String"), the same for the
-// `return` and `.length` reads on the other CSV branch.
-//
-// The two arms denote ONE source variable whose true type is the element LUB array (Object[] here): a
-// String[] is assignable to Object[] (array covariance), so the original compiled, and every narrow
-// element read in the source carried an explicit cast (rendered by the dumper). On a match it widens
-// current's declared type to the element-LUB array and returns current, so both arms become plain
-// reassignments of one Object[] variable and every use compiles. Unlike reachingRefSlotObjectArmMerge
-// this DOES widen current (the mis-narrowed subtype array) -- safe here because (a) the gate requires
-// current to already be a committed ARRAY type, so this never widens a scalar Object local, and (b) the
-// element LUB is proven from the JDK table / jar supertype chain / the Object universal supertype, never
-// guessed. It deliberately does NOT gate on IsNullInitialized (unlike the scalar ref merges): the CSV
-// current is a null-adopted ref whose Val stays the null literal for life, yet it has a committed array
-// type and the phi proves convergence, so adoption-once spending is irrelevant. Gates:
-//   - current and val both ARRAY types of equal dimension with non-primitive (reference) elements
-//     (primitive arrays int[]/byte[] are invariant, no covariance) and DIFFERENT element type strings;
-//   - the elements have a proven supertype/LUB (arrayElemLUB): Object, a jar-internal direct subtype,
-//     or a JDK family LUB more specific than Object; an unrelated pair yields nil and still splits;
-//   - a downstream load reached by BOTH this store and current's def (slotDefPhiReachesLoad), the same
-//     convergence discriminator the other arm merges use, so genuine disjoint slot reuse still splits.
-//
-//=1.
-func (d *Decompiler) reachingRefSlotArrayCovariantArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	// Both sides must be single-dimension reference arrays of equal dimension. The committed array type
-	// on `current` is what makes dropping the IsNullInitialized gate safe (a scalar Object null-init has
-	// no array type and never reaches here).
-	if !ct.IsArray() || !vt.IsArray() || ct.ArrayDim() != 1 || vt.ArrayDim() != 1 {
-		return nil
-	}
-	ce := ct.ElementType()
-	ve := vt.ElementType()
-	if ce == nil || ve == nil {
-		return nil
-	}
-	if _, isPrim := ce.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := ve.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	if ce.String(ctx) == ve.String(ctx) {
-		return nil
-	}
-	elemLUB := d.arrayElemLUB(ce, ve)
-	if elemLUB == nil {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	lubArr := types.NewJavaArrayType(elemLUB)
-	if lubArr != nil && lubArr.String(ctx) != ct.String(ctx) {
-		current.ResetVarType(lubArr)
-	}
-	return current
-}
-
-// reachingRefSlotNullReassignMerge handles the CONDITIONAL null-reassignment phi that the arm merges
-// (all of which bail on a null value) leave uncovered. snakeyaml Resolver.addImplicitResolver:
-//
-//	Character c = Character.valueOf(chars[i]);   // def@95: slot minted as a typed ref (Character)
-//	if (c.charValue() == 0) c = null;            // def@106: `c = null` on ONE branch
-//	List v = yamlImplicitResolvers.get(c);       // load@112: reached by BOTH defs
-//
-// The typed def and the `= null` def both reach the post-branch load, so it is ONE variable whose type
-// is the typed def's (null is assignable to any reference). But AssignVarGuarded, seeing the null value
-// carry no concrete type to match the current Character ref, mints a FRESH Object variable for the null
-// store. The typed def is then left with only its in-branch use (`c.charValue()`), so the single-use
-// variable fold splices `Character.valueOf(chars[i]).charValue()` into the condition and DROPS the typed
-// store entirely -- and the post-branch load now reads the fresh Object var that is assigned only on the
-// null branch, so javac rejects "variable c might not have been initialized" on the other branch.
-//
-// Fix: when the value is the null literal and `current` is an already-committed, non-param, non-null-init
-// reference ref, and a phi proves the null store and current's def both reach a common downstream load,
-// KEEP current (the null store becomes a plain `c = null` reassignment of the one typed variable). This
-// never widens or narrows a type -- current keeps its concrete type, which legally accepts null -- so it
-// cannot regress a type-specific use; the phi gate keeps genuine disjoint slot reuse (a typed range then
-// an unrelated `x = null` range sharing no downstream load) splitting as before. Kill-switch:
-// legacy option.
-func (d *Decompiler) reachingRefSlotNullReassignMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if !values.IsNullLiteral(val) {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	ct := current.Type()
-	if ct == nil {
-		return nil
-	}
-	// current must be a committed reference type; a primitive slot can never legally take null, and an
-	// Object-typed current is the null-init idiom's own provisional type (handled by the null-adopt path).
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	if n := ct.String(ctx); n == "java.lang.Object" || n == "Object" {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	return current
-}
-
-// reachingRefSlotObjectSiblingArmMerge is the last-resort sibling-arm reference phi: two disjoint arms
-// ALLOCATE reference types that the narrower merges (cross-class jar-internal LUB, JDK-table LUB) could
-// not relate, yet both flow into a common post-merge use. It widens the shared ref to the BRIDGED least
-// upper bound -- jar supertypes stitched into the JDK table -- which the narrower merges cannot compute.
-// Two fastjson2 shapes it resolves:
-//
-//	// JSON.parse: LUB is java.lang.Object (a Map arm and a List arm share nothing else)
-//	Object obj;
-//	if (ch=='{') { JSONObject o = new JSONObject(); reader.read(o,0); obj = o; }
-//	else         { JSONArray  a = new JSONArray();  reader.read(a);   obj = a; }
-//	reader.handleResolveTasks(obj);   // Object arg -- post-merge read, uninitialized on one arm before
-//
-//	// JSONReaderJSONB.readObject: LUB is java.util.HashMap (JSONObject extends LinkedHashMap extends
-//	// HashMap, invisible to the jar provider which only carries the direct JDK super name)
-//	HashMap map = useNative ? new HashMap() : new JSONObject();
-//	map.put(k, v);                    // needs a Map type, NOT Object
-//
-// The bridged LUB is exactly right for both: Object where the arms truly share only Object, HashMap where
-// a JDK ancestor is common but hidden behind the jar->JDK boundary. Widening to Object only when that is
-// the genuine LUB avoids the `map.put` "cannot find symbol" that a blind Object widening caused. Safety:
-// every arm value is assignable to the LUB (it is their common ancestor), and any downstream use needing
-// a narrower type carries a bytecode checkcast the dumper renders as a cast. Tightly gated to the
-// allocation-dispatch shape and a phi-proven single variable, so genuine disjoint slot reuse still
-// splits.=1.
-func (d *Decompiler) reachingRefSlotObjectSiblingArmMerge(store *OpCode, slot int, current *values.JavaRef, val values.JavaValue) *values.JavaRef {
-
-	if store == nil || current == nil || val == nil {
-		return nil
-	}
-	if current.IsParam || current.IsNullInitialized() {
-		return nil
-	}
-	// Both arms must resolve to a bare object ALLOCATION (`new JSONObject()` / `new JSONArray()`), the
-	// lazy-dispatch shape this targets. The store value is often a COPY of the allocation temp (`aload S;
-	// astore obj`), so the arm reaches here as a JavaRef whose Val is the NewExpression;
-	// resolveIsNonArrayAllocation unwraps the ref/slot chain. A method-return or cast arm (whose true type
-	// may be broader than its static type) resolves to a non-NewExpression and is excluded.
-	if !resolveIsNonArrayAllocation(val) {
-		return nil
-	}
-	if current.Val == nil || !resolveIsNonArrayAllocation(current.Val) {
-		return nil
-	}
-	ct := current.Type()
-	vt := slotDeclType(val)
-	if ct == nil || vt == nil {
-		return nil
-	}
-	if _, isPrim := ct.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	if _, isPrim := vt.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	ctName, vtName := ct.String(ctx), vt.String(ctx)
-	if ctName == vtName {
-		return nil
-	}
-	isObject := func(n string) bool { return n == "java.lang.Object" || n == "Object" }
-	if isObject(ctName) || isObject(vtName) || ct.IsArray() || vt.IsArray() {
-		return nil
-	}
-	// The narrower merges (cross-class jar-internal LUB, JDK-table LUB) run first; only proceed when they
-	// declined, so this never overrides a more specific home.
-	var provider types.SuperTypeProvider
-	if funcCtx := d.FunctionContext; funcCtx != nil && funcCtx.SiblingSuperTypes != nil {
-		provider = funcCtx.SiblingSuperTypes
-		if lub := types.CrossClassDirectLUB(ct, vt, provider); lub != nil {
-			return nil
-		}
-		if lub := types.CrossClassCommonSuperType(ct, vt, provider); lub != nil {
-			return nil
-		}
-	}
-	if lub := types.CommonSuperType(ct, vt); lub != nil && !isObject(lub.String(ctx)) {
-		return nil
-	}
-	if !d.slotDefPhiReachesLoad(store, slot, current.VarUid) {
-		return nil
-	}
-	// Widen to the bridged LUB (jar supertypes stitched into the JDK table). Falls back to Object when the
-	// bridge finds nothing closer, which is the correct answer for genuine Map-vs-List siblings.
-	target := types.BridgedCommonSuperType(ct, vt, provider)
-	if target == nil {
-		target = types.NewJavaClass("java.lang.Object")
-	}
-	current.ResetVarType(target)
-	return current
-}
-
-// resolveIsNonArrayAllocation reports whether v — after unwrapping SlotValue and JavaRef copy chains —
-// is a bare object allocation (`new T(...)`, not `new T[...]`). A store arm is frequently a copy of the
-// allocation temp (`aload S; astore obj`), so the value arrives as a JavaRef whose Val is the
-// NewExpression; this bounded unwrap follows that chain. Used to gate reachingRefSlotObjectSiblingArmMerge
-// to the allocation-dispatch shape.
-func resolveIsNonArrayAllocation(v values.JavaValue) bool {
-	cur := v
-	for i := 0; i < 64 && cur != nil; i++ {
-		switch t := cur.(type) {
-		case *values.NewExpression:
-			return t != nil && !t.IsArray()
-		case *values.JavaRef:
-			if t == nil || t.Val == nil {
-				return false
-			}
-			cur = t.Val
-		case *values.SlotValue:
-			nv := values.UnpackSoltValue(cur)
-			if nv == cur {
-				return false
-			}
-			cur = nv
-		default:
-			return false
-		}
-	}
-	return false
-}
-
-// arrayElemLUB returns the least-upper-bound element type of two reference array element types, or nil
-// when no supertype is provable. java.lang.Object is the universal reference supertype; otherwise it
-// consults the jar's own raw supertype chain (CrossClassDirectLUB, direct-subtype only, never a guess)
-// and finally the static JDK family table (CommonSuperType, which itself returns nil for an Object-only
-// LUB so unrelated JDK pairs are not merged). It is the element-type companion of
-// reachingRefSlotArrayCovariantArmMerge.
-func (d *Decompiler) arrayElemLUB(a, b types.JavaType) types.JavaType {
-	if a == nil || b == nil {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	isObject := func(n string) bool { return n == "java.lang.Object" || n == "Object" }
-	if isObject(a.String(ctx)) {
-		return a
-	}
-	if isObject(b.String(ctx)) {
-		return b
-	}
-	if d.FunctionContext != nil && d.FunctionContext.SiblingSuperTypes != nil {
-		if lub := types.CrossClassDirectLUB(a, b, d.FunctionContext.SiblingSuperTypes); lub != nil {
-			return lub
-		}
-	}
-	if lub := types.CommonSuperType(a, b); lub != nil {
-		return lub
-	}
-	return nil
-}
-
-// defFollowedBySelfNullCheck reports whether the defining store `defOp` is immediately followed (in
-// the raw-bytecode CFG, before any redefinition of the slot) by a load of its OWN slot feeding an
-// ifnull/ifnonnull. This is the lazy-init control-dependence signature `T r = expr; if (r == null) {
-// r = ...; }`: the arm store runs only when D was null, so D and the arm store denote one variable.
-// It deliberately rejects Object-dispatch slot reuse, where the slot is repurposed for unrelated
-// (sibling-typed) values under instanceof/type guards rather than a self-null-check.
-func (d *Decompiler) defFollowedBySelfNullCheck(defOp *OpCode, slot int) bool {
-	if defOp == nil {
-		return false
-	}
-	visited := map[*OpCode]bool{defOp: true}
-	queue := append([]*OpCode{}, defOp.Target...)
-	steps := 0
-	for len(queue) > 0 && steps < 8 {
-		cur := queue[0]
-		queue = queue[1:]
-		steps++
-		if cur == nil || cur.Instr == nil || visited[cur] {
-			continue
-		}
-		visited[cur] = true
-		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
-			// A redefinition ends the lazy-init window on this path.
-			continue
-		}
-		if isReferenceLoadOpcode(cur.Instr.OpCode) && GetRetrieveIdx(cur) == slot {
-			for _, t := range cur.Target {
-				if t != nil && t.Instr != nil && (t.Instr.OpCode == OP_IFNULL || t.Instr.OpCode == OP_IFNONNULL) {
-					return true
-				}
-			}
-		}
-		queue = append(queue, cur.Target...)
-	}
-	return false
-}
-
 func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation, opcode *OpCode) error {
 	recordOpcodeHit(opcode.Instr.OpCode)
 	funcCtx := d.FunctionContext
 	checkAndConvertRef := func(value values.JavaValue) func(int) {
-		// A bare `null` literal is a free, side-effect-free, immutable constant: folding it into a shared
-		// `Object varN = null` temp so several dup/dup_x1 consumers can reuse it is both unnecessary AND
-		// harmful. The temp takes null's static type `java.lang.Object`, so storing it into a more specific
-		// reference slot -- the chained field assignment `node.left = node.right = node.parent = null`
-		// (bytecode `aconst_null; dup_x1; putfield...`) -- fails javac "Object cannot be converted to Node"
-		// (gson LinkedHashTreeMap$AvlBuilder.add / clear / removeInternal). Leave the literal on the stack so
-		// the dup handler duplicates it directly and each consumer re-materializes `null`, which is assignable
-		// to every reference type without a cast. restores the temp fold.
+		// Duplicate the null literal directly. Materializing an Object temporary would lose its assignment compatibility with narrower field types.
 
 		if lit, ok := UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
 			return func(int) {}
@@ -3615,48 +1064,10 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		}
 	}
 	loadVarBySlot := func(slot int) values.JavaValue {
-		if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
-			if web := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]; web > 0 {
-				fallback := loadOpcodeFallbackType(opcode.Instr.OpCode, d.ActiveSSA, opcode.CurrentOffset)
-				if varRef, _ := d.perSiteWebRef(runtimeStackSimulation, web, fallback); varRef != nil {
-					slotvalue := values.NewSlotValue(varRef, varRef.Type())
-					users := d.varUserMap.GetMust(varRef)
-					d.varUserMap.Set(varRef, append(users, &VarFoldRule{
-						loadView: slotvalue,
-						Replace: func(v values.JavaValue) {
-							slotvalue.ResetValue(v)
-						},
-						CurrentOpcode: opcode,
-					}))
-					return slotvalue
-				}
-			}
-		}
 		varRef := runtimeStackSimulation.GetVar(slot)
-		// The forward simulation keeps a single global slot->ref table mutated in DFS traversal
-		// order. When a slot is reused for a different-category value on a branch DFS visits first
-		// (e.g. a String-switch temp slot later reused for an int after the merge), a load on a
-		// not-yet-visited sibling branch can resolve to the wrong (later) version. Repair only the
-		// unambiguous corruption signal (load opcode category disagrees with the resolved ref) by
-		// walking back to the true reaching definition; correct reads are left untouched.
-		if slot == 0 && d.ActiveSSA != nil && d.ActiveSSA.IsThisRead[opcode.CurrentOffset] {
-			varRef = d.Params[0].(*values.JavaRef)
-		} else if slot == 0 && d.mutableReceiver != nil && d.ActiveSSA.ReceiverBindings[opcode.CurrentOffset] {
-			varRef = d.mutableReceiver
-		} else if parameter := d.originalParameterLoadBinding(opcode, slot); parameter != nil {
-			varRef = parameter
-		} else if better := d.reachingSlotVersionOnMismatch(opcode, slot, varRef); better != nil {
-			varRef = better
-		} else if better := d.reachingSlotVersionGeneral(opcode, slot, varRef); better != nil {
-			// Same-category (e.g. reference-vs-reference) reused-slot corruption that the
-			// category-mismatch repair cannot detect (String-switch receiver, Bug AI).
-			varRef = better
-		} else if better := d.reachingSlotVersionByWeb(opcode, slot, varRef); better != nil {
-			// Reaching-definition web generalization (Phase 1, dataflow.go): several reaching
-			// definitions that the dataflow proves to be ONE variable but DFS order resolved to a
-			// later disjoint version. reachingSlotVersionGeneral bails on >1 reaching def; the web
-			// accepts it when those defs share one VarUid..
-			varRef = better
+		if bound, _ := d.sourceLocalRef(runtimeStackSimulation, opcode, slot, nil, false); bound != nil {
+			varRef = bound
+
 		}
 		if varRef == nil && d.ActiveSSA != nil && d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset] > 0 {
 			web := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]
@@ -3696,7 +1107,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		}
 
 		loaded := loadVarBySlot(slot)
-		if len(opcode.Source) == 1 {
+		if len(opcode.Source) == 1 && !d.dispatchLocalMove(opcode.Source[0]) {
 			update := opcode.Source[0]
 			if delta, closed := d.immediateLocalPreUpdate(update, opcode, loaded); closed {
 				if delta == 1 || delta == -1 {
@@ -3770,306 +1181,11 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		value := runtimeStackSimulation.Pop().(values.JavaValue)
 		d.slotStoreValue[opcode] = value
 		oldRef := runtimeStackSimulation.GetVar(slot)
-		if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
-			if web := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]; web > 0 {
-				var fallback types.JavaType
-				if value != nil {
-					fallback = value.Type()
-				}
-				if ref, fresh := d.perSiteWebRef(runtimeStackSimulation, web, fallback); ref != nil {
-					runtimeStackSimulation.SetVar(slot, ref)
-					d.opcodeIdToRef[opcode] = append(d.opcodeIdToRef[opcode], [2]any{ref, fresh})
-					if fresh {
-						if _, exists := d.refToCreatingStore[ref]; !exists {
-							d.refToCreatingStore[ref] = opcode
-						}
-					}
-					attr := d.delRefUserAttr[ref.VarUid]
-					attr[1]++
-					d.delRefUserAttr[ref.VarUid] = attr
-					if v, ok := value.(*values.CustomValue); ok && v.Flag == "exception" {
-						d.disFoldRef = append(d.disFoldRef, ref)
-						loadVarBySlot(slot)
-					}
-					if !fresh || in.MoveWebs[web] {
-						d.disFoldRef = append(d.disFoldRef, ref)
-					}
-					break
-				}
-			}
+		ref, isFirst := d.sourceLocalRef(runtimeStackSimulation, opcode, slot, value, true)
+		if ref == nil {
+			ref, isFirst = runtimeStackSimulation.AssignVar(slot, value)
 		}
-		if d.ActiveSSA != nil && slot == 0 && !d.FunctionContext.IsStatic {
-			var ref *values.JavaRef
-			fresh := false
-			switch {
-			case d.ActiveSSA.IsIdentityThisStore(opcode.CurrentOffset):
-				ref = d.Params[0].(*values.JavaRef)
-			case d.mutableReceiver != nil && d.ActiveSSA.ReceiverBindings[opcode.CurrentOffset]:
-				ref = d.mutableReceiver
-			case oldRef != nil && (oldRef.IsThis || oldRef == d.mutableReceiver):
-				ref, fresh = runtimeStackSimulation.NewVar(value), true
-			}
-			if ref != nil {
-				runtimeStackSimulation.SetVar(slot, ref)
-				d.opcodeIdToRef[opcode] = append(d.opcodeIdToRef[opcode], [2]any{ref, fresh})
-				if fresh {
-					d.refToCreatingStore[ref] = opcode
-				}
-				d.disFoldRef = append(d.disFoldRef, ref)
-				break
-			}
-		}
-		// Store-side reaching-definition repair (Bug AI store side): undo DFS-order corruption of
-		// the global slot table so a same-type continuation reuses the right variable instead of
-		// minting a phantom local (String-switch index slot, fastjson2 TypeUtils.loadClass).
-		if repaired := d.reachingStoreVersion(opcode, slot, oldRef, value); repaired != nil {
-			runtimeStackSimulation.SetVar(slot, repaired)
-			oldRef = repaired
-		}
-		// Reaching-definition web continuation (Phase 1, dataflow.go): when the dataflow proves this
-		// store and a unique prior same-slot definition are ONE variable, continue that definition's
-		// ref so AssignVarGuarded reuses it instead of minting a phantom split (fastjson2
-		// JdbcSupport$TimeReader `var5 = var5 * 1000`). Disjoint slot-reuse falls in a different web
-		// and is left untouched..
-		if repaired := d.reachingSlotStoreContinuationByWeb(opcode, slot, oldRef); repaired != nil {
-			runtimeStackSimulation.SetVar(slot, repaired)
-			oldRef = repaired
-		}
-		nonBooleanStore := d.storeIsProvenNonBoolean(opcode)
-		if !nonBooleanStore {
-			if merged := d.reachingBoolDefaultMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-			}
-			if merged := d.reachingBoolVarCopyMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-			}
-			if merged := d.reachingBoolSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-			}
-			if merged := d.reachingBoolParamReassignMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-			}
-		}
-		// Reference-type lazy-init phi merge (Bug AK): when the arm store widens the slot's reaching
-		// definition to a subtype (List <- ArrayList) and a phi proves they are one variable, continue
-		// the dominating definition instead of letting AssignVarGuarded mint a block-scoped split.
-		refPhiMerged := false
-		if merged := d.reachingRefSlotPhiMerge(opcode, slot, oldRef, value); merged != nil {
-			runtimeStackSimulation.SetVar(slot, merged)
-			oldRef = merged
-			refPhiMerged = true
-		}
-		// Sibling-arm reference phi (fastjson2 FieldWriter.compareTo): two disjoint arms store sibling
-		// reference types (Method / Field) into one slot that flow into a common polymorphic use. Widen
-		// the shared ref to the arms' JDK LUB (Member) and continue it, so both arms become plain
-		// reassignments of one Member variable instead of splitting into Method/Field names that break
-		// the instanceof/cast uses ("inconvertible types: Field cannot be converted to Method"). Strict
-		// sibling + non-Object JDK LUB + phi gates;=1.
-		// Method|Constructor sequential reassignment runs BEFORE the generic sibling merge: sibling
-		// LUB of raw Method|Constructor is Member, which steals the pair and leaves the first
-		// declaration as Method (IsFirst dump uses the RHS type). Executable is the denotable LUB
-		// (Field stays on Member).=1.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotExecutableArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Subtype-arm reference phi (gson JsonAdapterAnnotationTypeAdapterFactory.getTypeAdapter): one
-		// disjoint instanceof-dispatch arm stores a JAR-INTERNAL SUBTYPE (`new TreeTypeAdapter()`) onto a
-		// slot whose other arms hold the supertype (TypeAdapter), and all arms flow into a common
-		// post-merge use. CommonSuperType is JDK-only so the sibling merge cannot see the relation; here
-		// CrossClassDirectLUB proves val <: current from the jar's own supertype chain and, gated by a
-		// phi, continues current (keeping its broader declared type) so the subtype arm becomes a plain
-		// reassignment instead of a fresh variable that leaves the merge read uninitialized. Kill-switch:
-		// legacy option.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotSubtypeArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// JDK-subtype-arm reference phi (jsoup Whitelist.addProtocols): one disjoint arm stores a JDK
-		// subtype (`new HashMap()`) onto a slot whose other arm holds the JDK supertype (Map from a
-		// checkcast get), both flowing into a common post-merge use. The jar-internal subtype merge above
-		// cannot see JDK relations and the sibling merge bails when the LUB equals one arm, so the subtype
-		// arm splits and the post-merge read is unassigned on that path ("variable might not have been
-		// initialized"). Continue current unchanged (val is assignable to it). Phi-gated; kill-switch:
-		// legacy option.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotJDKSubtypeArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Cross-class sibling-arm reference phi (jsoup HtmlTreeBuilder.insert): two disjoint arms store
-		// SIBLING jar-internal types (TextNode / DataNode, both extending LeafNode) into one slot, both
-		// flowing into a common post-merge use. Neither the JDK sibling merge (JDK-table LUB) nor the
-		// jar-internal subtype merge (needs one arm to subtype the other) covers a jar-internal sibling
-		// pair, so the later arm splits and the merge read is left unassigned. Widen the shared ref to the
-		// arms' nearest jar-internal common ancestor. Phi-gated; kill-switch:
-		// legacy option.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotCrossClassSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Object-ceiling sibling-arm reference phi (fastjson2 JSON.parse): two disjoint arms ALLOCATE
-		// unrelated reference types (`new JSONObject()` / `new JSONArray()`) whose only common supertype is
-		// java.lang.Object, both flowing into a common post-merge use. The cross-class and JDK sibling
-		// merges both decline (no jar-internal / non-Object JDK ancestor), so the later arm splits and the
-		// merge read is left unassigned. Widen the shared ref to java.lang.Object (both allocation arms +
-		// phi-gated, so type-specific uses carry their own checkcast). Kill-switch:
-		// legacy option.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotObjectSiblingArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Throwable-family supertype-arm reference phi (spring core codec Decoder/Encoder): a try/catch
-		// with several handlers writes each caught exception into one slot; the post-catch read is a single
-		// logical Throwable/superclass variable whose type is the arms' LUB. In DFS order a subtype arm
-		// (InterruptedException) mints the slot's var and the supertype arm (getCause() -> Throwable) then
-		// splits off, so `cause instanceof CodecException` / `(CodecException) cause` bind to the narrow
-		// type and fail. Widen the shared ref to the LUB (safe: a merged catch variable's uses are all
-		// Throwable-level). Restricted to hierarchy-known Throwable subtypes; phi-gated. Kill-switch:
-		// legacy option.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotThrowableArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Object-supertype-arm reference phi (fastjson2 ObjectWriterAdapter.toJSONObject): a slot whose
-		// current variable is declared java.lang.Object is reassigned in a disjoint arm with a more
-		// specific reference value (`fieldValue = DateUtils.format(...)`, String), all arms flowing into a
-		// common post-merge use (`fieldValue instanceof Map`, `(Map) fieldValue`). The subtype/sibling
-		// merges above exclude java.lang.Object, so the String arm splits off a String variable and the
-		// post-merge `(Map)`/`(Collection)` casts on it fail ("String cannot be converted to Map"). Keep
-		// the Object variable (every reference value is assignable to Object; type-specific uses carry an
-		// explicit cast). Phi-gated so genuine disjoint reuse still splits. Kill-switch:
-		// legacy option.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotObjectArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Covariant-array arm phi (fastjson2 CSVReaderUTF8/UTF16.readLineValues): two disjoint arms store
-		// reference ARRAY values whose element types are covariantly related (`new String[]` / `new
-		// Object[]`) into one slot the LVT confirms is a single `Object[] values`, both flowing into a
-		// common `values[i] = value` / `return values` use. The scalar sibling/subtype/object merges all
-		// bail on arrays (classNameOf nils out for array types), so the subtype array splits off and the
-		// post-merge store fails ("Object cannot be converted to String"). Widen the shared ref to the
-		// element-LUB array (Object[]) and continue it, so both arms become plain reassignments of one
-		// Object[] variable. Phi-gated;=1.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotArrayCovariantArmMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// Conditional null-reassignment phi (snakeyaml Resolver.addImplicitResolver): a `c = null` store
-		// on one branch of a typed local (`Character c = Character.valueOf(...)`) reaches, together with
-		// the typed def, a common post-branch load. The arm merges above all bail on a null value, so
-		// AssignVarGuarded mints a fresh Object var for the null store, the typed def is left single-use
-		// and folded away, and the post-branch read is uninitialized on the non-null branch. Keep the one
-		// typed variable (null is assignable to it) so the null store is a plain reassignment. Phi-gated;
-		//=1.
-		if !refPhiMerged {
-			if merged := d.reachingRefSlotNullReassignMerge(opcode, slot, oldRef, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// T4b phi-convergent continuation: when an intermediate branch store changed the global slot
-		// version, reconnect a trailing same-type/subtype branch store onto the single reaching prior
-		// non-null variable at the downstream merge load.=1.
-		if !refPhiMerged {
-			if merged := d.reachingPhiConvergentSameOrSuperStore(opcode, slot, value); merged != nil {
-				runtimeStackSimulation.SetVar(slot, merged)
-				oldRef = merged
-				refPhiMerged = true
-			}
-		}
-		// A boolean consumer can establish a fresh local for a disjoint 0/1 store.
-		if !refPhiMerged && !nonBooleanStore {
-			d.reachingBoolReturnSlotSplit(opcode, slot, oldRef, value)
-			d.reachingBoolFieldSlotSplit(opcode, slot, oldRef, value)
-			d.reachingBoolAccumulatorSlotSplit(opcode, slot, oldRef, value)
-			d.reachingBoolZStoreSlotSplit(opcode, slot, oldRef, value)
-		}
-		ref, isFirst := oldRef, false
-		reuseNullBranchStore := false
-		if !refPhiMerged && values.IsNullLiteral(value) && oldRef != nil && len(opcode.Target) == 1 && opcode.Target[0].Instr.OpCode == OP_GOTO {
-			if _, isPrim := oldRef.Type().RawType().(*types.JavaPrimer); !isPrim {
-				reuseNullBranchStore = true
-			}
-		}
-		if caught, ok := UnpackSoltValue(value).(*values.CustomValue); ok && caught.Flag == "exception" && oldRef != nil &&
-			oldRef.Type().String(funcCtx) == caught.Type().String(funcCtx) {
-			// A handler store declares a new catch parameter. Equal Throwable types
-			// do not make it the same local as a prior resource's primary exception.
-			// Genuine joins are reconciled later using reaching-definition webs.
-			ref, isFirst = runtimeStackSimulation.NewVar(value), true
-			runtimeStackSimulation.SetVar(slot, ref)
-		} else if refPhiMerged {
-			// oldRef is the unified dominating definition; the store is a plain reassignment of it.
-			ref, isFirst = oldRef, false
-		} else if d.primitiveStoreStartsDisjointWeb(opcode, oldRef, value) || d.referenceStoreStartsDisjointSSAWeb(opcode, oldRef, value) {
-			ref, isFirst = runtimeStackSimulation.NewVar(value), true
-			runtimeStackSimulation.SetVar(slot, ref)
-		} else if !reuseNullBranchStore {
-			// Gate the null-init type adoption: only let a null-initialized slot adopt this
-			// store's concrete reference type when the null initializer actually reaches here.
-			// A try-with-resources synthetic `primaryExc = null` (one branch) reuses the same JVM
-			// slot as an unrelated-typed local on a sibling branch (e.g. an else-branch String);
-			// the single global slot table makes the sibling store see the null init purely from
-			// DFS order, and adopting it unified two distinct variables onto one mis-typed name
-			// (Throwable used as String -> "cannot find symbol addSuppressed"). When the null init
-			// does not reach this store, mint a fresh variable instead.
-			blockNullAdopt := oldRef != nil && oldRef.IsNullInitialized() &&
-				!d.nullInitDefDominates(opcode, slot, oldRef)
-			// try/catch value-fallback phi merge (Bug AN): a slot whose value is computed in a try
-			// body (`v = readDouble()`) and whose `= null` fallback lives in the catch handler is ONE
-			// variable read after the try. Because the catch store runs only on exception it does NOT
-			// dominate the try store, so the null-adopt dominator gate above blocks adoption and the
-			// try store mints a fresh, differently-typed variable; the post-try read then binds to the
-			// null branch (value silently lost) and javac rejects the type (`Object cannot be converted
-			// to Double/V`). When a phi (a downstream load reached by BOTH this store and the
-			// null-init def) proves they are one source variable, allow the adoption: this is the same
-			// convergence discriminator used by the boolean/ref-slot merges, so the disjoint-reuse
-			// counter-example (twr `Throwable primaryExc = null` later reused as an unrelated loop var,
-			// DaitchMokotoffSoundex) shares no downstream load, fails the phi test, and still splits.
-			//=1.
-			if blockNullAdopt &&
-				d.slotDefPhiReachesLoad(opcode, slot, oldRef.VarUid) {
-				blockNullAdopt = false
-			}
-			ref, isFirst = runtimeStackSimulation.AssignVarGuarded(slot, value, blockNullAdopt, funcCtx)
-		}
+		runtimeStackSimulation.SetVar(slot, ref)
 		if d.ActiveSSA == nil && slot == 0 && oldRef != nil && oldRef.IsThis && ref != nil && oldRef.VarUid == ref.VarUid {
 			ref.IsThis = false
 		}
@@ -4094,7 +1210,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			}
 		}
 		d.slotStoreTrace[slot] = slotStoreTraceInfo{offset: opcode.CurrentOffset, ref: ref}
-		if ref != nil && !(values.IsBooleanStackNarrowing(ref.Type(), value) && d.localWebHasNumericConsumer(opcode, value)) {
+		if d.localBindings == nil && ref != nil && !(values.IsBooleanStackNarrowing(ref.Type(), value) && d.localWebHasNumericConsumer(opcode, value)) {
 			statements.NewAssignStatement(ref, value, isFirst)
 		} else if ref == nil {
 			statements.NewAssignStatement(ref, value, isFirst)
@@ -4120,8 +1236,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 				duplicate.LocalUpdateDupFolded = true
 			}
 		}
-		// Record the creator of each freshly-minted ref so the boolean-copy merge can recover it
-		// deterministically (opcodeIdToRef iteration is unordered and several stores can reuse a ref).
+		// Track the first store for later origin-sensitive folds.
 		if isFirst && ref != nil {
 			if _, exists := d.refToCreatingStore[ref]; !exists {
 				d.refToCreatingStore[ref] = opcode
@@ -4244,14 +1359,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		}
 		var2 := runtimeStackSimulation.Pop().(values.JavaValue)
 		var1 := runtimeStackSimulation.Pop().(values.JavaValue)
-		// Per JLS, integer arithmetic/bitwise/shift ops ALWAYS promote operands to int (or long for
-		// the L-prefixed ops) and yield int/long regardless of the operands' narrower type
-		// (byte/short/char). Typing the result as var1.Type() left e.g.
-		// `byte x = (arr[i] ^ crc) & 255` typed as byte, which compiled wrong: javac promotes the
-		// expression to int and rejects the assignment ('possible lossy conversion from int to
-		// byte'), as seen in commons-codec PureJavaCrc32C. Now the int result is detected by the
-		// assignment narrowing cast (AssignStatement.String), which wraps the initializer in an
-		// explicit (byte) cast. Float/double ops keep var1.Type() (already correct).
+		// JVM integer arithmetic produces int even when both operands have narrower source types.
 		resultType := var1.Type()
 		switch opcode.Instr.OpCode {
 		case OP_IADD, OP_ISUB, OP_IMUL, OP_IDIV, OP_IREM, OP_IAND, OP_IOR, OP_IXOR,
@@ -4344,8 +1452,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 	case OP_CHECKCAST:
 		classInfo := d.constantPoolGetter(int(Convert2bytesToInt(opcode.Data))).(*values.JavaClassValue).Type()
 		arg := runtimeStackSimulation.Pop().(values.JavaValue)
-		// Record the inner arg so phase-2 invoke-arg rebinding can reach the original local-load
-		// without unpacking the cast CustomValue's closures (fastjson2 JDKUtils:318).
+		// Keep the original operand of the checkcast available for source-use analysis.
 		d.checkcastInnerArg[opcode] = arg
 		value := values.NewOriginalCheckCast(arg, classInfo, int(opcode.CurrentOffset))
 		if tv := values.SyntheticBoundErasureTypeVar(funcCtx, arg, classInfo); tv != nil {
@@ -4377,7 +1484,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		for i := 0; i < len(funcCallValue.FuncType.ParamTypes); i++ {
 			funcCallValue.Arguments = append(funcCallValue.Arguments, runtimeStackSimulation.Pop().(values.JavaValue))
 		}
-		funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+		bindInvocationArguments(funcCallValue)
 		d.retainLambdaStaticQualifier(opcode, funcCallValue)
 		funcCallValue.RetainFunctionalReturnSignature(funcCtx)
 		d.invokeFuncCall[opcode] = funcCallValue
@@ -4511,7 +1618,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		for i := 0; i < len(funcCallValue.FuncType.ParamTypes); i++ {
 			funcCallValue.Arguments = append(funcCallValue.Arguments, runtimeStackSimulation.Pop().(values.JavaValue))
 		}
-		funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+		bindInvocationArguments(funcCallValue)
 
 		funcCallValue.Object = runtimeStackSimulation.Pop().(values.JavaValue)
 		if funcCallValue.FunctionName == "<init>" {
@@ -4531,7 +1638,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		for i := 0; i < len(funcCallValue.FuncType.ParamTypes); i++ {
 			funcCallValue.Arguments = append(funcCallValue.Arguments, runtimeStackSimulation.Pop().(values.JavaValue))
 		}
-		funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+		bindInvocationArguments(funcCallValue)
 		funcCallValue.Object = runtimeStackSimulation.Pop().(values.JavaValue)
 		funcCallValue.RetainFunctionalReturnSignature(funcCtx)
 		d.invokeFuncCall[opcode] = funcCallValue
@@ -4545,7 +1652,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		for i := 0; i < len(funcCallValue.FuncType.ParamTypes); i++ {
 			funcCallValue.Arguments = append(funcCallValue.Arguments, runtimeStackSimulation.Pop().(values.JavaValue))
 		}
-		funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+		bindInvocationArguments(funcCallValue)
 		funcCallValue.Object = runtimeStackSimulation.Pop().(values.JavaValue)
 		funcCallValue.RetainFunctionalReturnSignature(funcCtx)
 		d.invokeFuncCall[opcode] = funcCallValue
@@ -4878,48 +1985,11 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			inc = int(int8(opcode.Data[1]))
 		}
 		ref := runtimeStackSimulation.GetVar(index)
-		if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
-			intType := types.NewJavaPrimer(types.JavaInteger)
-			inWeb := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]
-			outWeb := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]
-			inRef, _ := d.perSiteWebRef(runtimeStackSimulation, inWeb, intType)
-			outRef := inRef
-			if outWeb > 0 && outWeb != inWeb {
-				outRef, _ = d.perSiteWebRef(runtimeStackSimulation, outWeb, intType)
-			}
-			if inRef != nil && outRef != nil {
-				opcode.Ref = inRef
-				runtimeStackSimulation.SetVar(index, outRef)
-				d.disFoldRef = append(d.disFoldRef, inRef)
-				if outRef != inRef {
-					d.disFoldRef = append(d.disFoldRef, outRef)
-				}
-				break
-			}
+		if bound, _ := d.sourceLocalRef(runtimeStackSimulation, opcode, index, nil, false); bound != nil {
+			ref = bound
+			runtimeStackSimulation.SetVar(index, ref)
 		}
-		// An iinc reads-and-writes a single int-category local (byte/char/short/int); the verifier
-		// guarantees the slot holds an int-category value at this point, so the resolved ref can
-		// never legitimately be a reference NOR a long/float/double. When the global slot table was
-		// polluted by DFS traversal order with a LATER, wrong-category reincarnation of this slot
-		// (the same root cause repaired for loads in reachingSlotVersionOnMismatch — e.g. a loop
-		// counter slot that javac reuses for a byte[] AFTER the loop, commons-codec Base64.decode;
-		// or a `long` hash accumulator that reuses an int loop-counter slot, fastjson2
-		// Fnv.hashCode64LCase rendering the counter `i++` as `longVar++`), GetVar returns that wrong
-		// variable. Walk back to the nearest reaching definition and adopt it only when it is
-		// int-category (the value the iinc provably operates on). Kill-switch:
-		// legacy option.
-		if ref != nil && !isIntCategoryNumeric(ref.Type()) {
-			if better := d.reachingSlotVersionByCategory(opcode, index, false); better != nil && isIntCategoryNumeric(better.Type()) {
-				ref = better
-			}
-		}
-		// javac emits iinc ONLY for a genuinely `int` local: byte/char/short compound assignment
-		// (`b += k`) desugars to iadd + i2b/i2c/i2s + store, never iinc. So a slot targeted by iinc
-		// is provably int. When the ref was inferred narrower (e.g. byte from the baload that fed
-		// the slot, commons-codec Base64.encode `b += 256` -> `iinc_w 7,256` over a byte-typed
-		// var7), the non-±1 desugar `var7 = var7 + 256` is a possible-lossy byte/short/char
-		// conversion that will not recompile. Widen the slot's declaration to int (always safe:
-		// the slot is int).=1.
+		// IINC performs int arithmetic, including when a previous store inferred a narrower declaration.
 		if ref != nil {
 			if p, ok := ref.Type().RawType().(*types.JavaPrimer); ok {
 				switch p.Name {
@@ -4947,8 +2017,21 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// the incremented value (`i++; a[i] = v` instead of `a[i++] = v`), silently changing
 		// semantics. A prefix update with no live old value is handled at its
 		// private adjacent ILOAD, after that load resolves its original binding.
-		if (inc == 1 || inc == -1) && ref != nil && runtimeStackSimulation.Size() > 0 {
+		if ref != nil && runtimeStackSimulation.Size() > 0 {
 			if topRef, ok := UnpackSoltValue(runtimeStackSimulation.Peek()).(*values.JavaRef); ok && topRef.VarUid == ref.VarUid {
+				if d.dispatchLocalMove(opcode) || (inc != 1 && inc != -1) {
+					// A standalone update takes effect here, while
+					// the operand stack still contains the previous integer.
+					old := runtimeStackSimulation.Pop().(values.JavaValue)
+					saved := runtimeStackSimulation.NewVar(old)
+					d.disFoldRef = append(d.disFoldRef, saved)
+					if d.evaluationSnapshots == nil {
+						d.evaluationSnapshots = map[*OpCode][]EvaluationSnapshot{}
+					}
+					d.evaluationSnapshots[opcode] = append(d.evaluationSnapshots[opcode], EvaluationSnapshot{Ref: saved, Value: old, OriginPC: int(opcode.CurrentOffset), Operand: true})
+					runtimeStackSimulation.Push(saved)
+					break
+				}
 				runtimeStackSimulation.Pop()
 				op := INC
 				if inc == -1 {
@@ -5187,7 +2270,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			// OP_START is the synthetic method entry and must seed the local-variable table from
 			// the descriptor. Some irreducible/loop CFGs can leave a backlink to the synthetic
 			// entry; inheriting stack state from that source drops method parameters and creates
-			// nil-id locals (for example ICU4J CollationData.getScriptIndex).
+			// nil-id locals.
 			emptySim := NewEmptyStackEntry()
 			varId := d.BaseVarId
 			if varId == nil {
@@ -5199,17 +2282,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			return nil, fmt.Errorf("opcode %d has no source", code.Id)
 		} else if len(code.Source) == 1 {
 			if IsSwitchOpcode(code.Source[0].Instr.OpCode) {
-				// A switch's case/default targets must inherit the operand-stack state that held
-				// AFTER the switch instruction consumed its selector. The selector Pop happens in
-				// calcOpcodeStackInfo, so code.Source[0].StackEntry is exactly that post-switch
-				// stack. Rebuilding from it (instead of a shared preRuntimeStackSimulation) is
-				// correct for EVERY branch independently: previously a single shared variable was
-				// clobbered as soon as an earlier branch ended (e.g. an athrow/return that left an
-				// empty stack), so later case bodies started with a stale/empty operand stack and
-				// underflowed (the Groovy selectConstructorAndTransformArguments switch, whose
-				// first case builds args via dup_x1/dup2_x1 on top of [objarr,newexpr], leaked
-				// empty-slot placeholders). Falling back to an empty entry keeps the panic-free
-				// contract if the switch's own stack entry was never set.
+				// Every switch successor inherits the stack after the selector has been consumed.
 				entry := code.Source[0].StackEntry
 				if entry == nil {
 					entry = NewEmptyStackEntry()
@@ -5315,10 +2388,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 						ifSize = stackSize
 					} else {
 						if ifSize != stackSize {
-							// Mismatched candidate if-stack sizes mean this merge is not a pure value
-							// merge (for example Kotlin null-check code where the throw arm keeps a
-							// duplicated value on a terminal path). Fall back to ordinary merge handling
-							// instead of stubbing the whole method.
+							// Paths with different stack heights cannot form a value ternary.
 							ifSizeMismatch = true
 							break
 						}
@@ -5550,10 +2620,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	// consumed inline as an expression operand (the canonical varargs-call argument). Unlike a store
 	// into an escaping local/field array, this store is part of materializing a single VALUE (the new
 	// array), not statement dispatch, so the ternary arm walk must step over it instead of declining.
-	// Without this, a short-circuit operand whose value is a varargs/array-building call (e.g.
-	// DoubleMetaphone.conditionC0's `... || contains(value, idx, n, "X", "Y")`) forces the principled
-	// shared-leaf builder to bail, dropping into the legacy combiner which mis-wires the leading
-	// condition and emits a missing-return method (Bug AK).=1.
+	// Without this, a short-circuit operand whose value is a varargs/array-building call forces the
+	// shared-leaf builder to bail, dropping into the fallback combiner and mis-wiring the leading
+	// condition.
 	isInlineArrayInitStore := d.isInlineArrayInitStore
 
 	// A value-merge leaf may be the temporary created for OP_CHECKCAST. Keeping that
@@ -6578,154 +3647,6 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	return nil
 }
 
-// lazyInitSelfTernaryNarrow recognizes the lazy-init self-guard idiom `x = (x != null) ? x : concrete`
-// (or the symmetric `? concrete : x`) stored into slot `ref`, and returns the concrete (non-self) arm's
-// type when it strictly refines the ref's current (control-flow-merged, typically Object) type. One arm
-// must be a JavaRef to the SAME variable id as `ref`; the other a concrete, non-Object reference value.
-// Returns nil otherwise (all-Object / self-only / primitive arm), so it never narrows a genuinely
-// polymorphic slot. Gated by legacy option.
-func lazyInitSelfTernaryNarrow(ref *values.JavaRef, value values.JavaValue) types.JavaType {
-	if ref == nil || ref.Id == nil {
-		return nil
-	}
-	tern, ok := values.UnpackSoltValue(value).(*values.TernaryExpression)
-	if !ok || tern == nil || tern.TrueValue == nil || tern.FalseValue == nil {
-		return nil
-	}
-	isSelf := func(v values.JavaValue) bool {
-		r, ok := values.UnpackSoltValue(v).(*values.JavaRef)
-		return ok && r != nil && r.Id == ref.Id
-	}
-	var other values.JavaValue
-	switch {
-	case isSelf(tern.TrueValue) && !isSelf(tern.FalseValue):
-		other = tern.FalseValue
-	case isSelf(tern.FalseValue) && !isSelf(tern.TrueValue):
-		other = tern.TrueValue
-	default:
-		return nil
-	}
-	ot := other.Type()
-	if ot == nil {
-		return nil
-	}
-	if _, isPrim := ot.RawType().(*types.JavaPrimer); isPrim {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	if ot.String(ctx) == "Object" || ref.Type() == nil || ot.String(ctx) == ref.Type().String(ctx) {
-		return nil
-	}
-	return ot
-}
-
-// ternaryDeclLUB returns the least-upper-bound type to RE-DECLARE a slot ref with when its declaring
-// store is a control-flow-merged ternary whose true type (the LUB of both arms) is broader than the
-// type the ref was minted with during the DFS. It returns nil (no change) unless ALL hold:
-//   - value resolves to a TernaryExpression (only control-flow merges need this; a plain rvalue store
-//     already typed the ref correctly);
-//   - both the ref's minted type and the ternary's type are present and DIFFER;
-//   - the ternary's type is a PROPER SUPERTYPE of the minted type (CommonSuperType(minted, ternary)
-//     renders identically to the ternary type) — i.e. we only ever WIDEN, never narrow or cross to a
-//     sibling. Gated by legacy option.
-func ternaryDeclLUB(ref *values.JavaRef, value values.JavaValue) types.JavaType {
-	if ref == nil || value == nil {
-		return nil
-	}
-	tv, isTern := values.UnpackSoltValue(value).(*values.TernaryExpression)
-	if !isTern || tv.TrueValue == nil || tv.FalseValue == nil {
-		return nil
-	}
-	rt := ref.Type()
-	// Recompute the arm LUB FRESH rather than trusting TernaryExpression.Type(): that cached type can
-	// be stale (computed during ternary-chain assembly before the false arm resolved to its final
-	// type), e.g. arms (ArrayList, List) but a cached ArrayList. The fresh merge gives the true LUB.
-	at, bt := values.TernaryArmRValueType(tv.TrueValue), values.TernaryArmRValueType(tv.FalseValue)
-	if rt == nil || at == nil || bt == nil {
-		return nil
-	}
-	vt := types.MergeTypes(at, bt)
-	if vt == nil {
-		return nil
-	}
-	ctx := &class_context.ClassContext{}
-	if rt.String(ctx) == vt.String(ctx) {
-		return nil
-	}
-	// Only WIDEN: the merged type must be a proper supertype of the minted type.
-	lub := types.CommonSuperType(rt, vt)
-	if lub != nil && lub.String(ctx) == vt.String(ctx) {
-		// Refresh the ternary's cached type to the fresh LUB. The DECLARATION renders its type from
-		// the RHS value's Type() (this ternary), whose cachedType can be the STALE narrow type minted
-		// during assembly (before the false arm resolved). Resetting the left ref alone is not enough:
-		// without this, `Member var1 = cond ? method : field` would still print the stale `Method var1`
-		// (fastjson2 FieldReader). Setting the cache makes value.Type() agree with the widened ref.
-		// restores the legacy (ref-only) reset.
-
-		tv.SetCachedType(vt)
-
-		return vt
-	}
-	return nil
-}
-
-// ternaryDeclLUBCrossClass is the CROSS-CLASS (jar-internal) companion of ternaryDeclLUB. The JDK table
-// (types.MergeTypes/CommonSuperType, used by ternaryDeclLUB) only knows JDK families, so a ternary whose
-// two arms are jar-internal types sharing a jar-internal supertype is invisible to it and the slot keeps
-// its narrow first-arm type. fastjson2 schema family:
-//
-//	Any var6 = cond ? Any.INSTANCE /*Any*/ : Any.NOT_ANY /*JSONSchema*/;   // javac: bad conditional
-//	if (var6 instanceof UnresolvedReference) ((UnresolvedReference) var6).x // javac: inconvertible types
-//
-// where `Any` and `UnresolvedReference` are siblings under `JSONSchema`. Widening the declaration to the
-// arms' LUB `JSONSchema` (via the raw super_class/Interfaces provider funcCtx.SiblingSuperTypes) makes the
-// conditional well-typed AND turns the sibling instanceof/cast into a legal downcast.
-//
-// It returns the LUB type to re-declare the ref with, or nil. Unlike ternaryDeclLUB it is NOT gated on
-// the declaring store being `isFirst`: the declaring store may be a null-init (`Any var6 = null`) while
-// the ternary is a later store, so it must run on every ternary store. Widen-only: the ref's current
-// type must be a (reflexive) subtype of the LUB (guaranteed since the LUB is one of the arms and the ref
-// was minted from an arm), so it never narrows or crosses to a sibling. Gated by
-// legacy option.
-func ternaryDeclLUBCrossClass(ref *values.JavaRef, value values.JavaValue, funcCtx *class_context.ClassContext) types.JavaType {
-	if ref == nil || value == nil || funcCtx == nil || funcCtx.SiblingSuperTypes == nil {
-		return nil
-	}
-	tv, isTern := values.UnpackSoltValue(value).(*values.TernaryExpression)
-	if !isTern || tv.TrueValue == nil || tv.FalseValue == nil {
-		return nil
-	}
-	rt := ref.Type()
-	at, bt := values.TernaryArmRValueType(tv.TrueValue), values.TernaryArmRValueType(tv.FalseValue)
-	if rt == nil || at == nil || bt == nil {
-		return nil
-	}
-	lub := types.CrossClassDirectLUB(at, bt, funcCtx.SiblingSuperTypes)
-	if lub == nil {
-		return nil
-	}
-	rtName, rok := types.ClassFQNOf(rt)
-	lubName, lok := types.ClassFQNOf(lub)
-	if !rok || !lok || rtName == lubName {
-		return nil
-	}
-	// WIDEN-ONLY guard: the ref's current type must be a subtype of the LUB. Bails (no change) otherwise,
-	// so we never narrow or cross to a sibling on a stale/unexpected ref type.
-	if !types.IsSubtypeVia(rtName, lubName, funcCtx.SiblingSuperTypes) {
-		return nil
-	}
-	// Deliberately do NOT call tv.SetCachedType(lub) here (unlike the JDK ternaryDeclLUB). The cross-class
-	// targets are SEPARATE-declaration locals (`Any var6 = null; ...; var6 = cond ? Any.INSTANCE :
-	// Any.NOT_ANY`), whose declaration type renders from the ref alone (the caller's ResetVarType), so the
-	// cached type is unnecessary. It is also HARMFUL: a `?:` whose arm is a parameter/`this` ref (the
-	// argument-materialized `(var2 == null) ? this : var2` passed to JSONSchema.of) shares that arm ref;
-	// mutating the ternary's cached type ripples back into the param's declared type rendering and NARROWS
-	// the `ObjectSchema(JSONObject, JSONSchema)` parameter to `ObjectSchema` -- breaking every
-	// `new ObjectSchema(.., (JSONSchema) x)` call site (net +1 regression observed). Ref-only widening
-	// stays local to the variable being declared.
-	return lub
-}
-
 func (d *Decompiler) ParseStatement() error {
 	err := d.parseStatement(nil)
 	var missing *missingTryBody
@@ -6805,6 +3726,10 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 	if err := d.buildActiveSSA(); err != nil {
 		return err
 	}
+	if err := d.prepareLocalBindings(); err != nil {
+		return err
+	}
+
 	if err := d.certifyStructuring(); err != nil {
 		return err
 	}
@@ -6919,36 +3844,15 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 	}
 	mapCodeToStackVarIndex := map[*OpCode]int{}
 	//DumpOpcodesToDotExp(d.RootOpCode)
-	// Two-pass load rebinding for checkcast-wrapped local-loads (phase-1 simulation is complete here,
-	// opcodeIdToRef fully populated, checkcastInnerArg populated by the phase-1 OP_CHECKCAST handler).
-	// Rebind the inner SlotValue of each incompatible cast to the branch ref whose type matches the
-	// cast target, BEFORE phase-2 statement building consumes the cast value. fastjson2 JDKUtils:318.
-	if in := d.StructuringInput(); in == nil || !in.PerSite {
-		d.partitionSharedReferenceWebs()
-		d.rebindCheckcastInnerArgs()
-		// Two-pass load rebinding for value-returning invoke receivers/arguments whose local-load bound a
-		// DFS-stale wrong-type ref at phase-1 time. Runs here (opcodeIdToRef complete) BEFORE phase-2
-		// statement building. fastjson2 ObjectReaderBaseModule:793 (var7.getParameters receiver).
-		d.rebindIncompatibleInvokeArgs()
-		d.unifyReferenceWebs()
-		d.restoreScopedReferenceWebs()
-		d.refineNullLambdaCaptureOperands()
-		d.propagateNullOnlyLocalLoads()
-		d.refreshReferenceOperandSnapshotTypes()
-		d.partitionSharedDynamicCaptureWebs()
-		d.partitionSharedPrimitiveCopies()
-		d.unifyDescriptorIntJoins()
-		d.unifyNumericExitWebs()
-		d.restoreNumericConditionalWebs()
-		d.restoreNormalizedBooleanWebs()
-		d.unifySplitIntCategoryWebs()
-		d.restoreExceptionDeclarationSeeds()
-		d.restoreOptionalSupplierDefinitionViews()
-		d.restoreStandaloneIncrementBindings()
-		d.bindActiveLocalWebs()
-	} else {
-		d.refreshReferenceOperandSnapshotTypes()
+	if d.localBindings != nil {
+		if err := d.finishSourceLocalTypes(); err != nil {
+			return err
+		}
 	}
+	d.refineNullLambdaCaptureOperands()
+	d.propagateNullOnlyLocalLoads()
+	d.refreshReferenceOperandSnapshotTypes()
+	d.restoreOptionalSupplierDefinitionViews()
 	protectedStores, protectedEdges, err := d.lowerProtectedStackStores()
 	if err != nil {
 		return err
@@ -7038,50 +3942,8 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 						isFirst = true
 					}
 				}
-				// Phase 2 (hierarchy.go) declaration LUB: a value materialized at a control-flow merge
-				// (rebuilt into a ternary by CalcOpcodeStackInfo above) had its slot ref minted during
-				// the DFS from the FIRST branch's type (e.g. ArrayList), but the verifier-merged type is
-				// the least upper bound of both arms (List). The narrow declaration then rejects the
-				// LUB-typed ternary rvalue ("incompatible types: bad type in conditional expression",
-				// commons-codec DaitchMokotoffSoundex `ArrayList x = b ? new ArrayList() : emptyList()`).
-				// Widen the DECLARATION to the ternary's LUB. This is verifier-safe: a slot fed by a
-				// control-flow merge can never have an arm-specific member invoked on it (the bytecode
-				// would not verify), so the broader type accepts every later use. Only widens (the LUB
-				// must be a proper supertype of the minted type); never narrows. Kill-switch:
-				// legacy option.
-				if isFirst {
-					if lub := ternaryDeclLUB(ref, value); lub != nil {
-						ref.ResetVarType(lub)
-					}
-				}
-				// Cross-class (jar-internal) ternary LUB widening. NOT gated on isFirst: the declaring
-				// store may be a null-init (`Any var6 = null`) while the ternary is a later store, so the
-				// JDK-table ternaryDeclLUB above (isFirst-only) never sees it. Widen-only + provider-gated,
-				// so a no-op outside the jar / DecompileWithResolver path. Kill-switch:
-				// legacy option.
-				if lub := ternaryDeclLUBCrossClass(ref, value, funcCtx); lub != nil {
-					ref.ResetVarType(lub)
-				}
-				// Lazy-init self-guard narrowing: `x = (x != null) ? x : new Concrete()` compiles to a
-				// conditional store whose control-flow merge types slot x as the LUB of its null-init
-				// (Object) arm and the concrete `new` arm — i.e. Object. The reconstructed ternary rvalue
-				// then reads `x` back at Object and a later `x.add(..)` fails ("cannot find symbol";
-				// spring-core StringDecoder). Because the ONLY concrete value the slot ever holds is the
-				// `new` arm (the other arm is the null-guarded self), narrowing the declaration to that
-				// arm's type is safe (null is assignable to it, and no arm-specific member is invoked on
-				// the merge). Narrow-only and shape-gated (one arm is the slot itself, the other a
-				// concrete non-Object reference)..
-				if narrow := lazyInitSelfTernaryNarrow(ref, value); narrow != nil {
-					ref.ResetVarType(narrow)
-				}
-				// Two-pass load rebinding for local-assign sinks: when the stored value is a local-load
-				// whose resolved type is incompatible with the LHS ref's declared type (var6 = var5 where
-				// var6 is JSONObject and var5 is Object carrying a JSONObject branch), rebind to the
-				// branch ref whose type matches the LHS (fastjson2 JSON:82, ObjectReaderImplList:782).
-				if value = d.rebindIncompatibleLoadForSink(opcode, value, ref.Type()); false {
-				}
 				var assignSt *statements.AssignStatement
-				if values.IsBooleanStackNarrowing(ref.Type(), value) && d.localWebHasNumericConsumer(opcode, value) {
+				if d.localBindings != nil || values.IsBooleanStackNarrowing(ref.Type(), value) && d.localWebHasNumericConsumer(opcode, value) {
 					assignSt = statements.NewAssignStatementPreserveSourceType(ref, value, isFirst)
 				} else {
 					assignSt = statements.NewAssignStatement(ref, value, isFirst)
@@ -7112,7 +3974,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 					funcCallValue.Arguments = append(funcCallValue.Arguments, opcode.stackConsumed[n])
 					n++
 				}
-				funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+				bindInvocationArguments(funcCallValue)
 				d.retainLambdaStaticQualifier(opcode, funcCallValue)
 				appendNode(statements.NewExpressionStatement(funcCallValue))
 			}
@@ -7128,7 +3990,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 					funcCallValue.Arguments = append(funcCallValue.Arguments, opcode.stackConsumed[n])
 					n++
 				}
-				funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+				bindInvocationArguments(funcCallValue)
 				funcCallValue.Object = opcode.stackConsumed[n]
 				handled := false
 				if methodName == "<init>" {
@@ -7285,7 +4147,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 					funcCallValue.Arguments = append(funcCallValue.Arguments, opcode.stackConsumed[n])
 					n++
 				}
-				funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+				bindInvocationArguments(funcCallValue)
 				funcCallValue.Object = opcode.stackConsumed[n]
 				appendNode(statements.NewExpressionStatement(funcCallValue))
 			}
@@ -7299,7 +4161,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 					funcCallValue.Arguments = append(funcCallValue.Arguments, opcode.stackConsumed[n])
 					n++
 				}
-				funcCallValue.Arguments = funk.Reverse(funcCallValue.Arguments).([]values.JavaValue)
+				bindInvocationArguments(funcCallValue)
 				funcCallValue.Object = opcode.stackConsumed[n]
 				appendNode(statements.NewExpressionStatement(funcCallValue))
 			}
@@ -7327,6 +4189,9 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 			ref := opcode.stackConsumed[2]
 			member := values.NewTypedJavaArrayMember(ref, index, expectedArrayTypeForOpcode(opcode.Instr.OpCode, ref))
 			member.OriginPC, member.HasOriginPC = int(opcode.CurrentOffset), true
+			if opcode.Instr.OpCode == OP_BASTORE && values.IsBooleanStackNarrowing(member.Type(), value) {
+				value = values.NarrowBooleanStackWord(value)
+			}
 			st := statements.NewArrayMemberAssignStatement(member, value)
 			st.ReferenceArrayStore = opcode.Instr.OpCode == OP_AASTORE
 			appendNode(st)
@@ -7397,7 +4262,6 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 				var targetType types.JavaType
 				if cm, ok := staticVal.(*values.JavaClassMember); ok && cm != nil {
 					targetType = cm.JavaType
-					value = d.rebindIncompatibleLoadForSink(opcode, value, cm.JavaType)
 				} else if staticVal != nil {
 					targetType = staticVal.Type()
 				}
@@ -7416,7 +4280,6 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 				field := values.NewRefMember(opcode.stackConsumed[1], staticVal.(*values.JavaClassMember).Member, staticVal.(*values.JavaClassMember).JavaType)
 				field.MarkOriginalFieldWrite(cm, int(opcode.CurrentOffset))
 				if cm != nil {
-					value = d.rebindIncompatibleLoadForSink(opcode, value, cm.JavaType)
 				}
 				var assignSt *statements.AssignStatement
 				if values.IsBooleanStackNarrowing(field.Type(), value) && d.localWebHasNumericConsumer(opcode, value) {
@@ -7480,13 +4343,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 			}
 			return nil
 		case OP_POP:
-			// Only emit a discarded value that is a real statement-expression (a side-effecting
-			// call/assign/inc-dec). A discarded bare local/constant/class ref is non-statement and
-			// side-effect-free, so emitting `x;` would be invalid Java; drop it. See
-			// keepDiscardedStackValue (JLS 14.8) and the spring cglib EmitUtils regression seed.
-			// Static field reads, array reads, casts and arithmetic are neither legal statement
-			// expressions nor inert: materialize them in an unused local so class initialization
-			// and exceptional exits stay at the original instruction boundary.
+			// A discarded value can appear as a Java statement only when its expression form permits it.
 			if st := d.materializeDiscardedValue(opcode, opcode.stackConsumed[0]); st != nil {
 				appendNode(st)
 			} else if keepDiscardedStackValue(opcode.stackConsumed[0]) {
@@ -7528,21 +4385,6 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 			}
 			ref := opcode.Ref
 			intType := types.NewJavaPrimer(types.JavaInteger)
-			if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
-				inWeb := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]
-				outWeb := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]
-				if outWeb > 0 && outWeb != inWeb && in.WebRefs[outWeb] != nil && in.WebRefs[outWeb] != ref {
-					opSym := "+"
-					mag := inc
-					if inc < 0 {
-						opSym = "-"
-						mag = -inc
-					}
-					rhs := values.NewBinaryExpression(ref, values.NewJavaLiteral(mag, intType), opSym, intType)
-					appendNode(statements.NewAssignStatement(in.WebRefs[outWeb], rhs, false))
-					return nil
-				}
-			}
 			switch {
 			case inc == 1:
 				appendNode(values.NewBinaryExpression(ref, values.NewJavaLiteral(1, intType), INC, ref.Type()))
@@ -7552,6 +4394,15 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 				appendNode(statements.NewAssignStatement(ref, values.NewBinaryExpression(ref, values.NewJavaLiteral(inc, intType), ADD, ref.Type()), false))
 			default:
 				appendNode(statements.NewAssignStatement(ref, values.NewBinaryExpression(ref, values.NewJavaLiteral(-inc, intType), SUB, ref.Type()), false))
+			}
+			if in := d.StructuringInput(); in != nil && in.PerSite {
+				web := d.ActiveSSA.StoreWebByPC[opcode.CurrentOffset]
+				if in.MoveWebs[web] {
+					dst, _ := d.perSiteWebRef(nil, web, intType)
+					if dst != nil && dst != ref {
+						appendNode(statements.NewAssignStatement(dst, ref, false))
+					}
+				}
 			}
 		case OP_END:
 			endNode := statements.NewMiddleStatement("end", nil)
@@ -7699,20 +4550,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 
 	d.normalizeSameSuccessorConditions(nodes, idToOpcode)
 
-	// dup-family multi-temp splice: a single dup/dup2 opcode that materialized MORE THAN ONE temp
-	// (checkAndConvertRef ran for BOTH the array reference AND the index of a compound array store
-	// `this.f[expr]++`) emits several AssignStatement nodes that ALL share node.Id == opcode.Id
-	// (statementsIndex is fixed to opcode.Id for the whole opcode). idToNode keeps only the LAST one,
-	// and the wiring above reaches only that primary node via predecessor -> idToNode[opcode.Id]; the
-	// earlier temp-assignment node(s) stay unreachable and get dropped. Their JavaRef is then never
-	// renamed by RewriteVar and collides with the primary temp -- the gson JsonReader
-	// `int[] var1 = this.pathIndices; var1[var1] = var1[var1] + 1` bug. Splice the orphaned same-id
-	// nodes back in, in emission order, ahead of the primary: preds -> orphan... -> primary -> succ.
-	// Stack-operation and comparison-word input packets retain every temporary
-	// assignment in emission order. Other opcodes require their independently
-	// witnessed incoming-edge or monitor snapshot packet; single-node packets
-	// are untouched.
-	//=1 restores the legacy drop.
+	// Splice each materialization of a multi-value DUP into the statement graph to retain both the index and the array reference.
 
 	idGroups := map[int][]*Node{}
 	groupOrder := []int{}
@@ -8193,15 +5031,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 			if !rewriteIsOk && node != nil && attr[2] == 1 {
 				source := slices.Clone(node.Source)
 				next := slices.Clone(node.Next)
-				// Bug M family (early-return-guard branch swap): splicing `node` out by removing it
-				// from each source and re-APPENDING node's successors reverses a ConditionStatement
-				// source's [falseBranch, trueBranch] Next order. if-opcodes leave JmpNode nil, so
-				// TrueNode/FalseNode are purely index-based, and the reversal silently swaps the
-				// then/else bodies -- e.g. `if (s.length()==0) return s; <loop>` decompiled with the
-				// loop body and the early-return exchanged (commons-codec Soundex: a no-op encoder
-				// that returns its input, plus a StackOverflow/IOOBE on empty input). For the
-				// early-return-guard shape, replace the edge IN PLACE before the generic splice so the
-				// guard keeps its branch polarity (same remedy as the single-use-fold path above).
+				// Keep the predecessor edge position when splicing a node. Reordering conditional successors would invert its branch.
 				orderPreserved := map[*Node]bool{}
 				if len(next) == 1 {
 					for _, src := range source {

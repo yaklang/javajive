@@ -7,17 +7,7 @@ import (
 	"golang.org/x/exp/slices"
 )
 
-// removeSunkMonitorExit removes the first (normal-exit) monitor_exit MiddleStatement found by a
-// depth-first walk that descends into the TRY body of nested try/catch statements. When the body of
-// a synchronized region is itself a try/catch (e.g. `synchronized(lock){ try { return ...; } catch
-// (...) { ... } }`), javac's structured form sinks the synthetic normal-path monitorexit into that
-// nested try's body (right before the return), so it no longer appears at the top level of the
-// synchronized wrapper's TryBody. In that situation the top-level scan in SynchronizeRewriter finds
-// no monitor_exit and would otherwise emit an EMPTY synchronized body, dropping the whole try/catch
-// (root cause of gson JsonStreamParser.hasNext `missing return statement`). This helper strips just
-// the sunk monitorexit in place; the surrounding try/catch (with its return) stays as the body.
-// Only the try arm is descended (the exceptional-path monitorexit lives in the wrapper's `any` catch,
-// which is discarded), so exactly the normal-path monitorexit is removed.
+// removeSunkMonitorExit removes the normal monitor exit from the protected try body, including nested try bodies.
 func removeSunkMonitorExit(sts []statements.Statement) ([]statements.Statement, bool) {
 	for i := 0; i < len(sts); i++ {
 		if mv, ok := sts[i].(*statements.MiddleStatement); ok && mv.Flag == "monitor_exit" {

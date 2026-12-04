@@ -38,7 +38,7 @@ var jdkSuperEdges = map[string][]string{
 	"java.lang.StringBuffer":  {"java.lang.CharSequence"},
 	"java.lang.CharSequence":  {"java.lang.Object"},
 
-	// Collection family (the DaitchMokotoffSoundex ArrayList/List -> List LUB).
+	// The collection hierarchy supplies common source types for local joins.
 	"java.util.ArrayList":              {"java.util.AbstractList", "java.util.List", "java.util.RandomAccess"},
 	"java.util.LinkedList":             {"java.util.AbstractSequentialList", "java.util.List", "java.util.Deque"},
 	"java.util.Vector":                 {"java.util.AbstractList", "java.util.List", "java.util.RandomAccess"},
@@ -70,17 +70,8 @@ var jdkSuperEdges = map[string][]string{
 	"java.util.Dictionary":    {"java.lang.Object"},
 	"java.util.Map":           {"java.lang.Object"},
 
-	// Reflection family. Method/Field/Constructor share TWO common ancestors: the class
-	// java.lang.reflect.AccessibleObject and the interface java.lang.reflect.Member. We deliberately
-	// map them to Member ONLY (omitting AccessibleObject) so the LUB of a `cond ? method : field` merge
-	// is `Member`, not `AccessibleObject`: the operations actually invoked on such a merged value in
-	// real code are getName()/getDeclaringClass()/getModifiers() -- all declared on Member, NONE on
-	// AccessibleObject (which only carries setAccessible/getAnnotation). Picking the class
-	// AccessibleObject (which the concrete-class tie-break would otherwise prefer) would merely trade
-	// "bad type in conditional" for "cannot find symbol: method getName()". The intersection type
-	// `AccessibleObject & Member` that javac actually computes is not denotable in a declaration, so
-	// Member is the single use-correct choice (fastjson2 FieldReader.toString / compareTo
-	// `Member m = method != null ? method : field; m.getName()`).
+	// Method, Field and Constructor implement Member and extend AccessibleObject. Use Member for
+	// joins that consume the common member accessors.
 	"java.lang.reflect.Method":             {"java.lang.reflect.Executable"},
 	"java.lang.reflect.Field":              {"java.lang.reflect.Member"},
 	"java.lang.reflect.Constructor":        {"java.lang.reflect.Executable"},
@@ -92,10 +83,7 @@ var jdkSuperEdges = map[string][]string{
 	"java.lang.reflect.AnnotatedElement":   {"java.lang.Object"},
 	"java.io.Serializable":                 {"java.lang.Object"},
 
-	// I/O stream family. Decorator streams (`in = new GZIPInputStream(in)`, `out = new
-	// BufferedOutputStream(out)`) reassign a slot with a SUBTYPE of the abstract stream it wraps, so the
-	// LUB of the wrapped and wrapping value is the abstract base (InputStream/OutputStream/Reader/Writer).
-	// Needed for the null-adopted subtype-reassign merge (jsoup HttpConnection$Response.execute).
+	// Stream decorators preserve a common abstract stream base across assignments to one local.
 	"java.io.FilterInputStream":          {"java.io.InputStream"},
 	"java.io.BufferedInputStream":        {"java.io.FilterInputStream"},
 	"java.io.DataInputStream":            {"java.io.FilterInputStream"},

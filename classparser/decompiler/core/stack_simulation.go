@@ -172,18 +172,8 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 			}
 		}
 
-		// Same erased class, differing ONLY in parameterized-vs-raw (e.g. a loop induction local
-		// declared `Node<K,V>` reassigned from a RAW field read `node.parent` whose static type is the
-		// erased field type `Node`). The string compare above sees `Node<K,V>` != `Node` and would mint
-		// a SECOND variable for the back-edge store, splitting one loop variable into two ids whose
-		// disjoint reads leave the back-edge name uninitialized on the first iteration (gson
-		// LinkedTreeMap.rebalance: `node`/var9_1 read at 231/251/.. but only assigned by the bottom
-		// `node = node.parent`). A raw value is assignment-compatible with the parameterized local (an
-		// unchecked conversion javac accepts), so this is ONE variable: reuse the slot's ref and keep
-		// the PARAMETERIZED type as the declaration (adopt it if the slot currently holds the raw side).
-		// Strictly gated to "exactly one side raw, identical erasure": two genuinely different
-		// parameterizations (`List<String>` vs `List<Integer>`) are BOTH parameterized, fail this gate,
-		// and still split.=1.
+		// A raw and parameterized view of the same erased class may belong to one local web. Reusing
+		// the ref preserves loop-carried definitions.
 
 		if refParam, valParam, erasedEqual := classifyRawGenericPair(ref.Type(), typ, ctx); erasedEqual && refParam != valParam {
 			if !refParam && valParam {
@@ -192,28 +182,8 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 			return ref, false
 		}
 
-		// The slot already holds a variable of a different type. If that variable was only
-		// null-initialized (an Object-typed `x = null` with no committed concrete type), reuse
-		// it and adopt the new concrete reference type instead of splitting the slot into a
-		// second, block-scoped variable. This keeps the ubiquitous
-		// `T x = null; ...; x = v; ...; return x;` idiom as a single in-scope variable; the
-		// split form left the reassigned variable block-scoped and read out of scope
-		// ("cannot find symbol"). Only reference types may adopt a null (a primitive cannot),
-		// so a primitive reassignment still falls through to the original split behavior.
-		// blockNullAdopt suppresses this when the null initializer does not reach this store
-		// (sibling-branch reuse of one slot for unrelated types, e.g. try-with-resources
-		// primaryExc reusing the slot of an else-branch String).
-		// A null-initialized slot may adopt a concrete reference type AT MOST ONCE. ResetVarType only
-		// repoints the declared type and never clears Val, so IsNullInitialized stays true for the
-		// lifetime of the ref; without this guard the same ref keeps adopting every later incompatible
-		// store, collapsing two disjoint-live variables that merely reuse the JVM slot. The dominant
-		// case is the old-javac try-with-resources desugaring: a synthetic `Throwable primaryExc = null`
-		// (committed to Throwable in the synthetic catch) shares slot N with a later
-		// `for (Map.Entry e : ...)` loop variable; adopting Map.Entry onto the already-Throwable ref
-		// mistyped the declaration to `Map.Entry var = null`, so `var = <throwable>` and
-		// `var.addSuppressed(..)` failed to recompile (commons-codec DaitchMokotoffSoundex.<clinit>).
-		// Once committed, the incompatible store is a genuine slot reuse and falls through to minting a
-		// fresh, block-scoped variable.=1.
+		// Keep a stable ref when its slot later gets another source view of the same value or an
+		// assignable subtype. Preserve the declaration type required by all its live uses.
 		if ref.IsNullInitialized() && !blockNullAdopt &&
 			!ref.NullTypeAdopted() {
 			if _, isPrim := typ.RawType().(*types.JavaPrimer); !isPrim {
@@ -224,18 +194,8 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 				return ref, false
 			}
 		}
-		// A null-initialized slot that has ALREADY adopted a concrete reference type T may still be
-		// reassigned with a SUBTYPE of T on one arm -- the same variable being narrowed, not a disjoint
-		// slot reuse. jsoup HttpConnection$Response.execute: `InputStream in = null; in = errorStream !=
-		// null ? errorStream : getInputStream(); if (gzip) in = new GZIPInputStream(in);` stores a
-		// GZIPInputStream (subtype of the adopted InputStream) into the same slot. The null-adopt-once
-		// guard above (which exists to keep the try-with-resources Throwable/Map.Entry disjoint reuse
-		// split) treats this as a fresh variable, so the GZIP arm minted a block-scoped local and the
-		// post-merge `readToByteBuffer(in, ..)` read it unassigned on the non-gzip path ("variable
-		// var11_2 might not have been initialized"). A subtype store is provably the same variable (it is
-		// assignable to T and, here, wraps the slot's own value), so reuse the ref keeping its broader
-		// declared type T. Restricted to a strict JDK/known subtype relation (CommonSuperType(T, val) ==
-		// T), so an unrelated-type reuse still splits.=1.
+		// Keep a null-initialized local's adopted type when a later verified store writes a strict
+		// subtype.
 		if ref.IsNullInitialized() && ref.NullTypeAdopted() && !blockNullAdopt {
 			if _, isPrim := typ.RawType().(*types.JavaPrimer); !isPrim {
 				if ct := ref.Type(); ct != nil {
@@ -248,33 +208,15 @@ func (s *StackSimulationImpl) AssignVarGuarded(slot int, val values.JavaValue, b
 				}
 			}
 		}
-		// A method parameter reassigned with a reference-typed value (`seq = str` where seq is a
-		// CharSequence param and str is a String subtype) is the SAME variable being reassigned, not
-		// a slot reused for a new local. Splitting it minted a fresh block-scoped ref whose
-		// declaration sat inside the conditional that performed the reassignment, so a later read of
-		// the slot referenced an out-of-scope name ("cannot find symbol", guava Ascii.truncate). Keep
-		// the parameter as one variable (its broader declared type still accepts the subtype). Limit
-		// to proven assignment-compatible references: optimized bytecode also reuses dead
-		// parameter slots for unrelated reference types (e.g. Gradle wrapper captures).=1.
+		// Keep the original parameter identity across assignable reference stores. The enclosing
+		// method already declares the parameter for the whole body.
 		if ref.IsParam && !ref.IsThis {
 			if (values.IsNullLiteral(values.UnpackSoltValue(val)) && parameterAcceptsReference(types.NewJavaClass("java.lang.Object"), ref.Type(), funcCtx)) || parameterAcceptsReference(ref.Type(), typ, funcCtx) {
 				return ref, false
 			}
 		}
-		// A primitive slot reassigned within the numeric int computational category
-		// (byte/char/short/int — NOT boolean, which has no int<->boolean conversion) is the SAME
-		// local widening, not a slot reused for a new variable. The JVM stores all of
-		// byte/char/short/int through the int stack category and the same slot, so a value's static
-		// element type (e.g. a byte from baload, an int from iconst) routinely disagrees with the
-		// slot's declared type while denoting one variable. Splitting it minted a fresh block-scoped
-		// ref whose declaration sat inside the branch performing the reassignment, so a later read of
-		// the slot referenced an out-of-scope name (commons-codec Base16.decodeOctet:
-		// `int r = -1; if (...) r = table[b]; if (r == -1) ...` read `r` outside its if). Keep one
-		// variable and widen its declared type to int so every store assigns by implicit widening;
-		// narrowing at byte/short/char-typed use sites is reintroduced by the call/return cast logic.
-		// Same-slot int-category locals never have overlapping live ranges (the verifier would force
-		// distinct slots), so merging is always safe to compile. Kill-switch:
-		// legacy option.
+		// Keep an int-category local in the same web when a numeric store widens the required source
+		// declaration.
 		if isIntCategoryNumeric(ref.Type()) && isIntCategoryNumeric(typ) {
 			if p, okp := ref.Type().RawType().(*types.JavaPrimer); okp && p.Name != types.JavaInteger {
 				ref.ResetVarType(types.NewJavaPrimer(types.JavaInteger))

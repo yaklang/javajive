@@ -104,7 +104,7 @@ func TestAnalyzeWidenSafetyRejectsLambdaCapture(t *testing.T) {
 	}
 }
 
-func TestRebuildRefDeclarationTypesUsesStructuralNumberSafety(t *testing.T) {
+func TestLocalDeclarationTypeUsesStructuralNumberSafety(t *testing.T) {
 	objectType := types.NewJavaClass("java.lang.Object")
 	numberType := types.NewJavaClass("java.lang.Number")
 	integerType := types.NewJavaClass("java.lang.Integer")
@@ -125,7 +125,7 @@ func TestRebuildRefDeclarationTypesUsesStructuralNumberSafety(t *testing.T) {
 		if got := analyzeWidenSafety(stmtList, ref, useTestContext(objectType)); !got.number {
 			t.Fatalf("Number-safe uses rejected: %+v", got)
 		}
-		RebuildRefDeclarationTypes(&stmtList, useTestContext(objectType))
+		placeLocalDeclarations(&stmtList, -1, nil, useTestContext(objectType))
 		fqn, ok := types.ClassFQNOf(ref.Type())
 		if !ok || fqn != "java.lang.Number" {
 			t.Fatalf("declaration not widened: %v", ref.Type())
@@ -138,7 +138,7 @@ func TestRebuildRefDeclarationTypesUsesStructuralNumberSafety(t *testing.T) {
 		reassign := statements.NewAssignStatement(ref, values.NewJavaLiteral(int64(2), longType), false)
 		read := statements.NewExpressionStatement(useTestStaticCall(ref, types.NewJavaClass("java.lang.String")))
 		stmtList := []statements.Statement{decl, reassign, read}
-		RebuildRefDeclarationTypes(&stmtList, useTestContext(objectType))
+		placeLocalDeclarations(&stmtList, -1, nil, useTestContext(objectType))
 		fqn, _ := types.ClassFQNOf(ref.Type())
 		if fqn == "java.lang.Number" {
 			t.Fatal("declaration widened despite an incompatible call argument")

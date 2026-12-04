@@ -379,16 +379,9 @@ func GetRealValue(value values.JavaValue) values.JavaValue {
 	return value
 }
 
-// keepDiscardedStackValue reports whether a value discarded by pop / pop2 must still be emitted as an
-// expression statement. javac (and library emitters like cglib) routinely leave a dead "load then
-// discard" pair in the bytecode (e.g. `aload x; pop`, `aload x; getfield f; pop`); rendering the bare
-// operand as a statement produces `x;` / `42;` / `this.f;`, which javac rejects as "not a statement" —
-// invalid Java that breaks recompilation (the spring-core cglib EmitUtils blocker). Per JLS 14.8 only
-// method/constructor invocations, assignments and pre/post inc-dec are valid statement-expressions; a
-// discarded value that is side-effect-free (and therefore also a non-statement) is dropped. Anything
-// that could carry a side effect (method calls, object creation, folded self-ops, or a field read
-// whose receiver is itself side-effecting like `foo().f`) is kept so the side effect is preserved.
-//=1 restores the legacy unconditional emission.
+// keepDiscardedStackValue retains operations whose result is discarded by pop or pop2 when the
+// operation has observable effects. JLS 14.8 limits which operations can render as expression
+// statements.
 func keepDiscardedStackValue(v values.JavaValue) bool {
 
 	return !isSideEffectFreeDiscard(v)
@@ -407,12 +400,8 @@ func isSideEffectFreeDiscard(v values.JavaValue) bool {
 	case *values.JavaRef, *values.JavaLiteral, *values.JavaClassValue:
 		return true
 	case *values.RefMember:
-		// A discarded field read `this.f` is side-effect-free: `this` is never null (no NPE) and an
-		// instance-field read triggers no class initialization. Emitting it bare yields `this.f;`, which
-		// javac rejects as "not a statement" (spring cglib EmitUtils$6 left dead `aload this; getfield
-		// val$e; pop` -> `this.val$e;`, a spring-core tree-recompile blocker missed by the local-only
-		// rule). Restricted to a DIRECT this-rooted receiver: a deeper chain (`this.a.b`, `local.f`) can
-		// NPE at an inner getfield, and a static-field read can trigger <clinit>, so those stay kept.
+		// An ordinary field read on a proven nonnull receiver can be dropped when its value is
+		// discarded. A volatile read or a possibly null receiver needs further proof.
 		ref, ok := UnpackSoltValue(t.Object).(*values.JavaRef)
 		return ok && ref.IsThis
 	}

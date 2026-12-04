@@ -32,16 +32,8 @@ type CustomValue struct {
 	// invokedynamic location for argument motion and exception-region proofs.
 	OriginPC    int
 	HasOriginPC bool
-	// IsMethodRef distinguishes a method reference (`Type::method`, `receiver::method`, `Type::new`)
-	// from an inlined lambda body (`(x) -> ...`). Both carry Flag=="lambda" (so receiver/call-site
-	// functional-interface cast logic fires for both), but a method reference binds NATURALLY to a
-	// raw SAM (it has no explicit parameter types to mismatch), whereas an explicitly-typed lambda
-	// needs the cast to bind. A parameterized FI cast on a method reference is therefore unnecessary
-	// and, when the target FI's SAM mentions nested wildcards (e.g. Stream.flatMap's
-	// `Function<? super T, ? extends Stream<? extends R>>`), the cast pins a concrete parameterization
-	// that defeats javac's poly inference ("method flatMap cannot be applied"). The cast helpers use
-	// this flag to skip method references (fastjson2 ObjectReaderCreator.toFieldReaderArray
-	// `flatMap(Collection::stream)`).
+	// IsMethodRef identifies source method references so functional casts can preserve their
+	// target-dependent binding.
 	IsMethodRef bool
 	// InstantiatedMtdDesc carries a lambda/method-reference's invokedynamic instantiatedMethodType
 	// descriptor (3rd LambdaMetafactory bootstrap arg), e.g. "(Ljava/lang/Throwable;[Ljava/lang/StackTraceElement;)V".

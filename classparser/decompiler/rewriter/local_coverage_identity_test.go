@@ -38,7 +38,7 @@ func TestLocalCoveragePreservesSiblingDeclarationIdentities(t *testing.T) {
 		}
 		declaration := statements.NewDeclareStatement(outer)
 		root := []statements.Statement{declaration, branch}
-		coverUndeclaredGeneratedLocals(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 		if len(root) != 2 || root[0] != declaration || root[1] != branch || !ld.IsFirst || !rd.IsFirst ||
 			len(branch.IfBody) != 4 || len(branch.ElseBody) != 0 {
 			t.Fatalf("sameType=%v: same spelling demoted distinct covered declarations", sameType)
@@ -64,7 +64,7 @@ func TestLocalCoverageMovesOnlyTheEscapingIdentity(t *testing.T) {
 		ElseBody:  []statements.Statement{escapingDecl},
 	}
 	root := []statements.Statement{branch, statements.NewReturnStatement(escaping)}
-	coverUndeclaredGeneratedLocals(&root)
+	placeLocalDeclarations(&root, -1, nil, nil)
 	if len(root) != 3 || !localDecl.IsFirst || escapingDecl.IsFirst || root[1] != branch {
 		t.Fatal("coverage moved a covered sibling or did not cover the actual escaping identity")
 	}
@@ -73,7 +73,7 @@ func TestLocalCoverageMovesOnlyTheEscapingIdentity(t *testing.T) {
 		t.Fatal("a declaration of the same printed name was substituted for the escaping identity")
 	}
 	before := root[0].String(&class_context.ClassContext{})
-	coverUndeclaredGeneratedLocals(&root)
+	placeLocalDeclarations(&root, -1, nil, nil)
 	if len(root) != 3 || before != root[0].String(&class_context.ClassContext{}) || !localDecl.IsFirst {
 		t.Fatal("identity placement is not idempotent")
 	}

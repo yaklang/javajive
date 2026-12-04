@@ -70,7 +70,7 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 	statementManager.MergeIf()
 	decompiler.InlineTernaryArmTemps()
 	// Tail-duplicate `return cond ? A : B` whose arm computes its value through intermediate local
-	// stores (ECJ pre-sized StringBuilder, lazy field init, ...). Those stores cannot be inlined into a
+	// stores (pre-sized string builder, lazy field init, ...). Those stores cannot be inlined into a
 	// ternary arm and would dangle on a fork after the condition collapses ("multiple next"); splitting
 	// the shared return into per-arm returns keeps the condition as a real if. Runs before the callback
 	// collapse so split conditions keep their structure instead of being spliced into the ternary.
@@ -155,12 +155,16 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 	decompiler.InlineTerminalArrayPhi(&sts)
 	decompiler.JoinInitializerFinalStores(&sts)
 	entry := decompiler.ReceiverEntryCopy()
+	copies := decompiler.ParameterEntryCopies()
 	if entry != nil {
+		copies = append([]statements.Statement{entry}, copies...)
+	}
+	if len(copies) > 0 {
 		insert := 0
 		if decompiler.FunctionContext != nil && decompiler.FunctionContext.FunctionName == "<init>" {
 			delegation := decompiler.ConstructorDelegationPC()
 			if delegation < 0 {
-				return nil, fmt.Errorf("constructor receiver entry copy requires proved delegation")
+				return nil, fmt.Errorf("constructor local entry copy requires proved delegation")
 			}
 			foundDelegation := false
 			for i, st := range sts {
@@ -176,27 +180,22 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 				}
 			}
 			if !foundDelegation && !decompiler.HasElidedImplicitSuperAt(delegation) {
-				return nil, fmt.Errorf("constructor receiver entry copy missing top-level delegation at pc %d", delegation)
+				return nil, fmt.Errorf("constructor local entry copy missing top-level delegation at pc %d", delegation)
 			}
 		}
-		sts = slices.Insert(sts, insert, statements.Statement(entry))
+		sts = slices.Insert(sts, insert, copies...)
 	}
-	statementManager.WithForwardDeclarationScopes(&sts, func() {
-		rewriter.RewriteVar(&sts, decompiler.BodyStartId, params, decompiler.FunctionContext)
-		if entry != nil {
-			entry.LeftValue.(*values.JavaRef).Id.SetName("var0")
-		}
-		// Restore lazy evaluation when CFG value merging left a single-use instance call
-		// in a local immediately before its null-guarded ternary. Run after RewriteVar so
-		// uses of the same JVM local have their final identities. The pass requires exact
-		// local-use, bytecode-origin, side-effect, and exception-handler proofs.
-		decompiler.InlineGuardedCallTemps(&sts)
-		// Second typing pass: collect assigned value types per VarUid, derive a
-		// common supertype, and retype only when every structural use accepts it.
-		rewriter.RebuildRefDeclarationTypes(&sts, decompiler.FunctionContext)
-		rewriter.RewriteThisAliasFieldStores(&sts, decompiler.FunctionContext)
-		rewriter.PlaceConstructorCallFirst(&sts)
-	})
+	rewriter.RewriteVar(&sts, decompiler.BodyStartId, params, decompiler.FunctionContext)
+	if entry != nil {
+		entry.LeftValue.(*values.JavaRef).Id.SetName("var0")
+	}
+	// Restore lazy evaluation when CFG value merging left a single-use instance call
+	// in a local immediately before its null-guarded ternary. Run after RewriteVar so
+	// uses of the same JVM local have their final identities. The pass requires exact
+	// local-use, bytecode-origin, side-effect, and exception-handler proofs.
+	decompiler.InlineGuardedCallTemps(&sts)
+	rewriter.RewriteThisAliasFieldStores(&sts, decompiler.FunctionContext)
+	rewriter.PlaceConstructorCallFirst(&sts)
 	// Drop statements javac would reject as unreachable (e.g. a back-edge `continue`
 	// emitted after an inner infinite loop that only exits via return / labelled
 	// continue). The pass is a strict subset of the JLS reachability rules, so it

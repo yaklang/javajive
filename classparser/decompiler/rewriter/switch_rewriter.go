@@ -547,16 +547,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		mergeNode = node.SwitchEmptyCaseMergeNode
 	}
 	if mergeNode == nil {
-		// Empty case whose target is the switch's merge (commons-codec Base64/Base32 EOF switch). The
-		// start node of an empty `case K:` is just `goto merge` in bytecode, so after goto-folding its
-		// start node IS the post-switch merge. The dominator-based search excludes it (it is a case
-		// start), and the empty-default fallback above misses it both when the empty case is NOT the
-		// default and when the merge is reached through multi-node case bodies (whose last node is not
-		// an idom-child of the switch, so the cheap predecessor count sees 0). Detect it robustly: the
-		// merge is the case start that >=2 OTHER case bodies EXIT (break/goto) to. Without this the
-		// merge/tail code was absorbed into that case and every case `break` dropped, so cases fell
-		// through into `default: throw` ("Impossible modulus N"). Kill-switch:
-		// legacy option.
+		// An empty case can jump directly to the switch continuation.
 		caseStarts := caseMap.Values()
 		jumpOnly := switchJumpOnlyTargets(node, caseMap)
 		var best *core.Node
@@ -590,12 +581,18 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		allSources := slices.Clone(mergeNode.Source)
 		owned := map[*core.Node]bool{}
 		pending := slices.Clone(startNodes)
-		for len(pending)>0 {
-			n:=pending[len(pending)-1]
-			pending=pending[:len(pending)-1]
-			if n==nil || n==node || n==mergeNode || owned[n] || !manager.Dominates(node,n){continue}
-			owned[n]=true
-			for _,next:=range n.Next{if !encodedJumpTo(n,next){pending=append(pending,next)}}
+		for len(pending) > 0 {
+			n := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			if n == nil || n == node || n == mergeNode || owned[n] || !manager.Dominates(node, n) {
+				continue
+			}
+			owned[n] = true
+			for _, next := range n.Next {
+				if !encodedJumpTo(n, next) {
+					pending = append(pending, next)
+				}
+			}
 		}
 		for _, source := range allSources {
 			// The switch's own edge into the merge needs no `break` leaf and, crucially, must be left in
@@ -609,14 +606,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			if source == node {
 				continue
 			}
-			// The merge point of a switch can ALSO be the target of forward gotos that originate
-			// OUTSIDE the switch region - e.g. an `if/else-if` chain that precedes the switch and
-			// jumps to the same post-switch continuation (fastjson2 ObjectReaderImplMap.of: a chain
-			// of `var = X.class; goto merge` before a `switch(idx)` that also breaks to merge). Those
-			// external predecessors are not inside any switch, so rewriting their edge into a `break`
-			// leaf emits `break` with no enclosing switch ("break outside switch or loop"). Only the
-			// switch's OWN case bodies (transitively dominated by the switch node) may break to the
-			// merge; leave external edges intact so control flows naturally into the merge.
+			// Preserve forward jumps from outside the switch that share its continuation.
 			if !owned[source] || !utils.IsDominate(manager.DominatorMap, node, source) {
 				continue
 			}

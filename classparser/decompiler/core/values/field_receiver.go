@@ -27,6 +27,9 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		if _, ok := types.AsParameterizedType(value.Type()); ok {
 			return value.Type()
 		}
+		if cast, ok := UnpackSoltValue(value).(*CastExpression); ok {
+			return cast.parameterizedCheckCast(ctx, newReceiverTypeQuery())
+		}
 		if ref, isRef := UnpackSoltValue(value).(*JavaRef); isRef {
 			if declared := recoverParameterGenericType(ctx, ref); declared != nil {
 				return declared

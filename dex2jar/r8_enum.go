@@ -12,12 +12,8 @@ const (
 	r8EnumDexVarargs                 = uint32(0x0080)
 )
 
-// normalizeR8EnumDeclarations restores canonical Java enum member flags that R8
-// widened when merging/un-privatizing enum members (FailureRecover only):
-//   - widened `$VALUES` backing arrays (e.g. 0x1019 -> 0x101a) when zero
-//     external classes reference that field and `values()` reads it
-//   - public/synthetic `<init>(String, int, ...)` on `final` enums when no
-//     subclasses exist and zero external classes invoke the constructor.
+// normalizeR8EnumDeclarations restores private enum constructors and backing arrays when the
+// class and reference inventory prove those flags are safe to restore.
 func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*model.Class) []ConversionDiagnostic {
 	if app == nil {
 		return nil
@@ -26,11 +22,8 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 		file *model.File
 		cls  *model.Class
 	}
-	// A class whose direct superclass is java.lang.Enum can only have been an
-	// enum declaration: javac forbids extending Enum explicitly (JLS 8.1.4,
-	// 8.9) and the JVM gives Enum.<init> to enum classes alone. R8 may drop the
-	// ACC_ENUM bit when it merges or un-privatizes members, which would make
-	// the class unprintable as source (`class X extends Enum`).
+	// A direct subclass of java.lang.Enum is an enum declaration under JLS 8.1.4 and 8.9. A
+	// classfile optimizer may clear ACC_ENUM while rewriting its members.
 	var diags []ConversionDiagnostic
 	for _, f := range app.Files {
 		if f == nil {
@@ -201,7 +194,7 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 							Stage:      "recover",
 							Severity:   "warning",
 							Offset:     -1,
-							Message:    fmt.Sprintf("restored private synthetic flags on R8-widened enum backing array %s", sf.Field.Name),
+							Message:    fmt.Sprintf("restored private synthetic flags on widened enum backing array %s", sf.Field.Name),
 						})
 					}
 				}
@@ -235,7 +228,7 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 							Stage:      "recover",
 							Severity:   "warning",
 							Offset:     -1,
-							Message:    fmt.Sprintf("restored private flags on R8 enum constructor %s.<init>%s", cls.Descriptor, protoSignature(p)),
+							Message:    fmt.Sprintf("restored private flags on enum constructor %s.<init>%s", cls.Descriptor, protoSignature(p)),
 						})
 					}
 				}

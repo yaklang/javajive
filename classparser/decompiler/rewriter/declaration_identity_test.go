@@ -23,7 +23,7 @@ func TestDeclarationPlacementKeepsDistinctScopedIdentities(t *testing.T) {
 			first, firstDecl, left := makeArm(pair[0])
 			second, secondDecl, right := makeArm(pair[1])
 			root := []statements.Statement{left, right}
-			placeCrossScopeDeclarations(&root, nil, true)
+			placeLocalDeclarations(&root, -1, nil, nil)
 			if len(root) != 2 || root[0] != left || root[1] != right || !firstDecl.IsFirst || !secondDecl.IsFirst {
 				t.Fatal("already dominating declarations were hoisted because unrelated ids share a printed name")
 			}
@@ -121,7 +121,7 @@ func TestDeclarationPlacementStillCoversEscapingIdentity(t *testing.T) {
 	definition := statements.NewAssignStatement(ref, values.NewJavaLiteral(nil, ref.Type()), true)
 	branch := &statements.IfStatement{Condition: values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), IfBody: []statements.Statement{definition}}
 	root := []statements.Statement{branch, statements.NewReturnStatement(ref)}
-	placeCrossScopeDeclarations(&root, nil, true)
+	placeLocalDeclarations(&root, -1, nil, nil)
 	if len(root) != 3 || definition.IsFirst || root[0].(*statements.AssignStatement).LeftValue.(*values.JavaRef).Id != ref.Id {
 		t.Fatal("actual undominated identity was not given one enclosing declaration")
 	}

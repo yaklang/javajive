@@ -570,17 +570,14 @@ func implementsInterfaceTransitively(startDesc, targetDesc string, index map[str
 	return false
 }
 
-// resolveInvokeSuperTarget resolves a DEX invoke-super target descriptor to the
-// legal JVM INVOKESPECIAL owner descriptor and constant-pool kind. Under
-// JVMS 4.9.2 / 6.5, invoke-super targeting an indirect superinterface must be
-// retargeted to either the direct superclass (Classref) or a direct
-// superinterface (InterfaceMethodref, Java 8+), while Kotlin -Xjvm-default=all
-// static bridges on an interface may target the interface itself.
+// resolveInvokeSuperTarget selects the JVM invokespecial owner and constant-pool kind. JVMS
+// 4.9.2 and 6.5 constrain indirect interface calls to a direct supertype, with a
+// current-interface case for static bridge bodies.
 func resolveInvokeSuperTarget(class *model.Class, calleeClass string, index map[string]*model.Class) (targetDesc string, isInterface bool, ok bool) {
 	if class == nil || calleeClass == "" {
 		return "", false, false
 	}
-	// Rule 0: Kotlin -Xjvm-default=all static bridges ($jd) invoke methods on the current interface itself.
+	// A static bridge can select a declaration on its own interface.
 	if class.AccessFlags&dexInterface != 0 && calleeClass == class.Descriptor {
 		return calleeClass, true, true
 	}

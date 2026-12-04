@@ -8,7 +8,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
-func TestRebuildRefDeclarationTypesUsesCommonSupertype(t *testing.T) {
+func TestLocalDeclarationTypeUsesCommonSupertype(t *testing.T) {
 	objectType := types.NewJavaClass("java.lang.Object")
 	arrayListType := types.NewJavaClass("java.util.ArrayList")
 	collectionType := types.NewJavaClass("java.util.Collection")
@@ -18,14 +18,14 @@ func TestRebuildRefDeclarationTypesUsesCommonSupertype(t *testing.T) {
 		statements.NewAssignStatement(ref, values.NewJavaLiteral(nil, collectionType), false),
 		&statements.ReturnStatement{JavaValue: ref},
 	}
-	RebuildRefDeclarationTypes(&sts, useTestContext(objectType))
+	placeLocalDeclarations(&sts, -1, nil, useTestContext(objectType))
 	name, ok := types.ClassFQNOf(ref.Type())
 	if !ok || name != "java.util.Collection" {
 		t.Fatalf("declaration = %v, want Collection", ref.Type())
 	}
 }
 
-func TestRebuildRefDeclarationTypesRejectsNarrowMemberUse(t *testing.T) {
+func TestLocalDeclarationTypeRejectsNarrowMemberUse(t *testing.T) {
 	objectType := types.NewJavaClass("java.lang.Object")
 	arrayListType := types.NewJavaClass("java.util.ArrayList")
 	collectionType := types.NewJavaClass("java.util.Collection")
@@ -42,14 +42,14 @@ func TestRebuildRefDeclarationTypesRejectsNarrowMemberUse(t *testing.T) {
 		statements.NewAssignStatement(ref, values.NewJavaLiteral(nil, collectionType), false),
 		statements.NewExpressionStatement(call),
 	}
-	RebuildRefDeclarationTypes(&sts, useTestContext(objectType))
+	placeLocalDeclarations(&sts, -1, nil, useTestContext(objectType))
 	name, _ := types.ClassFQNOf(ref.Type())
 	if name != "java.util.ArrayList" {
 		t.Fatalf("declaration changed despite narrow member use: %v", ref.Type())
 	}
 }
 
-func TestRebuildRefDeclarationTypesComputesSiblingLUB(t *testing.T) {
+func TestLocalDeclarationTypeComputesSiblingLUB(t *testing.T) {
 	objectType := types.NewJavaClass("java.lang.Object")
 	stringType := types.NewJavaClass("java.lang.String")
 	integerType := types.NewJavaClass("java.lang.Integer")
@@ -60,14 +60,14 @@ func TestRebuildRefDeclarationTypesComputesSiblingLUB(t *testing.T) {
 		statements.NewExpressionStatement(values.NewOriginalInstanceOf(ref, stringType, 2)),
 		&statements.ReturnStatement{JavaValue: ref},
 	}
-	RebuildRefDeclarationTypes(&sts, useTestContext(objectType))
+	placeLocalDeclarations(&sts, -1, nil, useTestContext(objectType))
 	name, ok := types.ClassFQNOf(ref.Type())
 	if !ok || name == "java.lang.String" || name == "java.lang.Integer" {
 		t.Fatalf("sibling definitions did not acquire a common supertype: %v", ref.Type())
 	}
 }
 
-func TestRebuildRefDeclarationTypesSkipsSolvedWeb(t *testing.T) {
+func TestLocalDeclarationTypeSkipsSolvedWeb(t *testing.T) {
 	objectType := types.NewJavaClass("java.lang.Object")
 	arrayListType := types.NewJavaClass("java.util.ArrayList")
 	collectionType := types.NewJavaClass("java.util.Collection")
@@ -78,7 +78,7 @@ func TestRebuildRefDeclarationTypesSkipsSolvedWeb(t *testing.T) {
 		statements.NewAssignStatement(ref, values.NewJavaLiteral(nil, collectionType), false),
 		&statements.ReturnStatement{JavaValue: ref},
 	}
-	RebuildRefDeclarationTypes(&sts, useTestContext(objectType))
+	placeLocalDeclarations(&sts, -1, nil, useTestContext(objectType))
 	name, _ := types.ClassFQNOf(ref.Type())
 	if name != "java.util.ArrayList" {
 		t.Fatalf("solved web was retyped: %v", ref.Type())

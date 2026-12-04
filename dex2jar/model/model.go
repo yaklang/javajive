@@ -175,8 +175,8 @@ type Code struct {
 	// PatchedMethods overrides 16-bit method indices at specific instruction
 	// offsets when FailureRecover synthesizes targets past 65535 methods.
 	PatchedMethods map[uint32]uint32
-	// PatchedNullArgs records extra trailing null (Ljava/lang/Void;) arguments
-	// to emit at specific invoke offsets for R8 forwarding <init> disambiguation.
+	// PatchedNullArgs records trailing Void arguments used to disambiguate forwarding constructor
+	// calls at specific invoke offsets.
 	PatchedNullArgs map[uint32]int
 }
 

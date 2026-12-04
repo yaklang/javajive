@@ -34,7 +34,7 @@ func TestDeclarationPlacementCoversSingleContainerHead(t *testing.T) {
 				container = &statements.ForStatement{EndExp: statements.NewExpressionStatement(assignment), SubStatements: body}
 			}
 			root := []statements.Statement{container}
-			placeCrossScopeDeclarations(&root, nil, true)
+			placeLocalDeclarations(&root, -1, nil, nil)
 			if len(root) != 2 || root[1] != container || !declaresIdentity(root[0], ref.Id) {
 				t.Fatal("a single container's head requires a declaration outside its body")
 			}
@@ -45,7 +45,7 @@ func TestDeclarationPlacementCoversSingleContainerHead(t *testing.T) {
 			if assignment.Target != ref || assignment.OriginPC != 23 || assignment.Value.(*values.JavaLiteral).Data != 11 {
 				t.Fatal("declaration placement changed the head's assignment")
 			}
-			placeCrossScopeDeclarations(&root, nil, true)
+			placeLocalDeclarations(&root, -1, nil, nil)
 			if len(root) != 2 || !topLevelDeclDominatesAllUses(root, ref.Id) {
 				t.Fatal("head declaration placement is not idempotent or does not cover the identity")
 			}
@@ -64,7 +64,7 @@ func TestDeclarationPlacementHeadDoesNotBorrowSiblingIdentity(t *testing.T) {
 	branch := &statements.IfStatement{Condition: outer, IfBody: []statements.Statement{store, statements.NewReturnStatement(inner)}}
 	outerDecl := statements.NewDeclareStatement(outer)
 	root := []statements.Statement{outerDecl, branch}
-	placeCrossScopeDeclarations(&root, nil, true)
+	placeLocalDeclarations(&root, -1, nil, nil)
 	if len(root) != 2 || root[0] != outerDecl || root[1] != branch || !store.IsFirst || len(branch.IfBody) != 2 {
 		t.Fatal("same spelling in the control head moved a different, already covered identity")
 	}

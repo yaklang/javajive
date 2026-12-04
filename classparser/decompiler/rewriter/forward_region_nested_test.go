@@ -496,11 +496,9 @@ func TestRewriteVarDoWhileForwardRegionEscapingSlot(t *testing.T) {
 		ret := statements.NewReturnStatement(makeRef())
 		sts := []statements.Statement{loop, ret}
 
-		scope := NewScope(1, &sts)
-		idMap := map[*utils.VariableId]*utils.VariableId{}
-		prebindEscapingDoWhileSlots(scope, loop, []statements.Statement{ret}, idMap, "C", "m")
-		if len(scope.assignedMap) != 0 || len(idMap) != 0 {
-			t.Fatalf("expected do { ... } while (true) loop to skip forward-region prebinding")
+		placeLocalDeclarations(&sts, -1, nil, nil)
+		if !topLevelDeclDominatesAllUses(sts, id1) || ret.JavaValue.(*values.JavaRef).Id != id1 {
+			t.Fatal("loop exit lost its local binding")
 		}
 	})
 }

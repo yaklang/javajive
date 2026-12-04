@@ -1,251 +1,365 @@
 package rewriter
 
 import (
+	"fmt"
+	"reflect"
+
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
-// declareUncoveredMultiDefGeneratedLocals recovers missing declarations for
-// generated locals (varN / varN_K) that RewriteVar left undeclared after
-// coverUndeclaredGeneratedLocals (for example, a generated local defined in
-// both arms of an `if/else` or inside a loop and read after, or assigned
-// twice sequentially in the same block with IsFirst=false).
-//
-// Unlike restoreExplicitLocalDeclarations, this runs only at the end of
-// RewriteVar and never changes coverUndeclaredGeneratedLocals's direct contract.
-func declareUncoveredMultiDefGeneratedLocals(sts *[]statements.Statement) {
-	if sts == nil || len(*sts) == 0 {
+type declarationBlock struct {
+	body   *[]statements.Statement
+	parent declarationPoint
+	depth  int
+	before map[int][]statements.Statement
+	remove map[int]bool
+}
+
+type declarationPoint struct {
+	block *declarationBlock
+	index int
+}
+
+func (p declarationPoint) common(q declarationPoint, earliest bool) declarationPoint {
+	if p.block == nil {
+		return q
+	}
+	for p.block.depth > q.block.depth {
+		p = p.block.parent
+	}
+	for q.block.depth > p.block.depth {
+		q = q.block.parent
+	}
+	for p.block != q.block {
+		p = p.block.parent
+		q = q.block.parent
+	}
+	if (q.index < p.index) == earliest {
+		return q
+	}
+	return p
+}
+
+type localOccurrence struct {
+	point declarationPoint
+	store *statements.AssignStatement
+}
+
+type localDeclaration struct {
+	at, last    declarationPoint
+	ref         *values.JavaRef
+	stores      []localOccurrence
+	embedded    bool
+	conflicting bool
+	catchStores map[*values.JavaRef]bool
+}
+
+// Collect occurrences against the original lists. Apply insertions together so
+// placing one variable cannot invalidate another variable's lexical position.
+func placeLocalDeclarations(root *[]statements.Statement, firstName int, params []*values.JavaRef, ctx *class_context.ClassContext) {
+	if root == nil {
 		return
 	}
-
-	declared := map[*utils.VariableId]bool{}
-	defs := map[*utils.VariableId][]*statements.AssignStatement{}
-	embedded := map[*utils.VariableId][]*values.JavaRef{}
-	var order []*utils.VariableId
-
-	seenValues := map[values.JavaValue]bool{}
-	collectEmbedded := func(root values.JavaValue) {
-		pending := []values.JavaValue{root}
-		for len(pending) > 0 && len(seenValues) < 262144 {
-			v := pending[len(pending)-1]
-			pending = pending[:len(pending)-1]
-			v = values.UnpackSoltValue(v)
-			if v == nil || seenValues[v] {
-				continue
-			}
-			seenValues[v] = true
-			if ae, ok := v.(*values.AssignmentExpression); ok && ae != nil {
-				if ref, ok := values.UnpackSoltValue(ae.Target).(*values.JavaRef); ok &&
-					ref != nil && ref.Id != nil && !ref.IsParam && !ref.IsThis &&
-					ref.CustomValue == nil && ref.StackVar == nil && ref.Type() != nil {
-					if len(defs[ref.Id]) == 0 && len(embedded[ref.Id]) == 0 {
-						order = append(order, ref.Id)
-					}
-					embedded[ref.Id] = append(embedded[ref.Id], ref)
-				}
-			}
-			if children, ok := values.Children(v); ok {
-				pending = append(pending, children...)
-			}
+	bound := map[*utils.VariableId]bool{}
+	for _, p := range params {
+		if p != nil {
+			bound[p.Id] = true
 		}
 	}
-
-	var visit func([]statements.Statement)
-	visit = func(list []statements.Statement) {
-		for _, st := range list {
-			if st == nil {
+	locals := map[*utils.VariableId]*localDeclaration{}
+	var order []*localDeclaration
+	var blocks []*declarationBlock
+	var dispatchers []declarationPoint
+	type catchEntry struct {
+		slot **values.JavaRef
+		body *[]statements.Statement
+		at   declarationPoint
+	}
+	var handlers []catchEntry
+	blockOf := map[*[]statements.Statement]*declarationBlock{}
+	localFor := func(ref *values.JavaRef, at declarationPoint) *localDeclaration {
+		if ref == nil || ref.Id == nil || ref.IsParam || ref.IsThis || ref.CustomValue != nil || ref.StackVar != nil {
+			return nil
+		}
+		if ref.SolvedWebIdentity != nil {
+			ref.Id = ref.SolvedWebIdentity
+		}
+		local := locals[ref.Id]
+		if local == nil {
+			local = &localDeclaration{ref: ref}
+			locals[ref.Id] = local
+			order = append(order, local)
+		}
+		if ref.SolvedWebIdentity == nil && local.ref != ref && local.ref.Type() != nil && ref.Type() != nil && !reflect.DeepEqual(local.ref.Type().RawType(), ref.Type().RawType()) {
+			local.conflicting = true
+		}
+		local.at = local.at.common(at, true)
+		local.last = local.last.common(at, false)
+		return local
+	}
+	walkValue := func(v values.JavaValue, at declarationPoint) {
+		stack := []values.JavaValue{v}
+		seen := map[values.JavaValue]bool{}
+		for len(stack) > 0 {
+			v = stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if v == nil || seen[v] {
 				continue
 			}
-			if as, _ := unwrapAssignStatement(st); as != nil && as.ArrayMember == nil {
-				if ref, ok := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok && ref != nil && ref.Id != nil {
-					if as.IsFirst || as.IsDeclare || ref.IsParam || ref.IsThis {
-						declared[ref.Id] = true
-					}
-					if !ref.IsParam && !ref.IsThis && ref.CustomValue == nil && ref.StackVar == nil && as.JavaValue != nil && ref.Type() != nil {
-						if len(defs[ref.Id]) == 0 && len(embedded[ref.Id]) == 0 {
-							order = append(order, ref.Id)
-						}
-						defs[ref.Id] = append(defs[ref.Id], as)
+			seen[v] = true
+			if ref, ok := v.(*values.JavaRef); ok {
+				localFor(ref, at)
+				if ref == nil || (ref.CustomValue == nil && ref.StackVar == nil) {
+					continue
+				}
+			}
+			if exp, ok := v.(*values.AssignmentExpression); ok {
+				if ref, ok := values.UnpackSoltValue(exp.Target).(*values.JavaRef); ok {
+					if local := localFor(ref, at); local != nil {
+						local.embedded = true
 					}
 				}
 			}
-			switch s := st.(type) {
-			case *statements.TryCatchStatement:
-				for _, ex := range s.Exception {
-					if ex != nil && ex.Id != nil {
-						declared[ex.Id] = true
+			children, _ := values.Children(v)
+			if cv, ok := v.(*values.CustomValue); ok && cv != nil && cv.CapturesKnown {
+				children = cv.Captures
+			}
+			stack = append(stack, children...)
+		}
+	}
+	var visit func(*[]statements.Statement, declarationPoint)
+	visit = func(body *[]statements.Statement, parent declarationPoint) {
+		block := &declarationBlock{body: body, parent: parent, before: map[int][]statements.Statement{}, remove: map[int]bool{}}
+		if parent.block != nil {
+			block.depth = parent.block.depth + 1
+		}
+		blocks = append(blocks, block)
+		blockOf[body] = block
+		for i, st := range *body {
+			at := declarationPoint{block, i}
+			if loop, ok := st.(*statements.DoWhileStatement); ok && loop.IrreducibleDispatch {
+				dispatchers = append(dispatchers, at)
+			}
+			var head func(statements.Statement)
+			head = func(st statements.Statement) {
+				if as, _ := unwrapAssignStatement(st); as != nil {
+					if as.ArrayMember == nil {
+						if ref, ok := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok {
+							if local := localFor(ref, at); local != nil {
+								local.stores = append(local.stores, localOccurrence{at, as})
+								local.ref = ref
+							}
+						}
+					}
+					walkValue(as.LeftValue, at)
+					walkValue(as.JavaValue, at)
+					if as.ArrayMember != nil {
+						walkValue(as.ArrayMember, at)
+					}
+					return
+				}
+				if loop, ok := st.(*statements.ForStatement); ok {
+					head(loop.InitVar)
+					head(loop.EndExp)
+				}
+				for _, v := range statementHeadValues(st) {
+					walkValue(v, at)
+				}
+			}
+			head(st)
+			if tr, ok := st.(*statements.TryCatchStatement); ok {
+				for n, ex := range tr.Exception {
+					if ex != nil && n < len(tr.CatchBodies) {
+						handlers = append(handlers, catchEntry{&tr.Exception[n], &tr.CatchBodies[n], at})
 					}
 				}
-			case *statements.ForStatement:
-				visit([]statements.Statement{s.InitVar, s.EndExp})
 			}
 			for _, child := range childStatementLists(st) {
-				visit(*child)
+				visit(child, at)
 			}
 		}
 	}
-	visit(*sts)
-	walkStatementListValues(*sts, collectEmbedded)
+	visit(root, declarationPoint{})
+	for n, handler := range handlers {
+		ex := *handler.slot
+		local := locals[ex.Id]
+		if local == nil {
+			continue
+		}
+		body := blockOf[handler.body]
+		owner := local.at.block
+		for owner != nil && owner != body {
+			owner = owner.parent.block
+		}
+		if owner == body {
+			bound[ex.Id] = true
+			continue
+		}
+		// A catch formal ends at the closing brace. Preserve its value with a
+		// real entry copy when the original JVM local survives the handler.
+		caught := values.NewJavaRef(utils.NewRootVariableId(), nil, ex.Type().Copy())
+		caught.Id.SetName(fmt.Sprintf("caught%d", n))
+		*handler.slot = caught
+		copy := statements.NewAssignStatementPreserveSourceType(ex, caught, false)
+		body.before[0] = append(body.before[0], copy)
+		if local.catchStores == nil {
+			local.catchStores = map[*values.JavaRef]bool{}
+		}
+		local.catchStores[caught] = true
+		local.embedded = true
+		local.at = local.at.common(handler.at, true)
+		local.last = local.last.common(handler.at, false)
+	}
+	for _, local := range order {
+		ref := local.ref
+		if local.conflicting || len(local.stores) == 0 && !local.embedded {
+			continue
+		}
+		if bound[ref.Id] {
+			for _, occ := range local.stores {
+				occ.store.IsFirst = false
+			}
+			continue
+		}
+		if firstName >= 0 && (ref.Id.Name == "" || generatedLocalNameRe.MatchString(ref.Id.Name)) {
+			ref.Id.SetName(fmt.Sprintf("var%d", firstName))
+			firstName++
+		}
+		at := local.at
+		needDefault := false
+		for _, site := range dispatchers {
+			loop := (*site.block.body)[site.index].(*statements.DoWhileStatement)
+			if at.common(site, true) == site && mayReadBeforeStore(loop.Body, ref.Id, local.catchStores) {
+				at = site
+				needDefault = true
+			}
+		}
+		var binder *statements.AssignStatement
+		st := (*at.block.body)[at.index]
+		first, _ := unwrapAssignStatement(st)
+		if loop, ok := st.(*statements.ForStatement); ok && local.at == local.last {
+			first, _ = unwrapAssignStatement(loop.InitVar)
+		}
+		for _, occ := range local.stores {
+			as := occ.store
+			if binder == nil && occ.point == at && as == first && !valueReferencesIdentity(as.JavaValue, ref.Id) {
+				binder = as
+				as.IsFirst = !as.IsDeclare
+			} else if as.IsDeclare && as.JavaValue == nil {
+				occ.point.block.remove[occ.point.index] = true
+			} else {
+				as.IsFirst = false
+				as.IsDeclare = false
+				as.Final = false
+			}
+		}
+		if ref.SolvedWebIdentity == nil && ref.WebDeclType == nil && ctx != nil {
+			local.inferSyntheticType(*root, ctx)
+		}
+		if binder != nil && len(local.stores) > 1 && !binder.IsDeclare {
+			binder.Final = false
+		}
+		if (binder == nil || binder.IsDeclare && binder.JavaValue == nil) && ref.Type() != nil {
+			decl := statements.NewDeclareStatement(ref)
+			if needDefault || ((ref.SolvedWebIdentity != nil || ref.IsStackMergePhi()) && mayReadBeforeStore((*at.block.body)[at.index:], ref.Id, local.catchStores)) {
+				decl = statements.NewAssignStatement(ref, defaultInitializerForType(ref.Type()), true)
+			}
+			if binder == nil {
+				at.block.before[at.index] = append(at.block.before[at.index], decl)
+			} else if decl.JavaValue != nil {
+				binder.IsFirst, binder.IsDeclare, binder.Final = true, false, false
+				binder.JavaValue = decl.JavaValue
+			}
+		}
+	}
+	for _, block := range blocks {
+		if len(block.before) == 0 && len(block.remove) == 0 {
+			continue
+		}
+		var placed []statements.Statement
+		for i, st := range *block.body {
+			placed = append(placed, block.before[i]...)
+			if !block.remove[i] {
+				placed = append(placed, st)
+			}
+		}
+		placed = append(placed, block.before[len(*block.body)]...)
+		*block.body = placed
+	}
+}
 
-	if len(order) == 0 {
+func (local *localDeclaration) inferSyntheticType(sts []statements.Statement, ctx *class_context.ClassContext) {
+	ref := local.ref
+	if ref.Type() == nil || ref.Type().IsArray() || isPrimitiveType(ref.Type()) {
 		return
 	}
-	ctx := &class_context.ClassContext{}
-	for _, id := range order {
-		if declared[id] {
+	var candidate types.JavaType
+	for _, occ := range local.stores {
+		v := occ.store.JavaValue
+		if v == nil || values.IsNullLiteral(v) || v == values.JavaNull {
 			continue
 		}
-		stores := defs[id]
-		if len(stores) == 0 {
-			emb := embedded[id]
-			if len(emb) == 0 {
-				continue
-			}
-			ref0 := emb[0]
-			if ref0 == nil || ref0.Type() == nil || !generatedLocalNameRe.MatchString(ref0.String(ctx)) {
-				continue
-			}
-			typStr := ref0.Type().String(ctx)
-			if typStr == "" || defaultInitializerForType(ref0.Type()) == nil {
-				continue
-			}
-			consistent := true
-			for _, r := range emb[1:] {
-				if r == nil || r.Type() == nil || r.Type().String(ctx) != typStr {
-					consistent = false
-					break
-				}
-			}
-			if consistent && insertDefaultDeclAtLCA(sts, id, ref0) {
-				declared[id] = true
-			}
-			continue
+		t := v.Type()
+		if t == nil || t.IsArray() || isPrimitiveType(t) {
+			return
 		}
-		ref0, _ := values.UnpackSoltValue(stores[0].LeftValue).(*values.JavaRef)
-		if ref0 == nil || ref0.Type() == nil {
-			continue
-		}
-		name := ref0.String(ctx)
-		if !generatedLocalNameRe.MatchString(name) {
-			continue
-		}
-		typStr := ref0.Type().String(ctx)
-		if typStr == "" || defaultInitializerForType(ref0.Type()) == nil {
-			continue
-		}
-		consistent := true
-		for _, as := range stores[1:] {
-			r, _ := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef)
-			if r == nil || r.Type() == nil || r.Type().String(ctx) != typStr {
-				consistent = false
-				break
+		if candidate == nil {
+			candidate = t
+		} else {
+			candidate = types.BridgedCommonSuperType(candidate, t, ctx.SiblingSuperTypes)
+			if candidate == nil {
+				return
 			}
 		}
-		if !consistent {
-			continue
-		}
-		// Inline same-block fast path for multi-definition sequences where the
-		// first store dominates every use of this identity.
-		if len(stores) >= 2 && !stores[0].IsFirst {
-			stores[0].IsFirst = true
-			if topLevelDeclDominatesAllUses(*sts, id) {
-				declared[id] = true
-				continue
-			}
-			stores[0].IsFirst = false
-		}
-		if insertDefaultDeclAtLCA(sts, id, ref0) {
-			declared[id] = true
-		}
+	}
+	if candidate != nil && !typeFQNEquals(candidate, ref.Type()) && candidateAcceptedByUses(candidate, collectRefUses(sts, ref, ctx), ctx.SiblingSuperTypes) {
+		ref.ResetVarType(candidate.Copy())
 	}
 }
 
-func stmtContainsIdentity(st statements.Statement, id *utils.VariableId) bool {
-	if st == nil || id == nil {
+func candidateAcceptedByUses(candidate types.JavaType, uses []refUse, provider types.SuperTypeProvider) bool {
+	if candidate == nil {
 		return false
 	}
-	if statementHeadReferencesIdentity(st, id) {
-		return true
-	}
-	for _, cl := range childStatementLists(st) {
-		for _, child := range *cl {
-			if stmtContainsIdentity(child, id) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func blockContainsIdentity(list []statements.Statement, id *utils.VariableId) bool {
-	for _, st := range list {
-		if stmtContainsIdentity(st, id) {
-			return true
-		}
-	}
-	return false
-}
-
-func insertDefaultDeclAtLCA(block *[]statements.Statement, id *utils.VariableId, sample *values.JavaRef) bool {
-	return insertDeclAtLCA(block, id, sample, false)
-}
-
-func insertDeclAtLCA(block *[]statements.Statement, id *utils.VariableId, sample *values.JavaRef, bare bool) bool {
-	if block == nil || len(*block) == 0 || id == nil || sample == nil || sample.Type() == nil {
-		return false
-	}
-	list := *block
-	firstIdx := -1
-	refCount := 0
-	for i, st := range list {
-		if stmtContainsIdentity(st, id) {
-			if firstIdx < 0 {
-				firstIdx = i
-			}
-			refCount++
-		}
-	}
-	if firstIdx < 0 {
-		return false
-	}
-	if refCount == 1 && !statementHeadReferencesIdentity(list[firstIdx], id) {
-		var matchedChild *[]statements.Statement
-		childHits := 0
-		for _, cl := range childStatementLists(list[firstIdx]) {
-			if blockContainsIdentity(*cl, id) {
-				matchedChild = cl
-				childHits++
-			}
-		}
-		if childHits == 1 && matchedChild != nil {
-			if insertDeclAtLCA(matchedChild, id, sample, bare) {
-				return true
-			}
-		}
-	}
-	if expr, ok := list[firstIdx].(*statements.ExpressionStatement); ok {
-		if call, ok := values.UnpackSoltValue(expr.Expression).(*values.FunctionCallExpression); ok && call.IsSpecialInvoke && call.FunctionName == "<init>" {
-			if receiver, ok := values.UnpackSoltValue(call.Object).(*values.JavaRef); ok && receiver != nil && receiver.IsThis {
+	objectType := types.NewJavaClass("java.lang.Object")
+	numberType := types.NewJavaClass("java.lang.Number")
+	for _, use := range uses {
+		switch use.kind {
+		case refUseWrite, refUseInstanceOf, refUseCast, refUseMonitor, refUseStringConcat:
+			// No member surface required.
+		case refUseAssignmentValue, refUseCallArgument, refUseReturn, refUseNewArrayElement:
+			if !typeAcceptsValueWithProvider(candidate, use.expected, provider) {
 				return false
 			}
-		}
-	}
-	var decl statements.Statement
-	if bare {
-		decl = statements.NewDeclareStatement(values.NewJavaRef(id, nil, sample.Type().Copy()))
-	} else {
-		init := defaultInitializerForType(sample.Type())
-		if init == nil {
+		case refUseEquality:
+			if use.expected != nil && isPrimitiveType(use.expected) {
+				return false
+			}
+		case refUseCallReceiver:
+			switch {
+			case typeFQNEquals(candidate, objectType):
+				if !callReceiverObjectSafe(use.owner, use.member) {
+					return false
+				}
+			case typeFQNEquals(candidate, numberType):
+				if !callReceiverNumberSafe(use.owner, use.member) {
+					return false
+				}
+			default:
+				// A non-Object/Number receiver needs its exact member surface; the
+				// old declaration may have been the only proof for that member.
+				return false
+			}
+		default:
+			// Field/array receivers, array length, switch selectors, throw,
+			// numeric comparisons, ternary arms, lambda captures and opaque
+			// values all require a more specific source shape.
 			return false
 		}
-		decl = statements.NewAssignStatement(values.NewJavaRef(id, nil, sample.Type().Copy()), init, true)
 	}
-	updated := make([]statements.Statement, 0, len(list)+1)
-	updated = append(updated, list[:firstIdx]...)
-	updated = append(updated, decl)
-	updated = append(updated, list[firstIdx:]...)
-	*block = updated
 	return true
 }

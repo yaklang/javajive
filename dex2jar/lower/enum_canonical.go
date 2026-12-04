@@ -725,7 +725,7 @@ checkInline:
 
 	endPos := writePos
 	entriesField := ""
-	if fieldName, ePos := l.matchKotlinEntriesTail(block.Instructions, writePos, backingName, arrDesc, backingSrcReg); ePos > writePos {
+	if fieldName, ePos := l.matchEnumEntriesFactoryTail(block.Instructions, writePos, backingName, arrDesc, backingSrcReg); ePos > writePos {
 		endPos = ePos
 		entriesField = fieldName
 	}
@@ -788,7 +788,7 @@ func (l *methodLowerer) isSyntheticEnumArrayHelper(name, arrDesc string) bool {
 	return false
 }
 
-func (l *methodLowerer) matchKotlinEntriesTail(blockInsns []int, writePos int, backingName, arrDesc string, backingSrcReg uint16) (string, int) {
+func (l *methodLowerer) matchEnumEntriesFactoryTail(blockInsns []int, writePos int, backingName, arrDesc string, backingSrcReg uint16) (string, int) {
 	arrRegs := map[uint16]bool{backingSrcReg: true}
 	var callResultReg uint16
 	sawCall := false

@@ -48,14 +48,8 @@ type Node struct {
 	// `break`s (Bug K). It is NOT set for the ordinary fallback where the default genuinely owns the
 	// body (e.g. fall-through-into-default), so that case is structured unchanged.
 	SwitchEmptyDefaultMerge bool
-	// SwitchEmptyCaseMerge marks a switch node whose post-switch merge point is the start node of an
-	// EMPTY non-default case (`case K: break;` whose only body in bytecode is `goto merge`). After
-	// goto-folding that case's start node IS the merge, which the dominator-based merge search excludes
-	// (it is a case start) and the empty-default fallback misses (the default here genuinely throws).
-	// Without detecting it, the merge/tail code was absorbed into that case and every case `break` was
-	// dropped, so cases fell through into `default: throw` (commons-codec Base64/Base32 EOF switch:
-	// `Impossible modulus N` for any non-block-aligned input). When set, SwitchRewriter renders the
-	// matching case as an empty `case K: break;` and emits the merge code after the switch.
+	// SwitchEmptyCaseMerge identifies a switch exit shared with the entry to an empty case. That
+	// case still needs a break when the shared target is folded.
 	SwitchEmptyCaseMerge bool
 	// SwitchEmptyCaseMergeNode persists the empty-case merge node across the two SwitchRewriter1
 	// invocations per switch (the prep loop, then the call inside SwitchRewriter). After the first run
@@ -75,12 +69,8 @@ type Node struct {
 	IsTryCatch             bool
 	// Set only after every original dispatch row has an explicit try region.
 	tryDispatchLowered *loweredTryDispatch
-	// IsCatchStart marks a node that is the entry of an exception handler (catch / finally-desugar)
-	// block, set when the try node is built from the exception table. TryRewriter uses it to classify
-	// a try node's successors structurally instead of inferring the handler from its body's first
-	// statement: an empty catch whose unused exception is discarded with `pop` (the ECJ idiom) has no
-	// leading exception-store assignment, so the body-content heuristic alone mis-classified it as the
-	// try body and produced a malformed try with no catch handler.
+	// IsCatchStart marks an exception handler entry even if its first instruction discards the
+	// exception without creating a local.
 	IsCatchStart        bool
 	CatchHandler        *statements.CatchHandler
 	TryNodeId           int

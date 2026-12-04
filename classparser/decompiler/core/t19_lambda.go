@@ -273,8 +273,8 @@ func t19ShouldInline(d *Decompiler, impl *values.JavaClassMember, captured, samN
 	if strings.HasPrefix(impl.Member, "lambda$") {
 		return true
 	}
-	// Kotlin synthetics (`set$lambda-0`) are named methods that must stay as
-	// method references with SafeIdentifier, not inlined (and dropped) bodies.
+	// A synthetic method with a distinct bytecode identity can remain a named lambda
+	// implementation.
 	if strings.Contains(impl.Member, "$lambda-") {
 		return false
 	}

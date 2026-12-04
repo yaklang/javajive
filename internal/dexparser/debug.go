@@ -39,8 +39,7 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 	if err := p.rangeCheck(off, 4, "debug_info"); err != nil {
 		return nil, err
 	}
-	// line_start is encoded as uleb128 by the reference toolchains (d8) and by
-	// dexlib2; reading it as a fixed u2 shifts the whole stream.
+	// DEX encodes line_start as ULEB128. A fixed-width read would misalign the debug stream.
 	cur := int(off)
 	lineStart, err := p.uleb(&cur)
 	if err != nil {

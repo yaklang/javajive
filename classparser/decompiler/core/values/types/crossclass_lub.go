@@ -1,19 +1,7 @@
 package types
 
-// crossclass_lub.go adds a CROSS-CLASS (jar-internal) least-upper-bound primitive for declaration
-// widening. The static JDK table in hierarchy.go only knows JDK families; a merge of two jar-internal
-// types that share a jar-internal supertype (e.g. fastjson2 `Any` and `JSONSchema` where
-// `Any extends JSONSchema`) is invisible to it, so MergeTypes/CommonSuperType fall back to the first
-// arm and a declaration minted from it is too narrow:
-//
-//	Any var6 = cond ? Any.INSTANCE /*Any*/ : Any.NOT_ANY /*JSONSchema*/;  // javac: bad conditional
-//	if (var6 instanceof UnresolvedReference) ...                          // javac: inconvertible types
-//
-// Here we resolve the DIRECT-subtype case via a raw super_class/Interfaces provider supplied by the
-// dumper (ClassContext.SiblingSuperTypes): if one arm is a (transitive) subtype of the other, the LUB
-// is that supertype arm. The common-ancestor case (neither arm a subtype of the other but sharing a
-// jar-internal ancestor) is a documented residual handled elsewhere. Gated upstream by
-// legacy option.
+// Direct subtype joins use classfile superclass and interface edges. A conditional can then
+// adopt its wider arm's type when the built-in hierarchy has no record of the class.
 
 // SuperTypeProvider returns the DIRECT raw supertype internal names (slash-form) of a jar-internal
 // class: its super_class internal name followed by its direct interface internal names. ok=false for
@@ -90,7 +78,7 @@ func ClassFQNOf(t JavaType) (string, bool) {
 // bridging the jar's own raw supertype chain (via the provider) INTO the JDK table the moment the chain
 // reaches a JDK class. Unlike IsSubtypeVia (jar-only, stops at the first JDK hop), this reaches JDK
 // ancestors such as java.util.Map for a jar-internal class whose superclass is a JDK collection
-// (`AbstractEnvironment$1 extends ReadOnlySystemAttributesMap extends AbstractMap`), and for pure JDK
+// such as a subclass of AbstractMap, and for pure JDK
 // types (`java.util.Properties` -> Hashtable -> Map). Returns false when the ancestry cannot be proven.
 func IsReferenceSubtypeBridged(sub, sup string, provider SuperTypeProvider) bool {
 	if sub == "" || sup == "" {
@@ -158,15 +146,8 @@ func jarSuperClosure(startI string, provider SuperTypeProvider) map[string]bool 
 	return out
 }
 
-// bridgedAncestorDepths returns the BFS distance from dot-FQN `start` to each of its (reflexive)
-// ancestors, walking JAR supertypes via the provider AND crossing into the JDK table (jdkSuperEdges)
-// the moment the chain reaches a JDK class. This is what CrossClassDirectLUB/CommonSuperType cannot do
-// individually: a jar type such as `com.alibaba.fastjson2.JSONObject extends java.util.LinkedHashMap`
-// has its Map-ness hidden behind a JDK superclass the jar provider does not carry, and the JDK table
-// does not know the jar leaf. Bridging both yields JSONObject's true ancestor set (LinkedHashMap ->
-// HashMap -> AbstractMap/Map -> Object). java.lang.Object is always injected as a universal ancestor so
-// any two reference types share at least it. External classes the provider misses and the JDK table does
-// not know terminate their branch (recorded, not expanded) but still gain Object.
+// bridgedAncestorDepths computes breadth-first distances across supplied classfile edges and
+// the platform hierarchy. Every reference has Object as an ancestor.
 func bridgedAncestorDepths(start string, provider SuperTypeProvider) map[string]int {
 	depth := map[string]int{}
 	if start == "" {
@@ -294,13 +275,8 @@ func BridgedCommonSuperType(a, b JavaType, provider SuperTypeProvider) JavaType 
 	return NewJavaClass(best)
 }
 
-// CrossClassCommonSuperType returns the NEAREST-to-b jar-internal common ancestor of a and b when
-// NEITHER is a subtype of the other (the SIBLING case CrossClassDirectLUB leaves as a residual, e.g.
-// jsoup `TextNode` and `DataNode` both extending `LeafNode`). It BFS-walks b's raw supertype chain and
-// returns the first ancestor also present in a's supertype closure, excluding java.lang.Object (never a
-// useful widening target). Returns nil when the arms share no jar-internal ancestor, when either is
-// unknown, or when one subtypes the other (that case belongs to CrossClassDirectLUB). Gated by
-// legacy option.
+// CrossClassCommonSuperType returns the first shared non-Object ancestor in the breadth-first
+// traversal of b. Direct subtype joins are handled by CrossClassDirectLUB.
 func CrossClassCommonSuperType(a, b JavaType, provider SuperTypeProvider) JavaType {
 	if provider == nil {
 		return nil

@@ -45,7 +45,6 @@ func sortNodesByID(nodes []*core.Node) []*core.Node {
 
 type RewriteManager struct {
 	Work                  *workbudget.Budget
-	hasForwardBlock       bool
 	splitNormalGraph      bool
 	dispatchStates        int
 	dispatchTransfers     int
@@ -290,7 +289,7 @@ func usesLocal(refs map[*values.JavaRef]bool, defined *values.JavaRef) bool {
 }
 
 // SplitTernaryReturnArms undoes a value-ternary reconstruction that cannot be linearized: a
-// `return cond ? A : B` whose arm computes its value through intermediate local stores (e.g. ECJ's
+// `return cond ? A : B` whose arm computes its value through intermediate local stores (e.g. a
 // pre-sized `new StringBuilder(len)` idiom, or a lazy `field = compute()`). Those stores remain as
 // statement nodes on the arm; once the condition node is spliced out (its callback folds the boolean
 // into the ternary) the arm statements dangle on a fork that ToStatements rejects with "multiple next".
@@ -549,19 +548,7 @@ func (s *RewriteManager) mergeIf() bool {
 						delNodesSet.Add(childNode)
 					}
 				}
-				// Re-pin parentNode's true/false branches to the order the merge just built. Every
-				// branch above rebuilds parentNode.Next as [falseBranch, trueBranch] (the 2nd AddNext
-				// is always the true branch), i.e. the trueIndex=1 convention. But TrueNode/FalseNode
-				// were captured once in RemoveGotoStatement against a possibly-DIFFERENT order: when an
-				// upstream fold (e.g. inline `new T[]{...}` array-arg construction on a short-circuit
-				// arm) had reordered Next to [true,false], JmpNode pinning captured trueIndex=0. The
-				// stale closure then reads node.Next[0] as "true" after this rebuild flips it to
-				// [false,true], silently inverting the merged condition's polarity and swapping the
-				// then/else arms (commons-codec DoubleMetaphone/Nysiis transcodeRemaining: `A && (B||C)`
-				// guarding `return new char[]{prev}/{curr}` materialized with the `!` dropped and the
-				// leaves swapped, truncating every encode). Reset JmpNode + the closures to the freshly
-				// built order so downstream readers see the correct branches. No-op for the common
-				// trueIndex=1 node (the closures already pointed there).=1.
+				// Rebind branch callbacks to the merged successor order so later boolean folding preserves the original polarity.
 				if len(parentNode.Next) >= 2 {
 					pn := parentNode
 					pn.JmpNode = pn.Next[1]

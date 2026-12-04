@@ -50,8 +50,8 @@ func TestRestoreSingleDefinitionArrayDeclaration(t *testing.T) {
 			} else if kind == "catch identity" {
 				root = []statements.Statement{&statements.TryCatchStatement{Exception: []*values.JavaRef{ref}, CatchBodies: [][]statements.Statement{{assign}}}}
 			}
-			restoreSingleDefinitionArrayDeclarations(&root, params)
-			want := kind == "fresh" || kind == "same-name parameter" || kind == "inline declared"
+			placeLocalDeclarations(&root, -1, params, nil)
+			want := kind != "parameter" && kind != "this" && kind != "catch identity" && kind != "array member" && kind != "for initializer" && kind != "for update" && kind != "bare declared"
 			if assign.IsFirst != want {
 				t.Fatalf("IsFirst=%v want=%v", assign.IsFirst, want)
 			}
@@ -61,18 +61,11 @@ func TestRestoreSingleDefinitionArrayDeclaration(t *testing.T) {
 			if root[len(root)-1] != assign && kind != "multiple definitions" && kind != "for initializer" && kind != "for update" && kind != "catch identity" {
 				t.Fatal("allocation moved")
 			}
-			restoreSingleDefinitionArrayDeclarations(&root, params)
+			placeLocalDeclarations(&root, -1, params, nil)
 			if assign.IsFirst != want {
 				t.Fatal("declaration repair is not idempotent")
 			}
 		})
 	}
-	restoreSingleDefinitionArrayDeclarations(nil, nil)
-}
-
-func TestArrayTemporaryTypeUsesJvmIdentity(t *testing.T) {
-	array := func(name string) types.JavaType { return types.NewJavaArrayType(types.NewJavaClass(name)) }
-	if !sameArrayTemporaryType(array("one/Value"), array("one.Value")) || sameArrayTemporaryType(array("one.Value"), array("two.Value")) || sameArrayTemporaryType(nil, array("one.Value")) {
-		t.Fatal("array type compared display names")
-	}
+	placeLocalDeclarations(nil, -1, nil, nil)
 }

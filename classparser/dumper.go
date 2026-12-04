@@ -20,7 +20,6 @@ import (
 	utils2 "github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/rewriter"
 
-	"github.com/samber/lo"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -398,16 +397,9 @@ func (c *ClassObjectDumper) enclosesNestedTypes() bool {
 	return false
 }
 
-// superIsOwnFormalFlattenedSibling reports whether this class's direct superclass is a flattened
-// `$`-named SIBLING (same top-level nest) that declares its OWN formal type parameters. That is exactly
-// the shape of ConcurrentReferenceHashMap$1..$5 extends ConcurrentReferenceHashMap$Task<T>: the super
-// (Task<T>) went through the own-formal raw-erase path (case a) and rendered its method params raw
-// (`execute(Reference, Entry)`), so a subclass override rendered with the injected `<K,V>` generics
-// (`execute(Reference<K,V>, Entry<K,V>)`) would clash ("same erasure, yet neither overrides"). Erasing
-// the subclass's override params to match restores the override. Requires foldSiblingResolver (a
-// single-class decompile cannot see the sibling, and there the injection+clash do not both arise the
-// same way). A super whose formal-param set is EMPTY (no-own-formal, or a raw JDK class) is rejected:
-// it declares+renders those vars generically, so erasing here would instead CREATE a clash.
+// superIsOwnFormalFlattenedSibling recognizes direct superclasses in the same flattened nest
+// with their own formals. These declarations can erase enclosing formals from override
+// parameters.
 func (c *ClassObjectDumper) superIsOwnFormalFlattenedSibling() bool {
 	if c.foldSiblingResolver == nil {
 		return false
@@ -809,19 +801,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if c.nativeMemberCurrent != nil {
 		className = c.nativeMemberCurrent.name
 	}
-	// Nested/local/anonymous classes carry a '$' in their binary name (Outer$Inner). Yak emits each
-	// such class as a STANDALONE top-level unit literally named `Outer$Inner` and writes it to
-	// `Outer$Inner.java` ('$' is a legal Java identifier char), so a `public` modifier IS legal here
-	// (Java only requires that a file's public top-level class match the file name). `protected` is
-	// illegal at top level and is always dropped (demoted to package-private).
-	//
-	// Crucially, a nested type's REAL visibility lives in the InnerClasses attribute's
-	// inner_class_access_flags, NOT in the (visibility-less) top-level ClassFile access_flags: a public
-	// nested type's own access_flags lack ACC_PUBLIC, so the legacy unconditional public-stripping left
-	// every public nested type package-private. Cross-package use sites then failed to recompile with
-	// `... is defined in an inaccessible class or interface` and `package Outer$Inner does not exist`.
-	// Recover ACC_PUBLIC from InnerClasses (this is exactly what javap consults) and keep `public` for a
-	// genuinely public nested type.=1 restores legacy stripping.
+	// A flattened nested declaration can be public if its original InnerClasses flags record that
+	// visibility. Its public source name must match its file name, and protected is illegal at top
+	// level.
 	if strings.Contains(rawClassName, "$") {
 		// `protected` is illegal at top level (a flattened nested unit is emitted as a top-level class),
 		// so always drop it.
@@ -1171,8 +1153,8 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// RESTRICTED to classes that declare NO formal type parameters of their own. For such a
 	// pure-inherited inner class the flattened reference sites still carry the enclosing type arguments
 	// (parseSigClassType keeps the outer args of `LOuter<..>.Inner;`), so injecting the matching free
-	// variables is arity-consistent. An inner class that ALSO has its own parameters (e.g.
-	// MapMakerInternalMap$HashIterator<T>) renders references with only its own-param arity, so injecting
+	// variables is arity-consistent. An inner class with its own parameters renders references
+	// with its declared arity, so injecting
 	// the enclosing variables would make declaration and reference arities disagree ("wrong number of
 	// type arguments"); those are left to the future cross-class integral rebuild. A self-contained
 	// top-level class references no free variables, so this is a strict no-op for it.
@@ -1219,8 +1201,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		}
 		if len(free) > 0 {
 			// Recover each injected variable's BOUND from its enclosing class so a flattened inner class
-			// renders `<C extends Comparable<?>>` instead of the bare `<C>` -- otherwise a `Range<C>` use
-			// (Range requires `C extends Comparable`) fails javac with "type argument C is not within
+			// renders `<C extends Comparable<?>>` instead of the bare `<C>` -- otherwise a use requiring that bound fails javac with "type argument C is not within
 			// bounds of type-variable C". Bounds default to bare names when no enclosing bound is found
 			// (single-class decompile, Object bound, or a bound referencing an out-of-scope variable).
 			// restores the bare-name behavior.
@@ -1256,8 +1237,8 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		}
 	}
 	// RAW-ERASE SET (mirror image of the enclosing-arity injection above, for the case it explicitly
-	// leaves out): a flattened NON-STATIC inner class that has its OWN formal type parameters (e.g.
-	// `LinkedTreeMap$LinkedTreeMapIterator<T>`) cannot ALSO declare the enclosing class's variables --
+	// leaves out): a flattened non-static member with its own formals cannot also
+	// declare the enclosing class's variables.
 	// that would change the arity of its `<ownParam>` reference sites ("wrong number of type arguments").
 	// Yet its field/return signatures still mention those enclosing variables (`Node<K,V>`), which would
 	// render as undeclared `K`/`V` (javac "cannot find symbol: class K"). Collect exactly those
@@ -1772,11 +1753,12 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if nativeMemberDocumentationDeprecated(c.obj, c.Work) {
 		annoStrs = append(annoStrs, "/** @deprecated */")
 	}
-	for _, info := range lo.Filter(c.obj.Attributes, func(item AttributeInfo, index int) bool {
-		_, ok := item.(*RuntimeVisibleAnnotationsAttribute)
-		return ok
-	}) {
-		for _, annotation := range info.(*RuntimeVisibleAnnotationsAttribute).Annotations {
+	for _, info := range c.obj.Attributes {
+		visible, ok := info.(*RuntimeVisibleAnnotationsAttribute)
+		if !ok {
+			continue
+		}
+		for _, annotation := range visible.Annotations {
 			res, err := c.DumpAnnotation(annotation)
 			if err != nil {
 				return "", utils.Wrap(err, "DumpAnnotation failed")
@@ -1968,17 +1950,8 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			if utils.StringSliceContain(buildInLib, s) {
 				continue
 			}
-			// Import spelling is already normalized by GetAllImported per type kind:
-			//   - EXTERNAL stdlib nested type -> reduced to the OUTER class (java.util.Map), no '$';
-			//     the body renders the dotted Outer.Inner source spelling against that import.
-			//   - SAME-JAR Yak flat unit -> kept as the flat `pkg.Outer$Inner` name; the body renders
-			//     the matching flat `Outer$Inner` reference and the import resolves to the sibling
-			//     flat unit `Outer$Inner.java` ('$' is a legal identifier char, so `import a.b.C$D;`
-			//     is valid Java - verified). Rewriting '$'->'.' here (legacy behaviour, on the false
-			//     premise that imports cannot carry '$') turned it into `import pkg.Outer.Inner;`, which
-			//     does NOT resolve because Yak's flat `Outer.java` has no nested `Inner` (it is a
-			//      separate flat unit).
-			// So emit the (already correct) import string verbatim.
+			// Render the import selected by GetAllImported. Its name already matches the external member
+			// owner or flattened archive declaration.
 			importsB.WriteString("import ")
 			importsB.WriteString(s)
 			importsB.WriteString(";\n")
@@ -2758,13 +2731,7 @@ func (c *ClassObjectDumper) buildGenericDeclarationSignatures(platform bool) fun
 				if err != nil || sigStr == "" || (!strings.HasPrefix(sigStr, "(") && !strings.HasPrefix(sigStr, "<")) {
 					continue
 				}
-				// Descriptor-keyed entry: UNIQUE per overload, so it survives the arity-key
-				// collision drop below and lets an exact-overload lookup (by the call's descriptor)
-				// recover the right Signature. Canonical need: SortedLists.binarySearch has two
-				// 5-arg overloads (`(List,E,KPB,KAB)` erasure-collides with `(List,Function,K,KPB,KAB)`)
-				// whose shared arity key is dropped, leaving calleeParamIsErasedTypeVar unable to see
-				// that the 3rd formal is the type variable K -> the spurious `(Comparable)` cast that
-				// breaks binarySearch's K inference.
+				// The exact descriptor identifies a Signature even when arity is ambiguous.
 				if name == "<init>" {
 					// Synthetic captured/outer parameters may be absent from
 					// Signature. Never align constructor arguments by arity
@@ -3956,17 +3923,17 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	var isVarArgs bool
 	var abstractMethod bool
 	var nativeMethod bool
-	accessFlagsVerbose = lo.Filter(accessFlagsVerbose, func(item string, index int) bool {
+	accessFlagsVerbose = slices.DeleteFunc(accessFlagsVerbose, func(item string) bool {
 		if item == "varargs" {
 			isVarArgs = true
-			return false
+			return true
 		}
 		if item == "abstract" {
 			abstractMethod = true
 		} else if item == "native" {
 			nativeMethod = true
 		}
-		return true
+		return false
 	})
 	bodylessMethod := abstractMethod || nativeMethod
 
@@ -4521,6 +4488,26 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				return c.nativeSourceLocalInvocation(funcCtx, method, codeAttr, statementList, methodLocalParams, ref)
 			}
 			defer func() { funcCtx.SourceLocalInvocation = priorLocalInvocation }()
+			priorLocalGenericReceiver := funcCtx.SourceLocalGenericReceiver
+			funcCtx.SourceLocalGenericReceiver = func(value any) (any, bool) {
+				ref, ok := value.(*values.JavaRef)
+				if !ok || ref == nil || ref.IsParam || ref.IsThis {
+					return nil, false
+				}
+				declaration, stable := nativeCaptureDeclaration(statementList, ref, false, c.Work)
+				if !stable || declaration == nil || !declaration.IsFirst || declaration.JavaValue == nil {
+					return nil, false
+				}
+				left, known := nativeMemberEnclosingUnpack(declaration.LeftValue, c.Work)
+				declared, ok := left.(*values.JavaRef)
+				if !known || !ok || declared != ref && !declared.SameOriginalLocalDeclaration(ref) && !declared.SameOriginalLocalWeb(ref) {
+					return nil, false
+				}
+				initializer, known := nativeMemberEnclosingUnpack(declaration.JavaValue, c.Work)
+				producer, ok := initializer.(*values.FunctionCallExpression)
+				return producer, known && ok && producer != nil && producer.HasOriginPC
+			}
+			defer func() { funcCtx.SourceLocalGenericReceiver = priorLocalGenericReceiver }()
 			c.prepareNativeCaptureBindings(statementList, params)
 			methodLocalDeclarations, localErr := c.prepareNativeMethodLocalDeclarations(statementList, methodLocalParams)
 			if localErr != nil {
@@ -6040,9 +6027,10 @@ var lambdaLocalRe = regexp.MustCompile(`\bvar(\d+(?:_\d+)?)\b`)
 // lambda arrow body cannot legally declare a local that shadows an enclosing local/parameter or a
 // captured variable (which resolves to the enclosing `varN`)..
 func renameLambdaBodyLocals(body string, seq int) string {
-
 	prefix := fmt.Sprintf("lv%d_", seq)
-	return lambdaLocalRe.ReplaceAllString(body, prefix+"$1")
+	return rewriteJavaCode(body, func(code string) string {
+		return lambdaLocalRe.ReplaceAllString(code, prefix+"$1")
+	})
 }
 
 // lambdaParamsUsed reports whether any of the given lambda parameter names (l0,l1,...) appears as a

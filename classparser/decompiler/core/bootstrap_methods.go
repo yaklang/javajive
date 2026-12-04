@@ -42,29 +42,49 @@ func concatArgString(arg values.JavaValue, funcCtx *class_context.ClassContext) 
 }
 
 func renderConcatFromUnits(units []uint16, args []values.JavaValue, funcCtx *class_context.ClassContext) string {
-	var b strings.Builder
-	b.WriteByte('"')
+	type concatTerm struct {
+		text      string
+		isLiteral bool
+	}
+	var terms []concatTerm
+	var litBuf strings.Builder
+	flushLit := func() {
+		if litBuf.Len() > 0 {
+			terms = append(terms, concatTerm{text: `"` + litBuf.String() + `"`, isLiteral: true})
+			litBuf.Reset()
+		}
+	}
 	ai := 0
 	for _, u := range units {
 		if u == 1 && ai < len(args) {
-			b.WriteString(`" + `)
-			b.WriteString(concatArgString(args[ai], funcCtx))
-			b.WriteString(` + "`)
+			flushLit()
+			terms = append(terms, concatTerm{text: concatArgString(args[ai], funcCtx)})
 			ai++
 			continue
 		}
 		piece := values.JavaUnitsToStringLiteral([]uint16{u})
 		if len(piece) >= 2 {
-			b.WriteString(piece[1 : len(piece)-1])
+			litBuf.WriteString(piece[1 : len(piece)-1])
 		}
 	}
-	b.WriteByte('"')
-	s := b.String()
-	s = strings.ReplaceAll(s, `"" + `, "")
-	if strings.HasSuffix(s, ` + ""`) {
-		s = strings.TrimSuffix(s, ` + ""`)
+	flushLit()
+	if len(terms) == 0 {
+		return `""`
 	}
-	return s
+	if len(terms) == 1 {
+		if terms[0].isLiteral {
+			return terms[0].text
+		}
+		return `"" + ` + terms[0].text
+	}
+	if !terms[0].isLiteral && !terms[1].isLiteral {
+		terms = append([]concatTerm{{text: `""`, isLiteral: true}}, terms...)
+	}
+	parts := make([]string, len(terms))
+	for i, t := range terms {
+		parts[i] = t.text
+	}
+	return strings.Join(parts, " + ")
 }
 
 func concatArgNeedsParens(v values.JavaValue) bool {
@@ -149,24 +169,8 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 					captured[i] = args2[len(args2)-1-i]
 				}
 				captured = lambdaCaptureDescriptorViews(classMember, captured)
-				// A captured value is a live snapshot of an enclosing local (a JavaRef into some JVM
-				// slot). It renders LAZILY (below), so its name must track the SAME variable-id
-				// rewrites that RewriteVar applies to every other tree reference AFTER stack
-				// simulation -- most importantly disjoint-slot SPLITTING: when a slot is reused for
-				// two different types across disjoint ranges (e.g. `char c` early, `Class k` later),
-				// the rewriter mints a fresh id for the later range (var9 -> var9_1) and redirects
-				// every reference to it via ReplaceVar. FunctionCallExpression.ReplaceVar already
-				// forwards to each argument, so `declaredFields(x, LAMBDA).ReplaceVar` reaches the
-				// lambda CustomValue -- but the base CustomValue has a nil ReplaceFunc, so the
-				// captured refs (stored only inside this closure, invisible to the tree walk) never
-				// get redirected and keep the STALE base-slot name. Canonical breakage: fastjson2
-				// BeanUtils.getField captures the `Class` split of a slot reused for a `char`, so the
-				// lambda body renders it as the char `var9` -> "char cannot be dereferenced" +
-				// "bad operand types for !=". Forward ReplaceVar to every captured value so they
-				// participate in id-rewriting exactly like any other tree ref. ReplaceVar is a
-				// no-op unless a ref's id equals oldId, so only redirects for THIS logical variable
-				// apply -- structurally inert for lambdas whose captures are never rewritten.
-				//=1 restores the (broken) nil ReplaceFunc.
+				// Forward variable replacement to captured refs. A lazily rendered capture must follow the
+				// same local identity when a reused JVM slot splits into distinct source variables.
 				var lambdaReplace func(oldId *utils.VariableId, newId *utils.VariableId)
 
 				lambdaReplace = func(oldId *utils.VariableId, newId *utils.VariableId) {
@@ -276,18 +280,9 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 
 			// Method reference: constructor / static / (bound|unbound) instance method.
 			capturedArgs := append([]values.JavaValue{}, args2...)
-			// Upgrade the raw functional-interface type to its instantiated parameterization (3rd
-			// bootstrap arg), exactly as the inlined-lambda branch above does. A method reference has
-			// no type of its own; without this its value type stays the RAW functional interface (e.g.
-			// `Function`), so when it is stored into a local the slot is declared raw `Function` and
-			// the assignment `var = Collections::synchronizedList` targets a SAM of `apply(Object)`,
-			// against which the reference cannot bind ("incompatible types: invalid method reference").
-			// Carrying the instantiated type `Function<List, List>` instead lets the slot adopt the
-			// parameterized declaration (`Function<List, List> var = Collections::synchronizedList`),
-			// restoring the source target type so the reference binds. This is the method-reference
-			// companion of the inlined-lambda upgrade and clears fastjson2 ObjectReaderImpl{List,
-			// ListStr,Map,MapMultiValueType} `var = Collections::synchronized*/unmodifiable*` (25
-			// "invalid method reference" sites).=1.
+			// Use the instantiated bootstrap signature as the functional target for a method-reference
+			// local. Its erased SAM can reject a reference whose parameter types require the generic
+			// target.
 			refType := typ
 			var declaredTarget types.JavaType
 			if len(args1) >= 3 {
@@ -337,10 +332,8 @@ var buildinBootstrapMethods = map[string]func(args ...values.JavaValue) BuildinB
 			refVal.Captures = capturedArgs
 			refVal.NoOuterCapture = len(capturedArgs) == 0
 			refVal.IsMethodRef = true
-			// Carry the instantiatedMethodType descriptor so a constructor argument whose formal is a
-			// RAW functional interface can recover the source's `(FI<...>) Type::method` cast (the raw
-			// SAM erases the impl method's arity, so the bare method ref is "invalid"). fastjson2
-			// ObjectReaderCreator `new FieldReaderStackTrace(..., Throwable::setStackTrace)`.
+			// Keep the instantiated method descriptor so constructor arguments can recover the source
+			// functional target when the erased SAM cannot bind the method reference.
 			if len(args1) >= 3 {
 				if cv, ok := args1[2].(*values.CustomValue); ok {
 					if s := cv.String(&class_context.ClassContext{}); strings.HasPrefix(s, "(") {
@@ -573,9 +566,7 @@ func inferLambdaTypeFromInstantiated(rawType types.JavaType, instantiatedMethodT
 		}
 	case "java.util.Comparator":
 		// SAM int compare(T, T). instantiatedMethodType is `(T,T)I`; both params are T.
-		// Without this the method-ref stays RAW Comparator, and a store into Comparator<String>
-		// (okhttp Util.NATURAL_ORDER = String::compareTo) gets a raw `(Comparator)` wrap that
-		// javac rejects as "invalid method reference".
+		// Preserve the comparator's instantiated parameter for unbound method references.
 		if len(mtParams) >= 1 {
 			typeArgs = append(typeArgs, mtParams[0])
 		}
@@ -670,12 +661,9 @@ func lambdaReturnPositionTypevar(rawType types.JavaType, instantiatedMethodType 
 	return ""
 }
 
-// resolveLambdaReturnTypevar recovers the type-variable NAME the return cast should target, from
-// the ENCLOSING method's generic Signature. The lambda is the method's direct return value (the
-// fastjson2 `public <T> Supplier<T> m() { ...; return () -> ...createInstance(); }` shape), so the
-// method Signature's return type is the FI with its real type-variable argument. Returns "" when the
-// enclosing method has no Signature, the return type is not a matching parameterized FI, or the
-// return-position type argument is not a bare type variable.
+// resolveLambdaReturnTypevar finds the source return formal of a lambda returned directly as a
+// parameterized functional interface. It returns an empty name without a matching signature
+// and a bare return formal.
 func resolveLambdaReturnTypevar(funcCtx *class_context.ClassContext, fiRawName string) string {
 	if funcCtx == nil || funcCtx.CurrentMethodSig == "" {
 		return ""
@@ -728,11 +716,8 @@ func resolveLambdaReturnTypevar(funcCtx *class_context.ClassContext, fiRawName s
 	if jc, ok := ta.RawType().(*types.JavaClass); ok && jc != nil && !strings.Contains(jc.Name, ".") {
 		return jc.Name
 	}
-	// An ARRAY type-variable arg (`O[]` — Function<List<O>, O[]>.apply returns O[] but the lambda impl
-	// returns the erased Object[]) parses as a *JavaArrayType whose element is a bare type variable.
-	// The source carried `return (O[]) expr;` (commons-lang3 Streams$ArrayCollector.finisher: the
-	// `Function<List<O>,O[]>` lambda body returns `list.toArray((Object[]) Array.newInstance(...))`,
-	// an erased Object[] the source cast back to O[]). Recover `O[]` from the element type variable.
+	// An array of a type variable has a distinct source element type even when the implementation
+	// returns an erased Object array. Recover the original array cast from that formal.
 	if ta.IsArray() {
 		if elem := ta.ElementType(); elem != nil {
 			if jc, ok := elem.RawType().(*types.JavaClass); ok && jc != nil && !strings.Contains(jc.Name, ".") {

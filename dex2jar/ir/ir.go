@@ -148,8 +148,8 @@ type Instruction struct {
 	// DataWidth the element width the payload declares.
 	Data      []byte
 	DataWidth uint16
-	// ExtraNullArgs records trailing null reference arguments appended during
-	// JVM lowering for R8-synthesized disambiguating forwarding constructors.
+	// ExtraNullArgs records trailing null arguments added to disambiguate forwarding constructors
+	// during JVM lowering.
 	ExtraNullArgs int
 }
 

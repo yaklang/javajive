@@ -22,12 +22,12 @@ func TestLocalTypeFallbackDoesNotBorrowStoresFromAnotherIdentity(t *testing.T) {
 		root := []statements.Statement{concreteDecl, objectDecl}
 		if narrowing {
 			root = append(root, statements.NewAssignStatement(concrete, values.NewJavaLiteral("later", concrete.Type()), false))
-			narrowNullInitObjectDecl(&root)
+			placeLocalDeclarations(&root, -1, nil, useTestContext(nil))
 		} else {
 			other := makeRef("java.lang.Object")
 			other.Id.SetName("input")
 			root = append(root, statements.NewAssignStatement(object, other, false))
-			widenConcreteDeclToObject(&root)
+			placeLocalDeclarations(&root, -1, nil, useTestContext(nil))
 		}
 		if object.Type().RawType().(*types.JavaClass).Name != "java.lang.Object" || concrete.Type().RawType().(*types.JavaClass).Name != "java.lang.String" {
 			t.Fatalf("narrowing=%v: a same-spelled local borrowed another identity's reaching stores", narrowing)
@@ -44,7 +44,7 @@ func TestLocalTypeFallbackStillUsesStoresOfItsOwnIdentity(t *testing.T) {
 	input := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("java.lang.Object"))
 	input.Id.SetName("input")
 	root := []statements.Statement{statements.NewDeclareStatement(ref), statements.NewAssignStatement(ref, input, false)}
-	widenConcreteDeclToObject(&root)
+	placeLocalDeclarations(&root, -1, nil, useTestContext(nil))
 	if ref.Type().RawType().(*types.JavaClass).Name != "java.lang.Object" || len(root) != 2 {
 		t.Fatal("exact-identity stores no longer recover their declaration type")
 	}
@@ -58,13 +58,8 @@ func TestLocalTypeFallbackDoesNotBorrowAnotherIdentitysDeclaration(t *testing.T)
 	foreignDecl := statements.NewAssignStatement(other, values.NewJavaLiteral("first", other.Type()), true)
 	store := statements.NewAssignStatement(orphan, values.NewJavaLiteral("second", other.Type()), false)
 	root := []statements.Statement{foreignDecl, store}
-	narrowNullInitObjectDecl(&root)
-	if len(root) != 3 || root[1] != foreignDecl || root[2] != store || !foreignDecl.IsFirst ||
-		orphan.Type().RawType().(*types.JavaClass).Name != "java.lang.String" {
-		t.Fatal("a distinct same-spelled declaration prevented recovery of the orphan's own definition")
-	}
-	declaration, ok := root[0].(*statements.AssignStatement)
-	if !ok || !declaration.IsDeclare || declaration.LeftValue.(*values.JavaRef).Id != orphan.Id || orphan.Id == other.Id {
-		t.Fatal("type recovery used the foreign declaration identity")
+	placeLocalDeclarations(&root, -1, nil, useTestContext(nil))
+	if len(root) != 2 || root[0] != foreignDecl || root[1] != store || !foreignDecl.IsFirst || !store.IsFirst || orphan.Id == other.Id || orphan.Type().RawType().(*types.JavaClass).Name != "java.lang.String" {
+		t.Fatal("orphan did not retain its own inline binder and concrete initializer type")
 	}
 }

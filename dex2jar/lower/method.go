@@ -822,8 +822,8 @@ func (l *methodLowerer) emitDebug() error {
 		}
 		label := l.addressLabels[position.Address]
 		if label == nil {
-			// R8 emits line 0 or out-of-range positions for synthetic code; a
-			// JVM LineNumberTable requires start_pc < code_length.
+			// Synthetic positions may be zero or outside the instruction range. A JVM LineNumberTable
+			// requires start_pc < code_length.
 			continue
 		}
 		if opIdx, ok := l.labelOp[label]; !ok || opIdx >= totalOps {
@@ -1172,8 +1172,8 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 	}
 	switch {
 	case instruction.Opcode <= 0x03:
-		// A plain move copies one 32-bit register; d8 also uses it for a
-		// reference alias, so any single-width category is valid.
+		// A plain move copies one register, including a reference alias. Every single-width category
+		// is valid.
 		if kind == ir.Long || kind == ir.Double || kind == ir.Bits64 || kind == ir.WideUpper || kind == ir.Unknown {
 			return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("move opcode does not match stable register category %s", kind))
 		}
@@ -1663,9 +1663,8 @@ func (l *methodLowerer) emitArray(instruction *ir.Instruction) error {
 	return nil
 }
 
-// emitAllocationNew allocates at the original new-instance position and keeps
-// the uninitialized reference in its register home. Instructions that d8 emits
-// between allocation and initialization then keep their original order.
+// emitAllocationNew allocates at the original new-instance position. Keeping the uninitialized
+// reference in its register home preserves instruction order until initialization.
 func (l *methodLowerer) emitAllocationNew(instruction *ir.Instruction, allocation ir.Allocation) error {
 	name, err := objectInternalName(allocation.Descriptor)
 	if err != nil {

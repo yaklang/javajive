@@ -214,15 +214,8 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 	// (null is assignable to any type variable).
 	if expr != "null" {
 		if cast := typeVarReturnCast(funcCtx, r.JavaValue); cast != "" {
-			// When the cast target carries a NESTED parameterized argument (e.g.
-			// `Function<Supplier<T>, T>`) and the returned value is a DIFFERENT class cast to that
-			// interface (e.g. an enum singleton `SupplierFunctionImpl.INSTANCE` that concretely
-			// implements `Function<Supplier<Object>, Object>`), the direct cast is rejected as
-			// inconvertible: javac proves `Supplier<Object>` distinct from `Supplier<T>`. Guava's own
-			// source casts via the directly-implemented intermediate interface; the byte-faithful
-			// decompiler analogue is a raw-erasure bridge cast `(Target<..>) (RawTarget) (value)`,
-			// which is legal (downcast to the raw supertype, then an unchecked widen). Bare type-arg
-			// targets (`Predicate<T>`, `Converter<T, T>`) keep the single direct cast.
+			// A nested generic argument can make a direct cast inconvertible. Preserve an existing cast
+			// through the target's raw erasure.
 			if bridge := nestedGenericRawBridge(funcCtx, r.JavaValue, cast); bridge != "" {
 				return fmt.Sprintf("return (%s) (%s) (%s)", cast, bridge, expr)
 			}
@@ -238,11 +231,8 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		if cast := crossRecvWildcardReturnCast(funcCtx, r.JavaValue); cast != "" {
 			return renderExistingReturnCast(funcCtx, cast, expr)
 		}
-		// A `Class.forName(...)` return into a type-variable-mentioning `Class<...>` declared return: the
-		// JDK signature is `Class<?> forName(String)`, so javac captures the wildcard to CAP#1 and rejects
-		// `Class<CAP#1>` -> `Class<ObjectInstantiator<T>>`; the source carried an unchecked
-		// `(Class<ObjectInstantiator<T>>)` cast. See classForNameReturnCast (spring objenesis
-		// DelegatingToExoticInstantiator.instantiatorClass).
+		// Class.forName has source result Class<?>. An existing unchecked return cast can adapt its
+		// capture to the method's declared parameterization.
 		if cast := classForNameReturnCast(funcCtx, r.JavaValue); cast != "" {
 			return renderExistingReturnCast(funcCtx, cast, expr)
 		}
@@ -256,22 +246,11 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		if cast := parameterizedReturnCast(funcCtx, r.JavaValue); cast != "" {
 			return renderExistingReturnCast(funcCtx, cast, expr)
 		}
-		// Bounded / concrete parameterized return vs a generic factory that infers Object
-		// (`ImmutableMap.of()`, `ImmutableMap.of(k,v)` with erased keys): a direct
-		// `(ImmutableMap<K,V>)` is inconvertible when K is bounded; the raw-erasure bridge
-		// `(ImmutableMap<K,V>) (ImmutableMap) of()` is an unchecked conversion. See
-		// factoryReturnRawBridge..
-		if bridge, target := factoryReturnRawBridge(funcCtx, r.JavaValue); target != "" {
+		if bridge, target := genericInvocationReturnBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
-		if bridge, target := retainedPolyMethodReturnRawBridge(funcCtx, r.JavaValue); target != "" {
-			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
-		}
-		// Declared `Foo<Object>` (or other concrete parameterization) vs a value typed `Foo<?>` /
-		// raw `Foo`: javac captures the wildcard to CAP#1 and rejects the conversion. A raw-erasure
-		// bridge `(Foo<Object>)(Foo) expr` is an unchecked conversion. Real hit: jackson
-		// SerializerProvider.handleSecondaryContextualization → JsonSerializer<Object>.
-		//.
+		// Convert a proved wildcard result through its raw erasure when the return requires a fixed
+		// invariant argument.
 		if bridge, target := wildcardObjectReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
@@ -284,49 +263,26 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		if cast := inheritedFieldReturnCast(funcCtx, r.JavaValue); cast != "" {
 			return renderExistingReturnCast(funcCtx, cast, expr)
 		}
-		// A method-call value (a synthetic singleton accessor `Cut$AboveAll.access$100()`) whose static
-		// type is a NON-GENERIC jar-internal SUBTYPE returned where the declared return type is a
-		// type-variable-parameterized type of a DIFFERENT erasure (`Cut<C>`): the subtype fixes the
-		// supertype's type argument AND (being final) cannot take a direct `(Cut<C>)` cast, so the
-		// raw-erasure bridge `(Cut<C>) (Cut) value` is the only legal form. See
-		// genericSubtypeReturnRawBridge.
+		// A non-generic subtype can fix incompatible arguments on the declared return type.
 		if bridge, target := genericSubtypeReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
-		// A returned `this.field` whose recovered generic type shares the declared return's raw
-		// erasure but carries DIFFERENT type arguments (guava ImmutableMultimap.asMap:
-		// `ImmutableMap<K, ? extends ImmutableCollection<V>>` field vs
-		// `ImmutableMap<K, Collection<V>>` return). A direct parameterization cast is
-		// inconvertible after wildcard capture (CAP#1); the raw-erasure bridge is unchecked.
-		// See parameterizedFieldReturnRawBridge.
+		// An inherited field Signature can expose a wildcard conflict hidden by the field descriptor.
 		if bridge, target := parameterizedFieldReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
-		// A `recv.m(...)` value whose recovered GENERIC return shares the declared return's raw erasure
-		// but carries DIFFERENT (invariant-incompatible) type arguments -- e.g. guava
-		// `Map<K,List<V>> asMap(ListMultimap<K,V> var0) { return var0.asMap(); }` where
-		// `ListMultimap<K,V>.asMap()` truly returns `Map<K,Collection<V>>`. A direct `(Map<K,List<V>>)`
-		// cast is inconvertible (both fully parameterized, distinct); only the raw-erasure bridge
-		// `(Map<K,List<V>>) (Map) value` compiles. See parameterizedReturnRawBridge.
+		// A call's instantiated return can expose a same-erasure invariant conflict. Restore the
+		// unchecked conversion through the raw type.
 		if bridge, target := parameterizedReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
-		// A CHAINED instance call whose value erases to `X<Object>` (a generic factory receiver that
-		// defaulted its type variable to Object because target typing cannot flow through the outer call,
-		// e.g. `Collections.emptyList().iterator()` -> Iterator<Object>) returned where the declared type
-		// is a same-erasure `X<Concrete>` (`Iterator<Attribute>`, jsoup Attributes.iterator): a DIRECT
-		// `(X<Concrete>)` cast is inconvertible (both parameterized, distinct), only the raw-erasure bridge
-		// `(X<Concrete>) (X) value` compiles. See erasedGenericChainReturnRawBridge.
+		// Target typing does not reach a generic invocation used as a receiver. Its default
+		// instantiation may conflict with the enclosing return type.
 		if bridge, target := erasedGenericChainReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
-		// A value whose static type is a NON-GENERIC subtype of a CONCRETE parameterized return type
-		// (`Map<String,Object>`) that fixes the supertype's type arguments to a DIFFERENT parameterization
-		// (`Properties`/`AbstractEnvironment$1` are `Map<Object,Object>`/`Map<String,String>`): the bare
-		// return fails ("Properties cannot be converted to Map<String,Object>"), and a DIRECT
-		// `(Map<String,Object>)` cast is inconvertible (invariant, distinct args). The source carried a raw
-		// `(Map)` cast (the erased checkcast is a no-op the bytecode drops). See
-		// concreteParamReturnSubtypeRawCast (spring AbstractEnvironment getSystemProperties/getSystemEnvironment).
+		// A non-generic subclass can fix the type arguments of its generic superclass, requiring an
+		// unchecked conversion at the return.
 		if raw := concreteParamReturnSubtypeRawCast(funcCtx, r.JavaValue); raw != "" {
 			return fmt.Sprintf("return (%s) (%s)", raw, expr)
 		}
@@ -334,19 +290,8 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 	return fmt.Sprintf("return %s", expr)
 }
 
-// erasedGenericChainReturnRawBridge handles a returned CHAINED instance call whose static type erases to
-// `X<Object>` returned where the declared return type is a same-erasure `X<...>` carrying at least one
-// CONCRETE (non-Object) type argument. The canonical case is a generic factory used as a call receiver:
-// `return Collections.emptyList().iterator();` types as `Iterator<Object>` (emptyList's type variable
-// defaults to Object because Java target typing does not flow through the outer `.iterator()` call),
-// while the method returns `Iterator<Attribute>` (jsoup Attributes.iterator). A direct
-// `(Iterator<Attribute>)` cast of an `Iterator<Object>` is inconvertible; the raw-erasure bridge
-// `(Iterator<Attribute>) (Iterator) value` is the only legal form (downcast to the raw supertype, then an
-// unchecked widen), and is behavior-identical for the erased value. Returns (rawErasure, retStr) or
-// ("",""). Tightly gated so it never fires on a bare poly factory (which infers from the return target on
-// its own) or a value that is not fully erased to X<Object>: since an `X<Object>`-from-chained-call value
-// returned into `X<Concrete>` never compiles as-is, a match is always a genuine, safe repair. Kill-switch
-// legacy option.
+// erasedGenericChainReturnRawBridge handles a chained invocation whose receiver defaults a
+// generic result to Object before the enclosing return target can constrain it.
 func erasedGenericChainReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
@@ -407,18 +352,8 @@ func erasedGenericChainReturnRawBridge(funcCtx *class_context.ClassContext, v va
 	return erasureName(retStr), retStr
 }
 
-// parameterizedReturnRawBridge handles a `recv.m(...)` return value whose recovered GENERIC return type
-// shares the enclosing method's declared return-type erasure but carries DIFFERENT type arguments, an
-// invariant mismatch a DIRECT cast cannot bridge. The decompiler sees the call's type as the raw
-// descriptor erasure (jar-internal returns are not instantiated), so it would emit a bare
-// `return recv.m()` that javac rejects once it resolves the callee's TRUE generic return (guava
-// Multimaps.asMap(ListMultimap/SetMultimap/SortedSetMultimap): declared `Map<K,{List,Set,SortedSet}<V>>`
-// but `Multimap.asMap()` returns `Map<K,Collection<V>>`; the source's erased `(Map<K,X<V>>) (Map<K,?>)`
-// double cast is dropped). We recover the callee's instantiated return via the sibling hierarchy walk,
-// and when it shares the declared erasure but differs in args, emit the raw-erasure bridge
-// `(RetType) (RawErasure) value`. The areturn verifier guarantees `value <: RawErasure`, so the bridge
-// cast is always legal. Returns (rawErasure, retStr) or ("",""). Kill-switch
-// legacy option.
+// parameterizedReturnRawBridge handles same-erasure invariant conflicts proved from an
+// instance method's instantiated return Signature.
 func parameterizedReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
@@ -462,266 +397,28 @@ func parameterizedReturnRawBridge(funcCtx *class_context.ClassContext, v values.
 	return erasureName(retStr), retStr
 }
 
-// factoryReturnRawBridge wraps a generic factory call (`of` / `copyOf` / `build` / …) whose
-// inferred type is the same raw class as the declared return but with Object / missing type
-// arguments — so javac reports "inference variable X has incompatible bounds" or
-// `ImmutableMap<Object,Object> cannot be converted to ImmutableMap<K,V>` (K bounded or
-// concrete). Direct `(ImmutableMap<K,V>)` is inconvertible for bounded K; `(Ret)(Raw) call`
-// is an unchecked conversion. Includes 0-arg `of()` which parameterizedReturnCast excludes
-// as a poly expression (poly inference fails once a type arg is bounded). Kill-switch:
-// legacy option.
-func factoryReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
-	if funcCtx == nil || v == nil {
+// genericInvocationReturnBridge restores an unchecked return conversion when
+// the selected declaration yields an invariant generic conflict. First prove
+// that the return erasure is a widening conversion and project any superclass
+// type arguments before comparing them.
+func genericInvocationReturnBridge(ctx *class_context.ClassContext, value values.JavaValue) (string, string) {
+	if ctx == nil {
 		return "", ""
 	}
-
-	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
-	if !ok || ft == nil || ft.ReturnType == nil {
+	ft, ok := ctx.FunctionType.(*types.JavaFuncType)
+	if !ok || ft == nil {
 		return "", ""
 	}
-	retStr := ft.ReturnType.String(funcCtx)
-	if !strings.Contains(retStr, "<") || funcCtx.IsTypeParam(retStr) {
+	call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression)
+	if !ok || !call.HasInvariantInvocationReturnConflict(ctx, ft.ReturnType) {
 		return "", ""
 	}
-	if !factoryReturnRawBridgeTarget(erasureName(retStr)) {
-		return "", ""
-	}
-	call, ok := values.UnpackSoltValue(v).(*values.FunctionCallExpression)
-	if !ok || call == nil {
-		return "", ""
-	}
-	if !isGenericFactoryCall(call) {
-		return "", ""
-	}
-	vt := v.Type()
-	if vt == nil {
-		return "", ""
-	}
-	vStr := vt.String(funcCtx)
-	raw := erasureName(retStr)
-	vRaw := erasureName(vStr)
-	if vRaw != raw {
-		// Ordering.natural()/from() returned as Comparator<? super E>: different erasure
-		// (Ordering vs Comparator) but Ordering implements Comparator. A direct
-		// `(Comparator<? super E>) Ordering.natural()` is often inconvertible after
-		// natural() infers C=Comparable; the raw Comparator bridge is unchecked.
-		if (call.FunctionName == "natural" || call.FunctionName == "from" || call.FunctionName == "reverse") &&
-			(raw == "Comparator" || strings.HasSuffix(raw, ".Comparator")) &&
-			(vRaw == "Ordering" || strings.Contains(vRaw, "Ordering")) {
-			return "Comparator", retStr
-		}
-		// Collections.unmodifiableList returns List; the enclosing method may declare
-		// Iterable<L> (guava Striped.bulkGet). List <: Iterable, so the raw Iterable
-		// bridge is an unchecked conversion. A direct (Iterable<L>) List<Object> is
-		// inconvertible once asList(Object[]) pins T=Object.
-		if call.FunctionName == "unmodifiableList" &&
-			(raw == "Iterable" || strings.HasSuffix(raw, ".Iterable")) &&
-			(vRaw == "List" || strings.HasSuffix(vRaw, ".List")) {
-			return "Iterable", retStr
-		}
-		return "", ""
-	}
-	if vStr == retStr {
-		// 0-arg of() is a poly expression: the decompiler may already type it as the
-		// declared return, but javac re-infers Object when a type argument is bounded
-		// (K extends Enum). Still emit the raw bridge in that case.
-		if !(call.FunctionName == "of" && len(call.Arguments) == 0 && factoryReturnHasBoundOrConcreteArg(retStr, funcCtx)) {
-			return "", ""
-		}
-	}
-	// Same raw erasure, different args (Object, another type var, Comparable vs C, ...):
-	// a direct parameterization cast is often inconvertible when an arg is bounded; the
-	// raw-erasure bridge is an unchecked conversion. Includes Ordering.from(Comparator<B>)
-	// returning Ordering<T extends B> (equality T#2,B) and Range.closed inferring Comparable
-	// vs C. Previously restricted to Object/? value args, which missed those sites.
-	return raw, retStr
+	target, _ := types.AsParameterizedType(ft.ReturnType)
+	return ctx.ShortTypeName(target.RawClassName), ft.ReturnType.String(ctx)
 }
 
-// retainedPolyMethodReturnRawBridge handles a general JLS 5.1.9 / 18.5.2 return
-// boundary in RetainUnprovedSource mode:
-//   (a) enclosing method declares a parameterized return `Ret<...>` mentioning a
-//       bounded method-scope type variable (e.g. `<T extends Bound> Result<T> m(...)`)
-//       and returns a generic call with method-scope type parameters whose erased
-//       return matches `Ret`; or
-//   (b) enclosing method declares a concrete parameterized return `Ret<A1, ...>`
-//       and returns a static generic factory call of the same erased return `Ret`
-//       fed an argument whose static type is a strict supertype (e.g. `Object` or
-//       an erased super-interface) of one of `Ret`'s type arguments, so javac's
-//       poly target inference hits incompatible equality vs lower-bound constraints.
-// Bridging through the raw erasure `(Ret<...>) (Ret) (call)` is a legal unchecked
-// conversion with identical runtime semantics and zero extra runtime cast cost.
-func retainedPolyMethodReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
-	if funcCtx == nil || !funcCtx.RetainUnprovedSource || v == nil {
-		return "", ""
-	}
-	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
-	if !ok || ft == nil || ft.ReturnType == nil {
-		return "", ""
-	}
-	retStr := ft.ReturnType.String(funcCtx)
-	if !strings.Contains(retStr, "<") || funcCtx.IsTypeParam(retStr) {
-		return "", ""
-	}
-	call, ok := values.UnpackSoltValue(v).(*values.FunctionCallExpression)
-	if !ok || call == nil || call.Descriptor == "" {
-		return "", ""
-	}
-	vt := v.Type()
-	if vt == nil {
-		return "", ""
-	}
-	raw := erasureName(retStr)
-	vRaw := erasureName(vt.String(funcCtx))
-	if raw == "" || vRaw != raw {
-		return "", ""
-	}
-	calleeSig := ""
-	if call.ClassName == funcCtx.ClassName {
-		calleeSig = funcCtx.MethodSignatureByDesc(call.FunctionName, call.Descriptor)
-		if calleeSig == "" {
-			calleeSig = funcCtx.MethodSignature(call.FunctionName, len(call.Arguments))
-		}
-	}
-	if calleeSig == "" && funcCtx.SiblingClassSig != nil {
-		if _, methods, found := funcCtx.SiblingClassSig(strings.ReplaceAll(call.ClassName, ".", "/")); found && methods != nil {
-			calleeSig = methods[class_context.MethodDescKey(call.FunctionName, call.Descriptor)]
-			if calleeSig == "" {
-				calleeSig = methods[class_context.MethodSigKey(call.FunctionName, len(call.Arguments))]
-			}
-		}
-	}
-	calleeIsPoly := calleeSig != "" && len(types.MethodFormalTypeParamNames(calleeSig)) > 0
-	if !calleeIsPoly && call.IsStatic && strings.HasPrefix(call.ClassName, "java.util.") && isGenericFactoryCall(call) {
-		calleeIsPoly = true
-	}
-	if !calleeIsPoly && !call.IsStatic && call.Object != nil && strings.Contains(retStr, "<") && !strings.Contains(retStr, "?") {
-		// Case (c): instance call on a wildcard-parameterized receiver of the SAME
-		// raw erasure as the return type (e.g. `Predicate<? super T>.negate()` returned
-		// as `Predicate<T>`): javac captures the receiver to `CAP#1`, making the result
-		// `Ret<CAP#1>` unassignable to `Ret<T>` without a raw-erasure bridge.
-		if retRaw, okRet := types.RawClassFQN(ft.ReturnType); okRet && retRaw != "" {
-			if recvPt, okR := types.AsParameterizedType(call.Object.Type()); okR && recvPt != nil &&
-				sameDottedClass(recvPt.RawClassName, retRaw) {
-				for _, ta := range recvPt.TypeArgs {
-					if types.IsWildcardType(ta) {
-						return raw, retStr
-					}
-				}
-			}
-		}
-	}
-	if !calleeIsPoly {
-		return "", ""
-	}
-	// Case (a): enclosing method declares a bounded method-scope type variable
-	// mentioned in its parameterized return.
-	if funcCtx.CurrentMethodSig != "" {
-		for _, mp := range types.MethodFormalTypeParamNames(funcCtx.CurrentMethodSig) {
-			if !mentionsTypeParam(retStr, []string{mp}) {
-				continue
-			}
-			if erasure := values.TypeVarFirstBoundErasure(funcCtx, mp); erasure != "" && erasure != "java.lang.Object" {
-				return raw, retStr
-			}
-		}
-	}
-	// Case (b): static generic factory returning `Ret<A1, ...>` fed an argument
-	// whose static reference type is a strict supertype (Object or superinterface)
-	// of one of `Ret`'s type arguments.
-	if !call.IsStatic || len(call.Arguments) == 0 || strings.Contains(retStr, "?") {
-		return "", ""
-	}
-	retPt, isParam := types.AsParameterizedType(ft.ReturnType)
-	if !isParam || retPt == nil || len(retPt.TypeArgs) == 0 {
-		return "", ""
-	}
-	for _, arg := range call.Arguments {
-		if arg == nil || values.IsNullLiteral(values.UnpackSoltValue(arg)) {
-			continue
-		}
-		at := arg.Type()
-		if at == nil || at.IsArray() {
-			continue
-		}
-		argRaw, okA := types.RawClassFQN(at)
-		if !okA || argRaw == "" || funcCtx.IsTypeParam(argRaw) {
-			continue
-		}
-		argDesc := "L" + strings.ReplaceAll(argRaw, ".", "/") + ";"
-		for _, ta := range retPt.TypeArgs {
-			if ta == nil || ta.IsArray() {
-				continue
-			}
-			if tvName, isTV := types.TypeVariableName(ta); isTV && tvName != "" {
-				if argRaw == "java.lang.Object" {
-					return raw, retStr
-				}
-				continue
-			}
-			taRaw, okT := types.RawClassFQN(ta)
-			if !okT || taRaw == "" || taRaw == argRaw {
-				continue
-			}
-			if argRaw == "java.lang.Object" {
-				return raw, retStr
-			}
-			if funcCtx.IsTypeParam(taRaw) {
-				continue
-			}
-			taDesc := "L" + strings.ReplaceAll(taRaw, ".", "/") + ";"
-			if funcCtx.InvocationMetadata != nil && callbinding.Assignable(taDesc, argDesc, funcCtx.InvocationMetadata) {
-				return raw, retStr
-			}
-		}
-	}
-	return "", ""
-}
-
-func factoryReturnHasBoundOrConcreteArg(retStr string, funcCtx *class_context.ClassContext) bool {
-	args, ok := topLevelTypeArgs(retStr)
-	if !ok {
-		return false
-	}
-	for _, ta := range args {
-		if !typeVarIsUnbounded(ta, funcCtx) {
-			return true
-		}
-	}
-	return false
-}
-
-func isGenericFactoryCall(call *values.FunctionCallExpression) bool {
-	if call == nil {
-		return false
-	}
-	cn := call.ClassName
-	if strings.Contains(cn, "Collector") || strings.Contains(cn, "java.util.stream") ||
-		strings.Contains(cn, "reactor.core") || strings.Contains(cn, "Flux") ||
-		strings.Contains(cn, "Mono") {
-		return false
-	}
-	switch call.FunctionName {
-	case "build":
-		return strings.Contains(cn, "Immutable") || strings.Contains(cn, "Builder") ||
-			strings.Contains(cn, "Imm")
-	case "reverse":
-		// Instance method: Ordering.natural().reverse() returned as Comparator<? super E>
-		// (guava Sets$DescendingSet.comparator). Not static.
-		return strings.Contains(cn, "Ordering")
-	case "of", "copyOf", "ofEntries", "emptySet", "emptyList", "emptyMap",
-		"natural", "allOf", "noneOf", "fromEntries", "from",
-		"closed", "open", "create", "openClosed", "closedOpen",
-		"atLeast", "atMost", "greaterThan", "lessThan", "all",
-		"singleton", "encloseAll", "unmodifiableList":
-		return call.IsStatic
-	}
-	return false
-}
-
-// wildcardObjectReturnRawBridge wraps a returned value whose static type is a WILDCARD or RAW
-// parameterization of the same raw class as a concrete declared return (`JsonSerializer<Object>`
-// vs `JsonSerializer<?>` / raw `JsonSerializer`). Direct conversion is rejected as CAP#1;
-// `(Ret)(Raw) expr` is unchecked..
+// wildcardObjectReturnRawBridge adapts a proved wildcard source to a concrete return of the
+// same erasure.
 func wildcardObjectReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
@@ -741,10 +438,10 @@ func wildcardObjectReturnRawBridge(funcCtx *class_context.ClassContext, v values
 		return "", ""
 	}
 	raw := erasureName(retStr)
-	if raw == "" || strings.Contains(raw, "Flux") || strings.Contains(raw, "Mono") {
+	if raw == "" {
 		return "", ""
 	}
-	vt := v.Type()
+	vt := genericBoundarySourceType(funcCtx, v)
 	if vt == nil {
 		return "", ""
 	}
@@ -753,44 +450,14 @@ func wildcardObjectReturnRawBridge(funcCtx *class_context.ClassContext, v values
 	if vRaw != raw || vStr == retStr {
 		return "", ""
 	}
-	// Value is raw or wildcard-parameterized (javac captures `Foo<?>` to CAP#1).
-	// Non-Object parameterizations (`Class<Enum<?>>`) only fire on a WILDCARD value
-	// (not a merely-raw Map, which getenv's other reconstruct owns).
-	if isObjectParameterized(retStr) {
-		if strings.Contains(vStr, "?") || !strings.Contains(vStr, "<") {
-			return raw, retStr
-		}
-		return "", ""
-	}
-	if strings.Contains(vStr, "?") {
+	if strings.Contains(vStr, "?") && !strings.Contains(retStr, "?") {
 		return raw, retStr
 	}
 	return "", ""
 }
 
-func factoryReturnRawBridgeTarget(raw string) bool {
-	if raw == "List" || strings.HasSuffix(raw, ".List") ||
-		raw == "Iterable" || strings.HasSuffix(raw, ".Iterable") {
-		return true
-	}
-	return strings.Contains(raw, "Immutable") ||
-		strings.Contains(raw, "Ordering") ||
-		strings.Contains(raw, "ContiguousSet") ||
-		strings.Contains(raw, "Range") ||
-		strings.Contains(raw, "Imm") ||
-		strings.Contains(raw, "MinMaxPriorityQueue") ||
-		strings.Contains(raw, "Striped") ||
-		strings.Contains(raw, "Comparator")
-}
-
-// parameterizedFieldReturnRawBridge wraps a returned `this.field` whose recovered generic type
-// shares the declared return's raw erasure but carries DIFFERENT type arguments. Canonical:
-// guava ImmutableMultimap.asMap `return this.map` where the field is
-// `ImmutableMap<K, ? extends ImmutableCollection<V>>` and the method returns
-// `ImmutableMap<K, Collection<V>>` -- javac captures the wildcard to CAP#1 and rejects the
-// assignment; inheritedFieldReturnCast deliberately bails (a direct parameterization cast is
-// inconvertible). `(Ret) (Raw) this.field` is an unchecked conversion. Kill-switch:
-// legacy option.
+// parameterizedFieldReturnRawBridge uses the recovered field Signature to bridge same-erasure
+// invariant return conflicts.
 func parameterizedFieldReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
@@ -815,17 +482,8 @@ func parameterizedFieldReturnRawBridge(funcCtx *class_context.ClassContext, v va
 	return erasureName(retStr), retStr
 }
 
-// classForNameReturnCast returns the declared return type to interpose as
-// `return (Class<ObjectInstantiator<T>>) value` when the returned value is a `Class.forName(...)` static
-// call and the enclosing method's declared return is a `Class<...>` parameterization that MENTIONS an
-// in-scope type variable. The JDK signature is `Class<?> forName(String)` (and its 3-arg overload), so
-// javac captures the wildcard to a fresh CAP#1 and rejects `Class<CAP#1>` -> `Class<ObjectInstantiator<T>>`;
-// the source carried an unchecked `(Class<...>)` cast (the erased checkcast is a no-op the bytecode drops).
-// A `Class<?>` -> `Class<X>` cast is ALWAYS a legal unchecked conversion (capture), never inconvertible, so
-// this is safe. Restricted to the exact `Class.forName` shape (a wildcard-returning JDK method that the
-// decompiler renders raw) so it never touches a poly factory whose return javac independently infers to a
-// concrete parameterization (the guava `ImmutableMap.of()` / "incompatible bounds" family). Kill-switch
-// legacy option.
+// classForNameReturnCast recovers the unchecked return view for the platform Class.forName
+// declaration whose result is Class<?>.
 func classForNameReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -835,8 +493,7 @@ func classForNameReturnCast(funcCtx *class_context.ClassContext, v values.JavaVa
 		return ""
 	}
 	retStr := ft.ReturnType.String(funcCtx)
-	// Declared return must be a `Class<...>` parameterization mentioning a type variable (`Class<A>`,
-	// `Class<ObjectInstantiator<T>>`), not a bare type variable.
+	// The declared return must parameterize Class with an in-scope formal.
 	if !strings.Contains(retStr, "<") || funcCtx.IsTypeParam(retStr) {
 		return ""
 	}
@@ -867,19 +524,8 @@ func classForNameReturnCast(funcCtx *class_context.ClassContext, v values.JavaVa
 	return retStr
 }
 
-// crossRecvWildcardReturnCast returns the declared return type to interpose as `return (Class<A>) value`
-// when the returned value is an instance call on a NON-`this` receiver (a field/local of a jar-internal
-// class) whose recovered generic return type is a WILDCARD parameterization of the SAME erasure as a
-// type-variable-mentioning declared return. The canonical case is spring
-// `TypeMappedAnnotation.getType(): Class<A> { return this.mapping.getAnnotationType(); }`, where
-// AnnotationTypeMapping.getAnnotationType() returns `Class<? extends Annotation>`: javac captures the
-// wildcard to a fresh CAP#1 and rejects `Class<CAP#1>` -> `Class<A>`, so the source carried an unchecked
-// `(Class<A>)` cast (the erased checkcast is a no-op the bytecode drops). typeVarReturnCast's own
-// wildcard branch is deliberately restricted to this-receiver same-class calls (funcCtx.MethodSignature);
-// this recovers the callee's return through the cross-class sibling resolver
-// (ResolveInstantiatedReturnType), so a call on a field/local receiver of a different class is covered.
-// The wildcard-source same-erasure cast is an unchecked conversion javac accepts. Returns the cast target
-// or ""..
+// crossRecvWildcardReturnCast recovers an unchecked return cast from an instance invocation's
+// wildcard result on another class.
 func crossRecvWildcardReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -938,20 +584,8 @@ func crossRecvWildcardReturnCast(funcCtx *class_context.ClassContext, v values.J
 	return retStr
 }
 
-// typeVarLocalDeclName recovers the type-variable name a FIRST-declared local should be typed as when
-// its initializer is a `recv.m(...)` call whose TRUE generic return type is a bare in-scope type
-// variable T, but whose descriptor erasure (the value's static type) is T's erased bound. The store
-// keeps only the erased value, so the decompiler declares `Comparable var3 = domain.next(...)`; javac,
-// resolving `DiscreteDomain<C>.next(C) -> C`, then rejects later uses of var3 in a `C`-typed context
-// (guava Cut$AboveValue.withLowerBoundType: `belowValue(var3)` flows into a `Cut<C>` return, so the
-// conditional `next == null ? Cut.belowAll() : belowValue(var3)` is "bad type in conditional
-// expression"). Declaring the local at T matches the original source (`C next = domain.next(...)`);
-// javac itself re-derives the RHS as T (it performs real generic inference on the call), so NO RHS cast
-// is needed and no semantics change -- T's erasure is exactly the bound the value already carries.
-// Returns "" unless the initializer is an instance call on a jar-internal parameterized receiver (so
-// the sibling hierarchy walk can recover the instantiated return) and the recovered return is a bare
-// in-scope type variable distinct from the current (erased) declaration type. Kill-switch
-// legacy option.
+// typeVarLocalDeclName recovers a bare in-scope formal when the initializer invocation's
+// source result and descriptor prove that local declaration.
 func isTypeVarArrayDecl(funcCtx *class_context.ClassContext, declType types.JavaType) bool {
 	if funcCtx == nil || declType == nil || !declType.IsArray() {
 		return false
@@ -1017,11 +651,8 @@ func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaV
 		recvRaw = pt.RawClassName
 		recvArgs = pt.TypeArgs
 	} else if r, ok := values.UnpackSoltValue(call.Object).(*values.JavaRef); ok && r.IsThis && len(funcCtx.ClassTypeParams) > 0 {
-		// A `this.m(...)` call reads `this` as the RAW current class (its value type carries no type
-		// arguments), so reconstruct the class's OWN parameterization (`CurrentClass<ClassTypeParams>`).
-		// The sibling walk resolves the current class from the jar, letting a same-class generic method
-		// whose declared return is a class type variable (guava Cut$AboveValue.leastValueAbove -> `C`)
-		// be recovered (guava Cut$AboveValue.canonical: `C var2 = this.leastValueAbove(...)`).
+		// For a this invocation, substitute the current class's own formals into the selected method
+		// Signature.
 		recvRaw = funcCtx.ClassName
 		recvArgs = make([]types.JavaType, len(funcCtx.ClassTypeParams))
 		for i, p := range funcCtx.ClassTypeParams {
@@ -1051,13 +682,8 @@ func typeVarLocalDeclName(funcCtx *class_context.ClassContext, left values.JavaV
 	if ret == nil || slices.Contains(formals, ret.String(funcCtx)) {
 		return ""
 	}
-	// A raw argument fed to a PARAMETERIZED formal (a bare `ReferenceEntry`/`Map` into a
-	// `ReferenceEntry<K,V>`/`Map<K,V>` parameter) makes the call an UNCHECKED invocation (JLS
-	// 15.12.2.6), which erases the method's return type to its erasure -- so javac types the result as
-	// the bound (Object), NOT the type variable, and a `V var = call()` declaration is uncompilable
-	// (`Object cannot be converted to V`, guava LocalCache$Segment.getLiveValue,
-	// fastjson2 ObjectReaderNoneDefaultConstructor.createInstanceNoneDefaultConstructor). Bail so the
-	// erased declaration is kept in that case.
+	// An unchecked invocation can erase its return under JLS 15.12.2.6. A raw operand to a
+	// parameterized formal prevents using the narrower local declaration.
 	if uncheckedInvocation(funcCtx, params, call) {
 		return ""
 	}
@@ -1112,17 +738,8 @@ func uncheckedInvocation(funcCtx *class_context.ClassContext, params []types.Jav
 	return false
 }
 
-// genericSubtypeReturnRawBridge handles a METHOD-CALL value (typically a synthetic singleton accessor
-// like `Cut$AboveAll.access$100()`) whose static type is a NON-GENERIC jar-internal SUBTYPE, returned
-// where the declared return type is a parameterized type of a DIFFERENT erasure that mentions a type
-// variable (`Cut<C>`). typeVarReturnCast deliberately bails on static calls (its FunctionCallExpression
-// branch is for this-receiver wildcard returns), and genericReturnSubtypeCastNeeded is only wired for
-// `new X(...)` / ternary values. Such a subtype FIXES the supertype's type argument
-// (`AboveAll extends Cut<Comparable<?>>`) and, being final, cannot even take a direct `(Cut<C>)` cast
-// (inconvertible: its only Cut-supertype is Cut<Comparable<?>>); unchecked conversion likewise does not
-// apply. The raw-erasure bridge `(Cut<C>) (Cut) value` is the only legal form, and the areturn verifier
-// guarantees `value <: Cut`, so `(Cut) value` can never be inconvertible. Returns (rawErasure,
-// targetRetStr) or ("","")..
+// genericSubtypeReturnRawBridge adapts a call result whose non-generic subtype
+// fixes incompatible type arguments on the declared return type.
 func genericSubtypeReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
 	if funcCtx == nil || v == nil {
 		return "", ""
@@ -1139,7 +756,7 @@ func genericSubtypeReturnRawBridge(funcCtx *class_context.ClassContext, v values
 		return "", ""
 	}
 	retStr := ft.ReturnType.String(funcCtx)
-	// Return type must be a parameterization that MENTIONS a type variable (`Cut<C>` / `Map<K, V>`) but
+	// Return type must be a parameterization that MENTIONS a type variable (`Box<C>` / `Map<K, V>`) but
 	// is not itself a bare type variable (that path is typeVarReturnCast).
 	if !strings.Contains(retStr, "<") || funcCtx.IsTypeParam(retStr) {
 		return "", ""
@@ -1199,25 +816,14 @@ func nestedGenericRawBridge(funcCtx *class_context.ClassContext, v values.JavaVa
 		}
 		return targetErasure
 	}
-	// Case B: SAME erasure, but the value is a FIELD SINGLETON whose declared parameterization is
-	// provably distinct from the target's -- e.g. guava Range.ALL (declared `Range<Comparable>`) returned
-	// as `Range<C>`, or the CROSS-CLASS `Range$RangeLexOrdering.INSTANCE` (declared `Ordering<Range<?>>`)
-	// returned as `Ordering<Range<C>>`. javac rejects the DIRECT cast (invariant, distinct args), and guava
-	// bridges via the raw type `(Range<C>) (Range) ALL` / `(Ordering<Range<C>>) (Ordering) INSTANCE`. The
-	// decompiler's VALUE type for the field read is the erased raw class, so the mismatch is invisible from
-	// the value type -- it is recovered from the field's own generic Signature. Restricted to field-access
-	// values so the this-reparam / new / ternary cases typeVarReturnCast handles with a legal direct cast
-	// are never touched, and to fields whose declared type carries NON-bare-wildcard top-level args (a bare
-	// `X<?>` converts to `X<C>` by the unchecked conversion the direct cast already allows -- no bridge).
-	//.
+	// A static field Signature can expose incompatible invariant arguments. Bridge an existing
+	// same-erasure return cast through the raw class.
 
 	var sig string
 	if fieldName := sameClassFieldName(funcCtx, v); fieldName != "" {
 		sig = funcCtx.FieldSignature(fieldName)
 	} else if true {
-		// A CROSS-CLASS static field singleton (`OtherClass.INSTANCE`): its generic Signature lives in the
-		// declaring class, recovered via SiblingFieldSig (the same cross-class field resolver that powers
-		// inherited-field receiver typing). guava Range.rangeLexOrdering `Range$RangeLexOrdering.INSTANCE`.
+		// Resolve a static field's Signature in its declaring class through SiblingFieldSig.
 		sig = crossClassStaticFieldSig(funcCtx, v)
 	}
 	if sig == "" {
@@ -1265,15 +871,8 @@ func sameClassFieldName(funcCtx *class_context.ClassContext, v values.JavaValue)
 	return ""
 }
 
-// crossClassStaticFieldSig returns the raw generic Signature of a CROSS-CLASS static field read
-// (`OtherClass.FIELD`, OtherClass != the class being rendered), recovered from the declaring class's
-// bytes via SiblingFieldSig, or "" when v is not such a read, the class is JDK/external (no bytes in the
-// jar), or the field carries no generic Signature. It complements sameClassFieldName (current-class
-// FieldSignatures) so a same-erasure return raw-bridge can be decided for a foreign field singleton
-// whose declared parameterization the erased value type hides (guava Range.rangeLexOrdering's
-// `Range$RangeLexOrdering.INSTANCE`, declared `Ordering<Range<?>>`). The lookup uses the RAW JVM field
-// name (JavaClassMember.Member, matching buildSiblingFieldSig's name key) and the owner's binary
-// internal name (dotted Name -> slash form; the inner-class `$` is part of the binary name and kept).
+// crossClassStaticFieldSig looks up a field Signature from its external declaring class. An
+// unavailable Signature yields the empty string.
 func crossClassStaticFieldSig(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || funcCtx.SiblingFieldSig == nil {
 		return ""
@@ -1320,16 +919,8 @@ func ternaryArmNeedsTypeVarCast(t *values.TernaryExpression, typeVar string, fun
 	return needCast
 }
 
-// typeVarReturnCast returns the type-variable name to cast the returned value to when the
-// enclosing method's declared return type is a class-scope type variable (recovered from the
-// method Signature, e.g. `()TT;`) but the returned value's static type is a DIFFERENT reference
-// type (the erased bound, typically Object or the declared bound such as Comparable). Bytecode
-// erases a type-variable return to its bound, so a local typed as that bound, when returned from
-// a method whose return type Yak has correctly recovered to `T`, fails to compile ("incompatible
-// types: Comparable cannot be converted to T"). An explicit `(T)` cast is an unchecked but
-// behavior-preserving rendering fix, matching what CFR/Fernflower emit. Returns "" when the
-// return type is not a type variable, the value is a primitive, or the value already renders as
-// that type variable. disables it.
+// typeVarReturnCast recovers the unchecked cast from the erased return operand to the method's
+// declared type variable.
 func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -1352,18 +943,8 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 	//     the raw class) converts to the parameterized return type by UNCHECKED conversion and needs no
 	//     cast; adding one there is gratuitous and was over-casting plain raw-subtype returns.
 	bareTypeVar := funcCtx.IsTypeParam(retStr)
-	// A conditional expression returned into a BARE type-variable target is a POLY expression: javac
-	// types each arm against T, so an arm whose static type is a non-T reference (typically Object, from
-	// a value whose generic type the decompiler lost) fails "bad type in conditional expression" /
-	// "Object cannot be converted to T". The ternary's OWN Type() is the arm LUB, which MergeTypes can
-	// collapse to T (the other arm being genuinely T), masking the mismatch -- so the `rawStr == retStr`
-	// guard below would skip the cast. Wrapping the whole ternary `(T)(cond ? a : b)` makes it a
-	// STANDALONE (non-poly) expression typed at the arm LUB, then an unchecked `(T)` cast: legal and
-	// behavior-preserving (the bytecode already areturns the erased value, no checkcast). guava
-	// ConfigurableValueGraph.edgeValueOrDefault_internal `return (val == null) ? dflt : val;` where
-	// `val` was read Object off a raw GraphConnections.get(). Only fires when at least one non-null arm
-	// is NOT already the type variable (both-arms-T identity is left alone). Kill-switch
-	// legacy option.
+	// Each arm of a poly conditional must convert to the return target under JLS 15.25. The merged
+	// computational type does not certify either arm.
 	arrayTypeVar := !bareTypeVar && isArrayOfTypeParam(retStr, funcCtx.TypeParams)
 	if bareTypeVar || (funcCtx.RetainUnprovedSource && arrayTypeVar) {
 		if tern, ok := values.UnpackSoltValue(v).(*values.TernaryExpression); ok &&
@@ -1410,31 +991,12 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 		return retStr
 	}
 	if !bareTypeVar {
-		// Parameterized return type (Converter<T, T>): only certain returned-value forms carry a
-		// RECOMPILED static type that CONFLICTS with the recovered return type and thus need a cast:
-		//   - a field-access singleton (`IdentityConverter<?> INSTANCE` captures to
-		//     IdentityConverter<CAP>, not assignable to Converter<T, T>);
-		//   - `return this` when the declared return type is a DIFFERENT (super)type parameterized
-		//     with a type variable -- e.g. enum `ObjectPredicate implements Predicate<Object>` whose
-		//     `<T> Predicate<T> withNarrowedType()` does `return this`: `this` is Predicate<Object>,
-		//     not Predicate<T>, so guava itself writes the unchecked `(Predicate<T>) this` cast.
-		// Every other form is safe without a cast: a method call recompiles to its own recovered
-		// generic signature, `return this` whose return type is the class's OWN type (InnerNode<K,V>
-		// in class InnerNode) converts by unchecked conversion, and `new Raw(...)` / bare values
-		// convert by unchecked conversion. Casting those only adds noise (the InnerNode over-cast
-		// regression), so they are excluded.
+		// Consider only returned values whose source types can expose incompatible parameterizations,
+		// including field reads and this.
 		switch uv := values.UnpackSoltValue(v).(type) {
 		case *values.JavaClassMember, *values.RefMember:
-			// field access (static `Class.INSTANCE` or instance `this.field`) - may need the cast, but
-			// FIRST narrow on the field's RECOVERED real generic type (same logic as inheritedFieldReturnCast):
-			// when the field carries a top-level WILDCARD whose BOUND ERASURE differs from the corresponding
-			// declared-return type argument erasure, the cast is INCONVERTIBLE after capture (e.g. guava
-			// ImmutableMultimap.asMap `return this.map` where map is `ImmutableMap<K, ? extends ImmutableCollection<V>>`
-			// and the declared return is `ImmutableMap<K, Collection<V>>`: javac captures to
-			// ImmutableMap<K, CAP#1> and the (ImmutableMap<K,Collection<V>>) cast is inconvertible). The
-			// bare field read converts by unchecked conversion (legal, warning-only), mirroring the source's
-			// @SuppressWarnings -- so suppress the cast.
-			// restores the legacy always-cast behavior for A/B.
+			// Compare the recovered field type before casting. Provably distinct capture bounds can make a
+			// direct parameterized cast inconvertible.
 
 			if fieldType := values.RecoverThisFieldInstantiatedType(funcCtx, v); fieldType != nil {
 				realStr := fieldType.String(funcCtx)
@@ -1472,21 +1034,8 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 			if !uv.IsThis {
 				return ""
 			}
-			// `return this`: `this` has the class's OWN parameterization `C<ClassTypeParams>`. A cast
-			// is needed when the declared return type is a type `this` is NOT assignable to:
-			//   - a DIFFERENT erasure (a supertype/interface `C2<..>`): erasures differ -> fall through
-			//     and cast (e.g. enum `ObjectPredicate implements Predicate<Object>` returning
-			//     `Predicate<T>`).
-			//   - the SAME class `C` but parameterized with DIFFERENT type arguments than the class's
-			//     own parameters: the `cast()` reparameterization idiom
-			//     `<N1 extends N> C<N1> cast() { return (C<N1>) this; }`. `this` is `C<N>`, NOT `C<N1>`,
-			//     so guava itself writes the unchecked cast; the decompiler dropped it (the erased cast
-			//     emits no bytecode). javac otherwise rejects "C<N> cannot be converted to C<N1>"
-			//     (guava GraphBuilder/NetworkBuilder/ValueGraphBuilder/ElementOrder.cast()).
-			// Same erasure AND the return type's args ARE exactly the class's own params (identity
-			// `return this`, e.g. `InnerNode<K,V>` in class `InnerNode<K,V>`) converts by identity and
-			// must NOT be cast (the InnerNode over-cast regression). Kill-switch
-			// legacy optionrestores the legacy "no cast on any same-erasure return this".
+			// The source type of this includes its class formals. A same-erasure return with matching
+			// arguments permits identity conversion.
 			if erasureName(retStr) == erasureName(raw.String(funcCtx)) {
 
 				if returnArgsAreClassParams(retStr, funcCtx.ClassTypeParams) {
@@ -1494,38 +1043,19 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 				}
 			}
 		case *values.JavaClassValue:
-			// A class literal `X.class` has static type `Class<X>` (X concrete), so returning it where the
-			// declared return type is `Class<...T...>` (mentions a type variable) ALWAYS conflicts:
-			// `Class<Integer>` is never `Class<T>`, so the source carried an unchecked `(Class<T>)` cast
-			// (gson Primitives.wrap `<T> Class<T> wrap(...) { ... return Integer.class; }`). The sibling
-			// `Integer.TYPE` (a field) already gets the cast via the JavaClassMember case; the class-literal
-			// value-kind was simply missing here. Reaching this branch already guarantees the return type
-			// mentions a type variable, and a literal can never be `T.class`, so this never over-casts.
-			//.
+			// The source type of a class literal includes its concrete represented type. Returning it
+			// where Class<T> is required can need an unchecked assembly of the return conversion.
 
 		case *values.NewExpression, *values.TernaryExpression:
-			// A concrete NON-GENERIC subtype constructed (`new ObjectTypeAdapter(...)`) or selected by a
-			// ternary (`cond ? this.val$adapter : null`, val$adapter a NumberTypeAdapter) and returned as
-			// a generic supertype R<T> (`TypeAdapter<T>`): the subclass FIXES R's type argument, so
-			// unchecked conversion does NOT apply and the source carried an `(R<T>)` cast (gson's
-			// TypeAdapterFactory.create family). genericReturnSubtypeCastNeeded gates it tightly (erasure
-			// must differ AND the value's class must be non-generic), so raw-generic subtypes
-			// (`new ArrayList()` -> List<T>) and identity returns are NOT over-cast.
+			// A non-generic subtype may fix a generic supertype's arguments. Check the inherited
+			// instantiation before adapting a constructor or conditional result.
 			jc, okjc := raw.(*types.JavaClass)
 			if !okjc || !genericReturnSubtypeCastNeeded(funcCtx, jc, retStr) {
 				return ""
 			}
 		case *values.FunctionCallExpression:
-			// A same-class instance call `this.getTypeAdapter(...)` whose recovered generic RETURN type
-			// is a WILDCARD parameterization of the SAME erasure as the declared return type R<T> --
-			// gson `<T> TypeAdapter<T> create(...) { ... return this.getTypeAdapter(...); }` where
-			// `getTypeAdapter` returns `TypeAdapter<?>`. The call site's FuncType.ReturnType is only the
-			// ERASED descriptor (raw `TypeAdapter`), so the real generic return is recovered from the
-			// sibling method's Signature (funcCtx.MethodSignature). javac captures the wildcard to a
-			// fresh CAP#1 and rejects `TypeAdapter<CAP#1>` -> `TypeAdapter<T>`, so the source carried an
-			// unchecked `(TypeAdapter<T>)` cast. Tightly gated (this-receiver, same-class method, return
-			// is a wildcard parameterization of the SAME erasure) so an ordinary call recovering its OWN
-			// concrete generic signature is never over-cast..
+			// Recover the exact source Signature for a same-class this invocation. A same-erasure wildcard
+			// return may require an unchecked conversion after capture.
 
 			if uv.IsStatic {
 				return ""
@@ -1554,18 +1084,8 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 	return retStr
 }
 
-// genericReturnSubtypeCastNeeded reports whether a `new X(...)` or ternary value, whose static type is
-// the non-generic class jc, returned where the declared return type is a generic type parameterized by
-// a type variable (R<T>), requires an explicit `(R<T>)` unchecked cast. It fires only when (a) jc's
-// erasure DIFFERS from R's erasure (jc is a SUBTYPE, not the same raw type -- so the InnerNode
-// `new InnerNode()` -> InnerNode<K,V> identity case is excluded) AND (b) jc is NON-GENERIC per its own
-// class Signature (SiblingClassSig). A non-generic subclass FIXES the supertype's type argument
-// (gson `ObjectTypeAdapter extends TypeAdapter<Object>` returned as `TypeAdapter<T>`), so unchecked
-// conversion does NOT apply and javac rejects it without the cast; a RAW generic subtype
-// (`new ArrayList()` -> List<T>) converts by unchecked conversion and must NOT be over-cast. The
-// bytecode's areturn guarantees jc is assignable to R's erasure, so the cast is always legal (never
-// inconvertible). Requires the cross-class resolver (jar-internal class); JDK / unknown classes are
-// skipped conservatively..
+// genericReturnSubtypeCastNeeded checks whether a non-generic subtype fixes a parameterized
+// return's inherited type arguments.
 func genericReturnSubtypeCastNeeded(funcCtx *class_context.ClassContext, jc *types.JavaClass, retStr string) bool {
 
 	if funcCtx == nil || funcCtx.SiblingClassSig == nil || jc == nil {
@@ -1600,7 +1120,7 @@ var jdkNonGenericParamSubtypes = map[string]bool{
 // type (`Map<String,Object>`, mentions no in-scope type variable) and the returned value's static type
 // is a NON-GENERIC subtype of that return's erasure whose supertype instantiation is therefore fixed and
 // distinct. Two provably-safe value shapes qualify:
-//   - a jar-internal non-generic subtype (`new AbstractEnvironment$1(this)`), confirmed by the
+//   - a jar-internal non-generic subtype, confirmed by the
 //     cross-class resolver via genericReturnSubtypeCastNeeded (0 formal params, different erasure); or
 //   - a whitelisted non-generic JDK subtype (`System.getProperties()` -> `Properties`); or
 //   - the exact 0-arg JDK static `System.getenv()`, whose JDK return is the FIXED `Map<String,String>`
@@ -1719,19 +1239,8 @@ func concreteParamReturnSubtypeRawCast(funcCtx *class_context.ClassContext, v va
 	return ""
 }
 
-// objectReturnDowncast returns the concrete reference return type to downcast a returned value to,
-// when the enclosing method's declared return type is a concrete reference type (NOT a bare type
-// variable -- that path is typeVarReturnCast) but the returned value's static type is the erased top
-// type java.lang.Object. Bytecode erases many generic / null-only locals to Object: e.g. fastjson2
-// `public static JSONObject parseObject(String)` has a null-branch slot `Object var3 = null; return
-// var3;`, which javac rejects as "incompatible types: Object cannot be converted to JSONObject". An
-// explicit downcast `(JSONObject) var3` is ALWAYS legal (Object is the supertype of every reference
-// type) and behavior-preserving: the method contract (recovered return type) guarantees the runtime
-// value is that type or null, exactly what an implicit checkcast would assert; this is what
-// CFR/Fernflower emit. Conservative guards: fires only when the value is statically Object and the
-// return type is a different, non-primitive, non-bare-type-variable reference type. Parameterized
-// targets (`List<T>`) are allowed -- `(List<T>) obj` is a legal unchecked cast. Kill-switch
-// legacy optionrestores the legacy uncast emission.
+// objectReturnDowncast recovers a concrete reference return cast from an Object-typed operand
+// when the source target requires it.
 func objectReturnDowncast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -1852,24 +1361,8 @@ func typeVarIsUnbounded(name string, ctx *class_context.ClassContext) bool {
 	return false
 }
 
-// parameterizedReturnCastValueEligible reports whether a returned value has a shape for which an
-// unchecked `X<Object>` -> `X<E>` wrapper is safe to add. It EXCLUDES exactly the poly expressions that
-// javac would type from the return target on their own (so wrapping them is at best redundant and at
-// worst breaks inference / injects a reference to an unresolved dependency type -- spring
-// `return (Mono<T>)(x.map(l -> ...))`):
-//   - a bare lambda / method-reference return (the return type itself is the lambda's target);
-//   - a zero-argument generic factory call (`of()` / `emptyIterator()`);
-//   - a call with a lambda / method-reference argument (`x.map(l -> ...)`);
-//   - a bare `this` return: `this` is ALWAYS the class's own self-parameterization `C<N>`, which either
-//     equals the return type (identity `C<N> self() { return this; }` -- no cast) or is a reparameterization
-//     `<N1 extends N> C<N1> cast() { return this; }` already handled by typeVarReturnCast. `this`'s value
-//     type renders raw (`C`) so the same-erasure guard would otherwise mis-fire an unwanted `(C<N>)(this)`.
-//
-// Everything else -- a plain variable / field / cast (`return (Multiset<E>) var0`), a ternary (arms are
-// LUB'd to `X<Object>`, which the return target cannot re-drive per-arm), and an ordinary call whose type
-// variable is pinned by its value arguments (`Iterables.filter(it, Predicates.instanceOf(cls))`) -- is a
-// case where the erasure+unbounded guards in parameterizedReturnCast already make the cast both legal and
-// needed. See parameterizedReturnCast.
+// parameterizedReturnCastValueEligible admits only shapes whose generic mismatch survives
+// return-target inference.
 func parameterizedReturnCastValueEligible(v values.JavaValue) bool {
 	v = values.UnpackSoltValue(v)
 	if ref, ok := v.(*values.JavaRef); ok && ref != nil && ref.IsThis {
@@ -1891,35 +1384,15 @@ func parameterizedReturnCastValueEligible(v values.JavaValue) bool {
 	return true
 }
 
-// parameterizedReturnCast returns the enclosing method's declared return type string to wrap the
-// returned value in an explicit unchecked cast, when that return type is a PARAMETERIZED type whose
-// EVERY top-level type argument is an in-scope type variable (or a wildcard) -- e.g. `Multiset$Entry<E>`
-// -- but the returned value's static type erases to the SAME raw class carrying a DIFFERENT (erased /
-// Object) type argument. This is the "return target-type inference" gap: guava iterators do
-// `return Multisets.immutableEntry(var2, n)` where the callee `<E> Entry<E> immutableEntry(E, int)`
-// would have inferred E from the enclosing `Entry<E>` return type, but var2 was read as Object off a
-// raw iterator, so javac reports "inference variable E has incompatible bounds: E, Object". Wrapping
-// the whole call `(Entry<E>) (Multisets.immutableEntry(var2, n))` removes the return-target inference
-// constraint (the call now infers E=Object standalone) and the same-erasure `Entry<Object>` -> `Entry<E>`
-// unchecked cast is legal (a concrete type argument would be provably distinct = inconvertible, so those
-// are excluded). Behavior-preserving, matches CFR/Fernflower. Ordered AFTER objectReturnDowncast (whose
-// Object-erased value it never overlaps, since Object's erasure differs from the parameterized target).
-// .
+// parameterizedReturnCast adapts a same-erasure value to a return parameterized by in-scope
+// variables or wildcards.
 func parameterizedReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
 	}
 
-	// Only wrap a returned value whose type variable CANNOT be recovered by javac's own return-target
-	// inference (otherwise the cast is at best redundant and at worst BREAKS a working poly expression --
-	// wrapping strips target typing, and if the return-type erasure is an unresolved dependency type the
-	// added reference becomes a fresh "cannot find symbol", e.g. spring `return (Mono<T>)(x.map(l -> ...))`
-	// where reactor Mono is off the classpath). Eligible shapes:
-	//   - a ternary: its arms are LUB'd to `X<Object>`, which the return target cannot re-drive per-arm;
-	//   - a method call PINNED to Object by a concrete argument (guava `immutableEntry(objVal, n)`): the
-	//     argument forces the type var to Object, so target inference genuinely fails without the cast.
-	// A zero-argument factory (`of()` / `emptyIterator()`) or a call with a lambda/method-ref argument is a
-	// poly expression that infers correctly from the return target on its own -- excluded.
+	// Require an operand whose source type is fixed independently of the return. A cast on a poly
+	// invocation would remove its target.
 	if !parameterizedReturnCastValueEligible(v) {
 		return ""
 	}
@@ -1952,18 +1425,8 @@ func parameterizedReturnCast(funcCtx *class_context.ClassContext, v values.JavaV
 	if erasureName(vStr) != erasureName(retStr) {
 		return ""
 	}
-	// Per-position cast-legality gate. A same-erasure `X<va...>` -> `X<ta...>` cast is only emitted when
-	// EVERY target arg ta is legal from the value's corresponding arg va, per javac's cast-conversion
-	// rules (getting this wrong turns a recompile error into a different inconvertible-types error):
-	//   - ta is an UNBOUNDED bare type variable (sole Object bound): always legal (`X<anything>` -> `X<E>`
-	//     is an unchecked widening). A BOUNDED var (`C extends Comparable`) is inconvertible from Object
-	//     and is EXCLUDED (leaves `ContiguousSet<C>` etc. to their own working target-type inference).
-	//   - ta is a WILDCARD (`?` / `? extends X` / `? super X`): legal only when va is itself the unbounded
-	//     wildcard `?` OR the value is raw (both admit an unchecked cast to any same-erasure wildcard --
-	//     guava `TypeToken<? super T> boundAsSuperclass(){ return of(bound); }` where `of` returns
-	//     `TypeToken<?>`). A CONCRETE va (`Object` / `String`) -> `? extends X` would be provably distinct
-	//     = inconvertible, so that combination bails.
-	//   - any other ta (a concrete `List<V>`, `Comparator<Object>`): bail.
+	// Check each pair of type arguments for a legal same-erasure cast. Different wildcard bounds
+	// or provably distinct invariant arguments can make the cast inconvertible.
 	valArgs, valParam := topLevelTypeArgs(vStr)
 	for i, ta := range args {
 		if typeVarIsUnbounded(ta, funcCtx) {
@@ -1982,21 +1445,8 @@ func parameterizedReturnCast(funcCtx *class_context.ClassContext, v values.JavaV
 	return retStr
 }
 
-// inheritedFieldReturnCast returns the enclosing method's declared parameterized return type string to
-// wrap a returned `this.field` read in an unchecked cast, when the field's RECOVERED real generic type
-// shares the return type's raw erasure but carries a top-level WILDCARD argument that the return type
-// pins to a concrete parameterization. The decompiler renders a plain / inherited field read as its raw
-// erasure (it is not instantiated at the read site), so it emits a bare `return this.field` that javac
-// rejects once it resolves the field's TRUE declared generic type: guava RegularImmutableSortedSet<E>
-// `Comparator<Object> unsafeComparator() { return this.comparator; }` where `comparator` is inherited
-// from ImmutableSortedSet as `Comparator<? super E>` -- javac reports "Comparator<CAP#1> cannot be
-// converted to Comparator<Object>". The field's real type is recovered by the same cross-class hierarchy
-// walk that powers inherited-field receiver typing (values.RecoverThisFieldInstantiatedType). Restricted
-// to a WILDCARD-parameterized source: a `X<? ...>` -> same-erasure `X<concrete>` cast is an unchecked
-// conversion (always legal), whereas a fully-CONCRETE source (`List<Integer>` -> `List<String>`) would
-// be inconvertible and is excluded. Complements parameterizedReturnCast (which handles a type-variable /
-// wildcard RETURN target and bails on a concrete one like `Comparator<Object>`). Kill-switch
-// legacy option.
+// inheritedFieldReturnCast recovers a same-erasure unchecked return view when the field
+// Signature exposes a wildcard capture.
 func inheritedFieldReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) string {
 	if funcCtx == nil || v == nil {
 		return ""
@@ -2039,16 +1489,8 @@ func inheritedFieldReturnCast(funcCtx *class_context.ClassContext, v values.Java
 	if !hasWildcard {
 		return ""
 	}
-	// T1(b) regression guard: a wildcard source casts to a same-erasure target by unchecked conversion
-	// ONLY when each wildcard's bound ERASURE matches the corresponding target argument's erasure (or
-	// the wildcard is unbounded). When the wildcard bound is a DIFFERENT class (e.g. field
-	// `ImmutableMap<K, ? extends ImmutableCollection<V>>` returned as `ImmutableMap<K, Collection<V>>`),
-	// javac captures the wildcard to CAP#1 and the cast `ImmutableMap<K,CAP#1> -> ImmutableMap<K,Collection<V>>`
-	// is INCONVERTIBLE (Collection<V> is neither ImmutableCollection<V> nor its supertype in the captured
-	// type). In that case the field read must render BARE (`return this.field`) -- javac accepts it as an
-	// unchecked conversion with only a warning, mirroring the original source's @SuppressWarnings. Only
-	// block the cast when a wildcard bound erasure disagrees with its target peer; the working cases
-	// (`Comparator<? super E>` -> `Comparator<Object>`, bound Object == target Object) keep the cast.
+	// A different upper-bound erasure can make the direct cast inconvertible
+	// after wildcard capture. Leave those cases to the raw-erasure return path.
 	retArgs, _ := topLevelTypeArgs(retStr)
 	if len(retArgs) == len(realArgs) {
 		for i, ra := range realArgs {
@@ -2065,15 +1507,7 @@ func inheritedFieldReturnCast(funcCtx *class_context.ClassContext, v values.Java
 	return retStr
 }
 
-// wildcardExtendsBoundErasure returns the dotted raw class name of an `? extends` wildcard argument's
-// UPPER bound, or "" for any other form (unbounded `?`, `? super X`, or non-wildcard). Used by the
-// return-cast guards to detect the specific inconvertible-after-capture case: a `? extends ConcreteClass`
-// source whose bound ERASURE differs from the cast target's corresponding argument erasure (e.g.
-// `ImmutableMap<K, ? extends ImmutableCollection<V>>` cast to `ImmutableMap<K, Collection<V>>`:
-// javac captures to ImmutableMap<K,CAP#1> and rejects the cast, whereas the bare read is an unchecked
-// conversion). The `? super X` case is deliberately NOT covered: its lower bound X is unrelated to the
-// cast legality (a `Comparator<? super E>` -> `Comparator<Object>` cast is a LEGAL unchecked conversion
-// that the bare read needs), so reporting it would make the guard over-block and regress those sites.
+// wildcardExtendsBoundErasure returns the erased upper bound of an extends wildcard.
 func wildcardExtendsBoundErasure(wildcardArg string) string {
 	s := strings.TrimSpace(wildcardArg)
 	if !strings.HasPrefix(s, "?") {
@@ -2091,17 +1525,8 @@ func wildcardExtendsBoundErasure(wildcardArg string) string {
 	return erasureName(rest)
 }
 
-// typeVarFieldStoreCast returns the bare class-scope type variable (e.g. "K") to cast the stored
-// value to when assigning into a SAME-CLASS field that is declared as that type variable but the
-// stored value's static type is a DIFFERENT reference type (Object or the erased bound). Bytecode
-// erases a type-variable field to its bound, so `this.key = objExpr` (objExpr typed Object, as a raw
-// `keys[]` element read produces) fails "incompatible types: Object cannot be converted to K"; the
-// source originally carried an explicit `(K)` cast (guava CompactHashMap.MapEntry). The cast is
-// unchecked but behavior-preserving (the field erases to Object at runtime), matching CFR/Fernflower.
-// Only same-class fields qualify because their declared type variable is only known for the class
-// being rendered (funcCtx.FieldTypeVars). Returns "" for non-field LHS, foreign fields, non-type-var
-// fields, primitive/nil values, null literals, or values already rendering as the type variable.
-// disables it.
+// typeVarFieldStoreCast recovers an erased cast from the stored value to a same-class field's
+// declared type variable.
 func typeVarFieldStoreCast(funcCtx *class_context.ClassContext, left values.JavaValue, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -2161,19 +1586,8 @@ func typeVarFieldStoreCast(funcCtx *class_context.ClassContext, left values.Java
 	return tv
 }
 
-// wildcardFieldStoreCast returns the parameterized declared type (e.g. "Class<? super T>") to cast a
-// value stored into a SAME-CLASS field whose generic Signature is a parameterization that MENTIONS a
-// class type variable AND carries a wildcard (e.g. `Class<? super T> rawType`), when the stored value
-// erases to the SAME raw type but is NOT already that exact parameterization -- gson TypeToken
-// `this.rawType = $Gson$Types.getRawType(this.type)` where getRawType returns `Class<?>`. The call site
-// carries only the erased descriptor (raw `Class`), so JavaJive cannot see the conflict, but javac uses
-// getRawType's real signature `Class<?>` -> captures to `Class<CAP#1>`, not assignable to
-// `Class<? super T>`; the source carried an unchecked `(Class<? super T>)` cast. The cast is unchecked
-// but nested invariant arguments can still make that DIRECT cast illegal in source, despite equal
-// erasures. Rendering can first restore a separately proved erased store view. This helper is gated
-// to a wildcard-bearing, type-var-mentioning
-// same-class field so a fully-concrete or non-type-var generic field is never over-cast. Kill-switch
-// legacy option.
+// wildcardFieldStoreCast recovers the unchecked cast required for a same-erasure field
+// assignment to a parameterization with wildcards and class formals.
 func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -2232,17 +1646,7 @@ func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value val
 	if erasureName(vtStr) != erasureName(fieldTypeStr) {
 		return ""
 	}
-	// Normally an already-exact parameterization (vtStr == fieldTypeStr) needs no cast. The ONE
-	// exception is a ternary (conditional) value: it is a poly expression whose type is computed as the
-	// merge/LUB of its two arms (TernaryExpression.Type -> MergeTypes), and an unresolved merge silently
-	// keeps the FIRST arm's type. So `this.comparator = cond ? var1 : NATURAL_ORDER` reports var1's exact
-	// `Comparator<? super K>` type, hiding that the other arm (`NATURAL_ORDER`, a `Comparator<Comparable>`)
-	// is NOT assignment-compatible -> javac "bad type in conditional expression". An explicit
-	// `(Comparator<? super K>)(...)` re-targets the whole conditional as a poly expression so BOTH arms are
-	// checked against (and unchecked-converted to) the field type, which recompiles (gson LinkedTreeMap /
-	// LinkedHashTreeMap NATURAL_ORDER). Casting a ternary to its own already-reported type is harmless when
-	// both arms truly match, so this stays gated to ternary values only. Kill-switch is the parent's
-	// legacy option.
+	// Check conditional arms separately because the merged type can hide an incompatible branch.
 	if vtStr == fieldTypeStr {
 		if _, isTernary := values.UnpackSoltValue(value).(*values.TernaryExpression); !isTernary {
 			return ""
@@ -2251,18 +1655,8 @@ func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value val
 	return fieldTypeStr
 }
 
-// parameterizedFieldStoreRawCast returns the RAW erased name of a SAME-CLASS field's declared type
-// (e.g. "Iterable") to wrap the stored value in an unchecked raw cast, when the field's generic
-// Signature is a FULLY-CONCRETE parameterization (no wildcard) `X<A>` and the stored value's static type
-// is `X<B>` -- SAME raw erasure, DIFFERENT type arguments. That is an invariant mismatch javac rejects
-// ("Iterable<RangeMapEntry<K,V>> cannot be converted to Iterable<Entry<Range<K>,V>>"); the source
-// carried an explicit raw cast (guava TreeRangeMap$AsMapOfRanges `this.entryIterable = (Iterable)
-// entryIterable`, needed once the ctor param is recovered as `Iterable<RangeMapEntry<K,V>>` rather than
-// erased). A raw cast to the value's OWN erasure is ALWAYS legal and the raw -> parameterized field
-// assignment is an unchecked conversion, so this can only ever FIX a mismatch, never introduce one. A
-// wildcard-bearing field is left to wildcardFieldStoreCast; a bare type-var field to
-// typeVarFieldStoreCast; a raw or already-identical value needs no cast. Kill-switch
-// legacy option.
+// parameterizedFieldStoreRawCast bridges an invariant mismatch between same-erasure concrete
+// field and operand types.
 func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -2330,13 +1724,8 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 		return ""
 	}
 	vtStr := vt.String(funcCtx)
-	// `this` reads as the RAW enclosing class (its value type carries no type arguments), but javac types
-	// it as the class's OWN parameterization `ThisClass<ownParams>`. A `this.field = this` where the field
-	// is `ThisClass<swappedOrOtherArgs>` (e.g. guava RegularImmutableBiMap's `inverse` field declared
-	// `RegularImmutableBiMap<V, K>` assigned `this` of type `RegularImmutableBiMap<K, V>`) is the same
-	// invariant mismatch, just hidden behind the raw `this` value type. Reconstruct `this`'s own
-	// parameterization so the same-raw-different-args logic below fires. Kill-switch is the parent's
-	// legacy option.
+	// The source type of this includes the current class's formals. A field with reordered
+	// invariant arguments needs an unchecked conversion.
 	if ref, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && ref.IsThis {
 		if !strings.Contains(vtStr, "<") && len(funcCtx.ClassTypeParams) > 0 {
 			vtStr = vtStr + "<" + strings.Join(funcCtx.ClassTypeParams, ", ") + ">"
@@ -2401,23 +1790,8 @@ func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, val
 	return calleeSig != "" && len(types.MethodFormalTypeParamNames(calleeSig)) > 0
 }
 
-// wildcardReturnFieldStoreCast returns a SAME-CLASS field's declared parameterized type string to wrap a
-// stored instance-call value in an unchecked cast, when the call's RECOVERED instantiated return type
-// shares the field's raw erasure but carries a top-level WILDCARD argument that the field pins to a
-// concrete parameterization. The call's return renders as its raw descriptor erasure (a jar-internal
-// generic return is not instantiated at the call site), so `this.field = recv.m()` emits no cast, but
-// javac types the call from the callee's TRUE generic return and rejects the invariant mismatch: guava
-// ImmutableSortedMap$SerializedForm ctor `this.comparator = var1.comparator()` where `var1` is
-// `ImmutableSortedMap<?,?>` and `ImmutableSortedMap.comparator()` returns `Comparator<? super K>`
-// (captured `Comparator<CAP#1>`), assigned into the field `Comparator<Object>` -- javac reports
-// "Comparator<CAP#1> cannot be converted to Comparator<Object>". The call's instantiated return is
-// recovered via the sibling hierarchy walk (types.ResolveInstantiatedReturnType), the same machinery
-// parameterizedReturnRawBridge uses. A wildcard-source same-erasure cast is an unchecked conversion
-// (always legal); a fully-concrete source (`List<Integer>` -> `List<String>`) would be inconvertible and
-// is excluded by the wildcard gate. Complements the two existing field-store casts, which never see this
-// shape: wildcardFieldStoreCast needs a WILDCARD-bearing field (this one is concrete),
-// parameterizedFieldStoreRawCast needs the VALUE to already RENDER parameterized (this call renders raw).
-// .
+// wildcardReturnFieldStoreCast compares a call's instantiated wildcard return with the
+// same-erasure field Signature.
 func wildcardReturnFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -2488,22 +1862,8 @@ func wildcardReturnFieldStoreCast(funcCtx *class_context.ClassContext, left, val
 	return ""
 }
 
-// subtypeValueFieldStoreCast returns a SAME-CLASS field's declared parameterized type string to wrap a
-// stored value in an unchecked cast, when the value's ERASURE is a PROPER (jar-internal) SUBTYPE of the
-// field's erasure and the field's top-level type arguments are all TYPE VARIABLES / wildcards. guava
-// EndpointPairIterator<N> ctor `this.successorIterator = ImmutableSet.of().iterator()`: the field is
-// `Iterator<N>`, but `ImmutableSet.of().iterator()` returns `UnmodifiableIterator<Object>` (the
-// zero-arg factory `of()` infers `<Object>` with no target-typing across the `.iterator()` chain), so
-// javac reports "UnmodifiableIterator<Object> cannot be converted to Iterator<N>". The decompiler
-// renders the value's receiver raw, so no cast is emitted. Casting ANY subtype of `Iterator` to
-// `Iterator<N>` (N a type variable) is UNCONDITIONALLY legal -- an unchecked widening to the supertype
-// interface whose type argument is a variable is never "provably distinct", regardless of the value's
-// real inferred argument -- which is exactly why this stays safe where a same-erasure nested cast would
-// not. Restricted to a PROPER subtype (same-erasure is parameterizedFieldStoreRawCast's job) proven via
-// the jar-internal supertype walk (funcCtx.SiblingSuperTypes / IsSubtypeVia; a JDK-only relation is not
-// provable and declines), and to a field whose args are all type-variables/wildcards (a concrete arg
-// could be provably distinct from the subtype value's inferred arg). Kill-switch
-// legacy option.
+// subtypeValueFieldStoreCast checks a proper subtype against a field parameterized by type
+// variables or wildcards.
 func subtypeValueFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -2539,14 +1899,8 @@ func subtypeValueFieldStoreCast(funcCtx *class_context.ClassContext, left, value
 	if !strings.Contains(fieldTypeStr, "<") {
 		return ""
 	}
-	// Every top-level field type argument must be an UNBOUNDED type variable or a wildcard, so the cast
-	// `(X<..>)(subtypeValue)` is never provably distinct from the value's real (unknown) inferred args.
-	// A BOUNDED variable (`C extends Comparable`) must be EXCLUDED: `Iterator<Object>` -> `Iterator<C>`
-	// is then provably distinct (C can never be Object) = inconvertible, AND the assignment-context
-	// target-typing that made the original compile (`this.elemItr = Iterators.emptyIterator()` infers
-	// T=C) would be DESTROYED by wrapping the value in a cast (a cast is not an inference target). Only
-	// an unbounded variable both keeps the cast legal and is a case where the chained/broken-inference
-	// value genuinely needs it (guava EndpointPairIterator `N extends Object`).
+	// Admit only unbounded variables and wildcards before adding an unchecked subtype cast. A
+	// stricter bound can make the parameterizations provably distinct.
 	fargs, ok := topLevelTypeArgs(fieldTypeStr)
 	if !ok || len(fargs) == 0 {
 		return ""
@@ -2623,11 +1977,7 @@ func erasureName(s string) string {
 	return strings.TrimSpace(raw.String())
 }
 
-// isObjectParameterized reports whether a rendered type is a parameterization whose type
-// arguments are ALL java.lang.Object (`JsonDeserializer<Object>`, `Foo<Object, Object>`).
-// Mixed args (`Map<String, Object>`), type variables (`List<T>`), wildcards, and nested
-// generics return false. Gates wildcardObject*RawBridge so it cannot steal List<T> /
-// Imm<K,V> / ThisReparamSeed<N> reconstructs.
+// isObjectParameterized recognizes parameterizations whose arguments are all Object.
 func isObjectParameterized(s string) bool {
 	i := strings.IndexByte(s, '<')
 	if i < 0 {
@@ -2773,18 +2123,8 @@ func narrowingReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue
 	return ""
 }
 
-// narrowingInitCast returns the cast type name ('byte'/'char'/'short') when a local is declared
-// with a narrowing-of-int slot type but its initializer is int-valued. Per JLS the initializer is
-// always int-promoted for arithmetic/bitwise/shift expressions, so assigning it to a byte/char/short
-// local without a cast is a 'possible lossy conversion' javac error (e.g. commons-codec
-// PureJavaCrc32C: `byte x = (arr[i] ^ crc) & 255`). Wrapping the initializer in an explicit cast
-// is a pure rendering fix — the recompiled bytecode is behaviorally identical.
-// intCategoryWiderThan reports whether slot type a is `int` while initializer type b is one of the
-// narrower int-category primitives (byte/char/short). It is used to choose the declared type of a
-// local whose slot was unified to int (because a later store assigns an int-valued expression) but
-// whose first/initializer value is a narrower type that widens to int implicitly. Only the widening
-// to int is recognized (the only widening the slot-merge in AssignVar produces); boolean and the
-// non-int categories are excluded by the underlying name checks.
+// narrowingInitCast restores a narrowing conversion when an int-valued expression initializes
+// a byte, short or char local.
 func intCategoryWiderThan(a types.JavaType, b types.JavaType) bool {
 	if a == nil || b == nil {
 		return false
@@ -2823,9 +2163,7 @@ func narrowingInitCast(slotType types.JavaType, valueType types.JavaType) string
 	return ""
 }
 
-// concreteNumericDeclFQNs is the set of boxed primitive types (Integer/Long/Double/Float/Short/Byte)
-// that extend java.lang.Number. A slot first seen storing one of these may be widened to Number when
-// a later reassignment stores an incompatible sub-type (fastjson2 ObjectWriterCreatorASM.gwFieldName).
+// concreteNumericDeclFQNs lists boxed primitive subclasses of Number.
 var concreteNumericDeclFQNs = map[string]bool{
 	"java.lang.Integer": true, "java.lang.Long": true, "java.lang.Double": true,
 	"java.lang.Float": true, "java.lang.Short": true, "java.lang.Byte": true,
@@ -2851,21 +2189,8 @@ func numericSlotWiderThan(a types.JavaType, b types.JavaType) bool {
 	return concreteNumericDeclFQNs[bf]
 }
 
-// refSlotWiderThanLUB reports whether the slot type (`a`) was widened by a sibling-arm merge to a
-// LUB that strictly contains the initializer's type (`b`) — i.e. b is-a a but a != b and neither is
-// java.lang.Object. This drives `Node varN = commentRef;` declaration rendering when a slot first
-// seen storing a concrete type (Comment) is later widened to a cross-class LUB (Node) by an arm
-// merge (jsoup XmlTreeBuilder.insert: `Comment var3 = var2; ... var3 = new XmlDeclaration();` — the
-// sibling arm stores XmlDeclaration, the slot ref widens to Node, but the first-decl RHS is still
-// the Comment-typed var2, so the declaration would render `Comment var3` and the XmlDeclaration
-// reassign fails). Object is excluded: an Object widening smashes member-access uses (the §8a
-// widen-to-Object read-side regressions), so only genuine non-Object LUB supertypes are adopted.
-//
-// The widening is gated to a JavaRef RHS (a cross-arm copy of another variable): a method-call /
-// new-expression initializer carries the source's declared return type, which a non-Object LUB
-// supertype (e.g. Member vs the correct Executable) can widen AWAY from and smash downstream
-// member-access receivers (spring ObjectToObjectConverter.getValidatedExecutable regressed when
-// widened to the wrong LUB Member). A variable-to-variable copy has no such dependency.
+// refSlotWiderThanLUB reports when a sibling-arm merge widened a local to a known supertype
+// above its initializer. Object is excluded to preserve downstream member access.
 func refSlotWiderThanLUB(funcCtx *class_context.ClassContext, rhs values.JavaValue, a types.JavaType, b types.JavaType) bool {
 	if a == nil || b == nil {
 		return false
@@ -2954,40 +2279,8 @@ func (a *AssignStatement) ReplaceVar(oldId *utils.VariableId, newId *utils.Varia
 	}
 }
 
-// arrayStoreRHS renders the right-hand side of an array-element store. The JVM has no boolean type on
-// the operand stack: `boolean[] a; a[i] = true;` compiles to iconst_1 + bastore, so the stored value
-// reaches the decompiler as an int literal (1) whose static type is int, not boolean. Rendering it
-// verbatim yields `a[i] = 1`, which javac rejects ("int cannot be converted to boolean"). When the
-// array's element type is boolean and the value is an int literal, render it as true/false. bastore is
-// shared with byte[] and the remaining primitive array stores all accept a fitting int constant, so
-// boolean is the only element type that needs this coercion.
-// typeVarArrayElementStoreCast returns the bare class-scope type variable to cast the RHS of a
-// SAME-CLASS type-variable-array ELEMENT store -- `this.buffer[i] = objExpr` / `this.values[r][c] =
-// objExpr` where the field is declared `T[]` / `V[][]`. The array's component type is the type
-// variable (T / V), but the value flowing in is the erased `Object` (a raw `Iterator.next()`,
-// `Map.Entry.getValue()`, or another erased field/array read), so the source carried an unchecked
-// `(T)` cast that the `aastore` opcode erased to a no-op (T erases to its Object bound). Without it
-// javac -- re-checking against the declared `T[]` -- rejects `Object cannot be converted to T` (guava
-// TopKSelector `buffer[i]`, HashBiMap `keys[i]`/`values[i]`, DenseImmutableTable `values[r][c]`,
-// ImmutableSortedMultiset$SerializedForm `elements[i]`). This is the array-element analogue of
-// typeVarFieldStoreCast (whole-field store) and the LHS counterpart of expression.go's
-// typeVarArrayArgCast (call argument).
-//
-// The element type variable is read from the field's recorded generic Signature (FieldTypeVar, e.g.
-// `keys` -> `K[]`) rather than the value's possibly-erased Type(), so it matches EXACTLY the array
-// field declaration the dumper emits. A LOCAL / parameter whose declared type is a type-var array
-// (`T[] var1` in `<T> T[] toArray(T[])`) is recovered from the slot's Type() instead -- FieldTypeVar
-// does not see method-scope formals (commons-collections4 AbstractLinkedList.toArray). Tightly gated:
-//   - the LHS is a (possibly nested) array-element access whose base is a same-class field (`this.f`
-//     or `CurrentClass.f`) OR a JavaRef local declared as a type-var array;
-//   - the index dimension count equals the array depth (a PARTIAL index leaves an array type
-//     variable `V[]`, not a bare `V` -- storing a whole sub-array is a different, array-typed
-//     assignment and must not take a scalar `(V)` cast);
-//   - the resulting component is a denotable in-scope type variable;
-//   - the value is a non-null reference whose rendered type is not already that type variable (a null
-//     literal and an already-T value need no cast; a primitive cannot reach an aastore).
-//
-// =1.
+// arrayStoreRHS restores source boolean and narrow primitive array element conversions that
+// the JVM store represents implicitly.
 func typeVarArrayElementStoreCast(funcCtx *class_context.ClassContext, member *values.JavaArrayMember, value values.JavaValue) string {
 
 	if funcCtx == nil || member == nil || value == nil {
@@ -3088,21 +2381,14 @@ func arrayStoreRHS(member *values.JavaArrayMember, value values.JavaValue, funcC
 					return "true"
 				}
 			}
-			// A non-literal int RHS into a boolean[] element (`boolArr[i] = cond ? 1 : 0`, spring ASM
-			// ClassReader.readTypeAnnotationTarget / AttributeMethods.<init>) is a boolean materialized as
-			// an int; Java rejects the implicit int->boolean store. Retype the 0/1 diamond to boolean and
-			// fold it (`cond ? 1 : 0` -> `cond`). CoerceBooleanAssignRHS no-ops on already-boolean values.
+			// A conditional that materializes a boolean as 0 or 1 can supply a boolean array store
+			// directly.
 			if coerced := values.CoerceBooleanAssignRHS(elem, value, funcCtx); coerced != value {
 				return coerced.String(funcCtx)
 			}
 		}
-		// Narrowing cast for byte[]/char[]/short[] element stores. bastore/castore/sastore implicitly
-		// truncate the int on the stack to the element width, but Java source assignment context (JLS
-		// 5.2) forbids the implicit int->byte/char/short narrowing, so `arr[i] = intValue` is a
-		// "possible lossy conversion" error (commons-codec QCodec `out[i] = b` where b is int-typed).
-		// The explicit cast reproduces the truncation the opcode already performs, so it is
-		// behaviorally identical; only int-typed values need it (a value already byte/char/short
-		// widens to int and back without change, and long/float/double cannot reach these arrays).
+		// JVM array stores truncate to byte, char or short width. An int-valued source assignment
+		// needs the corresponding narrowing cast under JLS 5.2.
 		if member.Type() != nil {
 			if cast := narrowingInitCast(member.Type(), value.Type()); cast != "" {
 				return fmt.Sprintf("(%s) (%s)", cast, value.String(funcCtx))
@@ -3178,11 +2464,8 @@ func ternaryHasClassLiteralArm(tern *values.TernaryExpression) bool {
 	return false
 }
 
-// localDeclType is the type rendered for an ordinary local declaration. Multi-catch union
-// types (`A | B`) are legal only in `catch (A | B e)`; hoisting that slot to a bare
-// `A | B varN;` is invalid Java (jackson FromStringDeserializer). Collapse to Exception
-// so the later `varN = e` from the catch still type-checks. Kill-switch:
-// legacy option.
+// localDeclType reduces a multi-catch union to Exception in an ordinary local declaration.
+// Union syntax is available only in a catch parameter.
 func isMultiCatchType(t types.JavaType) bool {
 	if t == nil {
 		return false
@@ -3250,9 +2533,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		}
 		return fmt.Sprintf("%s = %s", left, right)
 	}
-	// Re-insert the `? 1 : 0` coercion when an intrinsically-boolean value (a `&`/`|`/`^` boolean
-	// connective or a boolean ternary, NOT a bare ref) is assigned to an int target: javac elided it
-	// because the boolean is already 0/1 on the stack (guava DoubleMath/LongMath, ImmutableSortedMap).
+	// Recover the integer view of an intrinsically boolean expression stored in an int slot.
 	targetView := a.LeftValue.Type()
 	if ref, ok := a.LeftValue.(*values.JavaRef); ok && ref.WebDeclType != nil {
 		targetView = ref.WebDeclType
@@ -3321,15 +2602,8 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 				}
 			}
 		}
-		// A ternary with a class-literal arm (`cond ? Foo.class : classField`) is a java.lang.Class
-		// value, but the arm's JavaValue.Type() reports the *referenced* class (Foo) to drive bare
-		// `Foo.class` rendering, so the arm-merge collapses to the arms' LUB (Object for a
-		// Class-object-vs-Object.class pair) and the RHS ternary reports `Object`. The slot ref, by
-		// contrast, was minted from the fresh arm-merge and already resolved to the correct `Class`.
-		// Prefer the (narrower, authoritative) ref type here so `var.getModifiers()/getName()` recompile
-		// (spring-core cglib Enhancer.generateClass). Guarded to only NARROW toward the ref when the ref
-		// is a subtype of the RHS type, so it never widens away from a precise RHS. Shares the
-		// class-literal.
+		// A class literal arm contributes a Class value to a conditional. Prefer the narrower
+		// assignable Class type proved for the merged local.
 
 		if tern, ok := values.UnpackSoltValue(a.JavaValue).(*values.TernaryExpression); ok && ternaryHasClassLiteralArm(tern) {
 			// The slot ref (LeftValue) is minted from the FRESH arm-merge (class-literal arm counted
@@ -3372,25 +2646,12 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 			// embedded type and not the union itself.
 			declType = localDeclType(declType)
 		}
-		// When the slot's resolved type is a WIDER int-category primitive than the initializer's
-		// type, declare with the slot type so the initializer widens implicitly. The slot gets
-		// widened to int when a later reassignment stores an int-valued expression into a slot first
-		// seen as byte/char/short (commons-codec QuotedPrintableCodec.getUnsignedOctet:
-		// `int o = bytes[i]; if (o < 0) o = 256 + o;` — slot is int, the baload initializer is byte).
-		// Without this the variable is declared `byte o = bytes[i]` and the `o = 256 + o` reassign is
-		// a "possible lossy conversion from int to byte" error; casting the reassign to byte would be
-		// SEMANTICALLY WRONG (it truncates 255 back to -1), so the correct fix is the wider int decl.
+		// Prefer the wider int-category local type when later stores need the full range. The
+		// initializer widens implicitly.
 		if lt := a.LeftValue.Type(); intCategoryWiderThan(lt, declType) {
 			declType = lt
 		}
-		// When the slot's resolved type is java.lang.Number (or another boxed-numeric supertype) but
-		// the initializer is a concrete numeric sub-type (Integer/Long/...), declare at the slot type
-		// so a later incompatible numeric reassignment compiles (fastjson2 ObjectWriterCreatorASM.
-		// gwFieldName: slot resolved to Number, initializer `Integer.valueOf(0)` → `Integer var11`,
-		// but a switch-case stores `Long.valueOf(...)` → "Long cannot be converted to Integer").
-		// Declaring `Number var11 = Integer.valueOf(0)` is valid: Integer is-a Number. This mirrors
-		// the int-category widening above but for the boxed-numeric hierarchy. Kill-switch:
-		// legacy option.
+		// Use the resolved numeric supertype when the local can later receive another boxed subtype.
 
 		if lt := a.LeftValue.Type(); numericSlotWiderThan(lt, declType) {
 			declType = lt
@@ -3482,11 +2743,8 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 				}
 			}
 		}
-		// Narrowing cast for byte/char/short locals: JLS promotes these types to int in any
-		// arithmetic/bitwise/shift expression, so `byte x = (arr[i] ^ crc) & 255` is int-valued at
-		// the source level even though the slot is byte (commons-codec PureJavaCrc32C). When the
-		// slot type is a narrowing-of-int and the initializer is int-typed, keep the slot type as
-		// the declaration and wrap the initializer in an explicit cast — mirrors ReturnStatement.
+		// Arithmetic, bitwise and shift operators promote narrow integer operands to int under JLS
+		// 5.6. Restore the cast before a narrow local initializer.
 		if cast := narrowingInitCast(a.LeftValue.Type(), declType); cast != "" {
 			assign = fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, a.JavaValue.String(funcCtx))
 			declType = a.LeftValue.Type()
@@ -3495,19 +2753,8 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		declType = localDeclType(declType)
 		return declType.String(funcCtx) + " " + assign
 	} else {
-		// Narrowing REASSIGNMENT to a byte/char/short target (field/local) whose RHS is int-typed:
-		// `this.quote = cond ? '\'' : '"'` compiles to a ternary pushing the char constants as ints
-		// (the JVM stack has no char category) followed by `putfield ... C`, which truncates
-		// implicitly, so no i2c opcode is emitted and the value reaches us int-typed. Rendered
-		// verbatim that is `this.quote = cond ? 39 : 34`, which javac rejects in assignment context
-		// (JLS 5.2: "possible lossy conversion from int to char"; a non-constant conditional is not a
-		// constant expression, so constant-narrowing does not apply). The declare branch above and the
-		// array-element store (arrayStoreRHS) already insert this cast; mirror them here so plain
-		// reassignments to narrow primitive fields/locals recompile (fastjson2 JSONWriter.quote,
-		// JSONReaderUTF8 char writes). The explicit cast reproduces exactly the truncation the store
-		// opcode performs, so it is behaviorally identical. Values already typed char/byte/short (and
-		// those carrying an i2c/i2b/i2s cast) report a non-int type, so narrowingInitCast returns ""
-		// and they are untouched.=1.
+		// Restore narrowing on reassignment to a byte, char or short target when the JVM store
+		// truncates an int value implicitly.
 		if a.LeftValue != nil && a.JavaValue != nil {
 			if cast := narrowingInitCast(a.LeftValue.Type(), a.JavaValue.Type()); cast != "" {
 				return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
@@ -3519,9 +2766,8 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		if cast := typeVarFieldStoreCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 		}
-		// Wildcard-parameterized same-class field store: `this.rawType = call()` where rawType is
-		// `Class<? super T>` and the call returns `Class<?>` needs an explicit unchecked
-		// `(Class<? super T>)` cast (gson TypeToken). See wildcardFieldStoreCast.
+		// Restore the unchecked field store conversion when capture prevents assignment to the
+		// declared wildcard parameterization.
 		if cast := wildcardFieldStoreCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			raw := a.wildcardFieldStoreErasure(funcCtx, rhsVal)
 			expression := rhsVal.String(funcCtx)
@@ -3544,25 +2790,17 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		if cast := wildcardReturnFieldStoreCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 		}
-		// Proper-subtype value into a type-variable-parameterized field (`this.successorIterator =
-		// ImmutableSet.of().iterator()` -> field `Iterator<N>`, value a subtype `UnmodifiableIterator`):
-		// wrap in `(X<typevars>)`. See subtypeValueFieldStoreCast.
+		// Check whether a subtype store needs the field's parameterized source view.
 		if cast := subtypeValueFieldStoreCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 		}
-		// A LOCAL variable declared as an invariant parameterization mentioning a type variable
-		// (`Class<T> var1`) REASSIGNED from a method call of the SAME erasure whose true generic return
-		// is assignment-incompatible (`var1 = var1.getSuperclass()`, where getSuperclass() returns
-		// `Class<? super T>` -> capture, NOT assignable to `Class<T>`): the source carried a raw
-		// `(Class)` cast that bytecode erased. See parameterizedLocalReassignRawCast (objenesis
-		// SerializationInstantiatorHelper / PercSerializationInstantiator).
+		// A same-erasure invocation result may need a raw cast when its wildcard type conflicts with
+		// the local's invariant declaration.
 		if cast := parameterizedLocalReassignRawCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 		}
-		// A LOCAL / parameter declared as a bare type variable (`T var1`) REASSIGNED from an
-		// erased Object call (`var1 = rawTransformer.transform(var1)`): bytecode dropped the
-		// source's unchecked `(T)` cast. See typeVarLocalReassignCast (commons-collections4
-		// ChainedTransformer / TransformedList$TransformedListIterator).
+		// Recover an erased type-variable cast before reassigning a value to a local or parameter
+		// declared with that formal.
 		if cast := typeVarLocalReassignCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			expr := rhsVal.String(funcCtx)
 			if call, ok := values.UnpackSoltValue(a.JavaValue).(*values.FunctionCallExpression); ok {
@@ -3572,22 +2810,15 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 			}
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, expr)
 		}
-		// A LOCAL / parameter declared as a type-variable array (`T[] var1`) REASSIGNED from
-		// `Array.newInstance` (typed Object / Object[]): bytecode dropped the source's
-		// unchecked `(T[])` cast. See typeVarArrayReassignCast (commons-collections4
-		// AbstractLinkedList.toArray / AbstractMapBag.toArray).
+		// Restore the erased array cast when a reflective result is assigned to a local of type T[].
 		if cast := typeVarArrayReassignCast(funcCtx, a.LeftValue, a.JavaValue); cast != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 		}
 		if raw := conditionalGenericAssignmentBridge(funcCtx, a.LeftValue, a.JavaValue); raw != "" {
 			return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), raw, rhsVal.String(funcCtx))
 		}
-		// Ternary with sibling-typed arms assigned to a concrete-typed local: the JVM stored both arms
-		// into the same slot (no checkcast), but javac requires every arm to be assignable to the
-		// declared type. When one arm is NOT assignable (e.g. `List var8 = cond ? readArray() :
-		// readObject()` where readObject returns Map, a sibling of List), wrap that arm in an explicit
-		// `(TargetType)` cast so the conditional merges at the target type (fastjson2
-		// JSONPathSegment$CycleNameSegment.eval).=1.
+		// Check each conditional arm against the source local's declared type. The shared JVM store
+		// does not supply this per-arm conversion.
 
 		if rendered := ternaryArmIncompatibleCast(funcCtx, a.LeftValue, a.JavaValue); rendered != "" {
 			return fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), rendered)
@@ -3656,65 +2887,38 @@ func objectToConcreteFieldStoreCast(funcCtx *class_context.ClassContext, left, r
 	return castStr
 }
 
-// wildcardObjectAssignRawBridge wraps an assignment whose LHS is a concrete parameterization
-// (`JsonDeserializer<Object>` / `Linked<AnnotatedField>`) and whose RHS is a same-erasure
-// wildcard or raw type (`JsonDeserializer<?>`). Two sources for the LHS type:
-//
-//   - left.Type() when it already renders as Foo<Object>
-//   - a same-class field Signature (this.field / otherInstance.field), which keeps the
-//     generic form the getfield/putfield descriptor erases. javac then types the RHS from
-//     the callee's true generic return (`handleSecondaryContextualization` -> `JsonDeserializer<?>`,
-//     `Linked.withNext` -> `Linked<CAP#1>`) and rejects the store; a raw `(Foo)` cast is an
-//     unchecked conversion.
-//
-// .
-func wildcardObjectAssignRawBridge(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
-	if funcCtx == nil || left == nil || value == nil {
+// wildcardObjectAssignRawBridge restores unchecked conversion for an invariant assignment
+// blocked by wildcard capture.
+func wildcardObjectAssignRawBridge(ctx *class_context.ClassContext, left, value values.JavaValue) string {
+	if ctx == nil || left == nil || value == nil {
 		return ""
 	}
-	// Path A: LHS static type is already Foo<Object> vs a wildcard/raw RHS of the same
-	// erasure. Uses only value.Type() so it cannot steal type-variable local reassigns
-	// (Class<T> = getSuperclass()) whose kill-switch is legacy option.
-	if lt, vt := left.Type(), value.Type(); lt != nil && vt != nil {
-		lStr, vStr := lt.String(funcCtx), vt.String(funcCtx)
-		if isObjectParameterized(lStr) {
-			raw := erasureName(lStr)
-			if raw != "" && !strings.Contains(raw, "Flux") && !strings.Contains(raw, "Mono") &&
-				erasureName(vStr) == raw && vStr != lStr &&
-				(strings.Contains(vStr, "?") || !strings.Contains(vStr, "<")) {
-				return raw
-			}
+	target := sameClassFieldGenericType(ctx, left)
+	if target == nil {
+		target = left.Type()
+	}
+	t, ok := types.AsParameterizedType(target)
+	if !ok || target.IsArray() {
+		return ""
+	}
+	source := genericBoundarySourceType(ctx, value)
+	s, ok := types.AsParameterizedType(source)
+	if !ok || source.IsArray() || !sameDottedClass(t.RawClassName, s.RawClassName) || len(t.TypeArgs) != len(s.TypeArgs) {
+		return ""
+	}
+	for i, arg := range t.TypeArgs {
+		if !types.IsWildcardType(arg) && types.IsWildcardType(s.TypeArgs[i]) {
+			return ctx.ShortTypeName(t.RawClassName)
 		}
-	}
-	// Path B: same-class field store whose Signature is a concrete parameterization
-	// (JsonDeserializer<Object>, Linked<AnnotatedField>). The putfield descriptor is
-	// erased, so left.Type() is raw; javac types the RHS from the callee's generic
-	// return (handleSecondaryContextualization -> JsonDeserializer<?>, Linked.withNext
-	// -> Linked<CAP#1>). Skip type-variable fields (other reconstructs).
-	fs := sameClassFieldGeneric(funcCtx, left)
-	if fs == "" || !strings.Contains(fs, "<") {
-		return ""
-	}
-	if mentionsTypeParam(fs, funcCtx.ClassTypeParams) || mentionsTypeParam(fs, funcCtx.TypeParams) {
-		return ""
-	}
-	raw := erasureName(fs)
-	if raw == "" || strings.Contains(raw, "Flux") || strings.Contains(raw, "Mono") {
-		return ""
-	}
-	vStr := callGenericReturnStr(funcCtx, value)
-	if vStr == "" {
-		if vt := value.Type(); vt != nil {
-			vStr = vt.String(funcCtx)
-		}
-	}
-	if vStr == "" || erasureName(vStr) != raw || vStr == fs {
-		return ""
-	}
-	if strings.Contains(vStr, "?") || !strings.Contains(vStr, "<") {
-		return raw
 	}
 	return ""
+}
+
+func genericBoundarySourceType(ctx *class_context.ClassContext, value values.JavaValue) types.JavaType {
+	if call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression); ok {
+		return call.SourceInvocationResultType(ctx)
+	}
+	return value.Type()
 }
 
 // sameClassFieldGeneric returns the rendered generic type of a same-class field store
@@ -3770,10 +2974,8 @@ func sameClassFieldGenericType(funcCtx *class_context.ClassContext, left values.
 	return ft
 }
 
-// classTypeVarFieldStoreCast wraps a store into `Class<T>` (T a class type variable) when
-// the RHS is Class<?> / raw Class / Class<CAP> (jackson StdSerializer._handledType =
-// var1.getRawClass() / var1._handledType). A raw `(Class)` is an unchecked conversion.
-// .
+// classTypeVarFieldStoreCast adapts a raw or captured Class value to a same-class field
+// declared as Class<T>.
 func classTypeVarFieldStoreCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -3861,20 +3063,8 @@ func callGenericReturnStr(funcCtx *class_context.ClassContext, value values.Java
 	return ret.String(funcCtx)
 }
 
-// parameterizedLocalReassignRawCast returns the raw erasure (`Class`) to cast the RHS of a LOCAL-variable
-// REASSIGNMENT when the local is declared as an INVARIANT parameterization mentioning an in-scope type
-// variable (`Class<T> var1`, no wildcard) and the reassigned value is a METHOD CALL of the SAME erasure
-// but a DIFFERENT rendering -- the exact shape javac rejects once it resolves the callee's true generic
-// return. The canonical hit is objenesis's `Class<? super T> result = type; result = result.getSuperclass();`
-// which the decompiler types the local at `Class<T>` (from the initial `= type` store) while
-// `Class.getSuperclass()` truly returns `Class<? super T>` (captured to `Class<CAP super T>`), giving
-// "Class<CAP#1> cannot be converted to Class<T>". The source's raw `(Class)` cast erases the value to the
-// raw type, which then unchecked-converts to `Class<T>` -- legal and behavior-identical (the slot erases
-// to the raw type at runtime). Restricted to a JavaRef local (never `this`, never a field -- those have
-// their own field-store helpers), an invariant (`<...>` without `?`) type-variable-mentioning declared
-// type, and a method-call value of the same erasure whose rendering differs; a same-string (already
-// matching) reassignment is skipped. A raw or same-erasure value returned bare into this shape never
-// compiles cleanly, so a match is always a genuine repair..
+// parameterizedLocalReassignRawCast checks a same-erasure call's generic return against a
+// local's invariant declaration.
 func parameterizedLocalReassignRawCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -3973,15 +3163,8 @@ func typeVarLocalReassignCast(funcCtx *class_context.ClassContext, left, value v
 	return ltStr
 }
 
-// typeVarArrayReassignCast returns the type-variable array type (e.g. "T[]") to wrap the RHS of a
-// LOCAL / parameter REASSIGNMENT when the slot is declared `T[]` (or `T[][]`) and the stored value
-// is Object or a different-element array -- typically `Array.newInstance(component, n)` whose
-// descriptor returns Object, then checkcast to Object[]. javac re-checks against `T[]` and rejects
-// "Object[] cannot be converted to T[]" (commons-collections4 AbstractLinkedList.toArray /
-// AbstractMapBag.toArray / UnmodifiableEntrySet.toArray). The source carried an unchecked `(T[])`.
-// Restricted to a JavaRef local whose declared type is an array of an in-scope type variable, and
-// an array-or-Object RHS that is not already that exact type. Kill-switch
-// legacy option.
+// typeVarArrayReassignCast restores the declared generic array view for an erased
+// reassignment.
 func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""
@@ -3997,9 +3180,8 @@ func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value v
 	}
 	ltStr := lt.String(funcCtx)
 	if !isArrayOfTypeParam(ltStr, funcCtx.TypeParams) {
-		// Slot merge of `T[] var2 = var1; var2 = Array.newInstance(...)` can widen the
-		// local to Object[], hiding the declared T[]. The enclosing `<T> T[] toArray(T[])`
-		// return is the denotable target (commons-collections4 EntrySet / UnmodifiableEntrySet).
+		// Recover the generic array declaration from the method Signature when the merged JVM slot
+		// only supplies the array erasure.
 		if ft, ok := funcCtx.FunctionType.(*types.JavaFuncType); ok && ft != nil && ft.ReturnType != nil {
 			retStr := ft.ReturnType.String(funcCtx)
 			// The enclosing `T[]` return is a legal target only for a slot that the
@@ -4085,14 +3267,8 @@ func valueNeedsTypeVarCast(funcCtx *class_context.ClassContext, value values.Jav
 	return raw.String(funcCtx) != elem
 }
 
-// ternaryArmIncompatibleCast re-renders a ternary RHS when one of its arms is NOT assignable to the
-// LHS declared type — the JVM stored both arms into the same slot without a checkcast, but javac
-// requires every arm of `cond ? A : B` assigned to `T var` to be assignable to T. When an arm is a
-// sibling type (e.g. Map when the target is List), wrapping it in `(T)` makes the conditional merge
-// at T (fastjson2 JSONPathSegment$CycleNameSegment.eval: `List var8 = cond ? readArray() :
-// readObject()` where readObject() returns Map). Returns the re-rendered ternary string (with the
-// cast inserted on the incompatible arm), or "" if no cast is needed. Only fires when exactly ONE arm
-// is incompatible (both incompatible = a genuine type clash we must not silently paper over).
+// ternaryArmIncompatibleCast restores a reference cast on a conditional arm when the declared
+// assignment target requires it.
 func ternaryArmIncompatibleCast(funcCtx *class_context.ClassContext, left, value values.JavaValue) string {
 	if funcCtx == nil || left == nil || value == nil {
 		return ""

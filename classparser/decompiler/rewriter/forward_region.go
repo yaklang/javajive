@@ -7,7 +7,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
 )
 
@@ -16,44 +15,6 @@ type forwardRegion struct {
 	label           string
 	protectedEnd    *core.Node
 	protectedRanges [][2]int
-}
-
-// WithForwardDeclarationScopes exposes a labelled block to declaration passes
-// through their existing single-execution scope representation. The scope
-// includes names escaping to the following statement. Restore the original
-// lexical owner before completion analysis and rendering.
-func (manager *RewriteManager) WithForwardDeclarationScopes(roots *[]statements.Statement, rewrite func()) {
-	if !manager.hasForwardBlock {
-		rewrite()
-		return
-	}
-	original := map[*statements.DoWhileStatement]*statements.LabeledBlockStatement{}
-	var visit func(*[]statements.Statement, bool)
-	visit = func(list *[]statements.Statement, restore bool) {
-		for i, st := range *list {
-			if b, ok := st.(*statements.LabeledBlockStatement); ok && !restore {
-				scope := statements.NewDoWhileStatement(values.NewJavaLiteral(false, types.NewJavaPrimer(types.JavaBoolean)), b.Body)
-				scope.Label = b.Label
-				original[scope] = b
-				(*list)[i] = scope
-				st = scope
-			}
-			for _, child := range childStatementLists(st) {
-				visit(child, restore)
-			}
-			if scope, ok := st.(*statements.DoWhileStatement); ok && restore {
-				if b := original[scope]; b != nil {
-					b.Body = scope.Body
-					(*list)[i] = b
-				}
-			}
-		}
-	}
-	visit(roots, false)
-	if len(original) > 0 {
-		defer visit(roots, true)
-	}
-	rewrite()
 }
 
 type forwardEdge struct{ from, to *core.Node }
@@ -1588,7 +1549,6 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 		}
 
 		block := statements.NewLabeledBlockStatement(chosen.label, core.NodesToStatements(body))
-		manager.hasForwardBlock = true
 		wrapper := manager.NewNode(block)
 		manager.replaceStructuredNode(start, wrapper)
 		if manager.RootNode == start {

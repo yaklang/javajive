@@ -110,3 +110,14 @@ func TestRewriteVarSynchronizedSiblingLoopsAndEscapingLocal(t *testing.T) {
 	// Verify legacy option restores legacy behavior (does not rewrite loop2 inside synchronized).
 
 }
+
+func isDeclaredAtTopLevel(list []statements.Statement, id *utils.VariableId) bool {
+	for _, st := range list {
+		if as, _ := unwrapAssignStatement(st); as != nil && as.ArrayMember == nil && (as.IsFirst || as.IsDeclare) {
+			if ref, ok2 := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok2 && ref != nil && ref.Id == id {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -270,10 +270,8 @@ func checkPasswordVerification(pwvv, pwv []byte) bool {
 	return b
 }
 
-// pbkdf2Key derives a key from the given password, salt and iteration count
-// using HMAC with the provided hash. It is a self-contained reimplementation of
-// golang.org/x/crypto/pbkdf2.Key (RFC 2898 / PKCS #5 v2.0), kept here so the
-// module pulls no external crypto dependency.
+// pbkdf2Key derives a key from a password, salt and iteration count using HMAC
+// with the supplied hash, as specified by RFC 2898.
 func pbkdf2Key(password, salt []byte, iter, keyLen int, h func() hash.Hash) []byte {
 	prf := hmac.New(h, password)
 	hashLen := prf.Size()

@@ -3,9 +3,9 @@ package core
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
-	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -164,6 +164,10 @@ type ActiveSSAException struct {
 }
 
 type ActiveSSAPlan struct {
+	locals        map[uint16]*sourceLocal
+	slotPartition *slotWeb
+	boundAt       map[uint16]*values.JavaRef
+
 	StackPhiByPC                                   map[uint16]StackPhiEvidence
 	Webs                                           map[int]ActiveSSAWeb
 	NonBooleanWebs, BooleanWebs                    map[int]bool
@@ -288,69 +292,9 @@ func (d *Decompiler) dropUnusedLoad(v values.JavaValue) {
 	}
 }
 
-// Bind SolvedWebIdentity only for genuine coalesced SSA phi webs (len(Members) > 1)
-// whose local stores and loads agree on a single JVM local slot and single VarUid.
-func (d *Decompiler) bindActiveLocalWebs() {
-	p := d.ActiveSSA
-	if p == nil {
-		return
-	}
-	owners := map[string]int{}
-	webTypes := map[int]string{}
-	candidates := map[*values.JavaRef]int{}
-	record := func(ref *values.JavaRef, web, slot int) {
-		if ref == nil || ref == d.mutableReceiver || ref.IsThis || ref.IsParam {
-			return
-		}
-		w := p.Webs[web]
-		typ := ""
-		if ref.Type() != nil {
-			if s := ref.Type().String(&class_context.ClassContext{}); s != "" && s != "Any" {
-				typ = s
-			}
-		}
-		if (len(w.Members) <= 1 && !d.placeholderWebLoads[web]) || w.PreferredSlot != slot || w.ParamSlot >= 0 || w.VariableID == nil || typ == "" {
-			web = 0
-		}
-		if web != 0 {
-			if prev, ok := webTypes[web]; ok && prev != typ {
-				webTypes[web] = ""
-				web = 0
-			} else if !ok {
-				webTypes[web] = typ
-			}
-		}
-		if old, ok := owners[ref.VarUid]; ok && old != web {
-			web = 0
-		}
-		owners[ref.VarUid] = web
-		candidates[ref] = web
-	}
-	for _, op := range d.opCodes {
-		if op.Instr == nil || op.IsCustom {
-			continue
-		}
-		if web, ok := p.StoreWebByPC[op.CurrentOffset]; ok && isLocalStoreOpcode(op.Instr.OpCode) {
-			for _, row := range d.opcodeIdToRef[op] {
-				ref, _ := row[0].(*values.JavaRef)
-				record(ref, web, GetStoreIdx(op))
-			}
-		}
-		if web, ok := p.LoadWebByPC[op.CurrentOffset]; ok && isLocalLoadOpcode(op.Instr.OpCode) && len(op.stackProduced) == 1 {
-			ref, _ := values.UnpackSoltValue(op.stackProduced[0]).(*values.JavaRef)
-			record(ref, web, GetRetrieveIdx(op))
-		}
-	}
-	for ref, web := range candidates {
-		if web != 0 && owners[ref.VarUid] == web && webTypes[web] != "" && ref.SolvedWebIdentity == nil {
-			ref.SolvedWebIdentity = p.Webs[web].VariableID
-		}
-	}
-}
-
 func loadOpcodeFallbackType(op int, p *ActiveSSAPlan, pc uint16) types.JavaType {
 	switch op {
-	case OP_ILOAD, OP_ILOAD_0, OP_ILOAD_1, OP_ILOAD_2, OP_ILOAD_3:
+	case OP_IINC, OP_ILOAD, OP_ILOAD_0, OP_ILOAD_1, OP_ILOAD_2, OP_ILOAD_3:
 		if p != nil {
 			switch p.Webs[p.LoadWebByPC[pc]].IntDescriptor {
 			case "Z":
@@ -395,6 +339,7 @@ func loadOpcodeFallbackType(op int, p *ActiveSSAPlan, pc uint16) types.JavaType 
 func (d *Decompiler) buildActiveSSA() error {
 	d.ActiveSSA = nil
 	d.mutableReceiver = nil
+	d.parameterCopies = nil
 	d.placeholderWebLoads = nil
 	tier := d.effectiveSSATier()
 	if DefaultActiveSSABuilder == nil {
@@ -415,4 +360,402 @@ func (d *Decompiler) buildActiveSSA() error {
 	}
 	d.ActiveSSA = plan
 	return nil
+}
+
+type sourceLocal struct {
+	id      *utils.VariableId
+	ref     *values.JavaRef
+	web     ActiveSSAWeb
+	entry   bool
+	written bool
+	stores  []*OpCode
+}
+
+// projectLocalBindings attaches a destination identity to each local access.
+// A plain store preserves its operand's value number, including when copied
+// to several slots. Definitions meeting at a local read have one destination.
+// The immutable CFG query observes the pre-instruction state on handler edges.
+func (p *ActiveSSAPlan) projectLocalBindings(g *SemanticCFG, reaching func(*OpCode, int) ([]*OpCode, bool)) error {
+	if g == nil {
+		return nil
+	}
+	nodes := g.Nodes
+	index := make(map[*OpCode]int, len(nodes))
+	entries := map[int]int{}
+	for i, op := range nodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		index[op] = i
+		if _, ok := p.LoadWebByPC[op.CurrentOffset]; ok {
+			slot := GetRetrieveIdx(op)
+			if _, ok := entries[slot]; !ok {
+				entries[slot] = len(nodes) + len(entries)
+			}
+		}
+	}
+	sets := newUnionFind(len(nodes) + len(entries))
+	for i, op := range nodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		slot := GetRetrieveIdx(op)
+		if _, ok := p.LoadWebByPC[op.CurrentOffset]; !ok || slot < 0 {
+			continue
+		}
+		defs, entry := reaching(op, slot)
+		if g.Err != nil {
+			return g.Err
+		}
+		for _, def := range defs {
+			if n, known := index[def]; known && GetStoreIdx(def) == slot {
+				sets.union(i, n)
+			}
+		}
+		if entry {
+			sets.union(i, entries[slot])
+		}
+	}
+	owners := map[uint16]int{}
+	for i, op := range nodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		acc := LocalAccessOf(op.Instr.OpCode)
+		if acc.Read || acc.Write {
+			owners[op.CurrentOffset] = sets.find(i)
+		}
+	}
+	entry := map[int]bool{}
+	for _, id := range entries {
+		entry[sets.find(id)] = true
+	}
+	p.InstallLocalBindings(g, owners, entry)
+	return nil
+}
+
+// InstallLocalBindings associates storage identities with solved value types.
+func (p *ActiveSSAPlan) InstallLocalBindings(g *SemanticCFG, owners map[uint16]int, entry map[int]bool) {
+	groups := map[int]*sourceLocal{}
+	p.locals = map[uint16]*sourceLocal{}
+	p.boundAt = map[uint16]*values.JavaRef{}
+	p.slotPartition = &slotWeb{webOf: map[*OpCode]int{}, entryWeb: map[int]int{}}
+	for _, op := range g.Nodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		pc := op.CurrentOffset
+		store, write := p.StoreWebByPC[pc]
+		load, read := p.LoadWebByPC[pc]
+		if (!write || GetStoreIdx(op) < 0) && (!read || GetRetrieveIdx(op) < 0) {
+			continue
+		}
+		group, ok := owners[pc]
+		if !ok {
+			continue
+		}
+		local := groups[group]
+		if local == nil {
+			local = &sourceLocal{id: utils.NewRootVariableId(), web: p.Webs[store], entry: entry[group]}
+			groups[group] = local
+		}
+		if read && (local.web.ID == 0 || p.LoadReadsPhi[pc] || op.Instr.OpCode == OP_IINC) {
+			local.web = p.Webs[load]
+		}
+		if write {
+			local.stores = append(local.stores, op)
+		}
+		p.locals[pc] = local
+		p.slotPartition.webOf[op] = group
+		if local.entry {
+			slot := GetStoreIdx(op)
+			if read {
+				slot = GetRetrieveIdx(op)
+			}
+			p.slotPartition.entryWeb[slot] = group
+		}
+	}
+}
+
+func (d *Decompiler) dispatchLocalMove(op *OpCode) bool {
+	in := d.StructuringInput()
+	return op != nil && d.ActiveSSA != nil && in != nil && in.PerSite && in.MoveWebs[d.ActiveSSA.StoreWebByPC[op.CurrentOffset]]
+}
+
+func (d *Decompiler) sourceLocalRef(sim StackSimulation, op *OpCode, slot int, rhs values.JavaValue, write bool) (*values.JavaRef, bool) {
+	if d.localBindings == nil {
+		return nil, false
+	}
+	local := d.localBindings.locals[op.CurrentOffset]
+	if local == nil {
+		return nil, false
+	}
+	if slot == 0 && d.ActiveSSA != nil && !d.FunctionContext.IsStatic {
+		switch {
+		case d.ActiveSSA.IsThisRead[op.CurrentOffset] || d.ActiveSSA.IsIdentityThisStore(op.CurrentOffset):
+			ref := d.Params[0].(*values.JavaRef)
+			d.localBindings.boundAt[op.CurrentOffset] = ref
+			return ref, false
+		case local.entry && d.mutableReceiver != nil && d.ActiveSSA.ReceiverBindings[op.CurrentOffset]:
+			local.ref = d.mutableReceiver
+			return local.ref, false
+		}
+	}
+	if local.ref == nil && local.entry {
+		for _, v := range d.Params {
+			param := v.(*values.JavaRef)
+			if n, ok := param.OriginalParameterSlot(); ok && n == slot {
+				local.ref = d.sourceParameterBinding(sim, local, param)
+				break
+			}
+		}
+	}
+	fresh := write && !local.written && (local.ref == nil || !local.ref.IsParam)
+	if local.ref == nil {
+		fallback := slotDeclType(rhs)
+		if fallback == nil {
+			fallback = loadOpcodeFallbackType(op.Instr.OpCode, d.ActiveSSA, op.CurrentOffset)
+		}
+		typ := localDeclarationType(local.web, fallback)
+		if write && !local.entry && len(local.stores) == 1 {
+			if cv, ok := values.UnpackSoltValue(rhs).(*values.CustomValue); ok && cv != nil && cv.Flag == "exception" && cv.Type() != nil {
+				typ = cv.Type()
+			}
+		}
+		if rhs == nil {
+			rhs = values.NewJavaLiteral(nil, typ)
+		}
+		local.ref = local.newRef(sim, rhs, typ)
+	}
+	if in := d.StructuringInput(); in != nil && in.PerSite && d.ActiveSSA != nil {
+		web := d.ActiveSSA.LoadWebByPC[op.CurrentOffset]
+		if write {
+			web = d.ActiveSSA.StoreWebByPC[op.CurrentOffset]
+		}
+		if in.MoveWebs[web] {
+			d.perSiteWebRef(sim, web, local.ref.Type())
+			d.disFoldRef = append(d.disFoldRef, local.ref)
+		}
+	}
+	if write {
+		if cv, ok := values.UnpackSoltValue(rhs).(*values.CustomValue); ok && cv != nil && cv.Flag == "exception" && len(local.stores) > 1 {
+			fresh = false
+		}
+		local.written = true
+	}
+	return local.ref, fresh
+}
+
+// ParameterEntryCopies seeds writable webs whose solved declaration is wider
+// than the method signature. Copies execute once, outside bytecode backedges.
+func (d *Decompiler) ParameterEntryCopies() []statements.Statement {
+	return d.parameterCopies
+}
+
+func (d *Decompiler) sourceParameterBinding(sim StackSimulation, local *sourceLocal, param *values.JavaRef) *values.JavaRef {
+	if len(local.stores) == 0 {
+		return param
+	}
+	typ := localDeclarationType(local.web, param.Type())
+	_, parameterized := types.AsParameterizedType(param.Type())
+	if !parameterized && !needsParameterCopy(param.Type(), typ, d) {
+		return param
+	}
+	ref := local.newRef(sim, param, typ)
+	local.written = true
+	var seed values.JavaValue = param
+	if isExactPrimer(param.Type(), types.JavaBoolean) && isExactPrimer(typ, types.JavaInteger) {
+		seed = values.NewTernaryExpression(param, values.NewJavaLiteral(1, typ), values.NewJavaLiteral(0, typ))
+	}
+	d.parameterCopies = append(d.parameterCopies, statements.NewAssignStatementPreserveSourceType(ref, seed, true))
+	d.disFoldRef = append(d.disFoldRef, ref)
+	return ref
+}
+
+func (local *sourceLocal) newRef(sim StackSimulation, rhs values.JavaValue, typ types.JavaType) *values.JavaRef {
+	ref := sim.NewVar(rhs)
+	local.id.SetName(ref.Id.String())
+	ref.Id, ref.SolvedWebIdentity = local.id, local.id
+	ref.ResetVarType(typ.Copy())
+	ref.WebDeclType = typ.Copy()
+	return ref
+}
+
+func needsParameterCopy(formal, solved types.JavaType, d *Decompiler) bool {
+	if formal == nil || solved == nil || reflect.DeepEqual(formal.RawType(), solved.RawType()) {
+		return false
+	}
+	if isLocalPrimitiveType(formal) {
+		return isExactPrimer(solved, types.JavaInteger) && !isExactPrimer(formal, types.JavaInteger)
+	}
+	from := values.ReferenceTypeDescriptor(formal, d.FunctionContext)
+	to := values.ReferenceTypeDescriptor(solved, d.FunctionContext)
+	if from == "" || to == "" || from == to {
+		return false
+	}
+	return values.ReferenceTypeDescriptor(joinWebTypes(formal, solved, d.FunctionContext.SiblingSuperTypes), d.FunctionContext) == to
+}
+
+func localDeclarationType(w ActiveSSAWeb, fallback types.JavaType) types.JavaType {
+	if w.Type == "int" {
+		if w.MustBeNonBoolean && (w.IntDescriptor == "Z" || w.IntDescriptor == "") {
+			w.IntDescriptor = "I"
+		} else if w.IntDescriptor == "" && w.ProvenBoolean {
+			w.IntDescriptor = "Z"
+		}
+	}
+	if w.RefClass == "" && !w.RefConflict {
+		w.RefClass = w.ResolvedClass
+	}
+	return perSiteWebJavaType(w, fallback)
+}
+
+// JVM descriptors erase type arguments. Keep a source signature when all
+// concrete definitions admit it; conflicting arguments join at their erasure.
+func (d *Decompiler) finishSourceLocalTypes() error {
+	uses := d.referenceUseConstraints()
+	d.constrainPolyEvaluationSnapshots(uses)
+	var locals []*sourceLocal
+	seen := map[*sourceLocal]bool{}
+	for _, op := range d.opCodes {
+		local := d.localBindings.locals[op.CurrentOffset]
+		if local == nil || seen[local] || local.ref == nil {
+			continue
+		}
+		seen[local] = true
+		if isLocalPrimitiveType(local.ref.Type()) {
+			if !local.ref.IsParam && local.web.IntDescriptor != "" {
+				t := localDeclarationType(local.web, local.ref.Type())
+				local.ref.ResetVarType(t.Copy())
+				local.ref.WebDeclType = t.Copy()
+			}
+			continue
+		}
+		locals = append(locals, local)
+	}
+	converged := false
+	for round := 0; round <= len(locals)+len(d.evaluationSnapshots); round++ {
+		if err := d.Work.Charge(workbudget.CounterAnalysisUpdates, int64(len(locals))); err != nil {
+			return err
+		}
+		changed := false
+		for _, local := range locals {
+			ref := local.ref
+			var joined types.JavaType
+			if local.entry && ref.SolvedWebIdentity == local.id && ref.Val != nil {
+				joined = ref.Val.Type()
+			}
+			self := map[*values.JavaRef]bool{ref: true}
+			for _, store := range local.stores {
+				if len(store.stackConsumed) != 1 {
+					continue
+				}
+				for _, t := range d.webStoreDefinitionTypes(store.stackConsumed[0], self) {
+					if t == nil {
+						continue
+					}
+					if joined == nil {
+						joined = t
+					} else {
+						joined = joinWebTypes(joined, t, d.FunctionContext.SiblingSuperTypes)
+					}
+				}
+			}
+			target := d.polyFunctionalUseTarget(local.stores, uses)
+			if target != nil && webHasOnlyPolyFunctionalDefinitions(local.stores) {
+				if ref.IsParam {
+					target = ref.Type()
+				}
+				for _, store := range local.stores {
+					if len(store.stackConsumed) == 1 {
+						applyPolyFunctionalTargetWithCtx(d.FunctionContext, store.stackConsumed[0], target, map[*values.JavaRef]bool{})
+					}
+				}
+				joined = target
+			}
+			if joined != nil && !ref.IsParam {
+				if !local.entry && len(local.stores) == 1 && len(local.stores[0].stackConsumed) == 1 {
+					if cv, ok := values.UnpackSoltValue(local.stores[0].stackConsumed[0]).(*values.CustomValue); ok && cv != nil && cv.Flag == "exception" && cv.Type() != nil {
+						if !reflect.DeepEqual(ref.Type(), cv.Type()) {
+							changed = true
+							ref.ResetVarType(cv.Type().Copy())
+							ref.WebDeclType = cv.Type().Copy()
+						}
+						continue
+					}
+				}
+				joined = d.constrainWebDeclaration(joined, local.stores, uses)
+				solved := local.web.InferredDescriptor
+				actual := values.ReferenceTypeDescriptor(joined, d.FunctionContext)
+				if (solved == "" || solved == actual || solved == "Ljava/lang/Object;" || solved == "Ljava/lang/Throwable;" || actual == "" || target != nil || local.web.RefConflict || !local.web.SatisfiesUpperBounds && len(local.web.UpperClasses) > 0) && !reflect.DeepEqual(ref.Type().RawType(), joined.RawType()) {
+					changed = true
+					ref.ResetVarType(joined.Copy())
+					ref.WebDeclType = joined.Copy()
+				}
+			}
+		}
+		if d.refreshReferenceOperandSnapshotTypes() {
+			changed = true
+		}
+		if !changed {
+			converged = true
+			break
+		}
+	}
+	if !converged {
+		return fmt.Errorf("local generic type fixed point did not converge")
+	}
+	return nil
+}
+
+func isLocalPrimitiveType(t types.JavaType) bool {
+	if t == nil {
+		return false
+	}
+	p, ok := t.RawType().(*types.JavaPrimer)
+	return ok && p.Name != types.JavaString
+}
+
+// LocalBindingAt returns the emitted destination local, including definitions
+// subsequently folded into expressions.
+func (p *ActiveSSAPlan) LocalBindingAt(pc uint16) *values.JavaRef {
+	if p == nil || p.locals[pc] == nil {
+		return nil
+	}
+	if r := p.boundAt[pc]; r != nil {
+		return r
+	}
+	return p.locals[pc].ref
+}
+
+func (d *Decompiler) prepareLocalBindings() error {
+	d.localBindings = d.ActiveSSA
+	if d.semanticCFG == nil || d.localBindings != nil && d.localBindings.locals != nil {
+		return nil
+	}
+	if d.localBindings != nil {
+		return d.localBindings.projectLocalBindings(d.semanticCFG, d.reachingStores)
+	}
+	p, err := d.untypedLocalPlan(d.semanticCFG)
+	d.localBindings = p
+	return err
+}
+
+// Lower tiers can omit the value solution. Their destination identities still
+// come from the same original graph before simulation.
+func (d *Decompiler) untypedLocalPlan(g *SemanticCFG) (*ActiveSSAPlan, error) {
+	p := &ActiveSSAPlan{Webs: map[int]ActiveSSAWeb{}, LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}}
+	for _, op := range g.Nodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		acc := LocalAccessOf(op.Instr.OpCode)
+		if acc.Read {
+			p.LoadWebByPC[op.CurrentOffset] = 0
+		}
+		if acc.Write {
+			p.StoreWebByPC[op.CurrentOffset] = 0
+		}
+	}
+	return p, p.projectLocalBindings(g, d.reachingStores)
 }

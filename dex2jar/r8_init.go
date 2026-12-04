@@ -20,9 +20,8 @@ const (
 	r8DexConstructor = uint32(0x10000)
 )
 
-// synthesizeR8InlinedConstructors restores empty forwarding constructors that
-// R8/ProGuard stripped and bypassed by rewriting `new-instance Sub; invoke Object.<init>`
-// or `Sub.<init> -> invoke GrandParent.<init>` (FailureRecover only).
+// synthesizeR8InlinedConstructors restores forwarding constructors inferred from rewritten
+// allocation and superclass initialization.
 func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[string]*model.Class) []ConversionDiagnostic {
 	if app == nil {
 		return nil
@@ -744,7 +743,7 @@ func ensureForwardingCtorChain(
 				Stage:      "recover",
 				Severity:   "warning",
 				Offset:     -1,
-				Message:    fmt.Sprintf("synthesized forwarding constructor delegating to %s.<init>%s stripped by R8", cls.Superclass, calleeSig),
+				Message:    fmt.Sprintf("synthesized forwarding constructor delegating to %s.<init>%s", cls.Superclass, calleeSig),
 			})
 		}
 	}

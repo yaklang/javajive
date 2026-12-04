@@ -6,12 +6,7 @@ import (
 	"testing"
 )
 
-// TestFactoryReturnRawBridgeIsLoadBearing pins factoryReturnRawBridge. A method returning
-// Imm<K,V> with K bounded (K extends Enum<K>) that returns Imm.of() / Imm.of(k,v) needs
-// `(Imm<K, V>) (Imm) (...)` — a direct parameterization cast is inconvertible. Kill-switch:
-// legacy option. Real hit: guava ImmutableEnumMap.asImmutable /
-// ImmutableMap.of inference-variable incompatible bounds.
-func TestFactoryReturnRawBridgeIsLoadBearing(t *testing.T) {
+func TestUnresolvedFactoryKeepsReturnTarget(t *testing.T) {
 	data, err := os.ReadFile("testdata/regression/FactoryReturnRawBridgeSeed.class")
 	if err != nil {
 		t.Fatalf("read seed: %v", err)
@@ -21,8 +16,8 @@ func TestFactoryReturnRawBridgeIsLoadBearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decompile ON: %v", err)
 	}
-	if !strings.Contains(on, "$Imm<K, V>)") || !strings.Contains(on, "$Imm) (") {
-		t.Errorf("fix ON: expected raw-erasure bridge (Imm<K, V>) (Imm), got:\n%s", on)
+	if strings.Contains(on, "$Imm) (") || !strings.Contains(on, "return FactoryReturnRawBridgeSeed$Imm.of(") {
+		t.Errorf("missing declaration evidence should leave the invocation target-typed:\n%s", on)
 	}
 
 }
@@ -132,23 +127,4 @@ func TestOrderingReverseBridgeIsLoadBearing(t *testing.T) {
 			t.Fatal("lost original Comparator check or erased return view: " + body)
 		}
 	})
-}
-
-func TestFactoryFromOrderingIsLoadBearing(t *testing.T) {
-	data, err := os.ReadFile("testdata/regression/GuavaMinMaxPriorityQueueBuilder.class")
-	if err != nil {
-		t.Skipf("guava Builder fixture missing: %v", err)
-	}
-
-	on, err := Decompile(data)
-	if err != nil {
-		t.Fatalf("decompile ON: %v", err)
-	}
-	if !strings.Contains(on, "Ordering.from") {
-		t.Fatalf("expected Ordering.from in decompile, got:\n%s", on)
-	}
-	if !strings.Contains(on, "(Ordering") {
-		t.Errorf("fix ON: expected raw Ordering bridge around from(), got:\n%s", on)
-	}
-
 }

@@ -126,8 +126,8 @@ func (j *JarParser) nestedJarFS(current *javaclassparser.JarFS, jarPath string) 
 	return nested, nil
 }
 
-// ListDirectory lists the contents of a directory within the JAR
-// Handles nested JAR paths like "lib/fastjson.jar/com/example" or "lib/outer.jar/libs/inner.jar/com/example"
+// ListDirectory lists a directory in the JAR and accepts paths through nested archives such as
+// "lib/inner.jar/com/example".
 func (j *JarParser) ListDirectory(dirPath string) ([]fs.DirEntry, error) {
 	dirPath = normalizeJarInternalPath(dirPath)
 
@@ -168,8 +168,7 @@ func (j *JarParser) ListDirectory(dirPath string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
-// GetDirectoryContents returns information about all entries in a directory
-// Also supports nested JAR paths like "lib/fastjson.jar/com/example"
+// GetDirectoryContents returns entry details and accepts paths through nested archives.
 func (j *JarParser) GetDirectoryContents(dirPath string) ([]map[string]interface{}, error) {
 	dirPath = normalizeJarInternalPath(dirPath)
 	entries, err := j.ListDirectory(dirPath)
@@ -244,8 +243,7 @@ func (j *JarParser) GetDirectoryContents(dirPath string) ([]map[string]interface
 	return result, nil
 }
 
-// DecompileClass reads and decompiles a Java class file from the JAR
-// Handles nested JAR paths like "lib/fastjson.jar/com/example/Main.class" or "lib/outer.jar/libs/inner.jar/com/example/Main.class"
+// DecompileClass reads a class from an archive path, including paths through nested JARs.
 func (j *JarParser) DecompileClass(className string) ([]byte, error) {
 	j.mutex.Lock()
 	defer j.mutex.Unlock()

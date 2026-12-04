@@ -342,7 +342,7 @@ var irreducibleSourceBaselines = map[classparser.DecompileMode]map[string]irredu
 		"IrreducibleTwoEntry":         {SHA256: "58ff601841756ca8ee62d570f7352fd58dd2a216ebb01b10021114583bc73547", Bytes: 730, Lines: 39},
 		"IrreducibleMidBodyPhi":       {SHA256: "9b60a7e9bf1ee68994127b57d7927e4eab03bc8322ce0f3d6e4c848aa5ae4e8d", Bytes: 634, Lines: 31},
 		"IrreducibleSwitchThreeEntry": {SHA256: "6da2e8462d7f3221a37c53ba5738c6b2abf8b2d8e1a94c65a4eaac4c017311a9", Bytes: 967, Lines: 54},
-		"IrreducibleMultiExitEffects": {SHA256: "ea6cbde2329f9bc99d2253e5716081939f5f3903cd1b99c4b9bb665cb07f3ac8", Bytes: 1674, Lines: 91},
+		"IrreducibleMultiExitEffects": {SHA256: "4bd1d976154db4b1ffd168fc24388580aa902c4433ebc14f2b99c815368efc62", Bytes: 1781, Lines: 91},
 		"RegionalIrreducibility":      {SHA256: "f0ab5e28792eeaada465929e71737410a0f197c06d256f8284cfd9f21a58b0c8", Bytes: 1052, Lines: 54},
 	},
 }

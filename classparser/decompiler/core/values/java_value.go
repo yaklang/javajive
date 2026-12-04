@@ -587,12 +587,8 @@ func (j *JavaArrayMember) String(funcCtx *class_context.ClassContext) string {
 			return fmt.Sprintf("((%s)(%s))[%v]", j.ExpectedArrayType.String(funcCtx), obj, j.Index.String(funcCtx))
 		}
 	}
-	// A ternary used as an array indexee MUST be parenthesized: `?:` binds
-	// looser than `[]`, so `cond ? a : b[i]` parses as `cond ? a : (b[i])`
-	// (int[] vs int → "bad type in conditional expression"). Real hit:
-	// spring TypeMappedAnnotation.getValue
-	// `(distance != 0 ? resolvedMirrors : resolvedRootMirrors)[index]`.
-	//.
+	// Parenthesize a conditional array receiver because indexing binds more tightly than the
+	// conditional operator.
 
 	switch UnpackSoltValue(j.Object).(type) {
 	case *TernaryExpression, *JavaExpression:
@@ -674,11 +670,8 @@ func (j *RefMember) String(funcCtx *class_context.ClassContext) string {
 		return fmt.Sprintf("((%s)(%s)).%s", castCls, AssignmentOperand(j.Object, funcCtx), class_context.SafeIdentifier(j.Member))
 	}
 	obj := AssignmentOperand(j.Object, funcCtx)
-	// A ternary used as a field receiver MUST be parenthesized: `?:` binds looser than `.`,
-	// so `(cond) ? (a) : (b).field` parses as `(cond) ? (a) : ((b).field)` (Range vs Cut →
-	// Object, then Range.create cannot be applied). FunctionCallExpression already wraps
-	// TernaryExpression receivers; field access did not. Real hit: guava Range.gap/span.
-	//.
+	// Parenthesize a conditional field receiver because member selection binds more tightly than
+	// the conditional operator.
 
 	switch UnpackSoltValue(j.Object).(type) {
 	case *TernaryExpression, *JavaExpression:
@@ -774,14 +767,9 @@ func (j *TernaryExpression) Type() (typ types.JavaType) {
 	return typ
 }
 
-// TernaryArmRValueType returns the STATIC type a ternary arm contributes to the conditional's merged
-// type. It differs from v.Type() ONLY for a class literal (JavaClassValue), whose Type() reports the
-// REFERENCED class (Foo, to drive `Foo.class` bare rendering) even though, as a value in a `? :`, the
-// arm is a java.lang.Class INSTANCE. Without this, `cond ? Object.class : classField` merges (Object,
-// Class) -> Object, so the capturing local is declared `Object` and a later `var.getModifiers()` fails
-// to recompile ("cannot find symbol"; spring-core cglib Enhancer.generateClass). Mirrors
-// core.slotDeclType (same so the direct-store and ternary-arm
-// paths agree.
+// TernaryArmRValueType reports a class literal's Class value type when computing a
+// conditional's source type. A standalone class literal also retains its referenced class for
+// rendering.
 func TernaryArmRValueType(v JavaValue) types.JavaType {
 	if v == nil {
 		return nil

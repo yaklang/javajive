@@ -39,8 +39,8 @@ type Options struct {
 	// TolerateSignatureMismatch accepts a DEX whose Adler-32 checksum matches
 	// even if its SHA-1 signature was left stale by anti-tamper or repackers.
 	TolerateSignatureMismatch bool
-	// TolerateOrphanAnnotationDefault drops AnnotationDefault entries whose
-	// annotation method was stripped by ProGuard/R8 shrinking.
+	// TolerateOrphanAnnotationDefault drops a default attribute when its annotation method is
+	// absent.
 	TolerateOrphanAnnotationDefault bool
 }
 

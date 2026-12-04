@@ -120,6 +120,9 @@ func (c *CastExpression) String(ctx *class_context.ClassContext) string {
 	if c.needsObjectCheckCastView(operand, ctx) {
 		operand = &checkCastObjectView{Value: operand}
 	}
+	if target := c.parameterizedCheckCast(ctx, newReceiverTypeQuery()); target != nil {
+		return fmt.Sprintf("((%s)(%s))", target.String(ctx), operand.String(ctx))
+	}
 	if p, ok := types.AsParameterizedType(c.TargetType); ok && !c.TargetType.IsArray() && len(p.TypeArgs) > 0 && !isWitnessLambdaArg(UnpackSoltValue(c.Value)) {
 		// Generic invariance is a source constraint, not a JVM CHECKCAST operand.
 		// Keep the already selected check at the same position, through its erasure.

@@ -178,10 +178,8 @@ func (f *ClassContext) staticImportCallPrefix(owner, member, descriptor, bound s
 		if spelling := f.importedTypeCallPrefix(owner, member, descriptor, interfaceOwner); spelling != "" {
 			return spelling
 		}
-		// The invoke names a qualified static target whose import or declared
-		// certificate cannot be proved (e.g., R8 inherited or package-private
-		// static calls, or namespace collisions). Analysis output keeps that
-		// owner while the default path refuses instead of guessing another method.
+		// A qualified static invocation needs a proved source owner. Analysis output retains the
+		// bytecode owner when the source namespace cannot be certified.
 		return retainOrFail("method namespace or original static target unproved")
 	}
 	pkg, cls := SplitPackageClassName(owner)

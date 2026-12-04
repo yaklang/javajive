@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 
+	classparser "github.com/yaklang/javajive/classparser"
 	"github.com/yaklang/javajive/classparser/classes"
 )
 
@@ -83,7 +84,11 @@ func tinyRealFamily() Family {
 	if err != nil {
 		panic(err)
 	}
-	internal := "org/benf/cfr/reader/LogicalOperationMini"
+	parsed, err := classparser.Parse(raw)
+	if err != nil {
+		panic(err)
+	}
+	internal := parsed.GetClassName()
 	if err := verifyAllClassBytes(internal, raw); err != nil {
 		panic(err)
 	}

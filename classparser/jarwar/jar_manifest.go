@@ -55,7 +55,7 @@ Bundle-Version: 1.9.16
 Export-Package: com.example.module.api;uses:="com.example.api";version="1.9.16"
 Import-Package: com.example.api;version="[1.9,2)",com.example.api.spi;version="[1.9,2)"
 Private-Package: com.example.module.internal
-Require-Capability: osgi.ee;filter:="(&(osgi.ee=JavaSE)(version=1.8))"
+Require-Capability: example.runtime;filter:="(version>=1.8)"
 */
 func ParseJarManifest(manifestContent string) JarManifest {
 	lines := strings.Split(manifestContent, "\n")

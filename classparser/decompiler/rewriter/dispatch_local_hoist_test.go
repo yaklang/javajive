@@ -37,7 +37,7 @@ func TestHoistDispatchCrossCaseDeclarations(t *testing.T) {
 	loop.IrreducibleDispatch = true
 	sts := []statements.Statement{loop}
 
-	hoistDispatchCrossCaseDeclarations(&sts)
+	placeLocalDeclarations(&sts, -1, nil, nil)
 
 	if len(sts) != 2 {
 		t.Fatalf("root list length = %d, want declaration + loop", len(sts))
@@ -64,7 +64,7 @@ func TestHoistDispatchCrossCaseDeclarations(t *testing.T) {
 	}
 
 	// Idempotence: a second pass must not duplicate the root declaration.
-	hoistDispatchCrossCaseDeclarations(&sts)
+	placeLocalDeclarations(&sts, -1, nil, nil)
 	if len(sts) != 2 {
 		t.Fatalf("second pass changed the root list: %d", len(sts))
 	}
@@ -80,7 +80,7 @@ func TestHoistDispatchLeavesOrdinaryLoopsAlone(t *testing.T) {
 	loop := statements.NewDoWhileStatement(values.NewJavaLiteral(true, boolean), []statements.Statement{bare})
 	sts := []statements.Statement{loop}
 
-	hoistDispatchCrossCaseDeclarations(&sts)
+	placeLocalDeclarations(&sts, -1, nil, nil)
 
 	if len(sts) != 1 {
 		t.Fatalf("ordinary loop was rewritten: %d statements", len(sts))

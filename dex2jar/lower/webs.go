@@ -1075,8 +1075,8 @@ func (l *methodLowerer) debugWebSlot(register uint16, start, end uint32, kind ir
 		}
 		return 0, false
 	}
-	// Check instruction defs and uses inside [start, end), ordered by offset, plus
-	// defs ending cleanly at start (d8 emits DBG_START_LOCAL right after def).
+	// Check defs and uses by instruction offset, including defs immediately preceding the debug
+	// local's start.
 	insns := l.method.Instructions
 	firstIdx := sort.Search(len(insns), func(i int) bool {
 		return insns[i].End() >= start

@@ -28,8 +28,14 @@ func (d *Decompiler) loadIsProvenNonBoolean(op *OpCode) bool {
 // definitively non-boolean numeric store RHS. When true, a boolean field store
 // (putfield/putstatic Z) must NOT retype the shared int variable to boolean; it
 // must instead narrow only its own consumer view via NarrowBooleanStackWord.
-//=1.
+// =1.
 func (d *Decompiler) localWebHasNumericConsumer(storeOp *OpCode, value values.JavaValue) bool {
+	if d != nil && d.ActiveSSA != nil && d.localBindings != nil {
+		if ref, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && ref != nil {
+			return isIntCategoryNumeric(ref.Type())
+		}
+		return d.storeIsProvenNonBoolean(storeOp) || d.loadIsProvenNonBoolean(d.localProducerLoad(storeOp, value))
+	}
 	if d.storeIsProvenNonBoolean(storeOp) {
 		return true
 	}

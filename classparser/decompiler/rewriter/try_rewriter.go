@@ -20,7 +20,7 @@ import (
 //     is the catch-local parameter and its store is stripped. An overwrite of
 //     an existing method-local definition remains a write from a distinct catch
 //     parameter; a direct handler ASTORE must not erase a saved exception.
-//  2. pop (the ECJ empty-catch idiom): body[0] merely discards the exception placeholder. There is
+//  2. pop (an empty catch body): body[0] merely discards the exception placeholder. There is
 //     no named variable, so synthesize one (taking the concrete catch type from the placeholder)
 //     and drop the discard.
 //  3. fully elided: neither of the above. Synthesize a catch variable and keep the whole body so no
@@ -200,8 +200,7 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 				if _, ret := stopAt.Statement.(*statements.ReturnStatement); ret {
 					stopAt = nil
 				} else if middle, ok := stopAt.Statement.(*statements.MiddleStatement); ok && middle.Flag == "monitor_exit" {
-					// Kotlin's protected range ends before the normal monitorexit.
-					// The synchronized structurer needs that marker in the body.
+					// The protected range can end before the normal monitor exit. Include the exit marker in the synchronized body.
 					stopAt = nil
 				}
 			}

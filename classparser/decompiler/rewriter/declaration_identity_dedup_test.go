@@ -22,7 +22,7 @@ func TestDeclarationIdentityKeepsDefinitionsAndLexicalScope(t *testing.T) {
 		if nested {
 			root = []statements.Statement{bare, &statements.IfStatement{Condition: values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), IfBody: []statements.Statement{store, other}}}
 		}
-		dropDuplicateDeclarations(&root)
+		placeLocalDeclarations(&root, -1, nil, nil)
 		var actual *statements.AssignStatement
 		if nested {
 			actual = root[1].(*statements.IfStatement).IfBody[0].(*statements.AssignStatement)
@@ -64,9 +64,9 @@ func TestDeclarationFlagsAreLocalToSharedStatementOccurrence(t *testing.T) {
 	shared := statements.NewAssignStatement(ref, values.NewJavaLiteral(7, ref.Type()), true)
 	branch := &statements.IfStatement{Condition: values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), IfBody: []statements.Statement{statements.NewDeclareStatement(ref), shared}, ElseBody: []statements.Statement{shared}}
 	root := []statements.Statement{branch}
-	dropDuplicateDeclarations(&root)
-	if branch.IfBody[1].(*statements.AssignStatement).IsFirst || !branch.ElseBody[0].(*statements.AssignStatement).IsFirst {
-		t.Fatal("demoting one occurrence changed a sibling declaration")
+	placeLocalDeclarations(&root, -1, nil, nil)
+	if len(root) != 2 || !declaresIdentity(root[0], ref.Id) || len(branch.IfBody) != 1 || len(branch.ElseBody) != 1 || branch.IfBody[0] != shared || branch.ElseBody[0] != shared || shared.IsFirst || shared.JavaValue == nil {
+		t.Fatal("shared statement must retain both writes under one enclosing declaration")
 	}
 }
 

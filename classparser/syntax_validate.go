@@ -193,13 +193,8 @@ func validateJavaSyntaxOnce(src string, budget time.Duration) error {
 	return ErrSyntaxUnavailable
 }
 
-// validatorDollarPlaceholder is a guaranteed-valid Java identifier substituted for a standalone
-// '$' while running the post-decompile syntax safety net. The yak Java grammar lexes a lone '$'
-// (one not glued to other identifier chars) as the dedicated Dollar token used for "${...}"
-// interpolation rather than as an IDENTIFIER, so otherwise-valid Java like `this.$` (an obfuscated
-// field literally named "$") fails to parse. javac accepts a lone '$' as an ordinary identifier
-// (verified), so swapping it for a normal identifier before validation lets the safety net judge
-// the rest of the body honestly instead of false-degrading correct output to a stub.
+// validatorDollarPlaceholder preserves standalone dollar identifiers during syntax validation
+// because the grammar tokenizes a lone dollar as punctuation.
 const validatorDollarPlaceholder = "_jdecDollarIdent_"
 
 // neutralizeStandaloneDollarForValidation replaces every standalone '$' -- a '$' not adjacent to

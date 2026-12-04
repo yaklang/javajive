@@ -1,64 +1,48 @@
-package core
+package core_test
 
-import "testing"
+import (
+	"testing"
 
-// A JVM zero branch also accepts an int. Increment evidence must dominate
-// this heuristic's decision, independent of successor enumeration or width.
-func TestBooleanZeroTestRejectsReachableIncrement(t *testing.T) {
-	for _, branch := range []int{OP_IFEQ, OP_IFNE} {
-		for _, wide := range []bool{false, true} {
-			for _, order := range []bool{false, true} {
-				store, load, test := op(OP_ISTORE_0, 0), op(OP_ILOAD_0, 1), op(branch, 2)
-				inc, stop := op(OP_IINC, 3), op(OP_RETURN, 4)
-				inc.IsWide = wide
-				inc.Data = []byte{0, 1}
-				if wide {
-					inc.Data = []byte{0, 0, 0, 1}
-				}
-				store.Target = []*OpCode{load}
-				load.Target = []*OpCode{test}
-				test.Target = []*OpCode{stop, inc}
-				if order {
-					test.Target = []*OpCode{inc, stop}
-				}
-				inc.Target = []*OpCode{load}
-				if (&Decompiler{}).slotStoreFollowedByBooleanZStore(store, 0) {
-					t.Fatalf("integer loop classified boolean: branch=%x wide=%v order=%v", branch, wide, order)
-				}
-			}
-		}
+	"github.com/yaklang/javajive/classparser/decompiler"
+	"github.com/yaklang/javajive/classparser/decompiler/core"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+)
+
+func parseSourceLocals(t *testing.T, code []byte, desc string, configure ...func(*core.Decompiler)) *core.ActiveSSAPlan {
+	t.Helper()
+	d := core.NewDecompiler(code, nil)
+	d.FunctionContext.ClassName = "Probe"
+	d.FunctionContext.FunctionName = "run"
+	d.FunctionContext.CurrentMethodDesc = desc
+	d.FunctionContext.IsStatic = true
+	ft, err := types.ParseMethodDescriptor(desc)
+	if err != nil {
+		t.Fatal(err)
 	}
+	d.FunctionType = ft.FunctionType()
+	for _, setup := range configure {
+		setup(d)
+	}
+	if _, err := decompiler.ParseBytesCode(d); err != nil {
+		t.Fatal(err)
+	}
+	if d.ActiveSSA == nil {
+		t.Fatal("missing SSA projection")
+	}
+	return d.ActiveSSA
 }
 
-func TestBooleanZeroTestDefinitionBoundaries(t *testing.T) {
-	for _, scenario := range []string{"zero-test-only", "another-slot-increment", "redefined-before-increment", "unreachable-increment", "cycle-without-increment", "alternate-path-increment", "no-zero-test"} {
-		t.Run(scenario, func(t *testing.T) {
-			store, load, test := op(OP_ISTORE_0, 0), op(OP_ILOAD_0, 1), op(OP_IFNE, 2)
-			inc, stop := op(OP_IINC, 3), op(OP_RETURN, 4)
-			inc.Data = []byte{0, 1}
-			store.Target, load.Target, test.Target = []*OpCode{load}, []*OpCode{test}, []*OpCode{stop}
-			want := true
-			switch scenario {
-			case "another-slot-increment":
-				inc.Data[0] = 1
-				test.Target = []*OpCode{inc}
-				inc.Target = []*OpCode{stop}
-			case "redefined-before-increment":
-				kill := op(OP_ISTORE_0, 5)
-				test.Target = []*OpCode{kill}
-				kill.Target = []*OpCode{inc}
-			case "cycle-without-increment":
-				test.Target = []*OpCode{load, stop}
-			case "alternate-path-increment":
-				store.Target = []*OpCode{load, inc}
-				want = false
-			case "no-zero-test":
-				load.Target = []*OpCode{stop}
-				want = false
+func TestZeroTestAndIncrementKeepNumericDeclaration(t *testing.T) {
+	for _, branch := range []byte{core.OP_IFEQ, core.OP_IFNE} {
+		for _, inc := range [][]byte{nil, {core.OP_IINC, 0, 1}, {core.OP_WIDE, core.OP_IINC, 0, 0, 0, 1}} {
+			code := []byte{core.OP_ICONST_1, core.OP_ISTORE_0, core.OP_ILOAD_0, branch, 0, byte(3 + len(inc))}
+			code = append(code, inc...)
+			code = append(code, core.OP_ILOAD_0, core.OP_IRETURN)
+			p := parseSourceLocals(t, code, "()I")
+			r := p.LocalBindingAt(1)
+			if r == nil || r != p.LocalBindingAt(2) || r != p.LocalBindingAt(uint16(len(code)-2)) || r.WebDeclType == nil || r.WebDeclType.RawType().(*types.JavaPrimer).Name != types.JavaInteger {
+				t.Fatalf("lost integer binding for %x", code)
 			}
-			if got := (&Decompiler{}).slotStoreFollowedByBooleanZStore(store, 0); got != want {
-				t.Fatalf("got %v want %v", got, want)
-			}
-		})
+		}
 	}
 }

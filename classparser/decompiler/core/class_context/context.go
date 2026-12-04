@@ -97,7 +97,9 @@ type ClassContext struct {
 	// It must bind the original STORE, unchanged producer and whole-body write
 	// exclusion in this exact source method; it never evaluates the producer.
 	SourceLocalInvocation func(value any, sourceOwner, methodName, methodDesc string) (any, bool)
-	SourceCapturedField   func(pc int, name string, receiver bool) (string, bool)
+	// SourceLocalGenericReceiver certifies a local's sole source initializer.
+	SourceLocalGenericReceiver func(value any) (any, bool)
+	SourceCapturedField        func(pc int, name string, receiver bool) (string, bool)
 	// A retained source proof has its own method coordinates. It must not
 	// resolve this read through a closure over a later live sibling context.
 	// The older hook remains available to callers without this scoped resolver.
@@ -163,10 +165,8 @@ type ClassContext struct {
 
 	ClassName    string
 	FunctionName string
-	// CurrentMethodDesc is the raw JVM descriptor of the method currently being
-	// rendered (e.g. `(Lcom/foo/LRUMap;)V`). A `this(...)` self-call whose
-	// Descriptor differs needs an explicit cast so javac does not bind the more
-	// specific overload (jackson TypeFactory LRUMap ctor -> LookupCache ctor).
+	// CurrentMethodDesc is the JVM descriptor of the method being rendered. Constructor self-calls
+	// can use it to preserve the selected overload.
 	CurrentMethodDesc string
 	SupperClassName   string
 	FunctionType      any
@@ -225,41 +225,19 @@ type ClassContext struct {
 	// (name, arity) are dropped to avoid resolving to the wrong signature. Stored as a string because
 	// class_context must not import the types package (cycle). Empty when the class has no such method.
 	MethodSignatures map[string]string
-	// MethodSignaturesByDesc maps a same-class method's (name, EXACT JVM descriptor) key (see
-	// MethodDescKey) to its raw generic method Signature string. It is the descriptor-keyed companion of
-	// MethodSignatures (arity-keyed): because (name, descriptor) is unique in the JVM, it retains
-	// overloaded methods that MethodSignatures had to drop as (name, arity)-ambiguous, so a same-class
-	// call whose exact descriptor is known (FunctionCallExpression.Descriptor) can still recover its
-	// erased `(K)`/`(E)` argument cast (guava Builder `putAll(K, Iterable)` vs varargs `putAll(K, V...)`;
-	// `add(E)` vs `add(E...)`). Consumed by sameClassMethodParamType as a fallback after the arity path
-	// declines. Kill-switch consumer: legacy option. Empty when the class has no such method.
+	// MethodSignaturesByDesc maps a method name and exact descriptor to its Signature. The exact
+	// key distinguishes overloads with matching arity.
 	MethodSignaturesByDesc map[string]string
-	// MethodDescriptors records every (name, EXACT JVM descriptor) key present on same-class methods,
-	// REGARDLESS of whether the method has a generic Signature attribute (unlike MethodSignaturesByDesc,
-	// which only carries methods that have a Signature). This lets a renderer detect OVERLOAD
-	// AMBIGUITY at a call site: a `null` argument fed to an overloaded method whose other same-arity
-	// overload takes a different reference type at the same slot is ambiguous to javac (null is
-	// assignable to both Object and String); casting `null` to the descriptor-pinned formal forces
-	// javac to pick the bytecode-selected overload. The table is populated for ALL non-<init>/non-<clinit>
-	// methods so plain (non-generic) overloads like commons-lang3 FieldUtils.readField(Field,Object,boolean)
-	// vs readField(Object,String,boolean) are visible. Empty on the single-class path. Kill-switch consumer:
-	// legacy option.
+	// MethodDescriptors records every non-constructor method name and exact descriptor.
+	// Descriptors without a Signature still participate in overload resolution, including null
+	// argument binding.
 	MethodDescriptors map[string]bool
 	// PoolMethodDescriptors records invoke targets from this class's constant pool as
 	// MethodDescKey(owner.name, descriptor) with owner in dot form.
 	PoolMethodDescriptors map[string]bool
 	sameArityOverloadMemo map[string]bool
-	// ConstructorSignatures maps a same-class constructor's argument count to its raw generic Signature
-	// string (e.g. 1 -> `(Ljava/util/Comparator<-TK;>;)V`). A `this(...)` self-call loses the source's
-	// unchecked wildcard cast on an argument whose parameter is a wildcard parameterization mentioning a
-	// class type variable (gson LinkedTreeMap `this((Comparator<? super K>) NATURAL_ORDER)`): the bytecode
-	// erases both to raw `Comparator`, emits no checkcast, and javac then rejects
-	// "Comparator<Comparable> cannot be converted to Comparator<? super K>". It is keyed by ARGUMENT COUNT
-	// (not name) and is recorded ONLY when the Signature's parameter count equals the descriptor's -- a
-	// non-static inner class's constructor Signature OMITS the synthetic leading this$0/outer-capture
-	// parameters, so a count mismatch (the offset case) is skipped to avoid mis-indexing. Overloads
-	// colliding on arity are dropped. Stored as a string (class_context must not import the types package).
-	// Empty when the class has no such constructor.
+	// ConstructorSignatures indexes generic constructors by unambiguous arity. A constructor whose
+	// Signature omits synthetic parameters is excluded to preserve descriptor parameter positions.
 	ConstructorSignatures map[int]string
 	// ConstructorSignaturesByDesc maps a same-class constructor's EXACT JVM descriptor to its generic
 	// Signature. Arity-keyed ConstructorSignatures drops colliding overloads (MultiKey(K,K) vs
@@ -272,16 +250,8 @@ type ClassContext struct {
 	// reads this class's parameterized supertypes from it. Empty when the class is non-generic / has no
 	// signature. Stored as a string (class_context must not import the types package).
 	ClassSig string
-	// CurrentMethodSig is the raw generic method Signature string of the method CURRENTLY being rendered
-	// (e.g. `<C:Ljava/util/Collection<-TE;>;>(TC;)TC;` for `<C extends Collection<? super E>> C copyInto
-	// (C)`). Unlike MethodSignatures (which maps OTHER same-class methods for call-site resolution), this
-	// is the enclosing method whose body is being emitted, set on entry and restored on exit. It lets a
-	// renderer recover the PARAMETERIZED BOUND of a receiver whose static type is a bare method-scope type
-	// variable (`C var1`): the value type is just `C`, but the bound `Collection<? super E>` carries the
-	// element type args downstream receiver/param resolution needs (guava FluentIterable.copyInto
-	// `var1.add(...)`, Multimaps.invertFrom `var1.put(...)`). Empty for a non-generic method. Stored as a
-	// string (class_context must not import the types package; renderers parse it via
-	// types.FormalTypeParamBounds). Kill-switch consumers: legacy option.
+	// CurrentMethodSig records the enclosing method's Signature during rendering. A receiver typed
+	// as a method formal can inherit parameterized methods through that formal's bound.
 	CurrentMethodSig string
 	// LexicalTypeParamSignatures retains nearest-first original declarations of
 	// formals inherited from a proved enclosing source scope. It does not alter
@@ -300,20 +270,9 @@ type ClassContext struct {
 	// ordinary class, so it is a strict no-op there. See dumper (legacy option) and
 	// types.JavaParameterizedType.String.
 	RawEraseTypeVars map[string]bool
-	// StandaloneEraseTypeVars maps each undeclarable enclosing type-variable name (the same set as
-	// RawEraseTypeVars) to the ERASURE it must render as when used as a STANDALONE type -- a field type,
-	// method parameter/return, cast, or local declaration (`E nextEntry;`, `T output(K var0, V var1)`).
-	// RawEraseTypeVars only strips a variable used as a type ARGUMENT (`Node<K,V>` -> `Node`); a variable
-	// used as a standalone type has no `<...>` to strip, so it would render as a bare undeclared `K`/`E`
-	// (javac "cannot find symbol: class K"; guava AbstractMapBasedMultimap$Itr `K key`, output(K,V) and
-	// MapMakerInternalMap$HashIterator `E nextEntry`, advanceTo(E)). Rendering the JVM erasure instead --
-	// the variable's first bound's raw class (`E extends InternalEntry<..>` -> InternalEntry), or
-	// java.lang.Object for an unbounded variable -- is runtime-identical and compiles: member accesses on
-	// the erased value resolve against the bound (`nextEntry.getNext()`), and every own-formal-declared
-	// sibling override (`$1.output(K,V)` where K,V are its own injected params) erases to the same
-	// signature, so the override relation is preserved. Nil/empty for every ordinary class. Populated only
-	// for a flattened NON-STATIC inner class that has its OWN formal type parameters. See dumper
-	// (legacy option) and types.JavaClass.String.
+	// StandaloneEraseTypeVars maps enclosing formals that cannot be declared in a flattened unit
+	// to their JVM erasures. This applies to bare types in fields, returns, parameters, casts and
+	// local declarations.
 	StandaloneEraseTypeVars map[string]string
 	// SuppressStandaloneErase temporarily disables StandaloneEraseTypeVars while rendering a position
 	// where erasing to Object would HURT. Historically used for ABSTRACT method parameters so a
@@ -322,13 +281,9 @@ type ClassContext struct {
 	// matching override params are force-erased via ForceParamEraseTypeVars (so $1 still overrides).
 	// Kept as a general escape hatch for any remaining render site that must emit the bare name.
 	SuppressStandaloneErase bool
-	// ForceParamEraseTypeVars maps a DECLARED type-variable name to the JVM erasure that must be
-	// rendered in METHOD PARAMETER positions only. Used by a flattened no-own-formal inner class
-	// whose superclass standalone-erased those same names in its abstract/overridden params
-	// (guava AbstractMapBasedMultimap$1.output(K,V) matching $Itr.output(Object,Object)). Applying
-	// this to returns/fields would turn a legitimate `V output(...)` into `Object` and break the
-	// override; applying it to parameterized type arguments (`Ref<K,V>`) would produce
-	// `Ref<Object,Object>` and clash with a raw-erased super `Ref`. Bare param types only.
+	// ForceParamEraseTypeVars applies JVM erasure to bare method parameter formals so overrides
+	// agree with their flattened superclass. Fields, return types and nested type arguments retain
+	// their source views.
 	ForceParamEraseTypeVars map[string]string
 	// SiblingClassSig resolves a jar-internal class's generic signature info by binary internal name
 	// (slash-separated). It returns the class's raw class Signature and a (name,arity)->method Signature
@@ -350,18 +305,8 @@ type ClassContext struct {
 	// Original nonstatic source ownership, from outermost scope to the member.
 	// This is absent for flattened declarations and stops at static boundaries.
 	SiblingLexicalTypeOwners func(internalName string) ([]string, bool)
-	// SiblingSuperTypes resolves a jar-internal class's RAW direct supertypes by binary internal name
-	// (slash-separated): its super_class internal name followed by its direct interface internal names
-	// (each slash-form, "" entries omitted). Unlike SiblingClassSig (which reads the generic Signature
-	// attribute and is empty for non-generic classes), this reads the always-present super_class /
-	// Interfaces constant-pool entries, so it works for plain classes too (e.g. `Any extends JSONSchema`).
-	// It returns ok=false for JDK/external classes whose bytes are not in the jar. Used by the cross-class
-	// subtype/LUB resolver (types.CrossClassDirectLUB) to WIDEN a declaration to a jar-internal supertype.
-	// The dumper builds this closure (it owns the byte resolver + parser); the type/class_context packages
-	// consume only strings. The field type is intentionally an unnamed func type so its value is directly
-	// assignable to types.SuperTypeProvider (identical signature) without class_context importing types.
-	// Nil when no cross-class resolver is available (single-class decompile); set only on the jar /
-	// DecompileWithResolver path.
+	// SiblingSuperTypes resolves direct superclass and interface names from a classfile by
+	// internal name. The hierarchy query also works for declarations without a generic Signature.
 	SiblingSuperTypes func(internalName string) (supers []string, ok bool)
 	// SiblingClassAccessible checks whether a flattened class can be named in
 	// this class's package. Unknown external types return known=false.
@@ -381,32 +326,12 @@ type ClassContext struct {
 	// path; set only on the jar / DecompileWithResolver path. Kill-switch consumer:
 	// legacy option.
 	SiblingCtorSig func(internalName string, argc int) (sig string, ok bool)
-	// SiblingFieldSig resolves a jar-internal class's FIELD generic Signature by binary internal name
-	// (slash-form) and field name, or ok=false for JDK/external classes (bytes not in jar) or a field with
-	// no generic Signature attribute. SiblingClassSig carries only the class + method Signatures; this fills
-	// the field gap so an INHERITED parameterized field (whose Signature lives in a superclass, absent from
-	// the current class's FieldSignatures) can be recovered by walking the hierarchy with type-argument
-	// substitution (types.ResolveInstantiatedFieldType, consumed in receiverParamTypeArgs): guava
-	// RegularContiguousSet<C>'s `this.domain` is declared `DiscreteDomain<C>` in ContiguousSet, so
-	// `this.domain.distance(first(), var1)` recovers the erased `(C)` cast on var1. The dumper builds this
-	// closure (it owns the byte resolver + parser); the type/class_context packages consume only strings.
-	// The field type is intentionally an unnamed func type so its value is directly assignable to
-	// types.FieldSigProvider (identical signature) without class_context importing types. Nil on the
-	// single-class path; set only on the jar / DecompileWithResolver path. Kill-switch consumer:
-	// legacy option.
+	// SiblingFieldSig resolves a field's generic Signature by declaring binary name and member.
+	// Receiver projection can substitute type arguments from each ancestor until it reaches the
+	// declaring class.
 	SiblingFieldSig func(internalName, fieldName string) (sig string, ok bool)
-	// SamePkgFQNames is the set of SafeIdentifier'd simple type names that live in THIS class's own
-	// package but must nonetheless be rendered fully-qualified, because the class ALSO references a
-	// DIFFERENT type with the same simple name from another package. A single-type-import of that
-	// other type (`import a.b.FieldWriter;`) shadows the same-package one (JLS 6.4.1 / 7.5.1), so the
-	// bare simple name would resolve to the WRONG type -- the canonical hit is fastjson2
-	// ObjectWriterCreatorASM, which uses both `com.alibaba.fastjson2.writer.FieldWriter<T>` (same
-	// package, generic) and `com.alibaba.fastjson2.internal.asm.FieldWriter` (imported, non-generic):
-	// the import made `FieldWriter<T>` resolve to the non-generic ASM class -> "type FieldWriter does
-	// not take parameters". The dumper computes this from the constant pool BEFORE rendering (so it is
-	// render-order independent) and ShortTypeName consults it for the same-package branch. Nil/empty
-	// for the overwhelming majority of classes (no cross-package simple-name clash), so a strict no-op
-	// there.=1 (dumper leaves this nil).
+	// SamePkgFQNames lists same-package types whose simple names are shadowed by imports under JLS
+	// 6.4.1. The dumper collects these conflicts before rendering.
 	SamePkgFQNames map[string]bool
 	// OnOverloadUnknown records invoke sites whose competing-overload family could
 	// not be proven (no same-class/sibling/CP/JDK-family table). It is evidence of
@@ -521,12 +446,8 @@ func (f *ClassContext) ConstructorSignatureByDesc(descriptor string) string {
 	return f.ConstructorSignaturesByDesc[descriptor]
 }
 
-// MethodSignatureByDesc returns the raw generic Signature string of a same-class method identified by
-// name and its EXACT JVM descriptor, or "" when none. Unlike MethodSignature (arity-keyed, which drops
-// same-arity overloads as ambiguous), a (name, descriptor) pair is UNIQUE in the JVM, so this resolves an
-// overloaded same-class method precisely from the call's descriptor -- recovering the erased `(K)`/`(E)`
-// argument cast for calls the arity path had to abandon (guava Builder `putAll(K, Iterable)` vs
-// `putAll(K, V...)`; `add(E)` vs `add(E...)`). See MethodSignaturesByDesc.
+// MethodSignatureByDesc looks up an exact JVM method name and descriptor. An absent Signature
+// yields the empty string.
 func (f *ClassContext) MethodSignatureByDesc(name, descriptor string) string {
 	if f == nil || name == "" || descriptor == "" || f.MethodSignaturesByDesc == nil {
 		return ""
@@ -877,27 +798,11 @@ func (f *ClassContext) GetAllImported() []string {
 			return true
 		}
 		for _, className := range classes {
-			// A nested type may have been registered under its binary name (Outer$Inner). How to import
-			// it depends on how its REFERENCE site is spelled (see ShortTypeName):
-			//   - EXTERNAL stdlib nested type (java.*/javax.*/...): the reference uses the dotted source
-			//     spelling (Map.Entry), so import the OUTER class (java.util.Map).
-			//   - SAME-JAR Yak-emitted nested type: it is a STANDALONE flat top-level unit literally named
-			//     `Outer$Inner` and the reference uses that exact flat name, so the import MUST carry the
-			//     flat `$` name too (`import pkg.Outer$Inner;` is legal Java - '$' is an identifier char).
-			//     Importing only the OUTER class (legacy behaviour, on the false premise that imports cannot
-			//     contain '$') left `Outer$Inner.X` unresolved at every cross-package use site -> javac read
-			//     it as `package Outer$Inner` (the single biggest fastjson2 cross-package recompile blocker:
-			//     JSONReader$Feature / JSONWriter$Feature).=1.
-			// Anonymous/local segments ($1) are never importable, so drop them in either branch.
+			// Named external members are referenced through their source owner, which is imported. A
+			// flattened archive unit is imported by the same binary name used in its source declaration.
 			if strings.Contains(className, "$") {
-				// Only a digit-leading '$'-segment (Outer$1 / Outer$1Helper) marks an anonymous/local
-				// class, which has no source name and can never be imported. A name that merely STARTS
-				// WITH '$' or contains '$$' (an empty split segment) is NOT anonymous: '$' is a legal Java
-				// identifier char, so it is a real, importable flat unit. The old gate used
-				// binaryNestedNameToSource's ok-flag, which also rejects empty segments, so it wrongly
-				// DROPPED the import for gson's top-level `$Gson$Preconditions` / `$Gson$Types` family at
-				// every cross-package use site (`cannot find symbol`, gson's largest cluster). Kill-switch
-				// legacy optionrestores the legacy drop-on-empty-segment behaviour.
+				// A digit-leading dollar-delimited component denotes an anonymous or local binary name. An
+				// empty component can occur in a legal top-level identifier.
 				if isAnonymousOrLocalBinaryName(className) {
 					fullBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
 					if f.SiblingClassAccessible == nil {
@@ -920,7 +825,7 @@ func (f *ClassContext) GetAllImported() []string {
 					}
 					className = outer
 				}
-				// else: keep the flat `Outer$Inner` / `$Gson$Preconditions` name verbatim.
+				// Keep the flat binary name when the source declaration uses it.
 			}
 			imp := SafePackageName(pkg) + "." + className
 			if _, dup := seen[imp]; dup {
@@ -980,30 +885,27 @@ func (f *ClassContext) Import(name string) {
 	f.KeySet.Add(className)
 }
 
-// nestedTypeShouldDot reports whether a `$`-nested binary type name (in package pkg) must be rendered
-// with the DOTTED source spelling (Outer.Inner) rather than Yak's flat `Outer$Inner`. Two cases:
-//
-//   - stdlib packages (java.*/javax.*/kotlin.*/...): dotted when no archive sibling proves a flat unit
-//     (isStdlibNestedDottedPackage).
-//   - EXTERNAL third-party nested types whose OUTER class is NOT one of the jar's own decompiled units
-//     (reactor.blockhound.BlockHound$Builder in spring-core): they only exist on the compile classpath
-//     as a genuinely nested `Outer.Inner`, so the flat `Outer$Inner` is unresolvable ("cannot find
-//     symbol: class BlockHound$Builder"). Yak NEVER emits a unit for a class outside the jar, so
-//     dotting these is safe. The archive-only SiblingClassAccessible callback decides membership when
-//     wired; SiblingSuperTypes is the legacy fallback (it also knows dependency declarations). With
-//     no cross-class resolver (single-class decompile) stdlib names are dotted and other names stay flat.
-//
-// disables ONLY the external-class extension (stdlib dotting
-// is unaffected).
+// nestedTypeShouldDot selects source member spelling for external nested classes. Known
+// emitted units keep their flattened names.
 func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
-	if f == nil || f.SiblingSuperTypes == nil {
+	if f == nil {
 		return isStdlibNestedDottedPackage(pkg)
 	}
-	// Same-package nested types are (almost always) Yak's own flat units; never dot them.
+	binaryName := pkg + "." + className
+	if f.DeclarationSourceName != nil {
+		if source, known := f.DeclarationSourceName(binaryName); known {
+			return source != binaryName
+		}
+	}
+	if f.SiblingClassAccessible == nil && f.SiblingSuperTypes == nil {
+		return isStdlibNestedDottedPackage(pkg)
+	}
+	// Keep the flattened spelling for same-package units unless declaration metadata supplied a
+	// source member name.
 	if pkg == f.PackageName {
 		return false
 	}
-	fullBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
+	fullBin := strings.ReplaceAll(binaryName, ".", "/")
 	outerBin := pkg + "." + className
 	if i := strings.IndexByte(className, '$'); i >= 0 {
 		outerBin = pkg + "." + className[:i]
@@ -1039,10 +941,8 @@ func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
 	return true
 }
 
-// isStdlibNestedDottedPackage enumerates the package prefixes whose nested
-// types are JDK / standard-library types (absent an archive sibling). Their
-// nested-type references use the dotted Java source spelling (Map.Entry), not
-// the binary flat name (Map$Entry) Yak uses for its own units.
+// isStdlibNestedDottedPackage supplies the platform fallback when member metadata is
+// unavailable.
 func isStdlibNestedDottedPackage(pkg string) bool {
 	switch {
 	case pkg == "java" || strings.HasPrefix(pkg, "java."):
@@ -1062,15 +962,6 @@ func isStdlibNestedDottedPackage(pkg string) bool {
 	case strings.HasPrefix(pkg, "org.ietf."):
 		return true
 	case strings.HasPrefix(pkg, "org.omg."):
-		return true
-	// Kotlin runtime/reflect packages are never Yak-decompiled units (they ship as an external optional
-	// dependency), so their nested types (e.g. kotlin.reflect.KParameter.Kind) are only resolvable on
-	// the classpath under the dotted source name. Left flat, `KParameter$Kind.VALUE` makes javac read
-	// `KParameter$Kind` as a package ("package KParameter$Kind does not exist"): spring-core's
-	// KotlinReflectionParameterNameDiscoverer / MethodParameter$KotlinDelegate.
-	case pkg == "kotlin" || strings.HasPrefix(pkg, "kotlin."):
-		return true
-	case pkg == "kotlinx" || strings.HasPrefix(pkg, "kotlinx."):
 		return true
 	}
 	return false
@@ -1102,15 +993,8 @@ func (f *ClassContext) ShortTypeName(name string) string {
 	if pkg == "" {
 		return className
 	}
-	// A reference to an EXTERNAL standard-library nested type must use the dotted Java source spelling
-	// (java.util.Map.Entry -> Map.Entry), never the binary flat name (Map$Entry). Yak emits its OWN
-	// nested classes as standalone flat `Outer$Inner` units and references them by that same flat name
-	// so the whole decompiled set recompiles together; but a JDK/stdlib nested type is only present on
-	// the compile classpath as a genuinely nested Outer.Inner and is unresolvable as `Outer$Inner` in
-	// source (this was the single largest guava/spring recompile blocker - hundreds of `Map$Entry`
-	// "cannot find symbol"). java.*/javax.*/... can never be a Yak unit, so the conversion is always
-	// safe. The import statement still carries the OUTER class (see GetAllImported). Kill-switch:
-	// legacy option restores the legacy flat spelling.
+	// A source member reference uses a dotted name and imports the outer declaration. A flattened
+	// archive class can be referenced by its emitted binary name.
 	dotted := className
 	if strings.Contains(className, "$") && f.nestedTypeShouldDot(pkg, className) {
 		if src, ok := binaryNestedNameToSource(className); ok {
@@ -1187,21 +1071,9 @@ func (f *ClassContext) ShortTypeName(name string) string {
 	return SafePackageName(pkg) + "." + dotted
 }
 
-// binaryNestedNameToSource converts a binary nested class simple name (Outer$Inner$Deeper) into its
-// Java source spelling (Outer.Inner.Deeper). It returns ok=false when the name is not nested or when
-// any segment is anonymous/local (a segment that is empty or begins with a digit, e.g. Outer$1).
-// NOTE: Yak emits each nested class as a STANDALONE top-level unit literally named `Outer$Inner`
-// ('$' is a legal Java identifier char) and references it by that same flat name, which is internally
-// consistent and recompiles when the whole decompiled source set is compiled together (the standard
-// decompiler round-trip). This helper is therefore only used to keep import statements legal (an
-// import line cannot contain '$'); type references stay flat to match the flat declarations.
-// isAnonymousOrLocalBinaryName reports whether a binary nested class simple name (assumed to contain
-// '$') denotes an anonymous (Outer$1) or local (Outer$1Helper) class -- i.e. some '$'-separated segment
-// BEGINS WITH A DIGIT. Such classes have no usable source name and can never appear in an import. A
-// merely empty segment (the name starts with '$', ends with '$', or contains '$$', e.g. gson's
-// top-level `$Gson$Preconditions`) is NOT anonymous: '$' is a legal Java identifier char, so the class
-// is a real importable flat unit. This is intentionally narrower than binaryNestedNameToSource's
-// ok-flag (which also rejects empty segments) because importability and dot-splittability differ.
+// binaryNestedNameToSource converts eligible dollar-delimited member names to dotted source
+// names. Empty components and digit-leading components are ineligible.
+// isAnonymousOrLocalBinaryName identifies the digit-leading components that prevent import.
 func isAnonymousOrLocalBinaryName(className string) bool {
 	for _, p := range strings.Split(className, "$") {
 		if p != "" && p[0] >= '0' && p[0] <= '9' {

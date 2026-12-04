@@ -95,7 +95,16 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	return projectActiveSSA(co, ts, req.D, counter)
+	plan, err := projectActiveSSA(co, ts, req.D, counter)
+	if err != nil {
+		return nil, err
+	}
+	owners, entry, err := destinationBindings(fn, plan, counter)
+	if err != nil {
+		return nil, err
+	}
+	plan.InstallLocalBindings(req.CFG, owners, entry)
+	return plan, nil
 }
 
 type decompilerHierarchyOracle struct {
@@ -543,4 +552,113 @@ func indexPhiStores(fn *ssabuild.Function, co *ssalower.CoalescedPlan, out map[u
 		}
 	}
 	return nil
+}
+
+// Value SSA preserves operand origins through copies. Number the writes to JVM
+// local storage independently. Only live incoming SSA edges can supply a read;
+// exceptional edges carry the storage state before the throwing instruction.
+func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter ssabuild.WorkCounter) (map[uint16]int, map[int]bool, error) {
+	type blockSlot struct {
+		block methodir.BlockID
+		slot  int
+	}
+	blocks := map[methodir.InstrID]methodir.BlockID{}
+	writes := map[blockSlot][]uint16{}
+	incoming := map[methodir.BlockID][]methodir.EdgeID{}
+	for _, b := range fn.IR.Blocks {
+		for _, pc := range b.InstrIDs {
+			blocks[pc] = b.ID
+			if _, ok := p.StoreWebByPC[uint16(pc)]; ok {
+				ins, _ := fn.IR.InstrByID(pc)
+				for i := 0; i < core.LocalAccessOf(ins.Opcode).Width; i++ {
+					key := blockSlot{b.ID, ins.Local + i}
+					writes[key] = append(writes[key], uint16(pc))
+				}
+			}
+		}
+	}
+	for _, edge := range fn.IR.Edges {
+		if _, live := fn.EdgeStates[edge.ID]; live {
+			b := blocks[edge.To]
+			incoming[b] = append(incoming[b], edge.ID)
+		}
+	}
+	var sets []int
+	newID := func() int {
+		id := len(sets)
+		sets = append(sets, id)
+		return id
+	}
+	root := func(i int) int {
+		for sets[i] != i {
+			sets[i] = sets[sets[i]]
+			i = sets[i]
+		}
+		return i
+	}
+	owners := map[uint16]int{}
+	for _, rec := range fn.Instructions {
+		if _, ok := p.StoreWebByPC[rec.PC]; ok {
+			owners[rec.PC] = newID()
+		}
+	}
+	// A demanded entry represents a local phi, including the trivial
+	// one-predecessor case. Memoizing before tracing its inputs closes loops.
+	var pending []blockSlot
+	input := map[blockSlot]int{}
+	at := func(pc methodir.InstrID, slot int, before bool) int {
+		key := blockSlot{blocks[pc], slot}
+		stores := writes[key]
+		i, equal := slices.BinarySearch(stores, uint16(pc))
+		if equal && !before {
+			i++
+		}
+		if i > 0 {
+			return owners[stores[i-1]]
+		}
+		id, ok := input[key]
+		if !ok {
+			id = newID()
+			input[key] = id
+			pending = append(pending, key)
+		}
+		return id
+	}
+	for _, rec := range fn.Instructions {
+		if _, ok := p.LoadWebByPC[rec.PC]; !ok {
+			continue
+		}
+		ins, _ := fn.IR.InstrByID(methodir.InstrID(rec.PC))
+		id := at(ins.ID, ins.Local, true)
+		if out, ok := owners[rec.PC]; ok {
+			sets[root(out)] = root(id)
+		} else {
+			owners[rec.PC] = id
+		}
+	}
+	entryBlock := blocks[methodir.InstrID(fn.IR.EntryPC)]
+	var parameters []int
+	for len(pending) > 0 {
+		key := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if err := counter.Charge(uint64(1 + len(incoming[key.block]))); err != nil {
+			return nil, nil, err
+		}
+		id := input[key]
+		if key.block == entryBlock {
+			parameters = append(parameters, id)
+		}
+		for _, edge := range incoming[key.block] {
+			from := at(edge.From, key.slot, edge.Kind == core.EdgeException)
+			sets[root(from)] = root(id)
+		}
+	}
+	entry := map[int]bool{}
+	for _, id := range parameters {
+		entry[root(id)] = true
+	}
+	for pc, id := range owners {
+		owners[pc] = root(id)
+	}
+	return owners, entry, nil
 }
