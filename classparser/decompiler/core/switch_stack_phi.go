@@ -8,7 +8,33 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
+
+// ConstructorDelegationPC returns the proved unique super()/this() PC, or -1.
+func (d *Decompiler) ConstructorDelegationPC() int {
+	return d.constructorDelegationOffset()
+}
+
+// HasElidedImplicitSuperAt reports whether pc is an implicit zero-arg super()
+// delegation elided by statement emission outside any exception handler.
+func (d *Decompiler) HasElidedImplicitSuperAt(pc int) bool {
+	if d == nil || pc < 0 || d.FunctionContext == nil || d.FunctionContext.FunctionName != "<init>" ||
+		d.FunctionContext.RetainImplicitConstructorCalls || d.HasDeferredIrreducibleControlFlow() {
+		return false
+	}
+	op := d.opcodeAtOffset(pc)
+	if op == nil || op.Instr == nil || op.Instr.OpCode != OP_INVOKESPECIAL || len(d.handlersAt(op)) != 0 {
+		return false
+	}
+	call := d.invokeFuncCall[op]
+	if call == nil || !call.IsSpecialInvoke || call.FunctionName != "<init>" || len(call.Arguments) != 0 ||
+		d.FunctionContext.IsOwnClassOwner(call.ClassName) {
+		return false
+	}
+	ref, ok := values.UnpackSoltValue(call.Object).(*values.JavaRef)
+	return ok && ref != nil && ref.IsThis
+}
 
 // constructorDelegationOffset returns the unique reachable invokespecial that
 // initializes this, provided every later reachable PC has initialized this.
@@ -52,7 +78,7 @@ func (d *Decompiler) prepareAcyclicStackMergeSlot(merge *OpCode, sources []*OpCo
 	// constructor body are ordinary locals and use the normal phi path.
 	if d.FunctionContext != nil && d.FunctionContext.FunctionName == "<init>" {
 		if delegation := d.constructorDelegationOffset(); delegation < 0 || int(merge.CurrentOffset) <= delegation {
-			d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+			d.pendingConstructorPrefixMerges = append(d.pendingConstructorPrefixMerges, merge)
 			return nil
 		}
 	}
@@ -87,6 +113,7 @@ func (d *Decompiler) prepareAcyclicStackMergeSlot(merge *OpCode, sources []*OpCo
 // Deeper merges are processed first so a nested switch expression resolves to a
 // real local before an enclosing join consumes it.
 func (d *Decompiler) lowerAcyclicStackMerges(candidates map[*OpCode]*values.SlotValue) {
+	d.verifyConstructorPrefixStackMerges()
 	if len(candidates) == 0 {
 		return
 	}
@@ -210,6 +237,56 @@ func (d *Decompiler) lowerAcyclicStackPhi(merge *OpCode, slot *values.SlotValue)
 	}
 	d.disFoldRef = append(d.disFoldRef, ref)
 	return true
+}
+
+func (d *Decompiler) verifyConstructorPrefixStackMerges() {
+	if d == nil || len(d.pendingConstructorPrefixMerges) == 0 || d.unsupportedConstructorPrefix != "" {
+		return
+	}
+	var initCounts map[*values.NewExpression]int
+	for _, merge := range d.pendingConstructorPrefixMerges {
+		if merge == nil || len(merge.Source) < 2 {
+			continue
+		}
+		first := merge.Source[0]
+		if first == nil || first.StackEntry == nil {
+			d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+			return
+		}
+		for item, steps := first.StackEntry, 0; item != nil && item.parent != nil; item, steps = item.parent, steps+1 {
+			if steps > 512 || (d.Work != nil && d.Work.Charge(workbudget.CounterGraphScans, 1) != nil) {
+				d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+				return
+			}
+			if ne, ok := values.UnpackSoltValue(item.value).(*values.NewExpression); ok && ne != nil && !ne.IsArray() {
+				if initCounts == nil {
+					initCounts = map[*values.NewExpression]int{}
+					for _, call := range d.invokeFuncCall {
+						if d.Work != nil && d.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+							d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+							return
+						}
+						if call != nil && call.IsSpecialInvoke && call.FunctionName == "<init>" {
+							if target, ok := values.UnpackSoltValue(call.Object).(*values.NewExpression); ok && target != nil {
+								initCounts[target]++
+							}
+						}
+					}
+				}
+				if initCounts[ne] > 1 {
+					d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+					return
+				}
+			}
+		}
+		for _, pred := range merge.Source[1:] {
+			if (d.Work != nil && d.Work.Charge(workbudget.CounterGraphScans, 1) != nil) ||
+				pred == nil || pred.StackEntry == nil || !d.sameStackLifetimePrefix(first.StackEntry, pred.StackEntry) {
+				d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+				return
+			}
+		}
+	}
 }
 
 func stackPhiEvidence(d *Decompiler, merge *OpCode) (StackPhiEvidence, bool) {

@@ -19,7 +19,7 @@ const (
 	SSATier2ReducibleWithExceptions
 	SSATier3ConstructorsLambdasAnon
 	SSATier4AllMethods
-	DefaultSSATier = SSATier2ReducibleWithExceptions
+	DefaultSSATier = SSATier3ConstructorsLambdasAnon
 )
 
 func (d *Decompiler) effectiveSSATier() SSATier {

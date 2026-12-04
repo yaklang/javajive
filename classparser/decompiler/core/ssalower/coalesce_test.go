@@ -485,6 +485,23 @@ func TestCoalesceTypeCompatibility(t *testing.T) {
 			t.Fatalf("unread loop-header phi %d marked live", phi.ID)
 		}
 	}
+	// JLS 15.27.2 effectively-final capture slots passed in ImmutableParamSlots
+	// must never coalesce with a written phi web.
+	capLoop := []byte{
+		core.OP_ILOAD_0, core.OP_IFLE, 0, 10,
+		core.OP_ILOAD_0, core.OP_ICONST_1, core.OP_ISUB, core.OP_ISTORE_0,
+		core.OP_GOTO, 255, 248,
+		core.OP_ILOAD_0, core.OP_IRETURN,
+	}
+	_, lowCap := ssaDestroy(t, capLoop, "(I)I", nil)
+	pCap, err := CoalesceWithOptions(lowCap, CoalesceOptions{PreserveImmutableThis: true, ImmutableParamSlots: map[int]bool{0: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paramWeb := originWeb(t, pCap, ssabuild.Origin{Kind: ssabuild.OriginParam, Slot: 0})
+	if len(pCap.Webs[paramWeb-1].Members) != 1 {
+		t.Fatalf("immutable capture parameter coalesced with written web: %+v", pCap.Webs[paramWeb-1])
+	}
 }
 
 func TestCoalesceRejectsInvalidInput(t *testing.T) {

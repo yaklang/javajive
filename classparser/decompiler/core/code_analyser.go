@@ -92,9 +92,10 @@ type Decompiler struct {
 	stackPhiDefinitions          map[*values.JavaRef]*values.SlotValue
 	evaluationSnapshots          map[*OpCode][]EvaluationSnapshot
 	constructorInitialized       bool
-	constructorDelegationPC      int
-	constructorDelegationKnown   bool
-	unsupportedConstructorPrefix string
+	constructorDelegationPC        int
+	constructorDelegationKnown     bool
+	unsupportedConstructorPrefix   string
+	pendingConstructorPrefixMerges []*OpCode
 	// jsrInlined records that inlineJSRSubroutines replaced the opcode stream.
 	// ParseStatement may then reuse its pre-inline control-flow validation only
 	// when this is false.
@@ -5323,6 +5324,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 							retainedReferenceJoins[code] = root
 						}
 					}
+					if !isIfMergeNode && ifSize == size && size >= 1 && d.isPureBypassValueTernaryRoot(code, ifNodes) {
+						isIfMergeNode = true
+					}
 					// A value merge whose producers are independent case arms
 					// (for example each arm of a switch expression ends in its
 					// own ternary) has if predecessors but no single closed
@@ -5817,6 +5821,22 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			failed = true
 			return nil
 		}
+		bypassLeaf := func(ifNode *OpCode) values.JavaValue {
+			if ifNode == nil || ifNode.StackEntry == nil || ifNode.StackEntry.value == nil {
+				failed = true
+				return nil
+			}
+			if usedLeaf[ifNode] {
+				sharedLeaf = true
+				if _, literal := UnpackSoltValue(ifNode.StackEntry.value).(*values.JavaLiteral); !literal {
+					nonLiteralShared = true
+				}
+				return leafValues[ifNode]
+			}
+			usedLeaf[ifNode] = true
+			leafValues[ifNode] = ifNode.StackEntry.value
+			return ifNode.StackEntry.value
+		}
 		probe = func(ifNode *OpCode) *values.TernaryExpression {
 			if t, found := built[ifNode]; found {
 				return t // condition reached twice: reuse the same sub-expression (still a correct value)
@@ -5827,8 +5847,16 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			}
 			t := values.NewTernaryExpression(conditionSlotForIfNode(ifNode), nil, nil)
 			built[ifNode] = t
-			t.TrueValue = arm(ifNode.Target[1])
-			t.FalseValue = arm(ifNode.Target[0])
+			if ifNode.Target[1] == mergeNode && d.isPureBypassValueTernaryRoot(mergeNode, []*OpCode{ifNode}) {
+				t.TrueValue = bypassLeaf(ifNode)
+			} else {
+				t.TrueValue = arm(ifNode.Target[1])
+			}
+			if ifNode.Target[0] == mergeNode && d.isPureBypassValueTernaryRoot(mergeNode, []*OpCode{ifNode}) {
+				t.FalseValue = bypassLeaf(ifNode)
+			} else {
+				t.FalseValue = arm(ifNode.Target[0])
+			}
 			// A "middle" condition has BOTH arms leading to further conditions (no direct leaf arm).
 			// The legacy chain combiner only attaches a callback to conditions with a direct leaf route,
 			// so a middle condition that becomes the MergeIf survivor leaks an empty slot. Its presence
@@ -6047,8 +6075,16 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		if !EnableLegacyMergeReconstruction {
 			unadoptedBranchCast, unadoptedCastRoot = false, nil
 			rootTern, built, sharedLeaf, hasMiddleCond, ok := buildSharedLeafTernary(mergeNode, ifNodes)
-			if unadoptedBranchCast && d.lowerClosedStackPhi(mergeNode, []*OpCode{unadoptedCastRoot}, ternaryExpMergeNodeSlot[code], false) {
-				continue
+			if unadoptedBranchCast {
+				if d.lowerClosedStackPhi(mergeNode, []*OpCode{unadoptedCastRoot}, ternaryExpMergeNodeSlot[code], false) {
+					continue
+				}
+				if d.FunctionContext != nil && d.FunctionContext.FunctionName == "<init>" {
+					if delegation := d.constructorDelegationOffset(); delegation < 0 || int(mergeNode.CurrentOffset) <= delegation {
+						d.unsupportedConstructorPrefix = "constructor prefix stack join cannot be expressed before super()/this()"
+						continue
+					}
+				}
 			}
 			if os.Getenv("DEBUG_TERNARY") != "" {
 				log.Errorf("TERNARY %s.%s %v merge=%d offset=%d ifNodes=%d ok=%v sharedLeaf=%v middle=%v built=%d",
@@ -6341,20 +6377,32 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		var source []*OpCode
 		falseSource := []*OpCode{}
 		trueSource := []*OpCode{}
-		WalkGraph[*OpCode](ifNode.Target[0], func(code *OpCode) ([]*OpCode, error) {
-			if slices.Contains(code.Target, mergeNode) {
-				falseSource = append(falseSource, code)
-				return nil, nil
+		if ifNode.Target[0] == mergeNode {
+			if d.isPureBypassValueTernaryRoot(mergeNode, []*OpCode{ifNode}) {
+				falseSource = append(falseSource, ifNode)
 			}
-			return code.Target, nil
-		})
-		WalkGraph[*OpCode](ifNode.Target[1], func(code *OpCode) ([]*OpCode, error) {
-			if slices.Contains(code.Target, mergeNode) {
-				trueSource = append(trueSource, code)
-				return nil, nil
+		} else {
+			WalkGraph[*OpCode](ifNode.Target[0], func(code *OpCode) ([]*OpCode, error) {
+				if slices.Contains(code.Target, mergeNode) {
+					falseSource = append(falseSource, code)
+					return nil, nil
+				}
+				return code.Target, nil
+			})
+		}
+		if ifNode.Target[1] == mergeNode {
+			if d.isPureBypassValueTernaryRoot(mergeNode, []*OpCode{ifNode}) {
+				trueSource = append(trueSource, ifNode)
 			}
-			return code.Target, nil
-		})
+		} else {
+			WalkGraph[*OpCode](ifNode.Target[1], func(code *OpCode) ([]*OpCode, error) {
+				if slices.Contains(code.Target, mergeNode) {
+					trueSource = append(trueSource, code)
+					return nil, nil
+				}
+				return code.Target, nil
+			})
+		}
 		source = utils.NewSet(append(trueSource, falseSource...)).List()
 		if len(source) != 2 {
 			isTernaryExp := false

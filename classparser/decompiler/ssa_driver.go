@@ -1,6 +1,7 @@
 package decompiler
 
 import (
+	"fmt"
 	"math"
 	"strings"
 
@@ -71,11 +72,21 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	if !ok {
 		return nil, core.ErrSSALoweringCoverage
 	}
-	co, err := ssalower.CoalesceWithWorkCounter(low, ssalower.CoalesceOptions{PreserveImmutableThis: true}, counter)
+	var immutable map[int]bool
+	if len(req.D.LambdaCaptureOrderSlots) > 0 || (req.D.LambdaReceiverCapture && !ir.IsStatic) {
+		immutable = make(map[int]bool, len(req.D.LambdaCaptureOrderSlots)+1)
+		for _, slot := range req.D.LambdaCaptureOrderSlots {
+			immutable[slot] = true
+		}
+		if req.D.LambdaReceiverCapture && !ir.IsStatic {
+			immutable[0] = true
+		}
+	}
+	co, err := ssalower.CoalesceWithWorkCounter(low, ssalower.CoalesceOptions{PreserveImmutableThis: true, ImmutableParamSlots: immutable}, counter)
 	if err != nil {
 		return nil, err
 	}
-	return projectActiveSSA(co, counter)
+	return projectActiveSSA(co, req.D, counter)
 }
 
 func activeMoves(in []ssalower.Move) []core.ActiveSSAMove {
@@ -96,7 +107,7 @@ func activeCoverage(in []ssalower.Range) []core.ActiveSSARange {
 	return out
 }
 
-func projectActiveSSA(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) (*core.ActiveSSAPlan, error) {
+func projectActiveSSA(co *ssalower.CoalescedPlan, dec *core.Decompiler, counter ssabuild.WorkCounter) (*core.ActiveSSAPlan, error) {
 	low := co.Lowered
 	if err := counter.Charge(uint64(len(co.Webs) + len(low.SSA.Instructions) + len(low.SSA.Phis) + len(co.Assigns) + len(co.Splits) + len(co.EntryMoves) + len(co.Exception.Sites) + len(co.Exception.Catch))); err != nil {
 		return nil, err
@@ -229,6 +240,25 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, counter ssabuild.WorkCounter) 
 		}
 	}
 	p.NeedsReceiverLocal = p.NeedsReceiverLocal || p.MutableThisWeb != 0
+	if low.IR.Name == "<init>" && p.NeedsReceiverLocal {
+		delegation := -1
+		if dec != nil {
+			delegation = dec.ConstructorDelegationPC()
+		}
+		if delegation < 0 {
+			return nil, fmt.Errorf("constructor receiver alias requires proved delegation")
+		}
+		for _, phi := range low.SSA.Phis {
+			if phi.Slot.Local && phi.Slot.Index == 0 && co.IsLivePhi(phi.ID) && int(firstPC[phi.Block]) <= delegation {
+				return nil, fmt.Errorf("constructor receiver phi at pc %d precedes delegation %d", firstPC[phi.Block], delegation)
+			}
+		}
+		for _, ins := range low.IR.Instrs {
+			if ins.Local == 0 && core.LocalAccessOf(ins.Opcode).Write && int(ins.PC) <= delegation {
+				return nil, fmt.Errorf("constructor slot-zero write at pc %d precedes delegation %d", ins.PC, delegation)
+			}
+		}
+	}
 	for _, a := range co.Assigns {
 		if err := counter.Charge(uint64(len(a.Coverage) + len(a.Moves))); err != nil {
 			return nil, err

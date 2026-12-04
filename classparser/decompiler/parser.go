@@ -2,6 +2,7 @@ package decompiler
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -143,7 +144,30 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	decompiler.JoinInitializerFinalStores(&sts)
 	entry := decompiler.ReceiverEntryCopy()
 	if entry != nil {
-		sts = append([]statements.Statement{entry}, sts...)
+		insert := 0
+		if decompiler.FunctionContext != nil && decompiler.FunctionContext.FunctionName == "<init>" {
+			delegation := decompiler.ConstructorDelegationPC()
+			if delegation < 0 {
+				return nil, fmt.Errorf("constructor receiver entry copy requires proved delegation")
+			}
+			foundDelegation := false
+			for i, st := range sts {
+				if expr, ok := st.(*statements.ExpressionStatement); ok {
+					if call, ok := core.UnpackSoltValue(expr.Expression).(*values.FunctionCallExpression); ok &&
+						call.IsSpecialInvoke && call.FunctionName == "<init>" && call.HasOriginPC && call.OriginPC == delegation {
+						if receiver, ok := core.UnpackSoltValue(call.Object).(*values.JavaRef); ok && receiver.IsThis {
+							insert = i + 1
+							foundDelegation = true
+							break
+						}
+					}
+				}
+			}
+			if !foundDelegation && !decompiler.HasElidedImplicitSuperAt(delegation) {
+				return nil, fmt.Errorf("constructor receiver entry copy missing top-level delegation at pc %d", delegation)
+			}
+		}
+		sts = slices.Insert(sts, insert, statements.Statement(entry))
 	}
 	rewriter.RewriteVar(&sts, decompiler.BodyStartId, params, decompiler.FunctionContext)
 	if entry != nil {

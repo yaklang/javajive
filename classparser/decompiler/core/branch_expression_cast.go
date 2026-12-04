@@ -1,8 +1,11 @@
 package core
 
 import (
+	"strings"
+
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 // branchExpressionCastLeaf proves that the complete expression before a
@@ -27,9 +30,11 @@ func (d *Decompiler) branchExpressionCastLeaf(ref *values.JavaRef, cast *values.
 		return nil
 	}
 	stack := []values.JavaValue{}
+	uninit := map[*values.NewExpression]int{}
 	seen := map[*OpCode]bool{}
 	for cur := entry; cur != check; cur = cur.Target[0] {
-		if cur == nil || seen[cur] || len(seen) >= 256 || cur.Instr == nil || cur.IsCustom || cur.IsCatch || cur.IsTryCatchParent ||
+		if (d.Work != nil && d.Work.Charge(workbudget.CounterGraphScans, 1) != nil) ||
+			cur == nil || seen[cur] || len(seen) >= 256 || cur.Instr == nil || cur.IsCustom || cur.IsCatch || cur.IsTryCatchParent ||
 			len(cur.Target) != 1 || cur.Target[0] == nil || cur.Target[0].CurrentOffset <= cur.CurrentOffset ||
 			len(cur.Target[0].Source) != 1 || cur.Target[0].Source[0] != cur ||
 			!sameHandlerCoverage(d.handlersAt(cur), d.handlersAt(check)) {
@@ -42,16 +47,98 @@ func (d *Decompiler) branchExpressionCastLeaf(ref *values.JavaRef, cast *values.
 			}
 			continue
 		}
+		if cur == entry && cur.Instr.OpCode == OP_POP {
+			if len(selection) != 1 || selection[0] == nil || selection[0].StackEntry == nil ||
+				len(stack) != 0 || len(cur.stackConsumed) != 1 || len(cur.stackProduced) != 0 ||
+				values.UnpackSoltValue(cur.stackConsumed[0]) != values.UnpackSoltValue(selection[0].StackEntry.value) ||
+				!d.isPureBypassValueTernaryRoot(merge, []*OpCode{selection[0]}) {
+				return nil
+			}
+			continue
+		}
+		switch cur.Instr.OpCode {
+		case OP_NEW:
+			if len(cur.stackConsumed) != 0 || len(cur.stackProduced) != 1 {
+				return nil
+			}
+			ne, ok := values.UnpackSoltValue(cur.stackProduced[0]).(*values.NewExpression)
+			if !ok || ne == nil || ne.IsArray() || !ne.HasOriginPC || ne.OriginPC != int(cur.CurrentOffset) || uninit[ne] != 0 {
+				return nil
+			}
+			uninit[ne] = 1
+			stack = append(stack, ne)
+			continue
+		case OP_DUP:
+			if len(d.opcodeIdToRef[cur]) != 0 || len(cur.stackConsumed) != 0 || len(cur.stackProduced) != 1 || len(stack) == 0 {
+				return nil
+			}
+			ne, ok := stack[len(stack)-1].(*values.NewExpression)
+			if !ok || ne == nil || uninit[ne] != 1 || values.UnpackSoltValue(cur.stackProduced[0]) != ne {
+				return nil
+			}
+			uninit[ne] = 2
+			stack = append(stack, ne)
+			continue
+		case OP_INVOKESPECIAL:
+			call := d.invokeFuncCall[cur]
+			if len(cur.stackProduced) != 0 || call == nil || !call.IsSpecialInvoke || call.FunctionName != "<init>" ||
+				call.OriginPC != int(cur.CurrentOffset) || call.Descriptor == "" {
+				return nil
+			}
+			method, err := types.ParseMethodDescriptor(call.Descriptor)
+			if err != nil || method.FunctionType() == nil || len(method.FunctionType().ParamTypes) != len(call.Arguments) {
+				return nil
+			}
+			ne, ok := values.UnpackSoltValue(call.Object).(*values.NewExpression)
+			owner, hasOwner := types.ClassFQNOf(neTypeOf(ne))
+			if !ok || !hasOwner || uninit[ne] != 2 || strings.ReplaceAll(call.ClassName, "/", ".") != owner {
+				return nil
+			}
+			wantConsumed := len(call.Arguments) + 1
+			if len(cur.stackConsumed) != wantConsumed || len(stack) < wantConsumed {
+				return nil
+			}
+			for i := 0; i < len(call.Arguments); i++ {
+				arg := values.UnpackSoltValue(call.Arguments[len(call.Arguments)-1-i])
+				if arg == nil || uninit[asNewExpr(arg)] != 0 || arg != values.UnpackSoltValue(cur.stackConsumed[i]) || arg != stack[len(stack)-1-i] {
+					return nil
+				}
+			}
+			if values.UnpackSoltValue(cur.stackConsumed[len(call.Arguments)]) != ne || stack[len(stack)-wantConsumed] != ne {
+				return nil
+			}
+			stack = stack[:len(stack)-wantConsumed]
+			delete(uninit, ne)
+			if len(stack) == 0 || stack[len(stack)-1] != ne {
+				return nil
+			}
+			continue
+		}
 		var ok bool
 		stack, ok = d.branchExpressionStackStep(cur, stack)
 		if !ok {
 			return nil
 		}
+		if len(stack) > 0 && uninit[asNewExpr(stack[len(stack)-1])] != 0 {
+			return nil
+		}
 	}
-	if len(stack) != 1 || stack[0] != values.UnpackSoltValue(cast.Value) {
+	if len(uninit) != 0 || len(stack) != 1 || stack[0] != values.UnpackSoltValue(cast.Value) {
 		return nil
 	}
 	return check
+}
+
+func asNewExpr(v values.JavaValue) *values.NewExpression {
+	ne, _ := values.UnpackSoltValue(v).(*values.NewExpression)
+	return ne
+}
+
+func neTypeOf(ne *values.NewExpression) types.JavaType {
+	if ne == nil {
+		return nil
+	}
+	return ne.Type()
 }
 
 // branchExpressionStackStep matches one value-producing AST node to the JVM's

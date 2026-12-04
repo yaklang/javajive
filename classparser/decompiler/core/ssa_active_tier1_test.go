@@ -6,6 +6,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler"
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/ssabuild"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
@@ -35,6 +36,7 @@ func TestActiveSSATierOneProductionBridge(t *testing.T) {
 		{"run", "Probe", true, false, false}, {"run", "Probe", false, true, false},
 	} {
 		d := makeMethod([]byte{core.OP_RETURN}, "()V")
+		d.SSATier = core.SSATier1ExceptionFreeReducible
 		d.FunctionContext.ClassName = tc.owner
 		d.FunctionContext.FunctionName = tc.name
 		if tc.captures {
@@ -46,6 +48,63 @@ func TestActiveSSATierOneProductionBridge(t *testing.T) {
 			t.Errorf("%+v active=%v err=%v", tc, d.ActiveSSA != nil, err)
 		}
 	}
+	t.Run("tier three constructors lambdas and anon", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, owner        string
+			captures, receiver bool
+		}{
+			{"<init>", "Probe", false, false},
+			{"lambda$body", "Probe", false, false},
+			{"run", "Probe$1", false, false},
+			{"run", "Probe", true, false},
+			{"run", "Probe", false, true},
+		} {
+			d := makeMethod([]byte{core.OP_RETURN}, "()V")
+			if tc.name == "<init>" {
+				super, _ := types.ParseMethodDescriptor("()V")
+				d = core.NewDecompiler([]byte{core.OP_ALOAD_0, core.OP_INVOKESPECIAL, 0, 1, core.OP_RETURN}, func(int) values.JavaValue {
+					return values.NewJavaClassMember("java/lang/Object", "<init>", "()V", super)
+				})
+				d.CodeLimits.DirectSuperClass = "java/lang/Object"
+				d.FunctionContext.CurrentMethodDesc = "()V"
+				d.FunctionType = super.FunctionType()
+				d.FunctionContext.IsStatic = false
+				d.Work = workbudget.New(nil, workbudget.Limits{})
+			}
+			d.FunctionContext.ClassName = tc.owner
+			d.FunctionContext.FunctionName = tc.name
+			if tc.captures {
+				d.LambdaCaptureOrderSlots = []int{0}
+			}
+			d.LambdaReceiverCapture = tc.receiver
+			_, err := decompiler.ParseBytesCode(d)
+			if err != nil || d.ActiveSSA == nil {
+				t.Fatalf("%+v missing tier three plan: active=%v err=%v", tc, d.ActiveSSA != nil, err)
+			}
+		}
+	})
+	t.Run("tier three immutable lambda capture slot", func(t *testing.T) {
+		// Capture param in slot 0 participates in a loop phi with a written backedge;
+		// ImmutableParamSlots must keep the capture param out of the written phi web.
+		code := []byte{
+			core.OP_ILOAD_0, core.OP_IFLE, 0, 10,
+			core.OP_ILOAD_0, core.OP_ICONST_1, core.OP_ISUB, core.OP_ISTORE_0,
+			core.OP_GOTO, 255, 248,
+			core.OP_ILOAD_0, core.OP_IRETURN,
+		}
+		d := makeMethod(code, "(I)I")
+		d.FunctionContext.FunctionName = "lambda$loop$0"
+		d.LambdaCaptureOrderSlots = []int{0}
+		_, err := decompiler.ParseBytesCode(d)
+		if err != nil || d.ActiveSSA == nil {
+			t.Fatalf("lambda capture plan missing: %v", err)
+		}
+		for _, w := range d.ActiveSSA.Webs {
+			if w.ParamSlot == 0 && len(w.Members) > 1 {
+				t.Fatalf("immutable lambda capture slot merged into written web: %+v", w)
+			}
+		}
+	})
 	t.Run("identity receiver", func(t *testing.T) {
 		d := makeMethod([]byte{core.OP_ALOAD_0, core.OP_ASTORE_0, core.OP_ALOAD_0, core.OP_ARETURN}, "()LProbe;")
 		d.FunctionContext.IsStatic = false

@@ -17,6 +17,9 @@ type WebID uint32
 type CoalesceOptions struct {
 	// PreserveImmutableThis keeps the receiver out of writable phi and catch webs.
 	PreserveImmutableThis bool
+	// ImmutableParamSlots lists parameter local slots (such as JLS 15.27.2
+	// effectively-final lambda captures) that must not merge with written webs.
+	ImmutableParamSlots map[int]bool
 }
 
 type WebInfo struct {
@@ -959,7 +962,10 @@ func (a *coalescer) mergeWebs(opt CoalesceOptions) {
 			x, y = y, x
 		}
 		left, right := a.vars[x], a.vars[y]
-		if x == y || left.neighbors[y] || opt.PreserveImmutableThis && (left.IsThis && right.written || right.IsThis && left.written) {
+		immutableConflict := (opt.PreserveImmutableThis && (left.IsThis && right.written || right.IsThis && left.written)) ||
+			(opt.ImmutableParamSlots[left.ParamSlot] && right.written) ||
+			(opt.ImmutableParamSlots[right.ParamSlot] && left.written)
+		if x == y || left.neighbors[y] || immutableConflict {
 			continue
 		}
 		t, ok := joinWebTypes(left, right)
