@@ -105,6 +105,26 @@ func TestActiveSSATierOneProductionBridge(t *testing.T) {
 			}
 		}
 	})
+	t.Run("tier four irreducible cfg admission", func(t *testing.T) {
+		// Two-entry irreducible loop: if (p > 0) goto L2; L1: p--; L2: if (p > 0) goto L1; return p;
+		code := []byte{
+			core.OP_ILOAD_0, core.OP_IFGT, 0, 6,
+			core.OP_IINC, 0, 255,
+			core.OP_ILOAD_0, core.OP_IFGT, 255, 252,
+			core.OP_ILOAD_0, core.OP_IRETURN,
+		}
+		d := makeMethod(code, "(I)I")
+		d.SSATier = core.SSATier3ConstructorsLambdasAnon
+		_, _ = decompiler.ParseBytesCode(d)
+		if d.ActiveSSA != nil {
+			t.Fatal("irreducible CFG was admitted before tier four")
+		}
+		d = makeMethod(code, "(I)I")
+		_, err := decompiler.ParseBytesCode(d)
+		if err != nil || d.ActiveSSA == nil || !d.ActiveSSA.LoadReadsPhi[7] {
+			t.Fatalf("tier four irreducible SSA plan missing: active=%v err=%v", d.ActiveSSA, err)
+		}
+	})
 	t.Run("identity receiver", func(t *testing.T) {
 		d := makeMethod([]byte{core.OP_ALOAD_0, core.OP_ASTORE_0, core.OP_ALOAD_0, core.OP_ARETURN}, "()LProbe;")
 		d.FunctionContext.IsStatic = false

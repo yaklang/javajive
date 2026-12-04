@@ -96,6 +96,7 @@ type Decompiler struct {
 	constructorDelegationKnown     bool
 	unsupportedConstructorPrefix   string
 	pendingConstructorPrefixMerges []*OpCode
+	placeholderWebLoads            map[int]bool
 	// jsrInlined records that inlineJSRSubroutines replaced the opcode stream.
 	// ParseStatement may then reuse its pre-inline control-flow validation only
 	// when this is false.
@@ -229,18 +230,6 @@ type Decompiler struct {
 	slotStoreValue   map[*OpCode]values.JavaValue
 	nonThisAliasUids map[string]bool
 	thisAliasRefs    map[string][]*values.JavaRef
-
-	// EmbeddedAssignDeclRefs collects the LHS local of every dup-collapse that bakes an embedded
-	// assignment `(varN = expr)` into an opaque CustomValue (e.g. `s == null || (n = s.length()) == 0`,
-	// bytecode `... length; dup; istore; ifne`). Such a local has NO DeclareStatement in the tree (its
-	// only definition lives inside the CustomValue closure, which carries no ReplaceFunc and is invisible
-	// to both the structural collision renamer and the textual missing-decl safety net), so when its
-	// slot-derived `varN` name collides with a later sibling-scope local it renders undeclared and
-	// duplicate-named -> `cannot find symbol`. RewriteVar consumes this list to synthesize a bare
-	// `T varN;` declaration at method top for any such local lacking a declaration, which makes the
-	// local visible to the identity-based collision renamer (Bug Y residual C). Kill-switch:
-	// legacy option.
-	EmbeddedAssignDeclRefs []*values.JavaRef
 
 	// Aggressive enables higher-risk reconstruction paths (relaxed merge-condition structuring,
 	// bounded node-duplication, synthetic-method rebuilds) that are only used as a SECOND attempt
@@ -3651,6 +3640,16 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 			// later disjoint version. reachingSlotVersionGeneral bails on >1 reaching def; the web
 			// accepts it when those defs share one VarUid..
 			varRef = better
+		}
+		if varRef == nil && d.ActiveSSA != nil && d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset] > 0 {
+			web := d.ActiveSSA.LoadWebByPC[opcode.CurrentOffset]
+			typ := loadOpcodeFallbackType(opcode.Instr.OpCode, d.ActiveSSA, opcode.CurrentOffset)
+			varRef = runtimeStackSimulation.NewVar(values.NewJavaLiteral(nil, typ))
+			varRef.ResetVarType(typ)
+			if d.placeholderWebLoads == nil {
+				d.placeholderWebLoads = map[int]bool{}
+			}
+			d.placeholderWebLoads[web] = true
 		}
 		slotvalue := values.NewSlotValue(varRef, varRef.Type())
 		users := d.varUserMap.GetMust(varRef)
@@ -7898,12 +7897,6 @@ func (d *Decompiler) ParseStatement() error {
 			currentNodeSource.AddNext(nnext)
 
 			d.tracef("var-fold", "dup-collapse ref=%s currentNode=%d nextNode=%d", traceRef(ref, d.FunctionContext), currentNode.Id, nextNode.Id)
-			// The embedded assignment retains explicit value dependencies below: its LHS local is thereby consumed into the value stream and its
-			// standalone AssignStatement is dropped, so the local keeps no DeclareStatement. Record it
-			// so RewriteVar can synthesize a bare declaration if nothing else declares it (Bug Y res C).
-			if lref, okl := nextAssign.LeftValue.(*values.JavaRef); okl && lref != nil {
-				d.EmbeddedAssignDeclRefs = append(d.EmbeddedAssignDeclRefs, lref)
-			}
 			assignment := &values.AssignmentExpression{
 				Target: nextAssign.LeftValue, Value: val,
 				OriginPC: nextAssign.OriginPC, HasOriginPC: nextAssign.HasOriginPC,

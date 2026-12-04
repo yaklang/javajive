@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/frametransfer"
@@ -303,11 +304,11 @@ func initialFrame(ir *methodir.MethodIR) (frametransfer.Frame, error) {
 			return frametransfer.Frame{}, err
 		}
 	}
-	f.DirectSuperClass = ir.Limits.DirectSuperClass
-	f.ThisClass = ir.ClassName
+	f.DirectSuperClass = strings.ReplaceAll(ir.Limits.DirectSuperClass, ".", "/")
+	f.ThisClass = strings.ReplaceAll(ir.ClassName, ".", "/")
 	slot := 0
 	if !ir.IsStatic {
-		typ := frametransfer.RefOf(ir.ClassName)
+		typ := frametransfer.RefOf(f.ThisClass)
 		if ir.Name == "<init>" {
 			typ = frametransfer.T(frametransfer.UninitThis)
 		}

@@ -164,6 +164,9 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		}
 		k := OriginKey(o)
 		keys = append(keys, k)
+		if prev, ok := types[k]; ok && prev.Type.Kind == frametransfer.Ref && (t.Kind == frametransfer.UninitNew || t.Kind == frametransfer.UninitThis) {
+			return nil
+		}
 		types[k] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
 		return nil
 	}

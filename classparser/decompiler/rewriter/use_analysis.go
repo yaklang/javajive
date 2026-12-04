@@ -571,3 +571,22 @@ func isPrimitiveTypeName(name string) bool {
 	}
 	return false
 }
+
+var numberMethodWhitelist = map[string]bool{
+	"longValue": true, "intValue": true, "doubleValue": true,
+	"floatValue": true, "shortValue": true, "byteValue": true,
+}
+
+var concreteNumericFQNs = map[string]bool{
+	"java.lang.Integer": true, "java.lang.Long": true, "java.lang.Double": true,
+	"java.lang.Float": true, "java.lang.Short": true, "java.lang.Byte": true,
+}
+
+func typeFQNEquals(a, b types.JavaType) bool {
+	af, aok := types.ClassFQNOf(a)
+	bf, bok := types.ClassFQNOf(b)
+	if !aok || !bok {
+		return false
+	}
+	return af == bf
+}

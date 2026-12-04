@@ -104,27 +104,7 @@ func TestAnalyzeWidenSafetyRejectsLambdaCapture(t *testing.T) {
 	}
 }
 
-func TestCollectInstanceOfRefsFromNestedStatements(t *testing.T) {
-	ref := useTestRef("var9", "java.lang.String")
-	instanceOf := values.NewOriginalInstanceOf(ref, types.NewJavaClass("java.lang.String"), 3)
-	nested := &statements.SwitchStatement{
-		Value: values.NewJavaLiteral(0, types.NewJavaPrimer(types.JavaInteger)),
-		Cases: []*statements.CaseItem{{
-			IntValue: 0,
-			Body: []statements.Statement{
-				&statements.TryCatchStatement{
-					TryBody: []statements.Statement{statements.NewExpressionStatement(instanceOf)},
-				},
-			},
-		}},
-	}
-	refs := collectInstanceOfRefs([]statements.Statement{nested})
-	if refs[ref.VarUid] != ref {
-		t.Fatalf("nested instanceof operand not collected: %#v", refs)
-	}
-}
-
-func TestWidenNumericMixedStructuredUsesStructuralSafety(t *testing.T) {
+func TestRebuildRefDeclarationTypesUsesStructuralNumberSafety(t *testing.T) {
 	objectType := types.NewJavaClass("java.lang.Object")
 	numberType := types.NewJavaClass("java.lang.Number")
 	integerType := types.NewJavaClass("java.lang.Integer")
@@ -145,7 +125,7 @@ func TestWidenNumericMixedStructuredUsesStructuralSafety(t *testing.T) {
 		if got := analyzeWidenSafety(stmtList, ref, useTestContext(objectType)); !got.number {
 			t.Fatalf("Number-safe uses rejected: %+v", got)
 		}
-		widenNumericMixedStructured(&stmtList, useTestContext(objectType))
+		RebuildRefDeclarationTypes(&stmtList, useTestContext(objectType))
 		fqn, ok := types.ClassFQNOf(ref.Type())
 		if !ok || fqn != "java.lang.Number" {
 			t.Fatalf("declaration not widened: %v", ref.Type())
@@ -158,49 +138,11 @@ func TestWidenNumericMixedStructuredUsesStructuralSafety(t *testing.T) {
 		reassign := statements.NewAssignStatement(ref, values.NewJavaLiteral(int64(2), longType), false)
 		read := statements.NewExpressionStatement(useTestStaticCall(ref, types.NewJavaClass("java.lang.String")))
 		stmtList := []statements.Statement{decl, reassign, read}
-		widenNumericMixedStructured(&stmtList, useTestContext(objectType))
+		RebuildRefDeclarationTypes(&stmtList, useTestContext(objectType))
 		fqn, _ := types.ClassFQNOf(ref.Type())
 		if fqn == "java.lang.Number" {
 			t.Fatal("declaration widened despite an incompatible call argument")
 		}
 		_ = numberType
-	})
-}
-
-func TestWidenInstanceofStructuredRequiresAllUsesSafe(t *testing.T) {
-	objectType := types.NewJavaClass("java.lang.Object")
-	stringType := types.NewJavaClass("java.lang.String")
-	ctx := useTestContext(objectType)
-
-	t.Run("safe operand widens", func(t *testing.T) {
-		ref := useTestRef("var12", "java.lang.String")
-		sts := []statements.Statement{
-			statements.NewAssignStatement(ref, useTestString("x"), true),
-			statements.NewExpressionStatement(values.NewOriginalInstanceOf(ref, stringType, 1)),
-			&statements.ReturnStatement{JavaValue: ref},
-		}
-		widenInstanceofStructured(&sts, ctx)
-		fqn, ok := types.ClassFQNOf(ref.Type())
-		if !ok || fqn != "java.lang.Object" {
-			t.Fatalf("safe instanceof operand was not widened: %v", ref.Type())
-		}
-	})
-
-	t.Run("ternary use blocks widen", func(t *testing.T) {
-		ref := useTestRef("var13", "java.lang.String")
-		sts := []statements.Statement{
-			statements.NewAssignStatement(ref, useTestString("x"), true),
-			statements.NewExpressionStatement(values.NewOriginalInstanceOf(ref, stringType, 1)),
-			statements.NewExpressionStatement(&values.TernaryExpression{
-				Condition:  values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)),
-				TrueValue:  ref,
-				FalseValue: useTestString("y"),
-			}),
-		}
-		widenInstanceofStructured(&sts, ctx)
-		fqn, _ := types.ClassFQNOf(ref.Type())
-		if fqn == "java.lang.Object" || fqn == "java.lang.Number" {
-			t.Fatal("instanceof operand widened despite a ternary-arm use")
-		}
 	})
 }

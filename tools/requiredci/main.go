@@ -51,7 +51,7 @@ var requiredSuites = []suite{
 	{Group: "algorithm", Package: "./classparser/decompiler/core/statements", Tests: 48, TestHash: "159f3e2c1cee55c0171c720786525efb3a0aae320b69aac4d3195262b32551bd"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/values", Tests: 296, TestHash: "c432e1d7f2d6666bb01234e6aa6393b99b6f8df087e2f735dbecccfd784d37e0", Exclude: []string{"TestJavaUnitsExhaustiveJVMCodeUnitOracle", "TestTaskT03C03_CharLiterals"}},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/values/types", Tests: 69, TestHash: "3b6436f0dbc5564449079ee8a40446e4b73bf8baa0bcd1f257c05f74024c65f5"},
-	{Group: "algorithm", Package: "./classparser/decompiler/rewriter", Tests: 285, TestHash: "1f07117cc13c72dcc91bbcffabc3e93889934429cd0079f1d658e5a66186467e"},
+	{Group: "algorithm", Package: "./classparser/decompiler/rewriter", Tests: 283, TestHash: "4e57dd353579c217b13ee88ce7c597047f1259e15db4f2759dadea76e70148dd"},
 	{Group: "algorithm", Package: "./internal/workbudget", Tests: 17, TestHash: "1f53605cb2386de80f254918d30db00ff803eed986bbc7087d0d42488f6dea8b"},
 	{Group: "algorithm", Package: "./internal/filesys", Tests: 9, TestHash: "f6485392fe079ab59aafa635aca0d9bbe00b7af50334a7c1362396d883d82e31"},
 

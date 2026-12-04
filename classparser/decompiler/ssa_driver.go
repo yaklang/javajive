@@ -124,7 +124,7 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, dec *core.Decompiler, counter 
 		if err := counter.Charge(uint64(len(w.Members))); err != nil {
 			return nil, err
 		}
-		web := core.ActiveSSAWeb{ID: int(w.ID), CanonicalVar: int(w.CanonicalVar), Type: w.Type.String(), Width: w.Width, IsThis: w.IsThis, ParamSlot: w.ParamSlot, PreferredSlot: w.PreferredSlot, Temporary: w.Temporary, UseCount: w.UseCount, DominatorBlock: uint32(w.DominatorBlock), HasDominator: w.HasDominator, VariableID: utils.NewRootVariableId()}
+		web := core.ActiveSSAWeb{ID: int(w.ID), CanonicalVar: int(w.CanonicalVar), Type: w.Type.String(), RefClass: w.Type.Class, Width: w.Width, IsThis: w.IsThis, ParamSlot: w.ParamSlot, PreferredSlot: w.PreferredSlot, Temporary: w.Temporary, UseCount: w.UseCount, DominatorBlock: uint32(w.DominatorBlock), HasDominator: w.HasDominator, VariableID: utils.NewRootVariableId()}
 		for _, id := range w.Members {
 			web.Members = append(web.Members, int(id))
 		}

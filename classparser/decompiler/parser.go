@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
@@ -22,15 +21,7 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	}()
 	err = decompiler.ParseSourceCode()
 	if err != nil {
-		// The variable-fold nil-key error ("variable-fold: nil ref key in varUserMap")
-		// fires at the END of ParseStatement, after CalcOpcodeStackInfo and statement-node
-		// building have already succeeded. The opcode graph and statement nodes are valid;
-		// only the variable-fold pass failed because a nil ref leaked into varUserMap.
-		// Suppressing this error lets the rest of the pipeline (rewriting, statement collection)
-		// proceed with unfolded variables, producing valid Java instead of a full-method stub.
-		if !strings.Contains(err.Error(), "nil ref key in varUserMap") {
-			return nil, err
-		}
+		return nil, err
 	}
 	err = rewriter.CheckNodesIsValid(decompiler.RootNode)
 	if err != nil {
@@ -178,28 +169,9 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	// uses of the same JVM local have their final identities. The pass requires exact
 	// local-use, bytecode-origin, side-effect, and exception-handler proofs.
 	decompiler.InlineGuardedCallTemps(&sts)
-	// Post-RewriteVar per-VarUid instanceof-widen with Object-safe gate. Kill-switch:
-	// legacy option.
-	rewriter.WidenInstanceofReadRefs(&sts, decompiler.FunctionContext)
-	// Widen a concrete numeric-typed declaration to java.lang.Number when its slot is reused for an
-	// incompatible numeric sub-type and every read is Number-safe (fastjson2
-	// ObjectWriterCreatorASM.gwFieldName: Integer slot reused for Long stores, read via
-	// .intValue()/.longValue()).=1.
-	rewriter.WidenNumericMixedSlotDecl(&sts, decompiler.FunctionContext)
 	// Second typing pass: collect assigned value types per VarUid, derive a
 	// common supertype, and retype only when every structural use accepts it.
 	rewriter.RebuildRefDeclarationTypes(&sts, decompiler.FunctionContext)
-	// Retype a split-slot foreach/copy temp that lost its ARRAY type to java.lang.Object because the
-	// copy source's concrete type was adopted only AFTER this copy in DFS order (frozen-Object stale
-	// snapshot). Runs after RewriteVar unifies ids and all adoptions commit, so the source reports its
-	// true array type. See PropagateCopyArrayDeclType (fastjson2 ObjectReaderException.readObject:
-	// `Object var18_1 = var8` where var8 is StackTraceElement[]).=1.
-	rewriter.PropagateCopyArrayDeclType(&sts)
-	// Synthesize a bare `T varN;` declaration for any local whose only definition is an embedded
-	// assignment baked into an opaque CustomValue by the dup-collapse (`(n = s.length())` inside a
-	// short-circuit condition). Without it that local renders undeclared and duplicate-named against a
-	// later sibling-scope local sharing its slot-derived name -> cannot find symbol (Bug Y residual C).
-	rewriter.SynthesizeUndeclaredEmbeddedAssignDecls(&sts, decompiler.EmbeddedAssignDeclRefs)
 	rewriter.RewriteThisAliasFieldStores(&sts, decompiler.FunctionContext)
 	rewriter.PlaceConstructorCallFirst(&sts)
 	// Drop statements javac would reject as unreachable (e.g. a back-edge `continue`

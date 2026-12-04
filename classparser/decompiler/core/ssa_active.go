@@ -9,6 +9,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -19,7 +20,7 @@ const (
 	SSATier2ReducibleWithExceptions
 	SSATier3ConstructorsLambdasAnon
 	SSATier4AllMethods
-	DefaultSSATier = SSATier3ConstructorsLambdasAnon
+	DefaultSSATier = SSATier4AllMethods
 )
 
 func (d *Decompiler) effectiveSSATier() SSATier {
@@ -40,18 +41,41 @@ func isAnonymousClassName(name string) bool {
 	}
 	return true
 }
-func (d *Decompiler) eligibleForSSA(tier SSATier) bool {
+func hasUninlinedJSR(cfg *SemanticCFG, w *workbudget.Budget) (bool, error) {
+	if cfg == nil {
+		return false, nil
+	}
+	if w != nil {
+		if err := w.Charge(workbudget.CounterGraphScans, int64(len(cfg.Nodes))); err != nil {
+			return false, err
+		}
+	}
+	for _, n := range cfg.Nodes {
+		if n != nil && n.Instr != nil {
+			switch n.Instr.OpCode {
+			case OP_JSR, OP_JSR_W, OP_RET:
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+func (d *Decompiler) eligibleForSSA(tier SSATier) (bool, error) {
 	ctx := d.FunctionContext
 	if ctx == nil || d.semanticCFG == nil || tier < SSATier1ExceptionFreeReducible {
-		return false
+		return false, nil
+	}
+	jsr, err := hasUninlinedJSR(d.semanticCFG, d.Work)
+	if err != nil || jsr {
+		return false, err
 	}
 	if tier < SSATier4AllMethods && d.semanticCFG.IrreducibleError != nil {
-		return false
+		return false, nil
 	}
 	if tier < SSATier3ConstructorsLambdasAnon && (ctx.FunctionName == "<init>" || strings.HasPrefix(ctx.FunctionName, "lambda$") || len(d.LambdaCaptureOrderSlots) > 0 || d.LambdaReceiverCapture || isAnonymousClassName(ctx.ClassName)) {
-		return false
+		return false, nil
 	}
-	return tier >= SSATier2ReducibleWithExceptions || len(d.ExceptionTable) == 0
+	return tier >= SSATier2ReducibleWithExceptions || len(d.ExceptionTable) == 0, nil
 }
 
 type SSAOriginKind uint8
@@ -75,7 +99,7 @@ func (o ActiveSSAOrigin) Key() string { return fmt.Sprintf("%d:%d:%d:%d", o.Kind
 type ActiveSSAWeb struct {
 	ID, CanonicalVar                          int
 	Members                                   []int
-	Type                                      string
+	Type, RefClass                            string
 	Width, ParamSlot, PreferredSlot, UseCount int
 	IsThis, Temporary, HasDominator           bool
 	DominatorBlock                            uint32
@@ -271,7 +295,7 @@ func (d *Decompiler) bindActiveLocalWebs() {
 				typ = s
 			}
 		}
-		if len(w.Members) <= 1 || w.PreferredSlot != slot || w.ParamSlot >= 0 || w.VariableID == nil || typ == "" {
+		if (len(w.Members) <= 1 && !d.placeholderWebLoads[web]) || w.PreferredSlot != slot || w.ParamSlot >= 0 || w.VariableID == nil || typ == "" {
 			web = 0
 		}
 		if web != 0 {
@@ -310,12 +334,43 @@ func (d *Decompiler) bindActiveLocalWebs() {
 	}
 }
 
+func loadOpcodeFallbackType(op int, p *ActiveSSAPlan, pc uint16) types.JavaType {
+	switch op {
+	case OP_ILOAD, OP_ILOAD_0, OP_ILOAD_1, OP_ILOAD_2, OP_ILOAD_3:
+		return types.NewJavaPrimer(types.JavaInteger)
+	case OP_LLOAD, OP_LLOAD_0, OP_LLOAD_1, OP_LLOAD_2, OP_LLOAD_3:
+		return types.NewJavaPrimer(types.JavaLong)
+	case OP_FLOAD, OP_FLOAD_0, OP_FLOAD_1, OP_FLOAD_2, OP_FLOAD_3:
+		return types.NewJavaPrimer(types.JavaFloat)
+	case OP_DLOAD, OP_DLOAD_0, OP_DLOAD_1, OP_DLOAD_2, OP_DLOAD_3:
+		return types.NewJavaPrimer(types.JavaDouble)
+	default:
+		if p != nil {
+			if cls := p.Webs[p.LoadWebByPC[pc]].RefClass; cls != "" {
+				desc := cls
+				if !strings.HasPrefix(desc, "[") {
+					desc = "L" + strings.ReplaceAll(desc, ".", "/") + ";"
+				}
+				if parsed, err := types.ParseDescriptor(desc); err == nil && parsed != nil {
+					return parsed
+				}
+			}
+		}
+		return types.NewJavaClass("java.lang.Object")
+	}
+}
+
 func (d *Decompiler) buildActiveSSA() error {
 	d.ActiveSSA = nil
 	d.mutableReceiver = nil
+	d.placeholderWebLoads = nil
 	tier := d.effectiveSSATier()
-	if DefaultActiveSSABuilder == nil || !d.eligibleForSSA(tier) {
+	if DefaultActiveSSABuilder == nil {
 		return nil
+	}
+	eligible, err := d.eligibleForSSA(tier)
+	if err != nil || !eligible {
+		return err
 	}
 	ctx := d.FunctionContext
 	plan, err := DefaultActiveSSABuilder(ShadowIRRequest{Limits: d.CodeLimits, CFG: d.semanticCFG, ClassName: ctx.ClassName, MethodName: ctx.FunctionName, Descriptor: ctx.CurrentMethodDesc, Bytecode: MethodBytecode(d), IsStatic: ctx.IsStatic, D: d})
