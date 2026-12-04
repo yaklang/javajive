@@ -143,6 +143,33 @@ func (e *ExpandedZipFS) RetainsUnprovedSource() bool {
 	return e != nil && e.retainUnprovedSource
 }
 
+// SetDecompileMode configures the source-recovery policy before filesystem access.
+func (e *ExpandedZipFS) SetDecompileMode(mode DecompileMode) {
+	if e != nil {
+		e.decompileMode = mode
+	}
+}
+
+// DecompileMode returns the configured source-recovery policy.
+func (e *ExpandedZipFS) DecompileMode() DecompileMode {
+	if e == nil {
+		return ""
+	}
+	return e.decompileMode
+}
+
+// SetEnableRecoveryEvidence configures recovery observation before filesystem access.
+func (e *ExpandedZipFS) SetEnableRecoveryEvidence(enabled bool) {
+	if e != nil {
+		e.enableRecoveryEvidence = enabled
+	}
+}
+
+// RecoveryEvidenceEnabled reports whether recovery observation is enabled.
+func (e *ExpandedZipFS) RecoveryEvidenceEnabled() bool {
+	return e != nil && e.enableRecoveryEvidence
+}
+
 func extractZipFSFromFS(fs fi.FileSystem) *filesys.ZipFS {
 	for fs != nil {
 		switch v := fs.(type) {

@@ -61,6 +61,8 @@ func (z *JarFS) sourceReleaseView(release int) *JarFS {
 		view.sourceLambdaMetadata = &sourceLambdaMetadataAuthority{jar: view}
 	}
 	view.retainUnprovedSource = z.retainUnprovedSource
+	view.decompileMode = z.decompileMode
+	view.enableRecoveryEvidence = z.enableRecoveryEvidence
 	view.archive = z.archive.clone()
 	if view.archive != nil {
 		view.archive.targetRelease = release

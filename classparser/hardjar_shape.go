@@ -18,168 +18,258 @@ func fixHardjarShapes(body string) string {
 }
 
 func fixHardjarCodeShapes(body string) string {
+	return fixHardjarCodeShapesObserved(body, nil)
+}
+
+func fixHardjarCodeShapesObserved(body string, onHit func(subRule string)) string {
 	if hardjarShapeOff() {
 		return body
 	}
-	body = fixCoveredNSMEUnion(body)
-	body = fixSelfInitDupDecl(body)
-	body = fixCatchObjectAsThrowable(body)
-	body = wrapMethodHandleFieldInit(body)
-	body = unwrapEmptyGetMethodNSME(body)
-	body = fixCharSeqNullDefault(body)
-	body = fixAnnoNestedClassLit(body)
-	body = fixDeadObjectFieldAssign(body)
+	body = applyHardjarSubRules(body, hardjarSubRules, onHit)
+	if mockitoPackageRE.MatchString(body) {
+		body = applyMockitoShapesObserved(body, onHit)
+	}
+	return body
+}
+
+func (c *ClassObjectDumper) fixHardjarShapesObserved(body string) string {
+	if c == nil || !c.options.EnableRecoveryEvidence || c.report == nil {
+		return fixHardjarShapes(body)
+	}
+	var ownerName string
+	if c.obj != nil {
+		ownerName = c.obj.GetClassName()
+	}
+	recordHit := func(subRule string) {
+		if len(c.report.RecoveryEvidence) >= maxRecoveryObservations {
+			c.report.RecoveryEvidenceTruncated = true
+			return
+		}
+		c.report.RecoveryEvidence = append(c.report.RecoveryEvidence, RecoveryObligationObservation{
+			Schema:       "javajive.recovery-observation/v1",
+			Candidate:    "hardjar_shape/" + subRule,
+			State:        RecoveryRuleUnproved,
+			Obligation:   "compatibility_source_subrewrite",
+			Scope:        "class_source/fixHardjarShapes",
+			InputHash:    c.report.InputHash,
+			Owner:        ownerName,
+			DelegationPC: -1,
+		})
+	}
+	return rewriteJavaCode(body, func(code string) string {
+		return fixHardjarCodeShapesObserved(code, recordHit)
+	})
+}
+
+type hardjarSubRule struct {
+	name  string
+	apply func(string) string
+}
+
+func applyHardjarSubRules(body string, rules []hardjarSubRule, onHit func(string)) string {
+	for _, rule := range rules {
+		after := rule.apply(body)
+		if onHit != nil && after != body {
+			onHit(rule.name)
+		}
+		body = after
+	}
+	return body
+}
+
+// RegisteredHardjarSubRuleOrder returns the execution order, including steps
+// that run only for matching packages and steps that run more than once.
+func RegisteredHardjarSubRuleOrder() []string {
+	order := make([]string, 0, len(hardjarSubRules)+len(mockitoSubRules))
+	for _, rules := range [][]hardjarSubRule{hardjarSubRules, mockitoSubRules} {
+		for _, rule := range rules {
+			order = append(order, rule.name)
+		}
+	}
+	return order
+}
+
+var hardjarSubRules = []hardjarSubRule{
+	{"fixCoveredNSMEUnion", fixCoveredNSMEUnion},
+	{"fixSelfInitDupDecl", fixSelfInitDupDecl},
+	{"fixCatchObjectAsThrowable", fixCatchObjectAsThrowable},
+	{"wrapMethodHandleFieldInit", wrapMethodHandleFieldInit},
+	{"unwrapEmptyGetMethodNSME", unwrapEmptyGetMethodNSME},
+	{"fixCharSeqNullDefault", fixCharSeqNullDefault},
+	{"fixAnnoNestedClassLit", fixAnnoNestedClassLit},
+	{"fixDeadObjectFieldAssign", fixDeadObjectFieldAssign},
 	// Syntax/slot families (no class-name or package gate).
-	body = fixIdentAsTypeDecl(body)
-	body = fixObjectInitCastType(body)
-	body = fixTernaryParamReturnArms(body)
-	body = fixEnumAssignedStaticField(body)
+	{"fixIdentAsTypeDecl", fixIdentAsTypeDecl},
+	{"fixObjectInitCastType", fixObjectInitCastType},
+	{"fixTernaryParamReturnArms", fixTernaryParamReturnArms},
+	{"fixEnumAssignedStaticField", fixEnumAssignedStaticField},
 	// Monitor and numeric locals can have related generated names. Their
 	// types come from the IR; a source-name prefix cannot prove identity.
 	// Local declarations, including forwarded allocations, are named by IR
 	// identity. Bootstrap spelling cannot authorize a textual scope rewrite.
-	body = fixForNameAddAnnoClass(body)
-	body = fixCachedFieldReturn(body)
-	body = fixStringCastToClass(body)
-	body = fixRawRemoveIfMethodRef(body)
-	body = wrapStreamReturnRawCast(body)
-	body = wrapIntrospectionExceptionCalls(body)
-	body = wrapThrowTargetException(body)
-	body = wrapStmtObjectMethodAssign(body)
-	body = wrapObjectTypeVarArgs(body)
-	body = wrapGetNoOutputObjectArgs(body)
-	body = wrapErasedFieldAsTypeVar(body, ".output")
-	body = wrapNullSentinelTernary(body)
-	body = wrapEmptyIteratorTernaryArm(body)
+	{"fixForNameAddAnnoClass", fixForNameAddAnnoClass},
+	{"fixCachedFieldReturn", fixCachedFieldReturn},
+	{"fixStringCastToClass", fixStringCastToClass},
+	{"fixRawRemoveIfMethodRef", fixRawRemoveIfMethodRef},
+	{"wrapStreamReturnRawCast", wrapStreamReturnRawCast},
+	{"wrapIntrospectionExceptionCalls", wrapIntrospectionExceptionCalls},
+	{"wrapThrowTargetException", wrapThrowTargetException},
+	{"wrapStmtObjectMethodAssign", wrapStmtObjectMethodAssign},
+	{"wrapObjectTypeVarArgs", wrapObjectTypeVarArgs},
+	{"wrapGetNoOutputObjectArgs", wrapGetNoOutputObjectArgs},
+	{"wrapErasedFieldAsTypeVar", func(body string) string { return wrapErasedFieldAsTypeVar(body, ".output") }},
+	{"wrapNullSentinelTernary", wrapNullSentinelTernary},
+	{"wrapEmptyIteratorTernaryArm", wrapEmptyIteratorTernaryArm},
 	// Allocation joins use the hierarchy proved by the IR. A shared binary-name
 	// prefix only describes lexical nesting; it cannot prove a common base type.
-	body = retypeTernaryThisFieldsToImportedLUB(body)
-	body = wrapTernaryAssignElseCast(body)
-	body = fixErasedZeroArgInnerCast(body)
-	body = wrapObjectTypeVarArgs(body)
+	{"retypeTernaryThisFieldsToImportedLUB", retypeTernaryThisFieldsToImportedLUB},
+	{"wrapTernaryAssignElseCast", wrapTernaryAssignElseCast},
+	{"fixErasedZeroArgInnerCast", fixErasedZeroArgInnerCast},
+	{"wrapObjectTypeVarArgs", wrapObjectTypeVarArgs},
 	// Raw argument casts may pin erased overloads and generic inference.
 	// Arrays.asList syntax alone cannot prove that removing one is safe.
-	body = unwrapCollectionNewCtor(body)
-	body = unwrapCollectionBeforeLambda(body)
-	body = wrapCompoundListOfAsList(body)
-	body = wrapVarargsAsListDelegate(body)
-	body = wrapReturnThisAsRawOuter(body)
-	body = qualifyShadowedEnumImport(body)
-	body = retypeSelfWrapToMethodReturn(body)
-	body = wrapAccessDollarLambdaArg(body)
-	body = retypeFinalObjectCapture(body)
-	body = retypeIntAssignedNullToClass(body)
-	body = wrapUnresolvedNestedNew(body)
-	body = fixLambdaParamFromCallee(body)
-	body = retypeListUsedAsString(body)
-	body = unwrapObjectNullCast(body)
-	body = wrapBangOnStringLocal(body)
-	body = retypeInstanceThenNewSibling(body)
+	{"unwrapCollectionNewCtor", unwrapCollectionNewCtor},
+	{"unwrapCollectionBeforeLambda", unwrapCollectionBeforeLambda},
+	{"wrapCompoundListOfAsList", wrapCompoundListOfAsList},
+	{"wrapVarargsAsListDelegate", wrapVarargsAsListDelegate},
+	{"wrapReturnThisAsRawOuter", wrapReturnThisAsRawOuter},
+	{"qualifyShadowedEnumImport", qualifyShadowedEnumImport},
+	{"retypeSelfWrapToMethodReturn", retypeSelfWrapToMethodReturn},
+	{"wrapAccessDollarLambdaArg", wrapAccessDollarLambdaArg},
+	{"retypeFinalObjectCapture", retypeFinalObjectCapture},
+	{"retypeIntAssignedNullToClass", retypeIntAssignedNullToClass},
+	{"wrapUnresolvedNestedNew", wrapUnresolvedNestedNew},
+	{"fixLambdaParamFromCallee", fixLambdaParamFromCallee},
+	{"retypeListUsedAsString", retypeListUsedAsString},
+	{"unwrapObjectNullCast", unwrapObjectNullCast},
+	{"wrapBangOnStringLocal", wrapBangOnStringLocal},
+	{"retypeInstanceThenNewSibling", retypeInstanceThenNewSibling},
 	// Lexical nesting does not establish assignability or a method result type.
-	body = wrapComputeIfAbsentLambdaArg(body)
-	body = wrapArraySortLambdaElem(body)
-	body = fixBlankFinalTryCatchAssign(body)
-	body = wrapEnumNoOpNewAsUsingJump(body)
-	body = wrapCollectionsSortLambda(body)
-	body = stripRawStreamTypedLambda(body)
-	body = wrapMatcherMatchesArrayList(body)
-	body = wrapComparatorComparingLambda(body)
-	body = unwrapEnumArrayIndexCast(body)
-	body = rewriteClassLocalCmpZero(body)
-	body = wrapTypeVarReturnRawCast(body)
+	{"wrapComputeIfAbsentLambdaArg", wrapComputeIfAbsentLambdaArg},
+	{"wrapArraySortLambdaElem", wrapArraySortLambdaElem},
+	{"fixBlankFinalTryCatchAssign", fixBlankFinalTryCatchAssign},
+	{"wrapEnumNoOpNewAsUsingJump", wrapEnumNoOpNewAsUsingJump},
+	{"wrapCollectionsSortLambda", wrapCollectionsSortLambda},
+	{"stripRawStreamTypedLambda", stripRawStreamTypedLambda},
+	{"wrapMatcherMatchesArrayList", wrapMatcherMatchesArrayList},
+	{"wrapComparatorComparingLambda", wrapComparatorComparingLambda},
+	{"unwrapEnumArrayIndexCast", unwrapEnumArrayIndexCast},
+	{"rewriteClassLocalCmpZero", rewriteClassLocalCmpZero},
+	{"wrapTypeVarReturnRawCast", wrapTypeVarReturnRawCast},
 	// Preserve raw List casts: a name-only source scan cannot establish the
 	// selected overload, receiver owner, or scope of a callee type parameter.
-	body = wrapCollectionStreamMethodRef(body)
-	body = wrapCollectionLocalStreamMethodRef(body)
-	body = wrapEntryGetKeyPutArg(body)
-	body = retargetAssignToTypedSibling(body)
-	body = wrapTernaryThisVsNewReturn(body)
-	body = wrapOnIdentGetClass(body)
-	body = wrapComparableNextAsTypeVar(body)
-	body = retargetIntNextSetBitToBitSet(body)
-	body = retargetNullElseSiblingCast(body)
-	body = wrapForEachBiLambdaArgs(body)
-	body = dropClassTCastOfForLoadedType(body)
-	body = wrapComparingLongLambdaFromNextCast(body)
-	body = stripStaticAssertionsInEnumConstant(body)
+	{"wrapCollectionStreamMethodRef", wrapCollectionStreamMethodRef},
+	{"wrapCollectionLocalStreamMethodRef", wrapCollectionLocalStreamMethodRef},
+	{"wrapEntryGetKeyPutArg", wrapEntryGetKeyPutArg},
+	{"retargetAssignToTypedSibling", retargetAssignToTypedSibling},
+	{"wrapTernaryThisVsNewReturn", wrapTernaryThisVsNewReturn},
+	{"wrapOnIdentGetClass", wrapOnIdentGetClass},
+	{"wrapComparableNextAsTypeVar", wrapComparableNextAsTypeVar},
+	{"retargetIntNextSetBitToBitSet", retargetIntNextSetBitToBitSet},
+	{"retargetNullElseSiblingCast", retargetNullElseSiblingCast},
+	{"wrapForEachBiLambdaArgs", wrapForEachBiLambdaArgs},
+	{"dropClassTCastOfForLoadedType", dropClassTCastOfForLoadedType},
+	{"wrapComparingLongLambdaFromNextCast", wrapComparingLongLambdaFromNextCast},
+	{"stripStaticAssertionsInEnumConstant", stripStaticAssertionsInEnumConstant},
 	// Missing branch contributions require typed stack-phi reconstruction.
 	// A method name cannot justify inventing an early return.
-	body = rewriteInstanceCastFromSibling(body)
-	body = dropEmptyTargetOnRepeatable(body)
+	{"rewriteInstanceCastFromSibling", rewriteInstanceCastFromSibling},
+	{"dropEmptyTargetOnRepeatable", dropEmptyTargetOnRepeatable},
 	// Erased next() use-site casts do not constrain a generic declaration.
 	// Distinct iterator lifetimes are reconstructed by the typed local graph.
-	body = retypeSelfWrapDollarNewFromCalleeParam(body)
-	body = retypeFlatMapFunctionRawStream(body)
-	body = wrapGetClassAsRawClassArg(body)
-	body = wrapClassForNameAsRawClass(body)
-	body = wrapCallableSubmitIdent(body)
-	body = wrapFutureGetAfterExecCatch(body)
-	body = addTypeVarBoundFromInnerCast(body)
-	body = retypeSelfWrapToCommonCamelSuffix(body)
-	body = dropShiftedBindParamCasts(body)
-	body = wrapWildcardArrayCompareValues(body)
-	body = wrapComparingIntDocAsScoreDoc(body)
-	body = wrapComputeIntValueLambda(body)
+	{"retypeSelfWrapDollarNewFromCalleeParam", retypeSelfWrapDollarNewFromCalleeParam},
+	{"retypeFlatMapFunctionRawStream", retypeFlatMapFunctionRawStream},
+	{"wrapGetClassAsRawClassArg", wrapGetClassAsRawClassArg},
+	{"wrapClassForNameAsRawClass", wrapClassForNameAsRawClass},
+	{"wrapCallableSubmitIdent", wrapCallableSubmitIdent},
+	{"wrapFutureGetAfterExecCatch", wrapFutureGetAfterExecCatch},
+	{"addTypeVarBoundFromInnerCast", addTypeVarBoundFromInnerCast},
+	{"retypeSelfWrapToCommonCamelSuffix", retypeSelfWrapToCommonCamelSuffix},
+	{"dropShiftedBindParamCasts", dropShiftedBindParamCasts},
+	{"wrapWildcardArrayCompareValues", wrapWildcardArrayCompareValues},
+	{"wrapComparingIntDocAsScoreDoc", wrapComparingIntDocAsScoreDoc},
+	{"wrapComputeIntValueLambda", wrapComputeIntValueLambda},
 	// Declaration placement is proved on VariableId identities in the IR.
 	// A catch parameter assignment and a later, unrelated local may share a
 	// printed name; source text cannot prove that either declaration escapes.
-	body = retypeObjectUsedAsIntArray(body)
-	body = rewriteInvokeExactSelfToHandle(body)
+	{"retypeObjectUsedAsIntArray", retypeObjectUsedAsIntArray},
+	{"rewriteInvokeExactSelfToHandle", rewriteInvokeExactSelfToHandle},
 	// Exception-table catch types are semantic facts, not guesses from calls.
-	body = retypeMixedNewToCamelLUB(body)
-	body = unwrapAsListEnumArray(body)
-	body = wrapUnmodifiableAsListRaw(body)
-	body = initBlankDollarTypeLocal(body)
-	body = insertLockFactoryCopyCtorThis(body)
-	body = dropUnusedSyntheticThisLocal(body)
-	body = retypeObjectArrayFromResolveClass(body)
+	{"retypeMixedNewToCamelLUB", retypeMixedNewToCamelLUB},
+	{"unwrapAsListEnumArray", unwrapAsListEnumArray},
+	{"wrapUnmodifiableAsListRaw", wrapUnmodifiableAsListRaw},
+	{"initBlankDollarTypeLocal", initBlankDollarTypeLocal},
+	{"insertLockFactoryCopyCtorThis", insertLockFactoryCopyCtorThis},
+	{"dropUnusedSyntheticThisLocal", dropUnusedSyntheticThisLocal},
+	{"retypeObjectArrayFromResolveClass", retypeObjectArrayFromResolveClass},
 	// Invocation declarations and original protected regions own exception flow.
 	// A reflective-looking return in a catch body does not authorize a wrapper.
-	body = swapRethrowThrowableBeforeSpecificCatch(body)
+	{"swapRethrowThrowableBeforeSpecificCatch", swapRethrowThrowableBeforeSpecificCatch},
 	// Returns come from the bytecode CFG. A builder seen earlier in a method
 	// does not authorize inventing a return after another, nested loop.
-	body = fillEmptySynchronizedBlock(body)
+	{"fillEmptySynchronizedBlock", fillEmptySynchronizedBlock},
 	// Handler exception domains and payload identity come from the original
 	// typed CFG. Reflection text cannot authorize a new wrapping catch.
-	body = rewriteSelfInitDeclToPrevSameType(body)
-	body = dropEmptyNSMEStaticBlock(body)
-	if mockitoPackageRE.MatchString(body) {
-		body = applyMockitoShapes(body)
-	}
-	return body
+	{"rewriteSelfInitDeclToPrevSameType", rewriteSelfInitDeclToPrevSameType},
+	{"dropEmptyNSMEStaticBlock", dropEmptyNSMEStaticBlock},
 }
 
 var mockitoPackageRE = regexp.MustCompile(`(?m)^\s*package\s+org\.mockito(?:\.|\s*;)`)
 
 func applyMockitoShapes(body string) string {
-	return rewriteJavaCode(body, applyMockitoCodeShapes)
+	return applyMockitoShapesObserved(body, nil)
 }
 
-func applyMockitoCodeShapes(body string) string {
-	if !strings.Contains(body, "(List)(this.getMatchers())") {
-		body = strings.ReplaceAll(body, "this.getMatchers()", "(List)(this.getMatchers())")
-	}
-	if strings.Contains(body, ".getAllInvocations()") {
-		body = wrapGetAllInvocationsList(body)
-	}
+func applyMockitoShapesObserved(body string, onHit func(string)) string {
+	return rewriteJavaCode(body, func(code string) string {
+		return applyHardjarSubRules(code, mockitoSubRules, onHit)
+	})
+}
+
+var mockitoSubRules = []hardjarSubRule{
+	{"mockito.getMatchersListCast", func(body string) string {
+		if !strings.Contains(body, "(List)(this.getMatchers())") {
+			body = strings.ReplaceAll(body, "this.getMatchers()", "(List)(this.getMatchers())")
+		}
+		return body
+	}},
+	{"mockito.wrapGetAllInvocationsList", func(body string) string {
+		if strings.Contains(body, ".getAllInvocations()") {
+			body = wrapGetAllInvocationsList(body)
+		}
+		return body
+	}},
 	// The typed SAM/implementation binding owns method-reference adaptation.
 	// Textual arrow substitution invents a synthetic declaration and can move
 	// a bound receiver's eager null check to invocation time. A raw stream or
 	// overloaded member name is not evidence for changing that factory.
-	body = strings.ReplaceAll(body, ".implement((List)(new ArrayList(", ".implement((List<Type>)(new ArrayList(")
-	body = strings.ReplaceAll(body, "new TreeSet(Comparator.comparing(Class::getName))", "new TreeSet<Class>(Comparator.comparing((Class c) -> c.getName()))")
-	if strings.Contains(body, "implements FieldAnnotationProcessor<A>") && !strings.Contains(body, "extends java.lang.annotation.Annotation") {
-		body = strings.Replace(body, "<A>", "<A extends java.lang.annotation.Annotation>", 1)
-	}
-	body = regexp.MustCompile(`= \(\(ContainsExtraTypeInfo\)\((var[0-9][A-Za-z0-9_]*)\)\)\.getWanted\(\);`).ReplaceAllString(body, `= (ContainsExtraTypeInfo)(((ContainsExtraTypeInfo)($1)).getWanted());`)
-	if strings.Contains(body, ".getMemberAccessor().newInstance(") {
-		body = wrapMemberAccessorNewInstance(body)
-	}
-	body = fixParametricRawAssign(body)
-	body = fixAnswerParamCtorArg(body)
-	body = fixPredicateClassArg(body)
-	body = strings.ReplaceAll(body, "(Supplier<Object>)(", "(Supplier)(")
-	return body
+	{"mockito.implementListType", func(body string) string {
+		return strings.ReplaceAll(body, ".implement((List)(new ArrayList(", ".implement((List<Type>)(new ArrayList(")
+	}},
+	{"mockito.treeSetComparingClassName", func(body string) string {
+		return strings.ReplaceAll(body, "new TreeSet(Comparator.comparing(Class::getName))", "new TreeSet<Class>(Comparator.comparing((Class c) -> c.getName()))")
+	}},
+	{"mockito.fieldAnnotationProcessorBound", func(body string) string {
+		if strings.Contains(body, "implements FieldAnnotationProcessor<A>") && !strings.Contains(body, "extends java.lang.annotation.Annotation") {
+			body = strings.Replace(body, "<A>", "<A extends java.lang.annotation.Annotation>", 1)
+		}
+		return body
+	}},
+	{"mockito.getWantedCast", func(body string) string {
+		return regexp.MustCompile(`= \(\(ContainsExtraTypeInfo\)\((var[0-9][A-Za-z0-9_]*)\)\)\.getWanted\(\);`).ReplaceAllString(body, `= (ContainsExtraTypeInfo)(((ContainsExtraTypeInfo)($1)).getWanted());`)
+	}},
+	{"mockito.wrapMemberAccessorNewInstance", func(body string) string {
+		if strings.Contains(body, ".getMemberAccessor().newInstance(") {
+			body = wrapMemberAccessorNewInstance(body)
+		}
+		return body
+	}},
+	{"mockito.fixParametricRawAssign", fixParametricRawAssign},
+	{"mockito.fixAnswerParamCtorArg", fixAnswerParamCtorArg},
+	{"mockito.fixPredicateClassArg", fixPredicateClassArg},
+	{"mockito.supplierRawCast", func(body string) string {
+		return strings.ReplaceAll(body, "(Supplier<Object>)(", "(Supplier)(")
+	}},
 }
 
 var parametricFieldRe = regexp.MustCompile(`(?m)^[ \t]+(?:(?:public|protected|private|static|final)[ \t]+)*(List|Predicate|Answer|Supplier|LinkedList|Collection|Set|Map|Optional)<.+?>[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*[;=]`)

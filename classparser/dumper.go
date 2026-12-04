@@ -2415,7 +2415,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			})
 		}
 		full = c.sourceRewrite("fixBareNestedImports", "class_source", full, fixBareNestedImports)
-		full = c.sourceRewrite("fixHardjarShapes", "class_source", full, fixHardjarShapes)
+		full = c.sourceRewrite("fixHardjarShapes", "class_source", full, c.fixHardjarShapesObserved)
 		// boolean local used as `*`/`+` operand.=1.
 		full = c.sourceRewrite("fixBoolUsedAsArithOperand", "class_source", full, fixBoolUsedAsArithOperand)
 		// boolean local compared/assigned JVM 0/1.=1.

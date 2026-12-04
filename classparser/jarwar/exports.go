@@ -26,6 +26,9 @@ type ArchiveOptions struct {
 	MaxAnalysisUpdates   int
 	TargetRelease        int
 	RetainUnprovedSource bool
+	// Mode selects source recovery. An empty mode preserves the archive default.
+	Mode                   javaclassparser.DecompileMode
+	EnableRecoveryEvidence bool
 }
 
 // DecompileArchiveOptions is the explicit name for ArchiveOptions.
@@ -34,14 +37,16 @@ type DecompileArchiveOptions = ArchiveOptions
 // ArchiveEntryReport records one deterministic structured-export output.
 // Paths are slash-separated and relative to the destination directory.
 type ArchiveEntryReport struct {
-	Kind        string                                `json:"kind"`
-	SourcePath  string                                `json:"source_path"`
-	OutputPath  string                                `json:"output_path"`
-	Archive     string                                `json:"archive,omitempty"`
-	Size        int64                                 `json:"size"`
-	Status      javaclassparser.ClassDecompileStatus  `json:"status,omitempty"`
-	StubMethods []string                              `json:"stub_methods,omitempty"`
-	Diagnostics []javaclassparser.DecompileDiagnostic `json:"diagnostics,omitempty"`
+	Kind             string                                          `json:"kind"`
+	SourcePath       string                                          `json:"source_path"`
+	OutputPath       string                                          `json:"output_path"`
+	Archive          string                                          `json:"archive,omitempty"`
+	Size             int64                                           `json:"size"`
+	Status           javaclassparser.ClassDecompileStatus            `json:"status,omitempty"`
+	StubMethods      []string                                        `json:"stub_methods,omitempty"`
+	Diagnostics      []javaclassparser.DecompileDiagnostic           `json:"diagnostics,omitempty"`
+	RulesApplied     []javaclassparser.RewriteRecord                 `json:"rules_applied,omitempty"`
+	RecoveryEvidence []javaclassparser.RecoveryObligationObservation `json:"recovery_evidence,omitempty"`
 }
 
 // NestedArchiveReport records the provenance and preserved bytes of a nested
@@ -100,6 +105,9 @@ func AutoDecompileWithAnalysisBudget(from, to string, maxAnalysisUpdates int) er
 
 // autoDecompileFlat writes the historical flat directory layout.
 func autoDecompileFlat(from, to string, options ArchiveOptions) error {
+	if err := validateDecompileMode(options.Mode); err != nil {
+		return err
+	}
 	fromLower := strings.ToLower(from)
 	switch {
 	case strings.HasSuffix(fromLower, ".jar"), strings.HasSuffix(fromLower, ".war"),
@@ -123,6 +131,8 @@ func autoDecompileFlat(from, to string, options ArchiveOptions) error {
 		decompiler := javaclassparser.NewJarFS(zipFS)
 		decompiler.SetAnalysisBudget(options.MaxAnalysisUpdates)
 		decompiler.SetRetainUnprovedSource(options.RetainUnprovedSource)
+		decompiler.SetDecompileMode(options.Mode)
+		decompiler.SetEnableRecoveryEvidence(options.EnableRecoveryEvidence)
 		jar, err := NewFromJarFS(decompiler)
 		if err != nil {
 			_ = zipFS.Close()
@@ -137,15 +147,20 @@ func autoDecompileFlat(from, to string, options ArchiveOptions) error {
 			return utils.Errorf("read class file failed: %v", err)
 		}
 		var decompiled string
-		if options.Context != nil || options.Work != nil || options.Limits != (javaclassparser.Limits{}) || options.TargetRelease != 0 || options.MaxAnalysisUpdates > 0 || options.RetainUnprovedSource {
+		if options.Context != nil || options.Work != nil || options.Limits != (javaclassparser.Limits{}) || options.TargetRelease != 0 || options.MaxAnalysisUpdates > 0 || options.RetainUnprovedSource || options.Mode != "" || options.EnableRecoveryEvidence {
+			mode := options.Mode
+			if mode == "" {
+				mode = javaclassparser.Compatibility
+			}
 			result, derr := javaclassparser.DecompileWithOptions(raw, javaclassparser.DecompileOptions{
-				Mode:                 javaclassparser.Compatibility,
-				Context:              options.Context,
-				Limits:               options.Limits,
-				Work:                 options.Work,
-				TargetRelease:        options.TargetRelease,
-				MaxAnalysisUpdates:   options.MaxAnalysisUpdates,
-				RetainUnprovedSource: options.RetainUnprovedSource,
+				Mode:                   mode,
+				Context:                options.Context,
+				Limits:                 options.Limits,
+				Work:                   options.Work,
+				TargetRelease:          options.TargetRelease,
+				MaxAnalysisUpdates:     options.MaxAnalysisUpdates,
+				RetainUnprovedSource:   options.RetainUnprovedSource,
+				EnableRecoveryEvidence: options.EnableRecoveryEvidence,
 			})
 			if derr != nil {
 				return utils.Errorf("decompile class failed: %v", derr)
@@ -182,6 +197,9 @@ func autoDecompileFlat(from, to string, options ArchiveOptions) error {
 // The zero-value options preserve AutoDecompile behavior. Set Structured to
 // produce separate sources, resources, and original nested-archive trees.
 func AutoDecompileWithOptions(from, to string, options ArchiveOptions) (ArchiveReport, error) {
+	if err := validateDecompileMode(options.Mode); err != nil {
+		return ArchiveReport{}, err
+	}
 	if options.MaxAnalysisUpdates < 0 {
 		return ArchiveReport{}, fmt.Errorf("negative analysis budget: %d", options.MaxAnalysisUpdates)
 	}
@@ -192,6 +210,15 @@ func AutoDecompileWithOptions(from, to string, options ArchiveOptions) (ArchiveR
 		return ArchiveReport{}, autoDecompileFlat(from, to, options)
 	}
 	return decompileArchiveStructured(from, to, options)
+}
+
+func validateDecompileMode(mode javaclassparser.DecompileMode) error {
+	switch mode {
+	case "", javaclassparser.Compatibility, javaclassparser.Precision:
+		return nil
+	default:
+		return fmt.Errorf("unknown decompile mode %q", mode)
+	}
 }
 
 func isJImage(path string) bool {

@@ -85,12 +85,12 @@ func cmdDecompile(args []string) error {
 		fmt.Fprintln(fs.Output(), "usage: javajive decompile [-o out] [-q|--quiet] [--log-level level] [-analysis-budget N] [--mode compatibility|precision] [--structured] [--retain-unproved] [--best-effort | --stub-methods-only] <file|dir>")
 		fmt.Fprintln(fs.Output(), "Decompile .class, Java archives (.jar/.war/.ear/.aar/.par/.jmod/.zip), JDK runtime images (.jimage / lib/modules), DEX/APK/APKS/XAPK/APKM/AAB, or a directory of .class files.")
 		fmt.Fprintln(fs.Output(), "Android containers and DEX default to <input>.src; --structured applies to Java archives and JImage.")
-		fmt.Fprintln(fs.Output(), "--best-effort applies full DEX/Android recovery (and retains unproved R8 source); --stub-methods-only keeps the narrower recognized-method policy.")
+		fmt.Fprintln(fs.Output(), "--best-effort applies full DEX/Android recovery and retains unproved R8 source in compatibility mode. In precision mode, use --retain-unproved to opt in. --stub-methods-only keeps the narrower recognized-method policy.")
 		fs.PrintDefaults()
 	}
 	out := fs.String("o", "", "output file (for a .class) or directory (for archives/DEX/APK/dirs); default: stdout / <input>.src")
 	budget := fs.Int("analysis-budget", 0, "per-method analysis updates for very large generated methods (0 = default; >1000000 scales graph caps)")
-	modeFlag := fs.String("mode", "", "class decompilation mode: compatibility or precision (applies to .class and directory inputs)")
+	modeFlag := fs.String("mode", "", "class decompilation mode: compatibility or precision")
 	structured := fs.Bool("structured", false, "for archives: emit sources/, resources/, and preserved nested archives/ views")
 	retainUnproved := fs.Bool("retain-unproved", false, "retain readable source when R8/obfuscation strips javac proof metadata")
 	bestEffort := fs.Bool("best-effort", false, "for DEX/Android: recover method/class failures and emit a traceable partial result")
@@ -140,9 +140,6 @@ func cmdDecompile(args []string) error {
 		if *structured {
 			return fmt.Errorf("--structured applies to Java archives, not %s input", kind)
 		}
-		if mode == jj.Precision {
-			return fmt.Errorf("--mode precision applies only to .class and directory inputs, not %s input", kind)
-		}
 		dst := *out
 		if dst == "" {
 			dst = input + ".src"
@@ -157,8 +154,9 @@ func cmdDecompile(args []string) error {
 			policy = jj.DexFailureStubUnsupportedMethods
 		}
 		detailed, err := jj.DecompileDEXFileWithArchiveOptions(input, dst, jj.DexConvertOptions{Policy: policy}, jj.ArchiveOptions{
+			Mode:                 mode,
 			MaxAnalysisUpdates:   *budget,
-			RetainUnprovedSource: *retainUnproved || policy == jj.DexFailureRecover,
+			RetainUnprovedSource: *retainUnproved || (policy == jj.DexFailureRecover && mode != jj.Precision),
 		})
 		if err != nil {
 			return err
@@ -175,16 +173,14 @@ func cmdDecompile(args []string) error {
 	}
 
 	if jj.IsJavaArchiveContainer(kind) {
-		if mode == jj.Precision {
-			return fmt.Errorf("--mode precision applies only to .class and directory inputs, not %s input", kind)
-		}
 		dst := *out
 		if dst == "" {
 			dst = input + ".src"
 		}
-		if *structured || *retainUnproved {
+		if *structured || *retainUnproved || mode != "" {
 			report, err := jj.DecompileArchiveWithOptions(input, dst, jj.ArchiveOptions{
 				Structured:           *structured,
+				Mode:                 mode,
 				MaxAnalysisUpdates:   *budget,
 				RetainUnprovedSource: *retainUnproved,
 			})

@@ -86,6 +86,8 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 			}
 			var e error
 			reader := NewClassObjectDumper(cf)
+			reader.options.Mode = z.decompileMode
+			reader.options.EnableRecoveryEvidence = z.enableRecoveryEvidence
 			if z.archive != nil && z.archive.budget != nil {
 				reader.Work = z.archive.budget.Work()
 				reader.options.Context = z.archive.ctx

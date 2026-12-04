@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -50,6 +51,11 @@ const (
 	Precision     DecompileMode = "precision"
 	Compatibility DecompileMode = "compatibility"
 )
+
+// RegisteredSourceRewriteOrder returns copies of the class and method rule orders.
+func RegisteredSourceRewriteOrder() (classOrder []string, methodOrder []string) {
+	return slices.Clone(classSourceRewriteOrder), slices.Clone(methodSourceRewriteOrder)
+}
 
 // DecompileOptions is copied at request entry. No process environment is changed.
 type DecompileOptions struct {

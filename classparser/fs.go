@@ -3,6 +3,7 @@ package javaclassparser
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -47,11 +48,40 @@ type JarFS struct {
 	nativeAnonymousCache      map[string]*nativeAnonymousCacheEntry
 	nativeAnonymousBytes      int64
 	*filesys.ZipFS
-	jarCache             *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
-	recursiveParse       bool // 是否递归解析嵌套的jar文件，默认为true
-	archive              *archiveFSState
-	declarationResolver  func(string) ([]byte, bool)
-	retainUnprovedSource bool
+	jarCache               *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
+	recursiveParse         bool // 是否递归解析嵌套的jar文件，默认为true
+	archive                *archiveFSState
+	declarationResolver    func(string) ([]byte, bool)
+	retainUnprovedSource   bool
+	decompileMode          DecompileMode
+	enableRecoveryEvidence bool
+}
+
+// SetDecompileMode configures the source-recovery policy before archive access.
+func (z *JarFS) SetDecompileMode(mode DecompileMode) {
+	if z != nil {
+		z.decompileMode = mode
+	}
+}
+
+// DecompileMode returns the configured source-recovery policy.
+func (z *JarFS) DecompileMode() DecompileMode {
+	if z == nil {
+		return ""
+	}
+	return z.decompileMode
+}
+
+// SetEnableRecoveryEvidence configures recovery observation before archive access.
+func (z *JarFS) SetEnableRecoveryEvidence(enabled bool) {
+	if z != nil {
+		z.enableRecoveryEvidence = enabled
+	}
+}
+
+// RecoveryEvidenceEnabled reports whether recovery observation is enabled.
+func (z *JarFS) RecoveryEvidenceEnabled() bool {
+	return z != nil && z.enableRecoveryEvidence
 }
 
 // SetRetainUnprovedSource keeps original members when a javac source certificate
@@ -83,13 +113,15 @@ const (
 )
 
 // ClassDecompileOutcome is the typed result at the JarFS class-entry boundary.
-// Source preserves the historical ReadFile bytes, while StubMethods and
-// Diagnostics expose degradation evidence to structured archive exporters.
+// Source preserves the historical ReadFile bytes. The other fields expose
+// status, diagnostics, and recovery telemetry to structured archive exporters.
 type ClassDecompileOutcome struct {
-	Source      []byte
-	Status      ClassDecompileStatus
-	StubMethods []string
-	Diagnostics []DecompileDiagnostic
+	Source           []byte
+	Status           ClassDecompileStatus
+	StubMethods      []string
+	Diagnostics      []DecompileDiagnostic
+	RulesApplied     []RewriteRecord
+	RecoveryEvidence []RecoveryObligationObservation
 }
 
 func NewJarFSFromLocal(path string) (*JarFS, error) {
@@ -256,7 +288,12 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 	// typed protocol; a mapping-looking source fragment grants no permission.
 	d := NewClassObjectDumper(cf)
 	report := DecompileResult{Members: newMemberLedger(cf)}
+	if z.enableRecoveryEvidence {
+		report.InputHash = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
 	d.report = &report
+	d.options.Mode = z.decompileMode
+	d.options.EnableRecoveryEvidence = z.enableRecoveryEvidence
 	d.options.TargetSourceVersion = z.targetSourceVersion
 	d.options.MaxAnalysisUpdates = z.maxAnalysisUpdates
 	d.options.SourceCompiler = z.sourceCompiler
@@ -286,10 +323,12 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 		message := sanitizeClassText(err.Error())
 		report.Diagnostics = append(report.Diagnostics, DecompileDiagnostic{Code: "class_decompile_failed", Message: message})
 		return ClassDecompileOutcome{
-			Source:      []byte(fmt.Sprintf("// decompile dump failed for %s: %s\n", sanitizeClassText(name), message)),
-			Status:      ClassDecompileFallback,
-			StubMethods: report.StubMethods,
-			Diagnostics: report.Diagnostics,
+			Source:           []byte(fmt.Sprintf("// decompile dump failed for %s: %s\n", sanitizeClassText(name), message)),
+			Status:           ClassDecompileFallback,
+			StubMethods:      report.StubMethods,
+			Diagnostics:      report.Diagnostics,
+			RulesApplied:     report.RulesApplied,
+			RecoveryEvidence: report.RecoveryEvidence,
 		}, nil
 	}
 	if resourceErr := z.classResourceError(d.Work); resourceErr != nil {
@@ -300,10 +339,12 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 		status = ClassDecompilePartial
 	}
 	return ClassDecompileOutcome{
-		Source:      []byte(source),
-		Status:      status,
-		StubMethods: report.StubMethods,
-		Diagnostics: report.Diagnostics,
+		Source:           []byte(source),
+		Status:           status,
+		StubMethods:      report.StubMethods,
+		Diagnostics:      report.Diagnostics,
+		RulesApplied:     report.RulesApplied,
+		RecoveryEvidence: report.RecoveryEvidence,
 	}, nil
 }
 
@@ -680,6 +721,8 @@ func (z *JarFS) getNestedJarFS(jarPath string) (*filesys.UnifiedFS, error) {
 	nestedJarFS.maxAnalysisUpdates = z.maxAnalysisUpdates
 	nestedJarFS.sourceCompiler = z.sourceCompiler
 	nestedJarFS.retainUnprovedSource = z.retainUnprovedSource
+	nestedJarFS.decompileMode = z.decompileMode
+	nestedJarFS.enableRecoveryEvidence = z.enableRecoveryEvidence
 	nestedJarFS.declarationResolver = z.declarationResolver
 	if z.archive != nil && z.archive.active {
 		nestedJarFS.archive = z.archive.nestedState()
@@ -774,16 +817,18 @@ type ExpandedZipFS struct {
 	jarReleaseSelection *jarReleaseSelection
 	jarReleaseBinding   *filesys.ZipFS
 
-	declarationsMu       sync.Mutex
-	declarations         map[string]*archiveDeclarationScope
-	underlying           fi.FileSystem
-	zipFS                *filesys.ZipFS // optional container (zip root); nil for local directories
-	recursiveParse       bool
-	retainUnprovedSource bool
-	maxAnalysisUpdates   int
-	jarCache             *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
-	zipCache             *utils.SafeMapWithKey[string, *filesys.ZipFS]
-	archive              *archiveFSState
+	declarationsMu         sync.Mutex
+	declarations           map[string]*archiveDeclarationScope
+	underlying             fi.FileSystem
+	zipFS                  *filesys.ZipFS // optional container (zip root); nil for local directories
+	recursiveParse         bool
+	retainUnprovedSource   bool
+	decompileMode          DecompileMode
+	enableRecoveryEvidence bool
+	maxAnalysisUpdates     int
+	jarCache               *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
+	zipCache               *utils.SafeMapWithKey[string, *filesys.ZipFS]
+	archive                *archiveFSState
 }
 
 var _ fi.FileSystem = (*ExpandedZipFS)(nil)
@@ -850,6 +895,8 @@ func (e *ExpandedZipFS) GetJarFS(jarPath string) (*filesys.UnifiedFS, error) {
 
 	jarFS := NewJarFSWithOptions(zipFS, e.recursiveParse)
 	jarFS.retainUnprovedSource = e.retainUnprovedSource
+	jarFS.decompileMode = e.decompileMode
+	jarFS.enableRecoveryEvidence = e.enableRecoveryEvidence
 	jarFS.maxAnalysisUpdates = e.maxAnalysisUpdates
 	jarFS.declarationResolver = e.archiveDeclarationResolver(jarPath)
 	if e.archive != nil && e.archive.active {
@@ -1024,6 +1071,8 @@ func (e *ExpandedZipFS) ReadFile(name string) ([]byte, error) {
 	}
 	d := NewClassObjectDumper(cf)
 	d.options.RetainUnprovedSource = e.retainUnprovedSource
+	d.options.Mode = e.decompileMode
+	d.options.EnableRecoveryEvidence = e.enableRecoveryEvidence
 	d.options.MaxAnalysisUpdates = e.maxAnalysisUpdates
 	d.Work = largeMethodWorkBudget(e.maxAnalysisUpdates)
 	logical := cf.GetClassName() + ".class"

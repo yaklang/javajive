@@ -210,6 +210,8 @@ func Decompile(classBytes []byte) (string, error) {
 type DecompileOptions = classparser.DecompileOptions
 type DecompileResult = classparser.DecompileResult
 type DecompileMode = classparser.DecompileMode
+type RewriteRecord = classparser.RewriteRecord
+type RecoveryObligationObservation = classparser.RecoveryObligationObservation
 type TraceConfig = classparser.TraceConfig
 type Limits = classparser.Limits
 type WorkBudget = classparser.WorkBudget
@@ -270,7 +272,8 @@ func DecompileArchiveWithAnalysisBudget(src, dst string, maxAnalysisUpdates int)
 
 // DecompileArchiveWithOptions decompiles an archive with explicit export policy.
 // Set Structured to preserve nested archive bytes separately from their expanded
-// source and resource views.
+// source and resource views. Set ArchiveOptions.Mode to Precision or
+// Compatibility to select the class source-recovery policy.
 func DecompileArchiveWithOptions(src, dst string, options ArchiveOptions) (ArchiveReport, error) {
 	return jarwar.AutoDecompileWithOptions(src, dst, options)
 }
@@ -336,8 +339,9 @@ func DecompileDEXFileWithPolicy(src, dst string, options DexConvertOptions, maxA
 }
 
 // DecompileDEXFileWithArchiveOptions translates DEX/Android input with explicit
-// DEX conversion options and archive decompiler options. The temporary JAR is
-// always removed.
+// DEX conversion options and archive decompiler options. ArchiveOptions.Mode
+// selects Precision or Compatibility for the translated classes. The temporary
+// JAR is always removed.
 func DecompileDEXFileWithArchiveOptions(src, dst string, options DexConvertOptions, archiveOptions ArchiveOptions) (DexDetailedReport, error) {
 	tempDir, err := os.MkdirTemp("", "javajive-dex-decompile-*")
 	if err != nil {

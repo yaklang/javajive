@@ -3,7 +3,10 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha1"
+	"encoding/binary"
 	"flag"
+	"hash/adler32"
 	"io"
 	stdlog "log"
 	"os"
@@ -239,8 +242,104 @@ func TestCmdDecompileModeFlag(t *testing.T) {
 	if err := cmdDecompile([]string{"--mode=bogus", classPath}); err == nil || !strings.Contains(err.Error(), "invalid --mode") {
 		t.Fatalf("expected invalid --mode error, got %v", err)
 	}
+	classBytes, err := os.ReadFile(classPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	jarPath := filepath.Join(dir, "fixture.jar")
+	var jar bytes.Buffer
+	zw := zip.NewWriter(&jar)
+	entry, err := zw.Create("InvisibleAnnoSeed.class")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(classBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jarPath, jar.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	image, err := jimagefixture.Build([]jimagefixture.Entry{{Path: "/test/InvisibleAnnoSeed.class", Data: classBytes}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imagePath := filepath.Join(dir, "fixture.jimage")
+	if err := os.WriteFile(imagePath, image, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	dexFixture := filepath.Join("..", "..", "dex2jar", "testdata", "accept", "arithmetic.dex")
-	if err := cmdDecompile([]string{"--mode=precision", "-o", t.TempDir(), dexFixture}); err == nil || !strings.Contains(err.Error(), "applies only to .class and directory inputs") {
-		t.Fatalf("expected --mode precision rejection on DEX, got %v", err)
+	for _, input := range []struct {
+		path, source, declaration string
+	}{
+		{jarPath, "InvisibleAnnoSeed.java", "class InvisibleAnnoSeed"},
+		{imagePath, "InvisibleAnnoSeed.java", "class InvisibleAnnoSeed"},
+		{dexFixture, "accept/Arithmetic.java", "class Arithmetic"},
+	} {
+		for _, mode := range []string{"compatibility", "precision"} {
+			t.Run(filepath.Ext(input.path)+"/"+mode, func(t *testing.T) {
+				dst := t.TempDir()
+				if err := cmdDecompile([]string{"--mode", mode, "-o", dst, input.path}); err != nil {
+					t.Fatalf("cmdDecompile --mode %s: %v", mode, err)
+				}
+				source, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(input.source)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(source), input.declaration) {
+					t.Fatalf("--mode %s unexpected output:\n%s", mode, source)
+				}
+			})
+		}
+	}
+}
+
+func TestCmdDecompileBestEffortPrecisionRetainUnproved(t *testing.T) {
+	fixture := filepath.Join("..", "..", "dex2jar", "testdata", "accept", "arithmetic.dex")
+	raw, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A Java keyword package exposes whether the retained-source exporter was used.
+	descriptor := []byte("Laccept/Arithmetic;")
+	if bytes.Count(raw, descriptor) != 1 {
+		t.Fatal("expected one arithmetic class descriptor")
+	}
+	raw = bytes.ReplaceAll(raw, descriptor, []byte("Lswitch/Arithmetic;"))
+	signature := sha1.Sum(raw[32:])
+	copy(raw[12:32], signature[:])
+	binary.LittleEndian.PutUint32(raw[8:12], adler32.Checksum(raw[12:]))
+	input := filepath.Join(t.TempDir(), "keyword.dex")
+	if err := os.WriteFile(input, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, wantPackage, absentPackage string
+		flags                            []string
+	}{
+		{"default", "switch_", "switch", nil},
+		{"precision", "switch", "switch_", []string{"--mode", "precision"}},
+		{"precision_with_retention", "switch_", "switch", []string{"--mode", "precision", "--retain-unproved"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dst := t.TempDir()
+			args := append([]string{"--best-effort", "-o", dst}, test.flags...)
+			if err := cmdDecompile(append(args, input)); err != nil {
+				t.Fatal(err)
+			}
+			source, err := os.ReadFile(filepath.Join(dst, test.wantPackage, "Arithmetic.java"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(source), "class Arithmetic") {
+				t.Fatalf("unexpected source:\n%s", source)
+			}
+			if _, err := os.Stat(filepath.Join(dst, test.absentPackage, "Arithmetic.java")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected alternative output: %v", err)
+			}
+		})
 	}
 }
