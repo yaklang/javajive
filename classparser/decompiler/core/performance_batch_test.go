@@ -1,11 +1,13 @@
 package core
 
 import (
+	"slices"
 	"testing"
 	"unsafe"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
 func TestOpCodeStaysCompact(t *testing.T) {
@@ -64,6 +66,45 @@ func TestScanJmpCatchTypesPreserveFirstSeenOrder(t *testing.T) {
 	handler := d.opCodes[d.offsetToOpcodeIndex[2]]
 	if got := handler.ExceptionTypeIndexes; len(got) != 2 || got[0] != 7 || got[1] != 9 {
 		t.Fatalf("catch types = %v, want [7 9]", got)
+	}
+}
+
+func TestMutuallyProtectedHandlers(t *testing.T) {
+	newMethod := func() *Decompiler {
+		// The branch reaches PC 5 before the fallthrough from PC 4 does.
+		d := NewDecompiler([]byte{OP_ICONST_0, OP_IFEQ, 0, 4, OP_NOP, OP_ACONST_NULL, OP_ATHROW, OP_ASTORE_0, OP_RETURN, OP_ASTORE_0, OP_RETURN}, nil)
+		d.FunctionContext.IsStatic = true
+		d.FunctionContext.ClassName, d.FunctionContext.FunctionName = "Handlers", "run"
+		d.FunctionContext.CurrentMethodDesc = "()V"
+		d.FunctionType = types.NewJavaFuncType("()V", nil, types.NewJavaPrimer(types.JavaVoid))
+		d.ExceptionTable = []*ExceptionTableEntry{
+			{StartPc: 5, EndPc: 7, HandlerPc: 7},
+			{StartPc: 7, EndPc: 9, HandlerPc: 9},
+			{StartPc: 9, EndPc: 11, HandlerPc: 7},
+		}
+		return d
+	}
+	d := newMethod()
+	if err := d.ParseOpcode(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ScanJmp(); err != nil {
+		t.Fatal(err)
+	}
+	for _, pc := range []uint16{7, 9} {
+		if op := d.opCodes[d.offsetToOpcodeIndex[pc]]; !op.IsCatch || len(op.ExceptionTypeIndexes) != 1 {
+			t.Fatalf("lost catch metadata at PC %d", pc)
+		}
+	}
+	pre := d.opCodes[d.offsetToOpcodeIndex[4]]
+	handler := d.opCodes[d.offsetToOpcodeIndex[7]]
+	if !pre.IsTryCatchParent || !slices.Contains(pre.Target, handler) || !slices.ContainsFunc(pre.CatchNode, func(n *CatchNode) bool {
+		return n.StartIndex == 5 && n.EndIndex == 7 && n.OpCode == handler
+	}) {
+		t.Fatal("fallthrough into the previously visited protected region lost its catch edge")
+	}
+	if err := newMethod().ParseStatement(); err != nil {
+		t.Fatal(err)
 	}
 }
 

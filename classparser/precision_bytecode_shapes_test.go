@@ -115,11 +115,8 @@ func TestPrecisionActiveSSABytecode(t *testing.T) {
 
 func TestPrecisionRetainedEnumInitializers(t *testing.T) {
 	const owner, self, array = "ChoiceProbe", "LChoiceProbe;", "[LChoiceProbe;"
-	for _, anon := range []bool{false, true} {
-		name := "array"
-		if anon {
-			name = "assertion"
-		}
+	for _, name := range []string{"array", "assertion", "shared backing", "factory constant"} {
+		anon := name == "assertion"
 		t.Run(name, func(t *testing.T) {
 			index := func(v uint16, err error) uint16 {
 				t.Helper()
@@ -141,9 +138,12 @@ func TestPrecisionRetainedEnumInitializers(t *testing.T) {
 			}
 			c.AddField(0x101a, "$VALUES", array)
 			backing := index(p.Fieldref(owner, "$VALUES", array))
-			c.AddMethod(9, "values", "()"+array).Code().CP(classfilebuilder.GETSTATIC, backing).
-				CP(classfilebuilder.INVOKEVIRTUAL, index(p.Methodref(array, "clone", "()Ljava/lang/Object;"))).
-				CP(classfilebuilder.CHECKCAST, index(p.Class(array))).Emit(classfilebuilder.ARETURN)
+			factory := c.AddMethod(9, "values", "()"+array).Code().CP(classfilebuilder.GETSTATIC, backing)
+			if name != "shared backing" {
+				factory.CP(classfilebuilder.INVOKEVIRTUAL, index(p.Methodref(array, "clone", "()Ljava/lang/Object;"))).
+					CP(classfilebuilder.CHECKCAST, index(p.Class(array)))
+			}
+			factory.Emit(classfilebuilder.ARETURN)
 			const base = "(Ljava/lang/String;I)V"
 			desc := base
 			if !anon {
@@ -171,12 +171,19 @@ func TestPrecisionRetainedEnumInitializers(t *testing.T) {
 				body.AddMethod(1, "score", "()I").Code().Emit(classfilebuilder.ICONST_1).Emit(classfilebuilder.IRETURN)
 				files[child] = mustBuildClass(t, body)
 			}
-			for i, name := range names {
+			if name == "factory constant" {
+				c.AddMethod(0x010a, "first", "()"+self)
+				b.CP(classfilebuilder.INVOKESTATIC, index(p.Methodref(owner, "first", "()"+self))).CP(classfilebuilder.PUTSTATIC, fields[0])
+			}
+			for i, constant := range names {
+				if name == "factory constant" && i == 0 {
+					continue
+				}
 				target := owner
 				if anon && i == 0 {
 					target = child
 				}
-				b.CP(classfilebuilder.NEW, index(p.Class(target))).Emit(classfilebuilder.DUP).LDC(index(p.String(name))).Emit(classfilebuilder.ICONST_0 + classfilebuilder.Opcode(i))
+				b.CP(classfilebuilder.NEW, index(p.Class(target))).Emit(classfilebuilder.DUP).LDC(index(p.String(constant))).Emit(classfilebuilder.ICONST_0 + classfilebuilder.Opcode(i))
 				if !anon {
 					if i == 2 {
 						b.Emit(classfilebuilder.ICONST_2).CP(classfilebuilder.ANEWARRAY, cls)
@@ -198,6 +205,25 @@ func TestPrecisionRetainedEnumInitializers(t *testing.T) {
 			b.CP(classfilebuilder.PUTSTATIC, backing).Emit(classfilebuilder.RETURN)
 			raw := mustBuildClass(t, c)
 			files[owner] = raw
+			if name == "shared backing" || name == "factory constant" {
+				reason := "original backing array is unproved"
+				if name == "factory constant" {
+					reason = "original constant initialization is unproved"
+				}
+				if _, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision}); err == nil || !strings.Contains(err.Error(), reason) {
+					t.Fatalf("strict precision error = %v, want %q", err, reason)
+				}
+				result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, RetainUnprovedSource: true})
+				if err != nil || len(result.StubMethods) != 0 {
+					t.Fatalf("retained precision: %v, stubs %v", err, result.StubMethods)
+				}
+				for _, want := range []string{"class ChoiceProbe", "public static final ChoiceProbe FIRST", "public static final ChoiceProbe LAST", "public static ChoiceProbe[] values()"} {
+					if !strings.Contains(result.Source, want) {
+						t.Fatalf("missing %q:\n%s", want, result.Source)
+					}
+				}
+				return
+			}
 			result, err := DecompileWithOptions(raw, DecompileOptions{Mode: Precision, RetainUnprovedSource: true, Resolve: func(name string) ([]byte, bool) { v, ok := files[name]; return v, ok }})
 			if err != nil || len(result.StubMethods) != 0 || !strings.Contains(result.Source, "enum ChoiceProbe") {
 				t.Fatalf("decompile: %v\n%s", err, result.Source)

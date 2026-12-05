@@ -742,21 +742,17 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	}
 	if isEnum {
 		initializations, err := c.nativeEnumConstantInitializations()
+		if err == nil {
+			err = c.nativeEnumBackingArrayProtocol(initializations)
+		}
 		if err != nil {
 			if !c.options.RetainUnprovedSource || isRequestWorkError(err) {
 				return "", err
 			}
-			if c.options.Mode != Precision {
-				c.renderEnumAsClass = true
-				isEnum = false
-				nonClassKeyword = false
-			}
+			c.renderEnumAsClass = true
+			isEnum = false
+			nonClassKeyword = false
 		} else {
-			if err := c.nativeEnumBackingArrayProtocol(initializations); err != nil {
-				if !c.options.RetainUnprovedSource || isRequestWorkError(err) {
-					return "", err
-				}
-			}
 			c.enumConstantSourceName = nil
 			for field, plan := range initializations {
 				if plan.sourceName != "" && plan.sourceName != field {
@@ -6125,7 +6121,7 @@ func retypeForceErasedParam(val values.JavaValue, original types.JavaType, rende
 
 // renderMethodParamType renders a method-parameter type, applying ForceParamEraseTypeVars to a
 // BARE declared type variable so an override matches a superclass that standalone-erased the
-// same name (AbstractMapBasedMultimap$1.output(K,V) -> output(Object,Object)). Parameterized
+// same name (OuterMap$1.apply(K,V) -> apply(Object,Object)). Parameterized
 // types (`Ref<K,V>`) are left to the existing raw-erase path: force-erasing their type arguments
 // would produce `Ref<Object,Object>` and clash with a raw super `Ref`.
 func renderMethodParamType(t types.JavaType, funcCtx *class_context.ClassContext) string {

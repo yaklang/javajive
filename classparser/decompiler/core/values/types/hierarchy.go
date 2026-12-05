@@ -289,6 +289,9 @@ func classNameOf(t JavaType) (string, bool) {
 	if jc, ok := t.RawType().(*JavaClass); ok && jc.Name != "" {
 		return jc.Name, true
 	}
+	if jp, ok := t.RawType().(*JavaPrimer); ok && jp != nil && jp.Name == JavaString {
+		return "java.lang.String", true
+	}
 	return "", false
 }
 

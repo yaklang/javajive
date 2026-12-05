@@ -566,15 +566,14 @@ func (d *Decompiler) scanJmpUnchecked() error {
 	}
 	// Plain map (single-goroutine walk) avoids the mutex + interface boxing of utils.Set.
 	visitNodeRecord := make(map[*OpCode]struct{})
+	walkedStart := make(map[int]struct{}, len(opcodes))
 	endOp := &OpCode{Instr: InstrInfos[OP_END], Id: d.CurrentId}
 	var walkNode func(start int)
 	walkNode = func(start int) {
-		deferWalkId := []int{}
-		defer func() {
-			for _, id := range deferWalkId {
-				walkNode(id)
-			}
-		}()
+		if _, ok := walkedStart[start]; ok {
+			return
+		}
+		walkedStart[start] = struct{}{}
 		var pre *OpCode
 		i := start
 		for {
@@ -615,8 +614,9 @@ func (d *Decompiler) scanJmpUnchecked() error {
 					seenTypes[entry.CatchType] = struct{}{}
 					d.opCodes[gotoOp].ExceptionTypeIndexes = append(d.opCodes[gotoOp].ExceptionTypeIndexes, entry.CatchType)
 				}
-				deferWalkId = append(deferWalkId, gotoOp)
-				walkNode(gotoOp)
+				if _, ok := walkedStart[gotoOp]; !ok {
+					walkNode(gotoOp)
+				}
 				if pre != nil {
 					LinkOpcode(pre, d.opCodes[gotoOp])
 					pre.IsTryCatchParent = true

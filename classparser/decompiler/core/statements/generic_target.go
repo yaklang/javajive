@@ -46,7 +46,7 @@ func genericTargetCast(ctx *class_context.ClassContext, target types.JavaType, v
 			source = v.WebDeclType
 		}
 	case *values.FunctionCallExpression:
-		if recovered := v.SourceInvocationResultType(ctx); recovered != nil {
+		if recovered := v.SourceInvocationResultTypeForTarget(ctx, target); recovered != nil {
 			source = recovered
 		}
 	case *values.RefMember:

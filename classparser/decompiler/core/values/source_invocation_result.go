@@ -15,6 +15,12 @@ import (
 // substitution without changing the JVM computational result or evaluating a
 // receiver. It is a source view, not permission to narrow an arbitrary local.
 func (f *FunctionCallExpression) SourceInvocationResultType(ctx *class_context.ClassContext) types.JavaType {
+	return f.SourceInvocationResultTypeForTarget(ctx, nil)
+}
+
+// SourceInvocationResultTypeForTarget also admits assignment-context inference
+// for method variables that have no argument witness (JLS 18.5.2).
+func (f *FunctionCallExpression) SourceInvocationResultTypeForTarget(ctx *class_context.ClassContext, target types.JavaType) types.JavaType {
 	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || !f.HasOriginPC || f.FuncType == nil || f.IsStatic && f.Kind != InvokeStatic || !f.IsStatic && f.Kind != InvokeVirtual && f.Kind != InvokeInterface {
 		return nil
 	}
@@ -98,29 +104,34 @@ func (f *FunctionCallExpression) SourceInvocationResultType(ctx *class_context.C
 	}
 	typesSeen := map[types.JavaType]bool{}
 	typeNodes := 0
-	var shape func(types.JavaType, int) bool
-	shape = func(t types.JavaType, d int) bool {
+	var shape func(types.JavaType, int, func(string) bool) bool
+	shape = func(t types.JavaType, d int, unbound func(string) bool) bool {
 		typeNodes++
 		if t == nil || reflect.ValueOf(t).Kind() == reflect.Pointer && reflect.ValueOf(t).IsNil() || typesSeen[t] || d > 32 || typeNodes > 1024 || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphEdges, 1) != nil {
 			return false
 		}
 		typesSeen[t] = true
 		defer delete(typesSeen, t)
+		if unbound != nil {
+			if name, variable := types.TypeVariableName(t); variable && unbound(name) {
+				return false
+			}
+		}
 		if t.IsArray() {
-			return shape(t.ElementType(), d+1)
+			return shape(t.ElementType(), d+1, unbound)
 		}
 		if p, ok := types.AsParameterizedType(t); ok {
 			if len(p.TypeArgs) > 255 || len(p.OwnerSegments) > 1 {
 				return false
 			}
 			for _, arg := range p.TypeArgs {
-				if !shape(arg, d+1) {
+				if !shape(arg, d+1, unbound) {
 					return false
 				}
 			}
 		}
 		if w, ok := t.(*types.JavaWildcardType); ok && w.Bound != nil {
-			return shape(w.Bound, d+1)
+			return shape(w.Bound, d+1, unbound)
 		}
 		return true
 	}
@@ -139,11 +150,11 @@ func (f *FunctionCallExpression) SourceInvocationResultType(ctx *class_context.C
 		if r, ok := v.(*JavaRef); ok && (r.CustomValue != nil || r.StackVar != nil) {
 			return false
 		}
-		if ref, ok := v.(*JavaRef); ok && !shape(ref.Type(), 0) {
+		if ref, ok := v.(*JavaRef); ok && !shape(ref.Type(), 0, nil) {
 			return false
 		}
 		if call, ok := v.(*FunctionCallExpression); ok {
-			if call.FuncType == nil || !shape(call.FuncType.ReturnType, 0) {
+			if call.FuncType == nil || !shape(call.FuncType.ReturnType, 0, nil) {
 				return false
 			}
 			if !call.IsStatic && !graph(call.Object, depth+1) {
@@ -236,13 +247,25 @@ func (f *FunctionCallExpression) SourceInvocationResultType(ctx *class_context.C
 				actual := proof.Arguments[i].Type()
 				if raw, known := types.RawClassFQN(actual); known && !sameErasureClassName(raw, pattern.RawClassName) {
 					projected, proved := types.ProjectInstantiatedSupertype(&bounded, actual, pattern.RawClassName, bounded.InvocationMetadata)
-					if !proved || !shape(projected, 0) {
+					if !proved || !shape(projected, 0, nil) {
 						return nil
 					}
 					proof.Arguments[i] = NewJavaRef(utils.NewRootVariableId(), nil, projected)
 				}
 			}
 			if javaTypeMentionsNames(param, formals) && !bindMethodTypeArguments(param, proof.Arguments[i].Type(), variables, bindings) {
+				return nil
+			}
+		}
+		targetTyped := target != nil && len(bindings) < len(variables)
+		if targetTyped {
+			unbound := func(name string) bool { return variables[name] && bindings[name] == nil }
+			for _, param := range parameters {
+				if !shape(param, 0, unbound) {
+					return nil
+				}
+			}
+			if !shape(ret, 0, nil) || !shape(target, 0, nil) || !bindTargetReturn(ret, target, variables, bindings) {
 				return nil
 			}
 		}
@@ -275,9 +298,13 @@ func (f *FunctionCallExpression) SourceInvocationResultType(ctx *class_context.C
 				}
 			}
 		}
-		ret = proof.inferredGenericMethodReturn(&bounded)
+		if targetTyped {
+			ret = target
+		} else {
+			ret = proof.inferredGenericMethodReturn(&bounded)
+		}
 	}
-	if contradictory || ret == nil || !shape(ret, 0) || !sourceDenotableJavaType(ret, &bounded) {
+	if contradictory || ret == nil || !shape(ret, 0, nil) || !sourceDenotableJavaType(ret, &bounded) {
 		return nil
 	}
 	physical, known := SourceTypeErasure(ret, &bounded)
@@ -285,6 +312,29 @@ func (f *FunctionCallExpression) SourceInvocationResultType(ctx *class_context.C
 		return nil
 	}
 	return ret.Copy()
+}
+
+// Every variable mentioned by a value parameter already has an argument
+// binding here. Unify the result with the target to supply missing variables
+// and check that repeated variables and fixed type arguments agree.
+func bindTargetReturn(ret, target types.JavaType, variables map[string]bool, bindings map[string]types.JavaType) bool {
+	if ret.ArrayDim() != target.ArrayDim() {
+		return false
+	}
+	for ret.IsArray() {
+		ret, target = ret.ElementType(), target.ElementType()
+	}
+	pattern, ok := types.AsParameterizedType(ret)
+	if !ok || len(pattern.TypeArgs) == 0 {
+		return false
+	}
+	before := len(bindings)
+	if !bindMethodTypeArguments(ret, target, variables, bindings) || len(bindings) == before {
+		return false
+	}
+	// Argument inference can infer T from a concrete witness for ? extends T.
+	// In a return type the wildcard survives substitution.
+	return reflect.DeepEqual(types.SubstituteTypeVars(ret, bindings).RawType(), target.RawType())
 }
 
 // The sibling signature provider materializes a raw superclass header when a

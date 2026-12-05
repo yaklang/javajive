@@ -7,6 +7,34 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
+func TestStringLiteralWebJoin(t *testing.T) {
+	literal := types.NewJavaPrimer(types.JavaString)
+	if name, ok := types.RawClassFQN(literal); !ok || name != "java.lang.String" {
+		t.Fatalf("literal class = %q, %t", name, ok)
+	}
+	for _, other := range []types.JavaType{types.NewJavaPrimer(types.JavaInteger), types.NewJavaArrayType(literal)} {
+		if name, ok := types.RawClassFQN(other); ok {
+			t.Fatalf("unexpected class %q for %v", name, other)
+		}
+	}
+	descriptor := types.NewJavaClass("java.lang.String")
+	text := values.NewJavaLiteral("!", literal)
+	call := &values.FunctionCallExpression{FuncType: types.NewJavaFuncType("()Ljava/lang/String;", nil, descriptor)}
+	cond := values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean))
+	null := values.NewJavaLiteral("null", types.NewJavaClass("java.lang.Object"))
+	for _, pair := range [][2]values.JavaValue{{text, call}, {call, text}} {
+		arms := values.NewTernaryExpression(cond, pair[0], values.NewTernaryExpression(cond, pair[1], null))
+		defs := webDefinitionTypes(arms, nil)
+		if len(defs) != 2 {
+			t.Fatalf("definition types = %v, want both non-null arms", defs)
+		}
+		joined := joinWebTypes(defs[0], defs[1], nil)
+		if class, ok := joined.RawType().(*types.JavaClass); !ok || class.Name != "java.lang.String" {
+			t.Fatalf("join = %#v, want String class", joined.RawType())
+		}
+	}
+}
+
 type countedDefinitionType struct {
 	values.JavaValue
 	calls int

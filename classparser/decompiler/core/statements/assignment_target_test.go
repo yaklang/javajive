@@ -1,14 +1,81 @@
 package statements
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
+
+func TestGenericArrayFactoryAssignmentTarget(t *testing.T) {
+	const formals = "<K:Ljava/lang/Object;V:Ljava/lang/Object;>"
+	const result = "[Ljava/util/List<Ljava/util/Map$Entry<TK;TV;>;>;"
+	const descriptor = "(I)[Ljava/util/List;"
+	const owner = "Buckets"
+	signature := formals + "(I)" + result
+	ctx := &class_context.ClassContext{ClassName: owner, ClassSig: formals + "Ljava/lang/Object;", TypeParams: []string{"K", "V"}}
+	ctx.InvocationMetadata = func(n string) (callbinding.Class, bool) {
+		if n != owner {
+			return callbinding.Class{}, false
+		}
+		return callbinding.Class{Name: owner, Signature: ctx.ClassSig, MembersComplete: true, ParentsComplete: true,
+			Methods: []callbinding.Method{{Name: "makeBuckets", Desc: descriptor, Signature: signature, Static: true, Generic: true, AccessFlagsKnown: true, AccessFlags: 0x000a}}}, true
+	}
+	target := types.ParseSignature(result)
+	fn, err := types.ParseMethodDescriptor(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arg := values.NewJavaRef(utils.NewRootVariableId(), nil, fn.FunctionType().ParamTypes[0])
+	arg.Id.SetName("cap")
+	call := &values.FunctionCallExpression{ClassName: owner, FunctionName: "makeBuckets", Descriptor: descriptor,
+		Object: values.NewJavaClassValue(types.NewJavaClass(owner)), FuncType: fn.FunctionType(),
+		IsStatic: true, Kind: values.InvokeStatic, HasOriginPC: true, Arguments: []values.JavaValue{arg}}
+	if got := call.SourceInvocationResultType(ctx); got != nil {
+		t.Fatalf("standalone invocation unexpectedly inferred %v", got)
+	}
+	receiver := values.NewJavaRef(arg.Id.Next(), nil, types.NewJavaClass(owner))
+	receiver.Id.SetName("this")
+	receiver.IsThis = true
+	assignment := NewAssignStatement(values.NewRefMember(receiver, "buckets", target), call, false).String(ctx)
+	if assignment != "this.buckets = makeBuckets(cap)" && assignment != "this.buckets = Buckets.makeBuckets(cap)" {
+		t.Fatalf("target-typed assignment = %q", assignment)
+	}
+	if javac, err := exec.LookPath("javac"); err == nil {
+		path := filepath.Join(t.TempDir(), owner+".java")
+		source := `import java.util.List;
+import java.util.Map.Entry;
+class Buckets<K,V> {
+    List<Entry<K,V>>[] buckets;
+    private static native <K,V> List<Entry<K,V>>[] makeBuckets(int cap);
+    void resize(int cap) { ` + assignment + `; }
+}`
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(javac, "--release", "8", path).CombinedOutput(); err != nil {
+			t.Fatalf("javac: %v\n%s\n%s", err, out, source)
+		}
+	}
+	for _, bad := range []string{
+		"(I)[Ljava/util/List;",
+		formals + "(I)[Ljava/util/List<Ljava/util/Map$Entry<TK;TK;>;>;",
+		formals + "(I)[Ljava/util/List<Ljava/util/Map$Entry<+TK;TV;>;>;",
+		"<K:Ljava/lang/Number;V:Ljava/lang/Object;>(I)" + result,
+	} {
+		signature = bad
+		if cast, _ := genericTargetCast(ctx, target, call); cast == "" {
+			t.Errorf("lost array cast for %s", signature)
+		}
+	}
+}
 
 func TestSubIntAssignmentContexts(t *testing.T) {
 	i := types.NewJavaPrimer(types.JavaInteger)
