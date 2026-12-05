@@ -604,7 +604,10 @@ func (z *ZipFS) catalogArchiveFiles() error {
 	}
 	strict := z.safeArchive || z.archiveActive
 	seen := make(map[string]struct{})
-	seenFold := make(map[string]string)
+	var seenFold map[string]string
+	if strict && !z.allowCaseFoldCollisions {
+		seenFold = make(map[string]string)
+	}
 	seenFile := make(map[string]struct{})
 	seenDir := make(map[string]struct{})
 
@@ -636,7 +639,7 @@ func (z *ZipFS) catalogArchiveFiles() error {
 				return pathRejectedError("duplicate entry", key)
 			}
 			seen[key] = struct{}{}
-			if !z.allowCaseFoldCollisions {
+			if seenFold != nil {
 				fold := strings.ToLower(key)
 				if prev, ok := seenFold[fold]; ok && prev != key {
 					return pathRejectedError("case-fold collision", prev+" vs "+key)

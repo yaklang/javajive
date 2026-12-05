@@ -143,7 +143,7 @@ func (c *ClassObjectDumper) methodParameterNameCacheClosed(s *methodParameterNam
 		}
 		names, known = projection.names, true
 	} else {
-		names, known = c.originalOrdinaryMethodParameterNames(s.method, s.descriptor)
+		names, known = c.ordinarySourceParameterNames(s.method, s.descriptor)
 	}
 	if !known || names == nil || len(names) != len(s.names) {
 		return false

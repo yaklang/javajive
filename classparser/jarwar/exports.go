@@ -120,7 +120,6 @@ func autoDecompileFlat(from, to string, options ArchiveOptions) error {
 			Work:          options.Work,
 			TargetRelease: options.TargetRelease,
 		})
-		archiveOptions.AllowCaseFoldCollisions = options.RetainUnprovedSource
 		if err := archiveOptions.Work.CheckContext(options.Context); err != nil {
 			return err
 		}

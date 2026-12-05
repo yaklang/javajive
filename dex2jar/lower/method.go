@@ -698,6 +698,9 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 					!l.allocationAliasOps[index] &&
 					!(isNew && alloc.Fused) &&
 					!l.deferredInsn[index]
+				if insn.Opcode == 0x0d && block.Handler && blockValid && compatibleFrame(curFrame) {
+					protected = true
+				}
 				if !protected {
 					if hasOpen {
 						if !blockValid || !compatibleFrame(curFrame) {
@@ -1349,6 +1352,7 @@ func primitiveClassOwner(descriptor string) (string, bool) {
 	owner, ok := map[string]string{
 		"V": "java/lang/Void", "Z": "java/lang/Boolean", "B": "java/lang/Byte",
 		"C": "java/lang/Character", "S": "java/lang/Short", "I": "java/lang/Integer",
+		"J": "java/lang/Long", "F": "java/lang/Float", "D": "java/lang/Double",
 	}[descriptor]
 	return owner, ok
 }
@@ -1714,10 +1718,12 @@ func (l *methodLowerer) emitAllocationFused(instruction *ir.Instruction, allocat
 	}
 	l.code.CP(classfilebuilder.INVOKESPECIAL, methodIndex)
 	first := allocation.AliasRegisters[0]
-	l.store(first)
+	l.markThrowEnd()
+	firstSlot := l.loadSlotAt(l.index, first, classfilebuilder.RefLocal)
+	l.code.Store(classfilebuilder.RefLocal, firstSlot)
 	for _, register := range allocation.AliasRegisters[1:] {
-		l.load(first)
-		l.store(register)
+		l.code.Load(classfilebuilder.RefLocal, firstSlot)
+		l.code.Store(classfilebuilder.RefLocal, l.loadSlotAt(l.index, register, classfilebuilder.RefLocal))
 	}
 	return nil
 }

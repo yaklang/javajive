@@ -46,6 +46,10 @@ func (c *ClassObjectDumper) constructorAccessBridgePackets(requiredFlags uint16)
 // protocol. The original ownership client above and the fresh declaration
 // metadata client each validate their own version domain before using it.
 func (c *ClassObjectDumper) constructorForwardingPackets(requiredFlags uint16) map[string]*nativeConstructorAccessBridge {
+	return c.constructorForwardingPacketsWithHeader(requiredFlags, false)
+}
+
+func (c *ClassObjectDumper) constructorForwardingPacketsWithHeader(requiredFlags uint16, sourceHeader bool) map[string]*nativeConstructorAccessBridge {
 	result := map[string]*nativeConstructorAccessBridge{}
 	obj := c.obj
 	constructors := map[string][]*MemberInfo{}
@@ -96,8 +100,8 @@ func (c *ClassObjectDumper) constructorForwardingPackets(requiredFlags uint16) m
 				// A fresh explicit inner constructor can receive MethodParameters
 				// for its hidden enclosing port. Those non-executable rows are
 				// restored separately after flags establish the method bijection.
-				// The original ownership grammar still admits no such extra role.
-				if requiredFlags != 0 || a == nil || a.Name != "MethodParameters" {
+				// Header rendering only needs the original forwarding operation.
+				if requiredFlags != 0 && !sourceHeader || a == nil || a.Name != "MethodParameters" {
 					valid = false
 				} else {
 					textWork := int64(0)
@@ -144,12 +148,12 @@ func (c *ClassObjectDumper) constructorForwardingPackets(requiredFlags uint16) m
 			continue
 		}
 		target := targets[0]
-		if target.AccessFlags != 0x0002 && target.AccessFlags != 0x0082 {
+		if !sourceHeader && target.AccessFlags != 0x0002 && target.AccessFlags != 0x0082 {
 			continue
 		}
 		targetCodes := 0
 		for _, a := range target.Attributes {
-			if _, ok := a.(*CodeAttribute); ok {
+			if code, ok := a.(*CodeAttribute); ok && code != nil {
 				targetCodes++
 			}
 		}

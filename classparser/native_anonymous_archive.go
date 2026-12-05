@@ -78,6 +78,9 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 	}
 	z.nativeAnonymousMu.Unlock()
 	entry.once.Do(func() {
+		if !independent && z.nativeMemberRootSourceDegraded(owner) {
+			return
+		}
 		object := cf
 		if anon {
 			raw, known := z.enumSiblingResolver()(owner)

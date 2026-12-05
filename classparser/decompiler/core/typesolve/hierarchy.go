@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
 // HierarchyOracle supplies direct edges using internal names. Superclass
@@ -109,6 +111,15 @@ func (s *solver) node(name string) hierarchyNode {
 	}
 	s.work(1)
 	n, builtin := coreHierarchy[name]
+	if !builtin {
+		dotted := strings.ReplaceAll(name, "/", ".")
+		if types.IsThrowableRooted(dotted) {
+			if parents, known := types.KnownPlatformSuperTypes(dotted); known && len(parents) > 0 {
+				n = class(strings.ReplaceAll(parents[0], ".", "/"))
+				builtin = true
+			}
+		}
+	}
 	n.openInterfaces = builtin && name != object
 	if h := s.opts.Hierarchy; h != nil {
 		if parent, ok := h.Superclass(name); ok {
@@ -164,6 +175,11 @@ func (s *solver) ancestors(name string) closure {
 			queue = append(queue, edge)
 		}
 		add(n.parent)
+		if s.caughtClasses[queue[i]] {
+			// A verified exception-table entry supplies this edge even when
+			// its declaring class is outside the available hierarchy.
+			add("java/lang/Throwable")
+		}
 		for _, edge := range n.interfaces {
 			add(edge)
 		}

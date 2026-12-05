@@ -77,6 +77,7 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 	for pass := 0; pass <= len(method.Blocks)+1; pass++ {
 		iteration := false
 		polyMasks = make([]uint8, registers)
+		method.PolyZeroDefinitions = nil
 		anyPoly = false
 		for blockIndex := len(method.Blocks) - 1; blockIndex >= 0; blockIndex-- {
 			// The demand leaving a block is the join of every successor entry.
@@ -139,6 +140,12 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 					}
 				}
 				if defined && carry.single.Kind != Unknown {
+					if carry.isPolyZero() || definition.Category.Allocation == PolyZeroAllocation && carry.mask != 0 {
+						if method.PolyZeroDefinitions == nil {
+							method.PolyZeroDefinitions = make(map[int]uint8)
+						}
+						method.PolyZeroDefinitions[index] = carry.mask
+					}
 					if carry.isPolyZero() {
 						isConstZero := instruction.Opcode >= 0x12 && instruction.Opcode <= 0x15 && instruction.Literal == 0
 						isPlainMoveOfNull := instruction.Opcode >= 0x01 && instruction.Opcode <= 0x03 && definition.Category.Kind == Null

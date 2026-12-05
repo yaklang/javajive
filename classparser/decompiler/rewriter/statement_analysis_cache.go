@@ -19,14 +19,16 @@ import (
 // refresh re-reads the live Next lists instead of trusting a version counter,
 // even an un-instrumented direct write is detected before the next reuse.
 type statementGraphSnapshot struct {
-	nodes   []*core.Node
-	succs   [][]int
-	index   map[*core.Node]int
-	stack   []*core.Node
-	visited map[*core.Node]struct{}
+	nodes []*core.Node
+	succs [][]int
+	index map[*core.Node]int
+	stack []*core.Node
+	edges []int
+	reach *statementReachability
 }
 
 func (s *statementGraphSnapshot) build(root *core.Node) {
+	s.reach = nil
 	s.nodes = s.nodes[:0]
 	if s.index == nil {
 		s.index = make(map[*core.Node]int)
@@ -37,19 +39,15 @@ func (s *statementGraphSnapshot) build(root *core.Node) {
 		s.succs = s.succs[:0]
 		return
 	}
-	if s.visited == nil {
-		s.visited = make(map[*core.Node]struct{})
-	} else {
-		clear(s.visited)
-	}
+	total := 0
 	s.stack = append(s.stack[:0], root)
 	for len(s.stack) > 0 {
 		node := s.stack[len(s.stack)-1]
 		s.stack = s.stack[:len(s.stack)-1]
-		if _, ok := s.visited[node]; ok {
+		if _, ok := s.index[node]; ok {
 			continue
 		}
-		s.visited[node] = struct{}{}
+		total += len(node.Next)
 		s.index[node] = len(s.nodes)
 		s.nodes = append(s.nodes, node)
 		s.stack = append(s.stack, node.Next...)
@@ -58,17 +56,111 @@ func (s *statementGraphSnapshot) build(root *core.Node) {
 		s.succs = make([][]int, len(s.nodes))
 	} else {
 		s.succs = s.succs[:len(s.nodes)]
-		for i := range s.succs {
-			s.succs[i] = s.succs[i][:0]
+	}
+	if cap(s.edges) < total {
+		s.edges = make([]int, total)
+	}
+	edges := s.edges[:total]
+	for i, node := range s.nodes {
+		n := len(node.Next)
+		s.succs[i], edges = edges[:n:n], edges[n:]
+		for j, next := range node.Next {
+			s.succs[i][j] = s.index[next]
 		}
 	}
-	for i, node := range s.nodes {
-		for _, next := range node.Next {
-			if index, ok := s.index[next]; ok {
-				s.succs[i] = append(s.succs[i], index)
+}
+
+// Component IDs are in topological order. One word per component answers a
+// batch of 64 destinations, keeping space linear even for a long acyclic method.
+type statementReachability struct {
+	component []int
+	out       [][]int
+	batches   []reachabilityBatch
+}
+
+type reachabilityBatch struct {
+	word int
+	mask []uint64
+}
+
+func newStatementReachability(edges [][]int) *statementReachability {
+	order := graphPostorder(edges, 0)
+	reverse := reverseEdges(edges)
+	r := &statementReachability{component: make([]int, len(edges))}
+	for i := range r.component {
+		r.component[i] = -1
+	}
+	var stack []int
+	for i := len(order) - 1; i >= 0; i-- {
+		root := order[i]
+		if r.component[root] >= 0 {
+			continue
+		}
+		id := len(r.out)
+		r.out = append(r.out, nil)
+		stack = append(stack, root)
+		r.component[root] = id
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, p := range reverse[n] {
+				if r.component[p] < 0 {
+					r.component[p] = id
+					stack = append(stack, p)
+				}
 			}
 		}
 	}
+	for from, row := range edges {
+		src := r.component[from]
+		for _, to := range row {
+			if dst := r.component[to]; dst != src {
+				r.out[src] = append(r.out[src], dst)
+			}
+		}
+	}
+	// Cache all target words on ordinary graphs. Very large DAGs reuse a
+	// bounded number of columns, each computed for 64 destinations together.
+	n := len(r.out)
+	if n > 0 {
+		r.batches = make([]reachabilityBatch, min((n+63)/64, max(1, (1<<20)/n)))
+	}
+	return r
+}
+
+func (s *statementGraphSnapshot) CanReach(from, to *core.Node) bool {
+	a, okA := s.index[from]
+	b, okB := s.index[to]
+	if !okA || !okB {
+		return false
+	}
+	if s.reach == nil {
+		s.reach = newStatementReachability(s.succs)
+	}
+	r := s.reach
+	a, b = r.component[a], r.component[b]
+	if a == b || a > b {
+		return a == b
+	}
+	word := b >> 6
+	batch := &r.batches[word%len(r.batches)]
+	if batch.mask == nil || batch.word != word {
+		if batch.mask == nil {
+			batch.mask = make([]uint64, len(r.out))
+		}
+		batch.word = word
+		for i := len(r.out) - 1; i >= 0; i-- {
+			var mask uint64
+			if i>>6 == word {
+				mask = uint64(1) << uint(i&63)
+			}
+			for _, child := range r.out[i] {
+				mask |= batch.mask[child]
+			}
+			batch.mask[i] = mask
+		}
+	}
+	return batch.mask[a]&(uint64(1)<<uint(b&63)) != 0
 }
 
 // statementTopologyDiff describes a snapshot change without hosing every
@@ -306,62 +398,8 @@ func (s *statementDominanceState) postDominatorMap() map[*core.Node]*core.Node {
 	}
 	s.postReady = true
 	s.postComputes++
-	s.postMap = GeneratePostDominatorMap(s.root)
-	s.buildPostIndex()
+	s.postMap, s.postIndex, s.postCanExit = s.snapshot.postDominators()
 	return s.postMap
-}
-
-func (s *statementDominanceState) buildPostIndex() {
-	if s.snapshot == nil {
-		s.postIndex = nil
-		s.postCanExit = nil
-		return
-	}
-	n := len(s.snapshot.nodes)
-	s.postIndex = make([]int, n)
-	for i := range s.postIndex {
-		s.postIndex[i] = -1
-	}
-	for i, node := range s.snapshot.nodes {
-		parent := s.postMap[node]
-		if parent == nil {
-			continue
-		}
-		if index, ok := s.snapshot.index[parent]; ok {
-			s.postIndex[i] = index
-		}
-	}
-	s.postCanExit = statementCanReachExit(s.snapshot)
-}
-
-// statementCanReachExit marks every node that can reach a real method exit.
-// Nodes trapped in an exit-less SCC have no post-dominator and are excluded from
-// the scalar PostDominates relation as well as from the cached map.
-func statementCanReachExit(snapshot *statementGraphSnapshot) []bool {
-	n := len(snapshot.nodes)
-	can := make([]bool, n)
-	reverse := make([][]int, n)
-	queue := make([]int, 0, n)
-	for from, succs := range snapshot.succs {
-		if len(succs) == 0 {
-			can[from] = true
-			queue = append(queue, from)
-		}
-		for _, to := range succs {
-			reverse[to] = append(reverse[to], from)
-		}
-	}
-	for len(queue) > 0 {
-		node := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		for _, pred := range reverse[node] {
-			if !can[pred] {
-				can[pred] = true
-				queue = append(queue, pred)
-			}
-		}
-	}
-	return can
 }
 
 func (s *statementDominanceState) dominates(dominator, node *core.Node) bool {
@@ -456,6 +494,10 @@ func (s *RewriteManager) refreshDominatorsShared() {
 // postDominatorMap returns a defensive copy of the memoized immediate
 // post-dominator map for the current topology.
 func (s *RewriteManager) postDominatorMap() map[*core.Node]*core.Node {
+	return clonePostDominatorMap(s.currentAnalyses().postDominatorMap())
+}
+
+func (s *RewriteManager) currentAnalyses() *statementDominanceState {
 	state := s.dominanceState()
 	state.refresh(s.RootNode)
 	if state.topologyChanged {
@@ -466,34 +508,25 @@ func (s *RewriteManager) postDominatorMap() map[*core.Node]*core.Node {
 		s.domIndex = nil
 		s.clearLoopBases()
 	}
-	return clonePostDominatorMap(state.postDominatorMap())
+	return state
+}
+
+// CanReach queries normal and exceptional edges in the current statement CFG.
+func (s *RewriteManager) CanReach(from, to *core.Node) bool {
+	return s.currentAnalyses().snapshot.CanReach(from, to)
 }
 
 // Dominates is the internal scalar dominance query. It reuses the cached
 // analysis in place instead of cloning it per call.
 func (s *RewriteManager) Dominates(dominator, node *core.Node) bool {
-	state := s.dominanceState()
-	state.refresh(s.RootNode)
-	if state.topologyChanged {
-		s.domMapDirty = true
-		s.domIndex = nil
-		s.clearLoopBases()
-	}
-	return state.dominates(dominator, node)
+	return s.currentAnalyses().dominates(dominator, node)
 }
 
 // PostDominates is the internal scalar post-dominance query. It reuses the
 // cached immediate-post-dominator chain in place. A node trapped in an
 // exit-less SCC has no post-dominator, including itself.
 func (s *RewriteManager) PostDominates(post, node *core.Node) bool {
-	state := s.dominanceState()
-	state.refresh(s.RootNode)
-	if state.topologyChanged {
-		s.domMapDirty = true
-		s.domIndex = nil
-		s.clearLoopBases()
-	}
-	return state.postDominates(post, node)
+	return s.currentAnalyses().postDominates(post, node)
 }
 
 func cloneDominatorTree(tree map[*core.Node][]*core.Node) map[*core.Node][]*core.Node {

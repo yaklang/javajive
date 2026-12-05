@@ -1181,34 +1181,23 @@ func expandReceiverReturnType(funcCtx *class_context.ClassContext, typ types.Jav
 		if len(funcCtx.CurrentMethodSig)+len(funcCtx.ClassSig) > 65535 || !erasedResultSignatureWork(funcCtx, funcCtx.CurrentMethodSig, funcCtx.ClassSig) {
 			return "", nil
 		}
-		if funcCtx.CurrentMethodDesc != "" && !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, funcCtx.CurrentMethodSig, funcCtx.CurrentMethodDesc) {
+		if !currentMethodScopeAgrees(funcCtx) {
 			return "", nil
-		}
-		if funcCtx.CurrentMethodDesc == "" {
-			if _, _, valid := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{funcCtx.ClassSig}, funcCtx.CurrentMethodSig); !valid {
-				return "", nil
-			}
 		}
 	}
 	if pt, ok := types.AsParameterizedType(typ); ok {
 		return pt.RawClassName, pt.TypeArgs
 	}
 	name, ok := bareInScopeTypeVarName(funcCtx, typ)
-	if !ok || len(funcCtx.CurrentMethodSig)+len(funcCtx.ClassSig) > 65535 || !erasedResultSignatureWork(funcCtx, funcCtx.CurrentMethodSig, funcCtx.ClassSig) {
+	if !ok || len(funcCtx.LexicalTypeParamSignatures) > 128 {
 		return "", nil
 	}
-	for scope, sig := range []string{funcCtx.CurrentMethodSig, funcCtx.ClassSig} {
+	if funcCtx.CurrentMethodSig == "" && !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, "()V", "()V") {
+		return "", nil
+	}
+	for _, sig := range append([]string{funcCtx.CurrentMethodSig, funcCtx.ClassSig}, funcCtx.LexicalTypeParamSignatures...) {
 		if sig == "" {
 			continue
-		}
-		if scope == 0 && funcCtx.CurrentMethodDesc != "" && !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, sig, funcCtx.CurrentMethodDesc) ||
-			scope == 1 && !methodSignatureAgrees(funcCtx, sig, "()V", "()V") {
-			return "", nil
-		}
-		if scope == 0 && funcCtx.CurrentMethodDesc == "" {
-			if _, _, valid := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{funcCtx.ClassSig}, sig); !valid {
-				return "", nil
-			}
 		}
 		if !slices.Contains(types.ClassFormalTypeParamNames(sig), name) {
 			continue
@@ -1272,7 +1261,7 @@ func provedSourceValueTypeQuery(funcCtx *class_context.ClassContext, val JavaVal
 			return x.WebDeclType
 		}
 		if _, original := x.OriginalParameterSlot(); original && funcCtx.CurrentMethodSig != "" && funcCtx.CurrentMethodDesc != "" {
-			if !methodSignatureAgrees(funcCtx, funcCtx.ClassSig, funcCtx.CurrentMethodSig, funcCtx.CurrentMethodDesc) {
+			if !currentMethodScopeAgrees(funcCtx) {
 				return nil
 			}
 			// Only the slot lookup needs the compatibility switch. Its result
@@ -2042,8 +2031,35 @@ func mentionsAnyTypeParamToken(s string, typeParams []string) bool {
 // legacy optionrestores the special-case-only behavior. Returns nil to keep the erased
 // descriptor parameter.
 func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context.ClassContext) types.JavaType {
-	if f.IsStatic || f.Object == nil || funcCtx == nil || funcCtx.SiblingClassSig == nil {
+	if f.IsStatic || f.Object == nil || funcCtx == nil || funcCtx.SiblingClassSig == nil && funcCtx.InvocationMetadata == nil {
 		return nil
+	}
+	provider := func(name string) (string, map[string]string, bool) {
+		return invocationSignatureEvidence(funcCtx, name)
+	}
+	if f.FunctionName == "<init>" {
+		// Constructors are declared on the selected owner. Substitute that
+		// owner's arguments, but never inherit an ancestor's constructor.
+		owner := strings.ReplaceAll(f.ClassName, ".", "/")
+		classSig, methods, _ := provider(owner)
+		key := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
+		sig, declared := methods[key]
+		if !declared && funcCtx.SiblingCtorSig != nil {
+			sig, _ = funcCtx.SiblingCtorSig(owner, len(f.Arguments))
+		}
+		if !methodSignatureAgrees(funcCtx, classSig, sig, f.Descriptor) {
+			return nil
+		}
+		provider = func(name string) (string, map[string]string, bool) {
+			return classSig, map[string]string{key: sig}, name == owner
+		}
+		if _, allocation := UnpackSoltValue(f.Object).(*NewExpression); allocation {
+			raw, args := f.receiverParamTypeArgs(funcCtx)
+			if !sameErasureClassName(raw, f.ClassName) {
+				return nil
+			}
+			return types.ResolveInstantiatedParamType(funcCtx, provider, raw, args, f.FunctionName, f.Descriptor, len(f.Arguments), i)
+		}
 	}
 	// Resolve superclass invokespecial parameters from the parameterized extends clause and the
 	// selected superclass declaration.
@@ -2073,7 +2089,7 @@ func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context
 		if superRaw == "" {
 			return nil
 		}
-		return types.ResolveInstantiatedParamType(funcCtx, funcCtx.SiblingClassSig, superRaw, superArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
+		return types.ResolveInstantiatedParamType(funcCtx, provider, superRaw, superArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
 	}
 	// Preserve the enclosing arguments of Outer<K>.Member: they are not
 	// part of the leaf's TypeArgs. Only original native ownership grants this.
@@ -2120,7 +2136,7 @@ func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context
 	if recvRaw == "" {
 		return nil
 	}
-	return types.ResolveInstantiatedParamType(funcCtx, funcCtx.SiblingClassSig, recvRaw, recvArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
+	return types.ResolveInstantiatedParamType(funcCtx, provider, recvRaw, recvArgs, f.FunctionName, f.Descriptor, len(f.Arguments), i)
 }
 
 // genericMethodWitnessArgParamType recovers an in-scope argument type from another operand of
@@ -2727,7 +2743,7 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 			return f.methodParamIsTypeVar(ctorSig, classSig, i, funcCtx)
 		}
 	}
-	if !ok || methodSigs == nil {
+	if !ok && funcCtx.SiblingSuperTypes == nil && funcCtx.InvocationMetadata == nil {
 		return false
 	}
 	// The descriptor distinguishes same-arity overloads.
@@ -2741,7 +2757,7 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 	if sig != "" {
 		return f.methodParamIsTypeVar(sig, classSig, i, funcCtx)
 	}
-	if !funcCtx.RetainUnprovedSource || f.IsStatic || f.FunctionName == "<init>" {
+	if f.IsStatic || f.FunctionName == "<init>" {
 		return false
 	}
 	// If the class itself declares this exact descriptor without a generic Signature,
@@ -2760,10 +2776,6 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startInternal, startClassSig string, i int, funcCtx *class_context.ClassContext) bool {
 	if funcCtx == nil || funcCtx.SiblingClassSig == nil {
 		return false
-	}
-	type node struct {
-		internal string
-		classSig string
 	}
 	enqueueParents := func(curInternal, curSig string, visited map[string]bool, queue *[]string) {
 		add := func(parent string) {
@@ -2794,20 +2806,27 @@ func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startIntern
 				}
 			}
 		}
+		if funcCtx.SiblingSuperTypes != nil {
+			parents, _ := funcCtx.SiblingSuperTypes(curInternal)
+			for _, parent := range parents {
+				add(parent)
+			}
+		}
 	}
 	visited := map[string]bool{startInternal: true}
 	var queue []string
 	enqueueParents(startInternal, startClassSig, visited, &queue)
 	descKey := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
 	arityKey := class_context.MethodSigKey(f.FunctionName, len(f.Arguments))
-	for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+	for len(queue) > 0 && len(visited) <= 4096 {
+		if funcCtx.Work != nil && funcCtx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+			return false
+		}
 		cur := queue[0]
 		queue = queue[1:]
 		ancClassSig, ancMethods, ok := funcCtx.SiblingClassSig(cur)
 		if !ok {
-			if funcCtx.InvocationMetadata != nil {
-				enqueueParents(cur, "", visited, &queue)
-			}
+			enqueueParents(cur, "", visited, &queue)
 			continue
 		}
 		if ancMethods != nil {
@@ -3958,6 +3977,10 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	// an I parameter and a Z result; changing that ABI breaks original callers.
 	if ps, result, err := callbinding.Descriptor(f.Descriptor); err == nil && len(ps) == len(f.Arguments) {
 		switch ps[i] {
+		case "B", "S", "C":
+			if cast := IntegralNarrowingCast(f.witnessDescriptorParamType(i), arg, false); cast != "" {
+				return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
+			}
 		case "I":
 			if condition, ok := boolOperandCondition(arg); ok {
 				return booleanStackWord(condition).String(funcCtx)
@@ -4156,7 +4179,7 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if at := arg.Type(); at != nil {
 		atcClassType, ok2 = at.RawType().(*types.JavaClass)
 	}
-	if funcCtx != nil && funcCtx.RetainUnprovedSource {
+	if funcCtx != nil {
 		if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
 			if wjc, isClass := ref.WebDeclType.RawType().(*types.JavaClass); isClass && wjc != nil {
 				atcClassType, ok2 = wjc, true
@@ -4164,7 +4187,7 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		}
 	}
 	if ok1 && ok2 && expectClassType.Name != atcClassType.Name {
-		if !resolvedGeneric && funcCtx != nil && funcCtx.RetainUnprovedSource {
+		if !resolvedGeneric && funcCtx != nil {
 			if tvName, innerVal := f.retainedReceiverBoundCastArg(arg, expectClassType, funcCtx); tvName != "" {
 				return f.renderProvenArgumentCast(i, tvName, innerVal, funcCtx)
 			}
@@ -4459,7 +4482,7 @@ func (f *FunctionCallExpression) witnessDescriptorArgCast(i int, arg JavaValue, 
 		// supertype of the generic source formal (`Parent<M extends Bound>.m(M)`
 		// erases to `m(Bound)`). Casting null to that erasure would narrow the
 		// call and javac rejects it. Mirror the Object-formal policy above.
-		if funcCtx != nil && funcCtx.RetainUnprovedSource && !isJavaLangObjectType(param) && !f.IsStatic && !f.IsSpecialInvoke && f.Object != nil &&
+		if funcCtx != nil && !isJavaLangObjectType(param) && !f.IsStatic && !f.IsSpecialInvoke && f.Object != nil &&
 			(f.Kind == InvokeVirtual || f.Kind == InvokeInterface) {
 			switch f.overloadFamilyProof(funcCtx) {
 			case overloadUnique:
@@ -4566,12 +4589,12 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 	case overloadUnique:
 		return ""
 	case overloadCompete:
-		// In RetainUnprovedSource mode, only pin parameter slots whose erased
+		// Only pin parameter slots whose erased
 		// descriptor actually differentiates competing same-arity overloads.
 		// Pinning a shared slot (e.g. `removeAll(C, Iterable)` vs `removeAll(C, T)`
 		// where slot 0 is `Traversable` in every overload) erases the receiver's
 		// type arguments and induces overload ambiguity on the differing slot.
-		if funcCtx != nil && funcCtx.RetainUnprovedSource && !f.overloadSlotDiffers(i, funcCtx) {
+		if !f.overloadSlotDiffers(i, funcCtx) || f.inapplicableOverloads(funcCtx) {
 			return ""
 		}
 	case overloadUnknown:

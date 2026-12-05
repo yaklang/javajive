@@ -78,6 +78,8 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 	externalFieldRef := make(map[string]bool)
 	valuesReadsField := make(map[string]bool)
 	externalCtorRef := make(map[string]bool)
+	type enumBody struct{ enum, body string }
+	constantBodies := make(map[enumBody]bool)
 
 	scanMethods := func(f *model.File, cls *model.Class, methods []model.EncodedMethod) {
 		for mi := range methods {
@@ -100,6 +102,13 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 				ins := &insns[i]
 				op := ins.Opcode
 				switch {
+				case op == 0x22 && candidates[cls.Descriptor].cls != nil && m.Method.Name == "<clinit>":
+					if int(ins.Index) < len(f.Types) {
+						body := f.Types[ins.Index].Descriptor
+						// Only the declaring enum's initializer supplies evidence
+						// for a constant-specific body.
+						constantBodies[enumBody{cls.Descriptor, body}] = true
+					}
 				case op >= 0x60 && op <= 0x6d:
 					if int(ins.Index) >= len(f.Fields) {
 						continue
@@ -147,6 +156,17 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 		}
 		for ci := range f.Classes {
 			cls := &f.Classes[ci]
+			if constantBodies[enumBody{cls.Superclass, cls.Descriptor}] &&
+				cls.AccessFlags&r8DexFinal != 0 && cls.AccessFlags&r8DexEnum == 0 {
+				cls.AccessFlags |= r8DexEnum
+				diags = append(diags, ConversionDiagnostic{
+					Entry: f.Entry, Class: cls.Descriptor, Category: "recovery",
+					Action: "restore_enum_flag", Feature: "r8-enum-normalization",
+					Code: "r8.enum_flag_restored", Kind: "recovery", Scope: "class",
+					Stage: "recover", Severity: "warning", Offset: -1,
+					Message: fmt.Sprintf("restored ACC_ENUM on constant-specific subclass of %s", cls.Superclass),
+				})
+			}
 			if cls.AccessFlags&r8DexEnum == 0 || cls.Superclass != "Ljava/lang/Enum;" {
 				continue
 			}

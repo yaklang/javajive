@@ -36,6 +36,28 @@ func finallyFixture() *statements.TryCatchStatement {
 	return tr
 }
 
+func TestCatchAllFinallyCleanupLength(t *testing.T) {
+	for _, n := range []int{32, 33} {
+		tr := finallyFixture()
+		ret, rethrow := tr.TryBody[2], tr.CatchBodies[1][1]
+		example := tr.TryBody[1].(*statements.ExpressionStatement).Expression.(*values.FunctionCallExpression)
+		tr.TryBody = tr.TryBody[:1]
+		tr.CatchBodies[1] = nil
+		for i := 0; i < n; i++ {
+			a, b := *example, *example
+			a.OriginPC, b.OriginPC = 60+i, 120+i
+			tr.TryBody = append(tr.TryBody, statements.NewExpressionStatement(&a))
+			tr.CatchBodies[1] = append(tr.CatchBodies[1], statements.NewExpressionStatement(&b))
+		}
+		tr.TryBody = append(tr.TryBody, ret)
+		tr.CatchBodies[1] = append(tr.CatchBodies[1], rethrow)
+		out, ok := RecoverCatchAllFinally(tr)
+		if ok != (n == 32) || ok && len(out.Cleanup) != n {
+			t.Fatalf("cleanup length %d accepted=%v", n, ok)
+		}
+	}
+}
+
 func TestCatchAllFinallyUsesCoverageAndInvokeIdentity(t *testing.T) {
 	tr := finallyFixture()
 	view, ok := RecoverCatchAllFinally(tr)

@@ -465,6 +465,13 @@ func joinWebTypes(a, b types.JavaType, provider types.SuperTypeProvider) types.J
 // local declared from it must keep the class formals so later uses (method
 // references and generic call arguments) stay well-typed.
 func (d *Decompiler) webStoreDefinitionTypes(value values.JavaValue, self map[*values.JavaRef]bool) []types.JavaType {
+	if caught, ok := values.UnpackSoltValue(value).(*values.CustomValue); ok && caught != nil {
+		if _, entry := caught.SourceCaughtExceptionEntry(); entry {
+			if union, ok := caught.Type().RawType().(*types.JavaMultiCatchType); ok {
+				return union.Types
+			}
+		}
+	}
 	if ref, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && ref != nil && ref.IsThis {
 		if this := d.thisParameterizedType(); this != nil {
 			return []types.JavaType{this}

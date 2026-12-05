@@ -59,6 +59,8 @@ func privateNestBridgeNameBudget(previous, next int) (int, bool) {
 
 // Nest attributes are the VM's access evidence. '$' spelling and InnerClasses
 // are not sufficient: unrelated classes can have both without sharing a nest.
+const nativeNestMembersLimit = 4096
+
 func originalNestAttribute(obj *ClassObject, name string) ([]string, bool) {
 	var result []string
 	found := false
@@ -75,9 +77,10 @@ func originalNestAttribute(obj *ClassObject, name string) ([]string, bool) {
 		if name == "NestMembers" {
 			count, start = int(binary.BigEndian.Uint16(raw.Info)), 2
 		}
-		if count > 128 || len(raw.Info) != start+count*2 {
+		if count > nativeNestMembersLimit || len(raw.Info) != start+count*2 {
 			return nil, false
 		}
+		seen := make(map[string]bool, count)
 		for i := 0; i < count; i++ {
 			index := binary.BigEndian.Uint16(raw.Info[start+i*2:])
 			constant, err := obj.getConstantInfo(index)
@@ -86,9 +89,10 @@ func originalNestAttribute(obj *ClassObject, name string) ([]string, bool) {
 				return nil, false
 			}
 			n, err := obj.getUtf8(class.NameIndex)
-			if err != nil || n == "" || slices.Contains(result, n) {
+			if err != nil || n == "" || seen[n] {
 				return nil, false
 			}
+			seen[n] = true
 			result = append(result, n)
 		}
 	}

@@ -214,6 +214,17 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityLayout(source string, mem
 	return result, true
 }
 
+// Regenerating the private name/ordinal is unnecessary when every consumed
+// declaration has closed original uses and a completed factory occurrence.
+func (c *ClassObjectDumper) precisionLambdaIdentityLayoutClosed(source string, members []string, methods []*dumpedMethods) bool {
+	if c.options.Mode != Precision || c.options.SourceCompiler.effective() != ModernJavac ||
+		c.options.RetainUnprovedSource || c.artifactLambdaMetadataAllowed() || len(c.lambdaMethodSourceBodies) == 0 {
+		return false
+	}
+	events, known := c.lambdaSourceIdentityEvents(source, members, methods, false)
+	return known && len(events) > 0
+}
+
 // The presence of a member-type lookup is not a source registration event.
 // An enrolled family, private accessors, constructors, anonymous/local scopes
 // and retained helper protocols still need their joint registration proof.

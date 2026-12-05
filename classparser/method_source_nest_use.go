@@ -10,6 +10,9 @@ func (c *ClassObjectDumper) lambdaOriginalNestUsesClosed(method *MemberInfo, wor
 	if c == nil || c.obj == nil {
 		return false
 	}
+	if work == nil {
+		work = c.Work
+	}
 	if hasOriginalNestAttribute(c.obj, "NestHost") || hasOriginalNestAttribute(c.obj, "NestMembers") {
 		allowRetainedUnclosed := func() bool {
 			if !c.options.RetainUnprovedSource {
@@ -28,7 +31,7 @@ func (c *ClassObjectDumper) lambdaOriginalNestUsesClosed(method *MemberInfo, wor
 			objects = family.modernNestObjects
 		} else {
 			var closed bool
-			objects, closed = c.nativeModernNestOriginalScope()
+			objects, closed = c.lambdaOriginalNestObjects(work)
 			if !closed {
 				return allowRetainedUnclosed()
 			}
@@ -38,6 +41,42 @@ func (c *ClassObjectDumper) lambdaOriginalNestUsesClosed(method *MemberInfo, wor
 		}
 	}
 	return true
+}
+
+func (c *ClassObjectDumper) lambdaOriginalNestObjects(work *workbudget.Budget) (map[string]*ClassObject, bool) {
+	self := c.obj.GetClassName()
+	host := c.obj
+	if hasOriginalNestAttribute(c.obj, "NestHost") {
+		names, known := originalNestAttribute(c.obj, "NestHost")
+		if !known || len(names) != 1 {
+			return nil, false
+		}
+		host, known = c.resolveBridgeClass(names[0])
+		if !known {
+			return nil, false
+		}
+	}
+	hostName := host.GetClassName()
+	members, known := originalNestAttribute(host, "NestMembers")
+	if !known || len(members) == 0 || !nativeProofWork(work, int64(len(members))) ||
+		work != nil && work.CheckAlloc(int64(len(members)+1)*512) != nil {
+		return nil, false
+	}
+	objects := map[string]*ClassObject{hostName: host}
+	for _, name := range members {
+		if objects[name] != nil || nestPackage(name) != nestPackage(hostName) {
+			return nil, false
+		}
+		peer := c.obj
+		if name != self {
+			peer, known = c.resolveBridgeClass(name)
+			if !known {
+				return nil, false
+			}
+		}
+		objects[name] = peer
+	}
+	return objects, objects[self] == c.obj
 }
 
 func (c *ClassObjectDumper) allowRetainedSerializableLambda(work *workbudget.Budget) bool {
@@ -64,6 +103,12 @@ func (c *ClassObjectDumper) lambdaOriginalDeclarationUsesClosed(method *MemberIn
 	if known || parameters != nil && nativeLambdaBodyUseProjection(c.obj, method, work, parameters, nil, true) {
 		return true
 	}
+	if c.precisionLambdaParametersClosed(method, work) {
+		return true
+	}
+	if c.serializableArrowImplementationClosed(method) {
+		return true
+	}
 	if !c.allowRetainedSerializableLambda(work) {
 		return false
 	}
@@ -86,6 +131,12 @@ func (c *ClassObjectDumper) lambdaBodyOriginalUseClosedAtFactory(method *MemberI
 	if parameters != nil || nativeLambdaBodyOriginalUseClosed(c.obj, method, work) {
 		return true
 	}
+	if c.precisionLambdaParametersClosed(method, work) {
+		return true
+	}
+	if c.serializableArrowImplementationClosed(method) {
+		return true
+	}
 	return c.allowRetainedSerializableLambda(work) && nativeLambdaBodyOriginalUseClosedWithOptions(c.obj, method, work, true)
 }
 
@@ -95,7 +146,7 @@ func (c *ClassObjectDumper) lambdaBodyOriginalUseClosedAtFactory(method *MemberI
 // As in nativeMemberLambdaArchiveClosed, even an unused foreign symbolic
 // reference cannot be borrowed as an unproved declaration-consumption receipt.
 func nativeLambdaBodyNestUsesClosed(object *ClassObject, method *MemberInfo, objects map[string]*ClassObject, work *workbudget.Budget) bool {
-	if object == nil || method == nil || objects[object.GetClassName()] != object || len(objects) < 2 || len(objects) > 129 || !nativeModernNestSourceScopeClosed(objects, objects, work) {
+	if object == nil || method == nil || objects[object.GetClassName()] != object || len(objects) < 2 || len(objects) > nativeNestMembersLimit+1 || !nativeModernNestSourceScopeClosed(objects, objects, work) {
 		return false
 	}
 	owner := object.GetClassName()
@@ -104,24 +155,25 @@ func nativeLambdaBodyNestUsesClosed(object *ClassObject, method *MemberInfo, obj
 	if !named || !typed {
 		return false
 	}
-	constants, methods, bytes, textBytes := 0, 0, 0, 0
+	methods := 0
 	for identity, peer := range objects {
-		if peer == nil || identity != peer.GetClassName() || !nativeModernSourceNestVersion(peer, work) || len(peer.ConstantPool) > 65535-constants || len(peer.Methods) > 4096-methods {
+		if peer == nil || identity != peer.GetClassName() || len(peer.ConstantPool) > 65535 || len(peer.Methods) > 65536-methods {
 			return false
 		}
-		constants += len(peer.ConstantPool)
 		methods += len(peer.Methods)
 		for _, item := range peer.ConstantPool {
 			if !nativeProofWork(work, 1) {
 				return false
 			}
-			if text, ok := item.(*ConstantUtf8Info); ok {
-				if text == nil || len(text.Value) > (8<<20)-textBytes {
+			if h, ok := item.(*ConstantMethodHandleInfo); ok {
+				if h == nil {
 					return false
 				}
-				textBytes += len(text.Value)
-				if !nativeProofWork(work, int64(len(text.Value))) {
-					return false
+				if h.ReferenceKind >= 5 {
+					target, valid := nativeLambdaOriginalHandleTarget(peer, h)
+					if !valid || nativeLambdaReflectiveLookup(target.owner, target.name) {
+						return false
+					}
 				}
 			}
 			if peer == object {
@@ -157,14 +209,16 @@ func nativeLambdaBodyNestUsesClosed(object *ClassObject, method *MemberInfo, obj
 			}
 			codes := 0
 			for _, attribute := range member.Attributes {
+				if !nativeProofWork(work, 1) {
+					return false
+				}
 				code, ok := attribute.(*CodeAttribute)
 				if !ok {
 					continue
 				}
-				if code == nil || len(code.Code) > (1<<20)-bytes {
+				if code == nil || len(code.Code) > 65535 {
 					return false
 				}
-				bytes += len(code.Code)
 				codes++
 				if codes > 1 || !nativeProofWork(work, int64(len(code.Code))) || work != nil && work.CheckAlloc(int64(len(code.Code))*32) != nil {
 					return false

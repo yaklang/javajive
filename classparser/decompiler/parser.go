@@ -50,6 +50,7 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 
 	statementManager := rewriter.NewRootStatementManager(decompiler.RootNode)
 	statementManager.SetOriginalExceptionTable(decompiler.ExceptionTable)
+	statementManager.SetHandlerEntryInstructions(decompiler.SemanticCFGForEvidence())
 	statementManager.SetId(decompiler.CurrentId)
 	statementManager.Aggressive = decompiler.Aggressive
 	statementManager.Work = decompiler.Work

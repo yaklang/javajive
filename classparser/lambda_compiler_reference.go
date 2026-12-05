@@ -132,6 +132,9 @@ func (c *ClassObjectDumper) compilerVarargsParameterSchema(shape *lambdaVarargsA
 	if c.options.TargetSourceVersion < 0 || core.EffectiveTargetSource(c.options.TargetSourceVersion, c.obj.MajorVersion) != 8 || c.obj.MajorVersion != 52 {
 		return false
 	}
+	if c.precisionLambdaParametersClosed(shape.method, c.Work) {
+		return true
+	}
 	table, known := readLambdaParameterMetadata(c.obj, shape.method, c.Work)
 	if !known {
 		return false

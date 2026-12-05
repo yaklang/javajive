@@ -1,11 +1,13 @@
 package core
 
 import (
+	"reflect"
+	"slices"
+
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/workbudget"
-	"reflect"
 )
 
 // A conditional value with a discarded invocation or field store in an arm is a sequence,
@@ -26,10 +28,14 @@ func (d *Decompiler) lowerClosedStackPhi(merge *OpCode, conditions []*OpCode, sl
 	}
 	root := conditions[0]
 	for _, n := range conditions {
+		if n == nil || root == nil {
+			return false
+		}
 		if n.CurrentOffset < root.CurrentOffset {
 			root = n
 		}
 	}
+	domain := d.handlersAt(merge)
 	region := map[*OpCode]bool{}
 	pending := []*OpCode{root}
 	effect := false
@@ -61,10 +67,11 @@ func (d *Decompiler) lowerClosedStackPhi(merge *OpCode, conditions []*OpCode, sl
 			}
 			effect = true
 		}
-		for _, entry := range d.ExceptionTable {
-			if n.CurrentOffset >= entry.StartPc && n.CurrentOffset < entry.EndPc {
-				return false
-			}
+		if !slices.EqualFunc(domain, d.handlersAt(n), func(i, j int) bool {
+			a, b := d.ExceptionTable[i], d.ExceptionTable[j]
+			return a.HandlerPc == b.HandlerPc && a.CatchType == b.CatchType
+		}) {
+			return false
 		}
 		for _, next := range n.Target {
 			if next == nil || next.CurrentOffset <= n.CurrentOffset {

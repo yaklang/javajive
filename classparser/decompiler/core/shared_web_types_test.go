@@ -10,6 +10,26 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
+func TestCatchDefinitionWidensNarrowSolvedLocal(t *testing.T) {
+	ctx := &class_context.ClassContext{SiblingSuperTypes: func(n string) ([]string, bool) {
+		if n == "p/Child" {
+			return []string{"p/Parent"}, true
+		}
+		return nil, false
+	}}
+	child := types.NewJavaClass("p.Child")
+	parent := types.NewJavaClass("p.Parent")
+	ref := values.NewJavaRef(utils.NewRootVariableId(), nil, child)
+	store := &OpCode{Instr: InstrInfos[OP_ASTORE_0], CurrentOffset: 3, stackConsumed: []values.JavaValue{values.NewCaughtExceptionValue(3, parent)}}
+	other := &OpCode{Instr: InstrInfos[OP_ASTORE_0], CurrentOffset: 12, stackConsumed: []values.JavaValue{&values.NewExpression{JavaType: child}}}
+	stores := []*OpCode{store, other}
+	local := &sourceLocal{ref: ref, web: ActiveSSAWeb{InferredDescriptor: "Lp/Child;"}, stores: stores}
+	d := &Decompiler{FunctionContext: ctx, opCodes: stores, localBindings: &ActiveSSAPlan{locals: map[uint16]*sourceLocal{3: local, 12: local}}}
+	if err := d.finishSourceLocalTypes(); err != nil || ref.Type().String(ctx) != parent.String(ctx) {
+		t.Fatalf("finished type %s, err %v", ref.Type().String(ctx), err)
+	}
+}
+
 func TestReferenceCopyWebsAndCaptureCopiesReachFixedPoint(t *testing.T) {
 	base := types.NewJavaClass("example.Base")
 	narrow := types.NewJavaClass("example.FirstArm")

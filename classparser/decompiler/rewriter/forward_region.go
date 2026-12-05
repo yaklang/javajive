@@ -244,13 +244,13 @@ func forwardExitNestedBefore(manager *RewriteManager, owner, innerExit, outerExi
 	return false, false
 }
 
-func (manager *RewriteManager) insertForwardRegion(owner *core.Node, region *forwardRegion) {
+func (manager *RewriteManager) insertForwardRegion(owner *core.Node, region *forwardRegion) *forwardRegion {
 	if manager.forwardRegions == nil {
 		manager.forwardRegions = map[*core.Node][]*forwardRegion{}
 	}
 	for _, existing := range manager.forwardRegions[owner] {
 		if existing != nil && existing.exit == region.exit {
-			return
+			return existing
 		}
 	}
 	list := append(manager.forwardRegions[owner], region)
@@ -261,6 +261,7 @@ func (manager *RewriteManager) insertForwardRegion(owner *core.Node, region *for
 		}
 	}
 	manager.forwardRegions[owner] = list
+	return region
 }
 
 func findCommonForwardJoin(candidates []*core.Node, condition *core.Node, excluded map[*core.Node]bool) *core.Node {
@@ -1372,6 +1373,8 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 	if len(regions) == 0 {
 		return nil
 	}
+	middle, raw := original.Statement.(*statements.MiddleStatement)
+	switchOwner := raw && middle.Flag == statements.MiddleSwitch
 	var pending []*forwardRegion
 	pendingByExit := map[*core.Node]*forwardRegion{}
 	for _, r := range regions {
@@ -1465,6 +1468,9 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 				if hit := pendingByExit[n]; hit != nil {
 					hitExit = hit
 					break
+				}
+				if switchOwner && !manager.ownsNode(original, n) {
+					return fmt.Errorf("switch forward exit crosses a shared continuation at node %d", n.Id)
 				}
 			}
 			if _, raw := n.Statement.(*statements.ConditionStatement); raw {

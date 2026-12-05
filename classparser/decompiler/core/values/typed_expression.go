@@ -150,13 +150,21 @@ type AssignmentExpression struct {
 	originalStoreRender                                              func(*class_context.ClassContext) string
 }
 
-func (a *AssignmentExpression) Type() types.JavaType { return a.Value.Type() }
+func (a *AssignmentExpression) Type() types.JavaType {
+	if ref, ok := a.Target.(*JavaRef); ok && ref.WebDeclType != nil {
+		return ref.WebDeclType
+	}
+	return a.Target.Type()
+}
 func (a *AssignmentExpression) String(ctx *class_context.ClassContext) string {
 	if a.originalFieldStore && a.originalStoreRender != nil {
 		return a.originalStoreRender(ctx)
 	}
 	if a.Render != nil {
 		return a.Render(ctx)
+	}
+	if cast := IntegralNarrowingCast(a.Type(), a.Value, true); cast != "" {
+		return fmt.Sprintf("%s = (%s) (%s)", a.Target.String(ctx), cast, a.Value.String(ctx))
 	}
 	return fmt.Sprintf("%s = %s", a.Target.String(ctx), a.Value.String(ctx))
 }

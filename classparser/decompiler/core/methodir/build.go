@@ -69,8 +69,10 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 			if h == nil {
 				continue
 			}
+			_, _, _, caught := decodeCP(dec, int(h.CatchType))
 			ir.Handlers = append(ir.Handlers, Handler{
 				Order: i, StartPC: h.StartPc, EndPC: h.EndPc, HandlerPC: h.HandlerPc, CatchType: h.CatchType,
+				CatchClass: caught.Class,
 			})
 		}
 	}

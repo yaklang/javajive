@@ -9,6 +9,8 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 )
 
+const maxCleanupStatements = 32
+
 // Folded array stores must all belong to the cleanup domain, including gaps
 // between the allocation and last store. Equal rendered array literals do not
 // establish the original null/bounds/store checks or their handler ownership.
@@ -29,7 +31,7 @@ func finallyArrayEvaluationOutside(rows []core.HandlerRange, x *values.NewExpres
 // locals, ref.Val histories and same-spelled names never create that authority.
 // This is a proof view: the canonical allocation, local and call remain intact.
 func sameFinallyCleanupBlock(rows []core.HandlerRange, a, b []statements.Statement, excluded []*values.JavaRef, scope []statements.Statement) bool {
-	if len(a) != len(b) || len(a) == 0 || len(a) > 16 {
+	if len(a) != len(b) || len(a) == 0 || len(a) > maxCleanupStatements {
 		return false
 	}
 	exact := true

@@ -543,6 +543,32 @@ func (m *Method) Code() *Code {
 	return m.code
 }
 
+// MethodAt returns the declared method at index, or nil if out of range.
+func (c *Class) MethodAt(index int) *Method {
+	if c == nil || index < 0 || index >= len(c.methods) {
+		return nil
+	}
+	return c.methods[index]
+}
+
+// AddAttribute appends a pre-encoded method-level attribute payload.
+func (m *Method) AddAttribute(name string, payload []byte) *Method {
+	if m == nil {
+		return nil
+	}
+	copied := append([]byte(nil), payload...)
+	m.meta.addPending(name, func(_ *ConstantPool) ([]byte, error) {
+		if name == "" {
+			return nil, fmt.Errorf("empty method attribute name")
+		}
+		if err := validateAttributePayloadLength(uint64(len(copied))); err != nil {
+			return nil, err
+		}
+		return copied, nil
+	})
+	return m
+}
+
 // ResetCode replaces any previously emitted bytecode, handlers, and debug
 // attributes on a concrete method with a fresh empty Code assembler bound to the
 // same constant pool. Abstract and native methods remain unchanged.
@@ -725,7 +751,11 @@ func (c *Class) encodeMemberAttributes(meta *annotationTarget, out *[]pendingAtt
 			}})
 		}
 	}
-	return c.encodeAnnotationAttributes(meta, out)
+	if err := c.encodeAnnotationAttributes(meta, out); err != nil {
+		return err
+	}
+	*out = append(*out, meta.pending...)
+	return nil
 }
 
 func parameterAnnotationsPresent(annotations [][]Annotation, visible [][]bool, wantVisible bool) bool {

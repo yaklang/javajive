@@ -3,18 +3,55 @@ package rewriter
 import (
 	"slices"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 )
 
-// restoreExceptionHandlerLayers separates an enclosing exception-table region
-// from the handlers it protects. Several enclosing types can have the same
-// ranges; they belong to one outer layer, not a sequence of sibling catches
-// after an inner multi-catch. Priority and actual caught-value bindings remain
-// unchanged. Moving a throwing effect under an additional handler requires an
-// original protected-PC witness, or a closed child guard that absorbs it.
+// The exception table identifies entries. Only a decoded nonthrowing discard
+// or reference store with a real fall-through instruction can bridge a gap.
+func (m *RewriteManager) SetHandlerEntryInstructions(g *core.SemanticCFG) {
+	m.handlerEntryNext = nil
+	if len(m.originalHandlers) == 0 || g == nil || g.Err != nil {
+		return
+	}
+	entries := make(map[int]bool, len(m.originalHandlers))
+	for _, row := range m.originalHandlers {
+		entries[int(row.HandlerPc)] = true
+	}
+	for i, op := range g.Nodes {
+		if i+1 == len(g.Nodes) || op == nil || op.Instr == nil || op.IsCustom || !entries[int(op.CurrentOffset)] {
+			continue
+		}
+		pc := int(op.CurrentOffset)
+		size := 1
+		switch op.Instr.OpCode {
+		case core.OP_ASTORE:
+			size = 2
+			if op.IsWide {
+				size = 4
+			}
+		case core.OP_ASTORE_0, core.OP_ASTORE_1, core.OP_ASTORE_2, core.OP_ASTORE_3, core.OP_POP:
+		default:
+			continue
+		}
+		if next := g.Nodes[i+1]; next != nil && next.Instr != nil && !next.IsCustom && int(next.CurrentOffset) == pc+size {
+			if m.handlerEntryNext == nil {
+				m.handlerEntryNext = map[int]int{}
+			}
+			m.handlerEntryNext[pc] = pc + size
+		}
+	}
+}
+
+// Group outer exception-table rows by their covered effects and preserve
+// the priority and caught-value bindings of the inner handlers.
 func restoreExceptionHandlerLayers(tr *statements.TryCatchStatement) (*statements.TryCatchStatement, bool) {
+	return restoreHandlerLayers(tr, nil)
+}
+
+func restoreHandlerLayers(tr *statements.TryCatchStatement, entryNext map[int]int) (*statements.TryCatchStatement, bool) {
 	if tr == nil || len(tr.Exception) < 2 || len(tr.Exception) > 16 || len(tr.Exception) != len(tr.CatchBodies) || len(tr.Exception) != len(tr.Handlers) {
 		return nil, false
 	}
@@ -36,11 +73,19 @@ func restoreExceptionHandlerLayers(tr *statements.TryCatchStatement) (*statement
 			continue
 		}
 		for _, inner := range tr.Handlers[:split] {
-			if !covered(inner.EntryPC) || len(inner.ProtectedRanges) == 0 {
+			next, inert := entryNext[inner.EntryPC]
+			skipEntry := !covered(inner.EntryPC) && inert && covered(next)
+			if !covered(inner.EntryPC) && !skipEntry || len(inner.ProtectedRanges) == 0 {
 				matched = false
 				break
 			}
 			for _, interval := range inner.ProtectedRanges {
+				if skipEntry && interval[0] == inner.EntryPC && interval[1] >= next {
+					interval[0] = next
+					if interval[0] == interval[1] {
+						continue
+					}
+				}
 				if !handlerIntervalCovered(ranges, interval) {
 					matched = false
 					break
@@ -78,7 +123,7 @@ func restoreExceptionHandlerLayers(tr *statements.TryCatchStatement) (*statement
 		inner.Handlers = slices.Clone(tr.Handlers[:split])
 		// Every recursive prefix has fewer handlers (at most sixteen), so
 		// repeated enclosing layers terminate without revisiting a raw tree.
-		if nested, ok := restoreExceptionHandlerLayers(&inner); ok {
+		if nested, ok := restoreHandlerLayers(&inner, entryNext); ok {
 			inner = *nested
 		}
 		outer := *tr
@@ -92,7 +137,7 @@ func restoreExceptionHandlerLayers(tr *statements.TryCatchStatement) (*statement
 }
 
 func canonicalHandlerRanges(input [][2]int) ([][2]int, bool) {
-	if len(input) == 0 || len(input) > 64 {
+	if len(input) == 0 || len(input) > 512 {
 		return nil, false
 	}
 	ranges := slices.Clone(input)

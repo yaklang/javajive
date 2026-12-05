@@ -175,6 +175,9 @@ func (c *ClassObjectDumper) retainLambdaParameterMetadataAllowed(flags uint16) b
 
 func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScope(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {
 	projection, known := c.lambdaParameterMetadataInFactoryScopeStrict(method, work, active, factory)
+	if !known && c.precisionLambdaParametersClosed(method, work) {
+		return nil, true
+	}
 	if known || c == nil || !c.options.RetainUnprovedSource || c.checkWork() != nil {
 		return projection, known
 	}
@@ -183,6 +186,21 @@ func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScope(method *Member
 	// keeps the arrow with its canonical synthesized formal names. Requests with
 	// RetainUnprovedSource=false never take this branch.
 	return nil, true
+}
+
+// The table describes a private implementation, and the source SAM has its
+// own formals. Discarding the table requires closure of the implementation's
+// original linkage and reflective uses.
+func (c *ClassObjectDumper) precisionLambdaParametersClosed(method *MemberInfo, work *workbudget.Budget) bool {
+	if c == nil || c.obj == nil || method == nil || c.options.Mode != Precision ||
+		c.options.SourceCompiler.effective() != ModernJavac || c.artifactLambdaMetadataAllowed() ||
+		!sourceLambdaImplementationFlags(method.AccessFlags) {
+		return false
+	}
+	textWork := int64(0)
+	_, present, err := sourceParameterRows(c.obj, method, work, &textWork)
+	return present && err == nil && c.lambdaOriginalNestUsesClosed(method, work) &&
+		nativeLambdaBodyUseProjectionWithPolicy(c.obj, method, work, nil, nil, true, c.serializableArrowImplementationClosed(method), true)
 }
 
 func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScopeStrict(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {

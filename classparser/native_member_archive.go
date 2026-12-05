@@ -41,6 +41,7 @@ type nativeMemberCacheEntry struct {
 	planOnce               sync.Once
 	transaction            *nativeMemberTransaction // guarded by nativeMembersMu
 	flatSourceCommitted    bool                     // guarded by nativeMembersMu; declaration layout is monotone within policy
+	rootSourceDegraded     bool                     // guarded by nativeMembersMu; the root rendered a stub
 	originalPlanRefusal    bool                     // planOnce: actual bounded local refusal, never a bare cached false
 	planKnown              bool                     // published by planOnce; independent of source completion
 	dependenciesOnce       sync.Once
@@ -124,7 +125,7 @@ func (z *JarFS) originalMemberIndex() *nativeMemberIndex {
 			}
 			seenClasses[logical] = true
 			classes++
-			if classes > 16384 {
+			if classes > 131072 {
 				return fmt.Errorf("member index class limit")
 			}
 			raw, e := z.readJarEntry(logical)
@@ -132,7 +133,7 @@ func (z *JarFS) originalMemberIndex() *nativeMemberIndex {
 				return e
 			}
 			total += int64(len(raw))
-			if total > 128<<20 {
+			if total > 512<<20 {
 				return fmt.Errorf("member index byte limit")
 			}
 			reader := z.nativeMemberReader(nil)
@@ -562,6 +563,13 @@ func (z *JarFS) nativeMemberSource(obj *ClassObject) ([]byte, bool) {
 		return []byte("// original anonymous body owned by " + group.owner + "; javac regenerates its binary class\n"), true
 	}
 	return nil, false
+}
+
+func (z *JarFS) nativeMemberRootSourceDegraded(owner string) bool {
+	z.nativeMembersMu.Lock()
+	defer z.nativeMembersMu.Unlock()
+	entry := z.nativeMembersCache[owner]
+	return entry != nil && entry.rootSourceDegraded
 }
 
 // Scope dependencies also occur only in field/method descriptors or Signature

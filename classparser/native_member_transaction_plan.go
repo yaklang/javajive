@@ -46,7 +46,13 @@ func (z *JarFS) prepareNativeMemberFamilyFromRoot(root *ClassObject, independent
 	if !d.planNativeMemberAnonymousScopes(p) {
 		return nil
 	}
-	if !nativeMemberCompilerMetadataEligible(root, p, d.options.SourceCompiler, d.options.TargetSourceVersion, d.Work, d.options.sourceLambdaMetadata) {
+	var lambdaProjection func(*ClassObject, *MemberInfo) bool
+	if d.options.Mode == Precision && !d.options.RetainUnprovedSource && d.options.SourceCompiler.effective() == ModernJavac && d.options.sourceLambdaMetadata == nil {
+		lambdaProjection = func(object *ClassObject, method *MemberInfo) bool {
+			return z.nativeMemberReader(object).precisionLambdaParametersClosed(method, d.Work)
+		}
+	}
+	if !nativeMemberCompilerMetadataEligibleWithProjection(root, p, d.options.SourceCompiler, d.options.TargetSourceVersion, d.Work, lambdaProjection, d.options.sourceLambdaMetadata) {
 		return nil
 	}
 	// Ordinal completeness is a post-forest invariant. It grants no source
@@ -377,6 +383,16 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 	d.nativeMemberRoot = p
 	d.nativeAnonymousRoot = p.anonymous
 	src, e := d.DumpClass()
+	if d.sourceDegraded {
+		if p.independentRoot == nil && (d.Work == nil || d.Work.Err() == nil) {
+			z.nativeMembersMu.Lock()
+			if entry := z.nativeMembersCache[owner]; entry != nil {
+				entry.rootSourceDegraded = true
+			}
+			z.nativeMembersMu.Unlock()
+		}
+		return nil
+	}
 	if p.rootHandleSource != nil && !nativeMemberLambdaSourceClosed(p.rootHandleSource, d, d.Work) {
 		return nil
 	}
@@ -389,7 +405,7 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 	if !nativeMethodLocalSourceComplete(p) {
 		return nil
 	}
-	if e != nil || p.failed || !nativeEnumSwitchSourceComplete(p, src, d.Work) || !nativeMemberPrivateGetterSourceClosed(p, src, d.Work) || d.sourceDegraded || p.anonymous != nil && !p.anonymous.completeSource(src) {
+	if e != nil || p.failed || !nativeEnumSwitchSourceComplete(p, src, d.Work) || !nativeMemberPrivateGetterSourceClosed(p, src, d.Work) || p.anonymous != nil && !p.anonymous.completeSource(src) {
 		return nil
 	}
 

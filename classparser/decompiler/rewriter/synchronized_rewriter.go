@@ -26,7 +26,6 @@ func removeSunkMonitorExit(sts []statements.Statement) ([]statements.Statement, 
 
 func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 	entry := node.Statement.(*statements.MiddleStatement)
-	val := entry.Data.(values.JavaValue)
 	// Find the TryCatchStatement following the monitor_enter. In rare cases the
 	// monitor_enter may have multiple Next nodes (from CFG restructuring); search
 	// all of them for a try-catch node.
@@ -40,17 +39,9 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 		}
 	}
 	if trySt == nil {
-		// No try-catch found — the synchronized pattern is non-standard. Emit a
-		// synchronized block with an empty body and continue, rather than failing.
-		synNode := manager.NewNode(statements.NewSynchronizedStatement(val, nil))
-		for _, s := range node.Source {
-			s.ReplaceNext(node, synNode)
-		}
-		for _, n := range node.Next {
-			synNode.AddNext(n)
-		}
 		return nil
 	}
+	val := entry.Data.(values.JavaValue)
 	currentNode := tryNode
 	var bodySts, otherBody []statements.Statement
 	var sourcePrefix []statements.Statement
@@ -83,17 +74,15 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 		// monitor. Prove every break/return releases it; then the loop's
 		// continuation belongs outside the synchronized block.
 		for i, st := range trySt.TryBody {
-			loop, ok := st.(*statements.DoWhileStatement)
-			if !ok || loop == nil || loop.Label != "" || !isUnconditionalMonitorLoop(loop) {
+			_, owner, known := entry.OriginalMonitor()
+			if !known {
+				owner = -1
+			}
+			rewritten, releases, falls, ok := stripMonitorContainer(st, nil, owner, 0)
+			if !ok || falls || releases == 0 {
 				continue
 			}
-			rewritten, releases, ok := stripReleasedLoopExits(loop.Body, false, 0)
-			if !ok || releases == 0 {
-				continue
-			}
-			clone := *loop
-			clone.Body = rewritten
-			bodySts = append(append([]statements.Statement{}, trySt.TryBody[:i]...), &clone)
+			bodySts = append(append([]statements.Statement{}, trySt.TryBody[:i]...), rewritten)
 			otherBody = trySt.TryBody[i+1:]
 			foundTop = true
 			break
@@ -149,90 +138,171 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 	return nil
 }
 
-// A transfer is accepted from decoded monitor_exit plus the loop structurer's
-// explicit unlabeled transfer identity. Opaque leaves, nested monitors/loops,
-// or any normal loop exit without a release fail closed; no rendered text is
-// used to infer monitor ownership.
-func stripReleasedLoopExits(body []statements.Statement, released bool, depth int) ([]statements.Statement, int, bool) {
-	if depth > 32 || len(body) > 256 {
-		return nil, 0, false
+// A release must leave the outer container. A break of a nested block or a
+// continue of any enclosed loop still holds the monitor.
+type monitorExitScope struct {
+	parent                  *monitorExitScope
+	label                   string
+	loop, breaks, continues bool
+}
+
+func stripMonitorContainer(st statements.Statement, parent *monitorExitScope, owner, depth int) (statements.Statement, int, bool, bool) {
+	scope := &monitorExitScope{parent: parent}
+	var body []statements.Statement
+	var cond values.JavaValue
+	var post bool
+	switch x := st.(type) {
+	case *statements.DoWhileStatement:
+		scope.loop, scope.label, body, cond, post = true, x.Label, x.Body, x.ConditionValue, true
+		if cond == nil {
+			return nil, 0, false, false
+		}
+	case *statements.WhileStatement:
+		scope.loop, body, cond = true, x.Body, x.ConditionValue
+		if cond == nil {
+			return nil, 0, false, false
+		}
+	case *statements.ForStatement:
+		scope.loop, body = true, x.SubStatements
+		if x.Condition != nil {
+			cond = x.Condition.Condition
+		}
+	case *statements.LabeledBlockStatement:
+		scope.label, body = x.Label, x.Body
+	default:
+		return nil, 0, false, false
 	}
-	var out []statements.Statement
-	count := 0
-	for i, st := range body {
+	body, count, falls, ok := scope.stripReleasedLoopExits(body, false, owner, depth+1)
+	if !ok {
+		return nil, 0, false, false
+	}
+	if scope.loop {
+		falls = cond != nil && !isUnconditionalMonitorCondition(cond) && (!post || falls || scope.continues)
+	}
+	// A proved outer break already released. An inner break resumes held.
+	falls = falls || (parent != nil && scope.breaks)
+	switch x := st.(type) {
+	case *statements.DoWhileStatement:
+		clone := *x
+		clone.Body = body
+		st = &clone
+	case *statements.WhileStatement:
+		clone := *x
+		clone.Body = body
+		st = &clone
+	case *statements.ForStatement:
+		clone := *x
+		clone.SubStatements = body
+		st = &clone
+	case *statements.LabeledBlockStatement:
+		clone := *x
+		clone.Body = body
+		st = &clone
+	}
+	return st, count, falls, true
+}
+
+func stripReleasedLoopExits(body []statements.Statement, released bool, depth int) ([]statements.Statement, int, bool) {
+	scope := monitorExitScope{loop: true}
+	out, count, _, ok := scope.stripReleasedLoopExits(body, released, -1, depth)
+	return out, count, ok
+}
+
+func (scope *monitorExitScope) stripReleasedLoopExits(body []statements.Statement, released bool, owner, depth int) ([]statements.Statement, int, bool, bool) {
+	if depth > 32 || len(body) > 256 {
+		return nil, 0, false, false
+	}
+	out := make([]statements.Statement, 0, len(body))
+	count, falls := 0, true
+	for _, st := range body {
+		if !falls {
+			return nil, 0, false, false
+		}
 		if released {
 			switch st.(type) {
 			case *statements.ReturnStatement, *statements.CustomStatement:
 			default:
-				return nil, 0, false
+				return nil, 0, false, false
 			}
 		}
 		switch x := st.(type) {
 		case *statements.MiddleStatement:
 			if x == nil || x.Flag != "monitor_exit" || released {
-				return nil, 0, false
+				return nil, 0, false, false
+			}
+			if _, paired, known := x.OriginalMonitor(); owner >= 0 && (!known || paired != owner) {
+				return nil, 0, false, false
 			}
 			released = true
 			count++
 			continue
 		case *statements.CustomStatement:
 			if x == nil {
-				return nil, 0, false
+				return nil, 0, false, false
 			}
-			if x.Name == "break" {
-				if !released || i != len(body)-1 {
-					return nil, 0, false
+			kind, label, known := x.SourceTransferProtocol()
+			if !known {
+				if x.LoopTargetLabel != "" {
+					return nil, 0, false, false
 				}
-				released = false
-			} else if x.Name == "continue" {
-				if released || i != len(body)-1 {
-					return nil, 0, false
+				kind = x.Name
+			}
+			if kind != "break" && kind != "continue" {
+				return nil, 0, false, false
+			}
+			target := scope
+			for target != nil {
+				if label != "" && label == target.label || label == "" && target.loop {
+					break
 				}
+				target = target.parent
+			}
+			if target == nil || kind == "continue" && !target.loop || released != (kind == "break" && target.parent == nil) {
+				return nil, 0, false, false
+			}
+			if kind == "break" {
+				target.breaks = true
 			} else {
-				return nil, 0, false
+				target.continues = true
 			}
+			released, falls = false, false
 		case *statements.ReturnStatement:
-			if x == nil || !released || i != len(body)-1 {
-				return nil, 0, false
+			if x == nil || !released || x.JavaValue != nil && !originalMonitorInertOperand(x.JavaValue) {
+				return nil, 0, false, false
 			}
-			released = false
+			released, falls = false, false
 		case *statements.IfStatement:
-			if x == nil || released {
-				return nil, 0, false
-			}
 			clone := *x
-			var n int
-			var ok bool
-			clone.IfBody, n, ok = stripReleasedLoopExits(x.IfBody, false, depth+1)
+			var a, b int
+			var thenFalls, elseFalls, ok bool
+			clone.IfBody, a, thenFalls, ok = scope.stripReleasedLoopExits(x.IfBody, false, owner, depth+1)
 			if !ok {
-				return nil, 0, false
+				return nil, 0, false, false
 			}
-			count += n
-			clone.ElseBody, n, ok = stripReleasedLoopExits(x.ElseBody, false, depth+1)
+			clone.ElseBody, b, elseFalls, ok = scope.stripReleasedLoopExits(x.ElseBody, false, owner, depth+1)
 			if !ok {
-				return nil, 0, false
+				return nil, 0, false, false
 			}
-			count += n
-			st = &clone
+			st, falls, count = &clone, thenFalls || elseFalls, count+a+b
 		case *statements.AssignStatement, *statements.ExpressionStatement:
 		default:
-			return nil, 0, false
+			var n int
+			var ok bool
+			st, n, falls, ok = stripMonitorContainer(st, scope, owner, depth)
+			if !ok {
+				return nil, 0, false, false
+			}
+			count += n
 		}
 		out = append(out, st)
 	}
-	if released {
-		return nil, 0, false
-	} // a release must be followed by its transfer
-	return out, count, true
+	return out, count, falls, !released
 }
 
 // Only a literal true loop can leave through the proved transfers. A normal
 // condition-false edge has no monitor-release evidence in the loop body.
-func isUnconditionalMonitorLoop(loop *statements.DoWhileStatement) bool {
-	if loop == nil {
-		return false
-	}
-	literal, ok := values.UnpackSoltValue(loop.ConditionValue).(*values.JavaLiteral)
+func isUnconditionalMonitorCondition(cond values.JavaValue) bool {
+	literal, ok := values.UnpackSoltValue(cond).(*values.JavaLiteral)
 	if !ok || literal == nil || literal.Type() == nil {
 		return false
 	}

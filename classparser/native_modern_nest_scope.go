@@ -88,7 +88,7 @@ func (c *ClassObjectDumper) nativeModernNestOriginalScope(receipts ...map[string
 	}
 	host := c.obj.GetClassName()
 	names, known := originalNestAttribute(c.obj, "NestMembers")
-	if !known || len(names) == 0 || len(names) > 128 {
+	if !known || len(names) == 0 || len(names) > nativeNestMembersLimit {
 		return nil, false
 	}
 	if c.Work != nil && c.Work.CheckAlloc(int64(len(names)+1)*512) != nil {
@@ -190,7 +190,7 @@ func nativeModernNestSourceScopeClosed(original, source map[string]*ClassObject,
 	if original == nil {
 		return true
 	}
-	if len(original) < 2 || len(original) > 129 || source == nil {
+	if len(original) < 2 || len(original) > nativeNestMembersLimit+1 || source == nil {
 		return false
 	}
 	host := ""
@@ -219,7 +219,7 @@ func nativeModernNestSourceScopeClosed(original, source map[string]*ClassObject,
 				return false
 			}
 			for _, member := range members {
-				if original[member] == nil {
+				if !nativeProofWork(work, 1) || original[member] == nil {
 					return false
 				}
 			}

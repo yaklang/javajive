@@ -71,7 +71,7 @@ func (c *ClassObjectDumper) planNativeMemberAnonymousScopes(p *nativeMemberFamil
 	// Independent boundaries commit their entire anonymous source forest. A
 	// direct group alone cannot route subsequent child reads to that boundary.
 	if direct && !allocationForest && (p.independentRoot == nil || len(p.anonymousUnits) == 0) && nativeMemberDirectAnonymousCapturesClosed(p, c.Work) &&
-		(len(p.getters) == 0 || len(p.anonymousUnits) == 0) {
+		nativeMemberDirectAnonymousGettersClosed(p, c.Work) {
 		return true
 	}
 	for _, local := range p.methodLocals {
@@ -99,6 +99,36 @@ func (c *ClassObjectDumper) planNativeMemberAnonymousScopes(p *nativeMemberFamil
 		if !add(group) {
 			reset()
 			return false
+		}
+	}
+	return true
+}
+
+func nativeMemberDirectAnonymousGettersClosed(p *nativeMemberFamily, work *workbudget.Budget) bool {
+	if len(p.getters) == 0 {
+		return true
+	}
+	for name, group := range p.anonymousUnits {
+		object := group.children[name].object
+		for _, constant := range object.ConstantPool {
+			if !nativeProofWork(work, 1) {
+				return false
+			}
+			ref := nativeConstantMember(constant)
+			if ref == nil {
+				continue
+			}
+			owner, known := sourceBridgeClassName(object, ref.ClassIndex)
+			entry, err := object.getConstantInfo(ref.NameAndTypeIndex)
+			nt, typed := entry.(*ConstantNameAndTypeInfo)
+			if !known || err != nil || !typed || nt == nil {
+				return false
+			}
+			name, named := sourceBridgeUTF8(object, nt.NameIndex)
+			descriptor, described := sourceBridgeUTF8(object, nt.DescriptorIndex)
+			if !named || !described || p.getters[nativeMemberGetterKey(owner, name, descriptor)] != nil {
+				return false
+			}
 		}
 	}
 	return true

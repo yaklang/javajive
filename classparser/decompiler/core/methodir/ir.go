@@ -8,7 +8,7 @@ import (
 
 // SnapshotVersion is the MethodIR schema version. It is constant for a built snapshot
 // and does not change when the old printer mutates AST or opcode Target lists.
-const SnapshotVersion uint64 = 2
+const SnapshotVersion uint64 = 3
 
 type MethodID string
 type BlockID uint32
@@ -94,11 +94,26 @@ type Edge struct {
 }
 
 type Handler struct {
-	Order     int
-	StartPC   uint16
-	EndPC     uint16
-	HandlerPC uint16
-	CatchType uint16
+	Order      int
+	StartPC    uint16
+	EndPC      uint16
+	HandlerPC  uint16
+	CatchType  uint16
+	CatchClass string
+}
+
+// CaughtClasses groups the source alternatives of each exception entry point.
+func (m *MethodIR) CaughtClasses() map[uint16][]string {
+	classes := make(map[uint16][]string)
+	for _, h := range m.Handlers {
+		names := classes[h.HandlerPC]
+		if h.CatchType == 0 || h.CatchClass == "" || h.CatchClass == "java/lang/Throwable" {
+			classes[h.HandlerPC] = []string{"java/lang/Throwable"}
+		} else if len(names) == 0 || names[0] != "java/lang/Throwable" {
+			classes[h.HandlerPC] = append(names, h.CatchClass)
+		}
+	}
+	return classes
 }
 
 type Value struct {

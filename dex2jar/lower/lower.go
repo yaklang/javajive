@@ -270,6 +270,10 @@ func interfaceMinVersion(class *model.Class) uint16 {
 // lowerClassBody emits members and attributes into an already configured
 // builder.
 func lowerClassBody(file *model.File, class *model.Class, builder *classfilebuilder.Class, options ClassOptions, policy FailurePolicy) (ClassResult, error) {
+	methodAttributes, err := systemAttributes(file, class, builder)
+	if err != nil {
+		return ClassResult{}, classDiagnostic(file, class, "system annotation", err)
+	}
 	if class.SourceFile != "" {
 		builder.SetSourceFile(class.SourceFile)
 	}
@@ -279,20 +283,7 @@ func lowerClassBody(file *model.File, class *model.Class, builder *classfilebuil
 	if class.SourceDebugExtension != "" {
 		builder.SetSourceDebugExtension(class.SourceDebugExtension)
 	}
-	if len(class.InnerClasses) > 0 {
-		specs := make([]classfilebuilder.InnerClassSpec, 0, len(class.InnerClasses))
-		for _, inner := range class.InnerClasses {
-			specs = append(specs, classfilebuilder.InnerClassSpec{
-				Inner: inner.Inner, Outer: inner.Outer, Name: inner.Name, Flags: inner.Flags,
-			})
-		}
-		builder.SetInnerClasses(specs)
-	}
-	if class.Enclosing != nil {
-		builder.SetEnclosingMethod(classfilebuilder.EnclosingMethodSpec{
-			Class: class.Enclosing.Class, Method: class.Enclosing.Method, Proto: class.Enclosing.Proto,
-		})
-	}
+	setLexicalAttributes(class, builder)
 	if len(class.Annotations) > 0 {
 		translated, err := translateAnnotations(file, class.Annotations)
 		if err != nil {
@@ -358,6 +349,9 @@ func lowerClassBody(file *model.File, class *model.Class, builder *classfilebuil
 		if err := addRecoveryAttribute(builder, file, class, recoveries); err != nil {
 			return ClassResult{}, classDiagnostic(file, class, "class recovery", err)
 		}
+	}
+	if err := applyMethodAttributes(builder, methodAttributes); err != nil {
+		return ClassResult{}, classDiagnostic(file, class, "classfile", err)
 	}
 	raw, err := builder.Bytes()
 	if err != nil {

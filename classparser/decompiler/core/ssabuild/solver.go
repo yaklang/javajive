@@ -13,6 +13,7 @@ import (
 )
 
 type Options struct {
+	Superclass  func(string) (string, bool)
 	MaxUpdates  int
 	Counter     WorkCounter
 	LIFO        bool
@@ -79,6 +80,10 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	inQ := map[methodir.BlockID]bool{entryID: true}
 	rng := rand.New(rand.NewSource(opt.ShuffleSeed))
 	records := map[uint16]InstructionValues{}
+	catchTypes := map[uint16]frametransfer.Type{}
+	for pc, classes := range ir.CaughtClasses() {
+		catchTypes[pc] = frametransfer.CatchEntryType(classes, opt.Superclass)
+	}
 	for len(pending) > 0 {
 		if err := charge(ctr, 1); err != nil {
 			return nil, err
@@ -183,10 +188,13 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 						return nil, fmt.Errorf("invalid_input: exception edge from nonthrowing pc %d", ins.PC)
 					}
 					fr = ex.Clone()
+					if caught, ok := catchTypes[uint16(e.To)]; ok {
+						fr.Stack[0] = caught
+					}
 					if err := fr.Validate(); err != nil {
 						return nil, err
 					}
-					og = originsFromFrame(fr, Origin{Kind: OriginInstr, PC: ins.PC, Slot: -1})
+					og = originsFromFrame(fr, Origin{Kind: OriginInstr, PC: ins.PC, Slot: -1, Aux: int(e.To)})
 					copy(og[:len(fr.Locals)], beforeOrig[:len(before.Locals)])
 					normalizeOrigins(fr, og) // constructor exceptions may invalidate aliases
 					old, exists := ef.normal[e.ID]

@@ -168,26 +168,27 @@ func TestWave2ExceptionTableCoalescingAndIncompatibleSplit(t *testing.T) {
 		RegistersSize: 5, InsSize: 3, OutsSize: 1, // v2=Object, v3=String, v4=flag
 		Instructions: []uint16{
 			0x0439, 0x0009, // 0..1:   if-nez v4, +9 -> 9
-			0x0122, 0x0002, // 2..3:   new-instance v1, String (pins v1!)
+			0x0122, 0x0002, // 2..3:   new-instance v1, String
 			0x1070, 0x0005, 0x0001, // 4..6:   invoke-direct {v1}, String.<init>()V
-			0x0012,                 // 7:      const/4 v0, #0
-			0x000f,                 // 8:      return v0
-			0x3107,                 // 9:      move-object v1, v3 (v1=String)
-			0x0071, 0x0002, 0x0000, // 10..12: invoke-static {}, boom()V (Try start = 10)
-			0x2107,                 // 13:     move-object v1, v2 (gap: v1 becomes java/lang/Object!)
-			0x3107,                 // 14:     move-object v1, v3 (gap: v1 restored to String without throwing)
-			0x0071, 0x0002, 0x0000, // 15..17: invoke-static {}, boom()V (Try end = 18)
-			0x0012,                 // 18:     const/4 v0, #0
-			0x000f,                 // 19:     return v0
-			0x000d,                 // 20:     move-exception v0 (handler!)
-			0x106e, 0x0004, 0x0001, // 21..23: invoke-virtual {v1}, String.length()I
-			0x000a, // 24:     move-result v0
-			0x000f, // 25:     return v0
+			0x0012,     // 7:      const/4 v0, #0
+			0x000f,     // 8:      return v0
+			0x3107,     // 9:      move-object v1, v3 (v1=String)
+			0x043a, 20, // 10: if-ltz v4, shared use at 30
+			0x0071, 0x0002, 0x0000, // 12: boom()
+			0x2107,     // 15: v1 becomes Object
+			0x043a, 14, // 16: shared use keeps Object and String in the same web
+			0x3107,                 // 18: v1 restored to String
+			0x0071, 0x0002, 0x0000, // 19: boom()
+			0x0012, 0x000f, // 22: return zero
+			0x000d,                 // 24: move-exception v0
+			0x106e, 0x0004, 0x0001, // 25: String.length()
+			0x000a, 0x000f, // 28: return result
+			0x1020, 6, 0x000f, // 30: return v1 instanceof Object
 		},
 		Tries: []model.Try{
 			{
-				StartAddress: 10, InstructionCount: 8,
-				Handler: model.CatchHandler{Handlers: []model.TypedHandler{{TypeIndex: 1, Type: "Ljava/lang/Throwable;", Address: 20}}},
+				StartAddress: 12, InstructionCount: 10,
+				Handler: model.CatchHandler{Handlers: []model.TypedHandler{{TypeIndex: 1, Type: "Ljava/lang/Throwable;", Address: 24}}},
 			},
 		},
 	}

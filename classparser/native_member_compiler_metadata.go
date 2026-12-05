@@ -11,6 +11,10 @@ import "github.com/yaklang/javajive/internal/workbudget"
 // Only an exact, exclusively used original lambda factory establishes the role;
 // synthetic flags, method names and matching descriptors alone do not.
 func nativeMemberCompilerMetadataEligible(root *ClassObject, family *nativeMemberFamily, profile SourceCompilerProfile, target int, work *workbudget.Budget, authorities ...*sourceLambdaMetadataAuthority) bool {
+	return nativeMemberCompilerMetadataEligibleWithProjection(root, family, profile, target, work, nil, authorities...)
+}
+
+func nativeMemberCompilerMetadataEligibleWithProjection(root *ClassObject, family *nativeMemberFamily, profile SourceCompilerProfile, target int, work *workbudget.Budget, projection func(*ClassObject, *MemberInfo) bool, authorities ...*sourceLambdaMetadataAuthority) bool {
 	if root == nil || family == nil || len(authorities) > 1 || !nativeProofWork(work, 1) {
 		return false
 	}
@@ -34,6 +38,9 @@ func nativeMemberCompilerMetadataEligible(root *ClassObject, family *nativeMembe
 			}
 			metadata, known := readLambdaParameterMetadata(object, method, work)
 			if known && metadata != nil && nativeLambdaBodyOriginalUseClosed(object, method, work, metadata) {
+				if projection != nil && projection(object, method) {
+					continue
+				}
 				// Plain source needs native javac8/source8. An explicit artifact
 				// instead owes a final, sealed postcompile table obligation. This
 				// decision is independent of peer names and source-cache state.

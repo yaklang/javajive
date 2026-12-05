@@ -51,6 +51,7 @@ type RewriteManager struct {
 	switchBreaks          map[*statements.CustomStatement]switchBreakEdge
 	originalHandlers      []core.HandlerRange
 	originalHandlersKnown bool
+	handlerEntryNext      map[int]int
 	loopTransfers         map[*core.Node]loopTransfer
 	forwardRegions        map[*core.Node][]*forwardRegion
 	forwardEntries        map[*core.Node]forwardEntry

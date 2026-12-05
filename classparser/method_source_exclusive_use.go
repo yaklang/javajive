@@ -49,6 +49,10 @@ func nativeLambdaBodyUseProjection(object *ClassObject, implementation *MemberIn
 // in the same original Code attribute; ordinary callers retain the single-site
 // rule. No table name, implementation name or capture arity picks an origin.
 func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly bool, allowSerializable bool) bool {
+	return nativeLambdaBodyUseProjectionWithPolicy(object, implementation, work, parameters, selected, declarationOnly, allowSerializable, allowSerializable)
+}
+
+func nativeLambdaBodyUseProjectionWithPolicy(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly, allowSerializable, allowUnprojectedParameters bool) bool {
 	if declarationOnly && selected != nil {
 		return false
 	}
@@ -58,7 +62,7 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 	if selected != nil && (!selected.closed() || !selected.sealed || selected.object != object || selected.pc+5 > len(selected.code.Code) || selected.code.Code[selected.pc] != core.OP_INVOKEDYNAMIC || selected.code.Code[selected.pc+3] != 0 || selected.code.Code[selected.pc+4] != 0) {
 		return false
 	}
-	if object == nil || implementation == nil || len(object.Methods) > 4096 || len(object.ConstantPool) > 65535 || implementation.AccessFlags&^uint16(0x100a) != 0 || implementation.AccessFlags&0x1002 != 0x1002 || !nativeProofWork(work, int64(len(object.Methods)+len(object.ConstantPool))) {
+	if object == nil || implementation == nil || len(object.Methods) > 65536 || len(object.ConstantPool) > 65535 || implementation.AccessFlags&^uint16(0x100a) != 0 || implementation.AccessFlags&0x1002 != 0x1002 || !nativeProofWork(work, int64(len(object.Methods)+len(object.ConstantPool))) {
 		return false
 	}
 	name, named := sourceBridgeUTF8(object, implementation.NameIndex)
@@ -74,7 +78,7 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 				// A retained-unproved body may drop the names of its physical
 				// formals (the table holds names and modifier bits only).
 				raw, _ := attribute.(*UnparsedAttribute)
-				if parameters == nil && allowSerializable && raw != nil && raw.Name == "MethodParameters" {
+				if parameters == nil && allowUnprojectedParameters && raw != nil && raw.Name == "MethodParameters" {
 					continue
 				}
 				return false
@@ -154,6 +158,9 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 			return false
 		}
 		target, valid := nativeLambdaOriginalHandleTarget(object, handle)
+		if valid && nativeLambdaReflectiveLookup(target.owner, target.name) {
+			return false
+		}
 		if valid && target.owner == object.GetClassName() && target.name == name && target.descriptor == descriptor {
 			if !nativeLambdaImplementationHandle(object, implementation, handle, target) {
 				return false
@@ -460,7 +467,17 @@ func nativeLambdaExclusiveOpcodeUse(object *ClassObject, owner, name, descriptor
 		return !handles[index]
 	case core.OP_INVOKESTATIC, core.OP_INVOKEVIRTUAL, core.OP_INVOKEINTERFACE, core.OP_INVOKESPECIAL:
 		ref := constructorMotionMember(object, op, op.Instr.OpCode)
-		return ref != nil && (ref.Name != owner || ref.Member != name || ref.Description != descriptor)
+		return ref != nil && !nativeLambdaReflectiveLookup(ref.Name, ref.Member) && (ref.Name != owner || ref.Member != name || ref.Description != descriptor)
 	}
 	return true
+}
+
+func nativeLambdaReflectiveLookup(owner, name string) bool {
+	switch owner {
+	case "java/lang/Class":
+		return name == "getDeclaredMethod" || name == "getDeclaredMethods"
+	case "java/lang/invoke/MethodHandles$Lookup":
+		return name == "findStatic" || name == "findSpecial" || name == "findVirtual" || name == "unreflect" || name == "unreflectSpecial"
+	}
+	return false
 }

@@ -105,7 +105,7 @@ func materializeProtectedNormalExit(manager *RewriteManager, condition *core.Nod
 			}
 		}
 		if !valid || !sawEnd || alternate == nil || !typedOutsideFrontierClosed(alternate, ranges, outside) ||
-			!protectedPrefixClosed(manager, owner, start, end, alternate, inside, allowed) || protectedReaches(alternate, end) {
+			!protectedPrefixClosed(manager, owner, start, end, alternate, inside, allowed) || manager.CanReach(alternate, end) {
 			continue
 		}
 		region := &forwardRegion{exit: alternate, protectedEnd: end, label: manager.NewLoopLabel()}
@@ -295,25 +295,4 @@ func protectedPrefixClosed(m *RewriteManager, owner, start, end, alternate *core
 		}
 	}
 	return true
-}
-
-// Exhaustion is possible reachability, never a non-reentry certificate.
-func protectedReaches(start, target *core.Node) bool {
-	seen := map[*core.Node]bool{}
-	pending := []*core.Node{start}
-	remaining := 4096
-	for len(pending) > 0 {
-		n := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		remaining--
-		if n == nil || remaining < 0 || n == target {
-			return true
-		}
-		if seen[n] {
-			continue
-		}
-		seen[n] = true
-		pending = append(pending, n.Next...)
-	}
-	return false
 }

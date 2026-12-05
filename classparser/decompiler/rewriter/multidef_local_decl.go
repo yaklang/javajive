@@ -55,7 +55,6 @@ type localDeclaration struct {
 	stores      []localOccurrence
 	embedded    bool
 	conflicting bool
-	catchStores map[*values.JavaRef]bool
 }
 
 // Collect occurrences against the original lists. Apply insertions together so
@@ -80,6 +79,12 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 		at   declarationPoint
 	}
 	var handlers []catchEntry
+	type opaqueSite struct {
+		leaf opaqueLeaf
+		at   declarationPoint
+	}
+	var opaqueSites []opaqueSite
+	shared := map[values.JavaValue]*valueFlowMemo{}
 	blockOf := map[*[]statements.Statement]*declarationBlock{}
 	localFor := func(ref *values.JavaRef, at declarationPoint) *localDeclaration {
 		if ref == nil || ref.Id == nil || ref.IsParam || ref.IsThis || ref.CustomValue != nil || ref.StackVar != nil {
@@ -107,7 +112,11 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 		for len(stack) > 0 {
 			v = stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			if v == nil || seen[v] {
+			if v == nil {
+				continue
+			}
+			if seen[v] {
+				shared[v] = nil
 				continue
 			}
 			seen[v] = true
@@ -117,16 +126,17 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 					continue
 				}
 			}
-			if exp, ok := v.(*values.AssignmentExpression); ok {
-				if ref, ok := values.UnpackSoltValue(exp.Target).(*values.JavaRef); ok {
-					if local := localFor(ref, at); local != nil {
-						local.embedded = true
-					}
+			if ref, _ := localWriteOperands(v); ref != nil {
+				if local := localFor(ref, at); local != nil {
+					local.embedded = true
 				}
 			}
-			children, _ := values.Children(v)
+			children, known := values.Children(v)
 			if cv, ok := v.(*values.CustomValue); ok && cv != nil && cv.CapturesKnown {
-				children = cv.Captures
+				children, known = cv.Captures, true
+			}
+			if !known {
+				opaqueSites = append(opaqueSites, opaqueSite{v, at})
 			}
 			stack = append(stack, children...)
 		}
@@ -166,6 +176,19 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 					head(loop.InitVar)
 					head(loop.EndExp)
 				}
+				if assertion, ok := st.(*statements.SourceAssertionStatement); ok {
+					if cond, call, _, known := assertion.SourceAssertionProtocol(); known {
+						walkValue(cond, at)
+						for _, arg := range call.Arguments {
+							walkValue(arg, at)
+						}
+					}
+				}
+				if custom, ok := st.(*statements.CustomStatement); ok && custom != nil && !custom.HasSourceTransfer() {
+					if _, sealed := custom.SourceThrowOperand(); !sealed && custom.StringFunc != nil {
+						opaqueSites = append(opaqueSites, opaqueSite{custom, at})
+					}
+				}
 				for _, v := range statementHeadValues(st) {
 					walkValue(v, at)
 				}
@@ -184,6 +207,20 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 		}
 	}
 	visit(root, declarationPoint{})
+	if len(order) == 0 {
+		return
+	}
+	flow := newAssignmentFlow(order)
+	flow.shared = shared
+	// Resolve hidden captures once, after every identity is available. They
+	// affect both the declaration's lexical scope and the flow at the read.
+	for _, site := range opaqueSites {
+		for _, i := range flow.opaqueIndices(site.leaf) {
+			local := order[i]
+			local.at = local.at.common(site.at, true)
+			local.last = local.last.common(site.at, false)
+		}
+	}
 	for n, handler := range handlers {
 		ex := *handler.slot
 		local := locals[ex.Id]
@@ -206,15 +243,14 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 		*handler.slot = caught
 		copy := statements.NewAssignStatementPreserveSourceType(ex, caught, false)
 		body.before[0] = append(body.before[0], copy)
-		if local.catchStores == nil {
-			local.catchStores = map[*values.JavaRef]bool{}
-		}
-		local.catchStores[caught] = true
+		flow.catchStores[caught] = flow.index[ex.Id]
 		local.embedded = true
 		local.at = local.at.common(handler.at, true)
 		local.last = local.last.common(handler.at, false)
 	}
-	for _, local := range order {
+	unassignedReads := flow.analyze(*root)
+	reassigned := flow.reassigned
+	for index, local := range order {
 		ref := local.ref
 		if local.conflicting || len(local.stores) == 0 && !local.embedded {
 			continue
@@ -233,7 +269,7 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 		needDefault := false
 		for _, site := range dispatchers {
 			loop := (*site.block.body)[site.index].(*statements.DoWhileStatement)
-			if at.common(site, true) == site && mayReadBeforeStore(loop.Body, ref.Id, local.catchStores) {
+			if at.common(site, true) == site && flow.dispatchReads[loop].has(index) {
 				at = site
 				needDefault = true
 			}
@@ -260,12 +296,13 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 		if ref.SolvedWebIdentity == nil && ref.WebDeclType == nil && ctx != nil {
 			local.inferSyntheticType(*root, ctx)
 		}
-		if binder != nil && len(local.stores) > 1 && !binder.IsDeclare {
+		if binder != nil && (len(local.stores) > 1 && !binder.IsDeclare ||
+			(local.embedded || len(local.stores) > 1) && reassigned.has(index)) {
 			binder.Final = false
 		}
 		if (binder == nil || binder.IsDeclare && binder.JavaValue == nil) && ref.Type() != nil {
 			decl := statements.NewDeclareStatement(ref)
-			if needDefault || ((ref.SolvedWebIdentity != nil || ref.IsStackMergePhi()) && mayReadBeforeStore((*at.block.body)[at.index:], ref.Id, local.catchStores)) {
+			if needDefault || unassignedReads.has(index) {
 				decl = statements.NewAssignStatement(ref, defaultInitializerForType(ref.Type()), true)
 			}
 			if binder == nil {

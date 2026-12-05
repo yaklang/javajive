@@ -2,10 +2,58 @@ package frametransfer
 
 import (
 	"math"
+	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
+
+// A handler stack has one class head even when several table entries target it.
+// Walk superclass edges only. Every verified catch type is at least Throwable.
+func CatchEntryType(classes []string, superclass func(string) (string, bool)) Type {
+	const throwable = "java/lang/Throwable"
+	chain := func(name string) []string {
+		var ancestors []string
+		seen := map[string]bool{}
+		for name != "" && name != throwable && name != "java/lang/Object" && !seen[name] && len(ancestors) < 4096 {
+			ancestors = append(ancestors, name)
+			seen[name] = true
+			parent := ""
+			if superclass != nil {
+				parent, _ = superclass(name)
+			}
+			if parent == "" {
+				parents, _ := types.KnownPlatformSuperTypes(strings.ReplaceAll(name, "/", "."))
+				if len(parents) > 0 {
+					parent = strings.ReplaceAll(parents[0], ".", "/")
+				}
+			}
+			name = parent
+		}
+		return append(ancestors, throwable)
+	}
+	if len(classes) == 0 {
+		return RefOf(throwable)
+	}
+	head := classes[0]
+	for _, name := range classes[1:] {
+		if name == head || head == throwable {
+			continue
+		}
+		common := map[string]bool{}
+		for _, parent := range chain(name) {
+			common[parent] = true
+		}
+		for _, parent := range chain(head) {
+			if common[parent] {
+				head = parent
+				break
+			}
+		}
+	}
+	return RefOf(head)
+}
 
 func Transfer(in Frame, instr Instr) (out Frame, exceptionFrame *Frame, err error) {
 	defer func() {

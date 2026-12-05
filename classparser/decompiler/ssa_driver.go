@@ -59,7 +59,12 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 		ssaLimit = 10_000_000
 	}
 	counter := &activeCounter{budget: req.D.Work, limit: int64(explicitLimit)}
-	fn, err := ssabuild.Build(ir, ssabuild.Options{MaxUpdates: ssaLimit, Counter: counter})
+	hierarchy := newDecompilerHierarchyOracle(req.D)
+	options := ssabuild.Options{MaxUpdates: ssaLimit, Counter: counter}
+	if hierarchy != nil {
+		options.Superclass = hierarchy.Superclass
+	}
+	fn, err := ssabuild.Build(ir, options)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +95,7 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	}
 	ts, err := typesolve.SolveWithOptions(co, typesolve.Options{
 		Counter:   counter,
-		Hierarchy: newDecompilerHierarchyOracle(req.D),
+		Hierarchy: hierarchy,
 	})
 	if err != nil {
 		return nil, err

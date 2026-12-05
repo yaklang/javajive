@@ -687,7 +687,12 @@ func (d *Decompiler) finishSourceLocalTypes() error {
 				joined = d.constrainWebDeclaration(joined, local.stores, uses)
 				solved := local.web.InferredDescriptor
 				actual := values.ReferenceTypeDescriptor(joined, d.FunctionContext)
-				if (solved == "" || solved == actual || solved == "Ljava/lang/Object;" || solved == "Ljava/lang/Throwable;" || actual == "" || target != nil || local.web.RefConflict || !local.web.SatisfiesUpperBounds && len(local.web.UpperClasses) > 0) && !reflect.DeepEqual(ref.Type().RawType(), joined.RawType()) {
+				preferJoined := solved == "" || solved == actual || solved == "Ljava/lang/Object;" || solved == "Ljava/lang/Throwable;" || actual == "" || target != nil || local.web.RefConflict || !local.web.SatisfiesUpperBounds && len(local.web.UpperClasses) > 0
+				if !preferJoined {
+					solvedType, err := types.ParseDescriptor(solved)
+					preferJoined = err == nil && values.ReferenceTypeDescriptor(joinWebTypes(solvedType, joined, d.FunctionContext.SiblingSuperTypes), d.FunctionContext) != solved
+				}
+				if preferJoined && !reflect.DeepEqual(ref.Type().RawType(), joined.RawType()) {
 					changed = true
 					ref.ResetVarType(joined.Copy())
 					ref.WebDeclType = joined.Copy()

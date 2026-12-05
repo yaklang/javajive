@@ -401,6 +401,17 @@ func (l *methodLowerer) commonVerifyClass(a, b string) string {
 		return "java/lang/Object"
 	}
 	if strings.HasPrefix(a, "[") || strings.HasPrefix(b, "[") {
+		if strings.HasPrefix(a, "[") && strings.HasPrefix(b, "[") {
+			ac, ae := ir.InternalName(a[1:])
+			bc, be := ir.InternalName(b[1:])
+			if ae == nil && be == nil {
+				component := l.commonVerifyClass(ac, bc)
+				if strings.HasPrefix(component, "[") {
+					return "[" + component
+				}
+				return "[L" + component + ";"
+			}
+		}
 		return "java/lang/Object"
 	}
 	ancestorsA := map[string]bool{a: true}
@@ -622,7 +633,7 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 		objVT := classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyObject, Class: className}
 		if alloc.Fused {
 			for _, reg := range alloc.AliasRegisters {
-				setSlot(frame, int(l.storeSlotAt(insnIdx, reg, classfilebuilder.RefLocal)), objVT)
+				setSlot(frame, int(l.loadSlotAt(insnIdx, reg, classfilebuilder.RefLocal)), objVT)
 			}
 			return
 		}

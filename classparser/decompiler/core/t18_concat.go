@@ -408,7 +408,7 @@ func t18ConcatArgNeedsParens(v values.JavaValue) bool {
 			return true
 		}
 		return false
-	case *values.TernaryExpression:
+	case *values.TernaryExpression, *values.AssignmentExpression:
 		return true
 	default:
 		return false

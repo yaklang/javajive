@@ -3,6 +3,7 @@ package values
 import (
 	"strings"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
@@ -12,9 +13,8 @@ import (
 //
 // JVMS 4.10.1.9 guarantees the argument's static class is assignable to the
 // invoked descriptor's formal. When the receiver's member table is incomplete
-// (the method is inherited from a hidden/external generic parent such as
-// `Parent<M extends Bound>.set(M)`), the erased formal (`Matrix`) can be a
-// strict supertype of the real source formal (`M := DMatrixD1`). Spelling that
+// (the method is inherited from a generic parent), the erased formal can be a
+// strict supertype of the instantiated formal. Spelling that
 // erased supertype as a cast then NARROWS the generic call and javac rejects
 // it. Without a checkcast in the bytecode the original source never cast the
 // argument, so the faithful source is the uncast value.
@@ -22,9 +22,9 @@ import (
 // Applies only to instance invocations (a static or constructor overload set
 // would need the cast to pin the descriptor), only to arguments whose static
 // type is an already-declared concrete class (never Object, null, a lambda, or
-// an unresolved local), and only in the compatibility (retain-unproved) mode.
+// an unresolved local).
 func (f *FunctionCallExpression) unprovenInheritedFormalUpcast(arg JavaValue, actual, formal *types.JavaClass, ctx *class_context.ClassContext) bool {
-	if f == nil || ctx == nil || !ctx.RetainUnprovedSource || actual == nil || formal == nil ||
+	if f == nil || ctx == nil || actual == nil || formal == nil ||
 		f.IsSpecialInvoke || f.IsStatic || f.FunctionName == "<init>" ||
 		(f.Kind != InvokeVirtual && f.Kind != InvokeInterface) ||
 		formal.Name == "java.lang.Object" {
@@ -46,7 +46,7 @@ func (f *FunctionCallExpression) unprovenInheritedFormalUpcast(arg JavaValue, ac
 		}
 		return false
 	}
-	if actual.Name == "java.lang.Object" || f.overloadFamilyProof(ctx) != overloadUnknown {
+	if actual.Name == "java.lang.Object" || f.overloadFamilyProof(ctx) == overloadCompete && !f.inapplicableOverloads(ctx) {
 		return false
 	}
 	switch value := v.(type) {
@@ -56,7 +56,7 @@ func (f *FunctionCallExpression) unprovenInheritedFormalUpcast(arg JavaValue, ac
 			return false
 		}
 		if !(value.IsThis || value.IsParam) {
-			if value.Val == nil || IsNullLiteral(UnpackSoltValue(value.Val)) {
+			if value.WebDeclType == nil && (value.Val == nil || IsNullLiteral(UnpackSoltValue(value.Val))) {
 				return false
 			}
 		}
@@ -64,6 +64,50 @@ func (f *FunctionCallExpression) unprovenInheritedFormalUpcast(arg JavaValue, ac
 		return false
 	}
 	return provenOverloadWidening(actual.Name, formal.Name, ctx) || actualHierarchyHidden(actual, ctx)
+}
+
+// A same-arity rival cannot change lookup if one of its inputs rejects the
+// actual operands even in loose invocation context. A poly argument, varargs
+// candidate or incomplete hierarchy requires the existing overload pin.
+func (f *FunctionCallExpression) inapplicableOverloads(ctx *class_context.ClassContext) bool {
+	if ctx == nil || ctx.InvocationMetadata == nil || f.Kind != InvokeVirtual && f.Kind != InvokeInterface {
+		return false
+	}
+	w := callbinding.Witness{Owner: strings.ReplaceAll(f.ClassName, ".", "/"), Name: f.FunctionName, Desc: f.Descriptor}
+	family, err := callbinding.FamilyOf(w, ctx.InvocationMetadata)
+	if err != nil || !family.Complete || family.Target == nil || family.Proof != callbinding.Compete {
+		return false
+	}
+	args := make([]string, len(f.Arguments))
+	for i, arg := range f.Arguments {
+		ref, ok := valueUnwrapSlot(arg).(*JavaRef)
+		if !ok || ref == nil || ref.CustomValue != nil || ref.StackVar != nil || ref.IsThis {
+			return false
+		}
+		t := ref.Type()
+		if source := provedSourceValueType(ctx, ref); source != nil {
+			t = source
+		}
+		raw, known := types.RawClassFQN(t)
+		if !known || ctx.IsTypeParam(raw) {
+			return false
+		}
+		args[i] = bindingType(t)
+	}
+	provider := callbinding.WithReferenceAncestry(ctx.InvocationMetadata, ctx.SiblingSuperTypes, ctx.Work)
+	for _, m := range family.Methods {
+		if m.Desc == f.Descriptor || m.SourceInaccessible {
+			continue
+		}
+		params, _, err := callbinding.Descriptor(m.Desc)
+		if err != nil || m.Varargs || m.Bridge {
+			return false
+		}
+		if applies, known := callbinding.FixedArgumentsApplicable(args, params, provider, ctx.Work); !known || applies {
+			return false
+		}
+	}
+	return true
 }
 
 // actualHierarchyHidden is true when the hierarchy of the actual class cannot
@@ -79,13 +123,12 @@ func actualHierarchyHidden(actual *types.JavaClass, ctx *class_context.ClassCont
 
 // retainedReceiverBoundCastArg recognizes an external/unresolved instance call
 // on a parameterized receiver `Recv<..., T, ...>` whose descriptor formal is a
-// supertype `Formal` (e.g. `Matrix`) of an in-scope type variable `T`'s erased
-// first bound `Bound` (e.g. `DMatrix`), fed an argument carrying an original
+// supertype of an in-scope type variable's erased first bound, fed an argument carrying an original
 // bytecode `CHECKCAST Bound`. Because `T` erases to `Bound`, casting the inner
 // value to `(T)` preserves the exact runtime `CHECKCAST Bound` while satisfying
-// javac's instantiated `Recv<T>` formal type. Strictly RetainUnprovedSource.
+// the instantiated receiver formal type.
 func (f *FunctionCallExpression) retainedReceiverBoundCastArg(arg JavaValue, formal *types.JavaClass, ctx *class_context.ClassContext) (string, JavaValue) {
-	if f == nil || ctx == nil || !ctx.RetainUnprovedSource || formal == nil || formal.Name == "java.lang.Object" ||
+	if f == nil || ctx == nil || formal == nil || formal.Name == "java.lang.Object" ||
 		f.IsStatic || f.IsSpecialInvoke || f.Object == nil || (f.Kind != InvokeVirtual && f.Kind != InvokeInterface) {
 		return "", nil
 	}

@@ -12,7 +12,7 @@ func originalMonitorHandlerClosed(tr *statements.TryCatchStatement, owner int) b
 		return false
 	}
 	h := tr.Handlers[0]
-	if !h.CatchAll || h.EntryPC < 0 || len(h.ProtectedRanges) == 0 || len(h.ProtectedRanges) > 32 || finallyContains(h.ProtectedRanges, owner) {
+	if !h.CatchAll || h.EntryPC < 0 || len(h.ProtectedRanges) == 0 || len(h.ProtectedRanges) > 512 || finallyContains(h.ProtectedRanges, owner) {
 		return false
 	}
 	for _, row := range h.ProtectedRanges {
@@ -29,11 +29,15 @@ func originalMonitorHandlerClosed(tr *statements.TryCatchStatement, owner int) b
 		return false
 	}
 	pc, paired, known := exit.OriginalMonitor()
-	if !known || exit.Flag != "monitor_exit" || paired != owner || pc < h.EntryPC || !finallyContains(h.ProtectedRanges, pc) {
+	if !known || exit.Flag != "monitor_exit" || paired != owner || pc < h.EntryPC {
 		return false
 	}
 	throw, ok := body[1].(*statements.CustomStatement)
-	return ok && throw != nil && throw.HasOriginPC && throw.OriginPC >= 0 && !finallyContains(h.ProtectedRanges, throw.OriginPC) && sameTryLocal(throw.ThrownValue, tr.Exception[0])
+	if !ok || throw == nil || !throw.HasOriginPC || throw.OriginPC <= pc || finallyContains(h.ProtectedRanges, throw.OriginPC) || !sameTryLocal(throw.ThrownValue, tr.Exception[0]) {
+		return false
+	}
+	_, pureRethrow := throw.SourceThrowOperand()
+	return finallyContains(h.ProtectedRanges, pc) || pureRethrow
 }
 
 // A direct normal release separates the synchronized body from continuation.

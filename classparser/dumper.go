@@ -70,6 +70,7 @@ type ClassObjectDumper struct {
 	sourceDeclarationAccessKnown          bool
 	nativeSourceAssertions                *nativeMemberAssertion
 	nativeAssertionInitProjection         *nativeMemberAssertion
+	leadingAssertionFieldInitializer      bool
 	nativeStandaloneAssertion             *nativeStandaloneAssertion
 	nativeStandaloneAssertionOff          bool
 	originalInitializerStatus             map[string]bool
@@ -199,9 +200,8 @@ type ClassObjectDumper struct {
 	// generic metadata from its original physical descriptors, retaining bridges
 	// which a raw supertype cannot regenerate from generic source.
 	descriptorSourceProjection bool
-	// renderEnumAsClass keeps an ACC_ENUM type's fields and methods when its
-	// constant headers are not the javac new/invokespecial protocol. The enum
-	// keyword is dropped so the original bodies can be parsed as a class.
+	// renderEnumAsClass keeps an ACC_ENUM type's fields and methods in
+	// Compatibility display mode when constant headers lacked valid <init> calls.
 	renderEnumAsClass bool
 	// enumProvedConstantBodies maps a bytecode constant field to the renamed
 	// class that holds its body. enumMarkerDescriptors are the synthetic
@@ -751,24 +751,20 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if isEnum {
 		initializations, err := c.nativeEnumConstantInitializations()
 		if err != nil {
-			// Some enum initializers assign constants through a runtime
-			// call, not new+invokespecial. Refusing drops the whole class. When the
-			// caller asked to keep unproved source, render the original members as
-			// a class that extends Enum instead of substituting javac's protocol.
 			if !c.options.RetainUnprovedSource || isRequestWorkError(err) {
 				return "", err
 			}
-			c.renderEnumAsClass = true
-			isEnum = false
-			nonClassKeyword = false
-		} else if err := c.nativeEnumBackingArrayProtocol(initializations); err != nil {
-			if !c.options.RetainUnprovedSource || isRequestWorkError(err) {
-				return "", err
+			if c.options.Mode != Precision {
+				c.renderEnumAsClass = true
+				isEnum = false
+				nonClassKeyword = false
 			}
-			c.renderEnumAsClass = true
-			isEnum = false
-			nonClassKeyword = false
 		} else {
+			if err := c.nativeEnumBackingArrayProtocol(initializations); err != nil {
+				if !c.options.RetainUnprovedSource || isRequestWorkError(err) {
+					return "", err
+				}
+			}
 			c.enumConstantSourceName = nil
 			for field, plan := range initializations {
 				if plan.sourceName != "" && plan.sourceName != field {
@@ -1820,7 +1816,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// merged into funcCtx ahead of the import-assembly step below. Empty (nil) on the single-class
 	// path, leaving the constant render hook untouched.
 	enumConstantBodies, enumFoldErr := c.foldEnumConstantBodies(isEnum)
-	if enumFoldErr != nil {
+	if enumFoldErr != nil && (!c.options.RetainUnprovedSource || isRequestWorkError(enumFoldErr)) {
 		return "", enumFoldErr
 	}
 	// Compute member scopes and merge their imports once before assembly.
@@ -1850,7 +1846,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			ordinaryFields := make([]string, 0, len(fields))
 			for _, field := range fields {
 				if isEnum && field.enumConstant {
-					enumFields = append(enumFields, field)
+					if !c.options.RetainUnprovedSource || c.fieldDefaultValue[field.fieldName] != "" {
+						enumFields = append(enumFields, field)
+					}
 					continue
 				}
 				ordinaryFields = append(ordinaryFields, field.annotations+field.code)
@@ -1913,7 +1911,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 				attrsB.WriteString(src)
 				attrsB.WriteString(";\n")
 			}
-			if isEnum && len(enumFields) == 0 && (len(ordinaryFields) > 0 || len(methods) > 0) {
+			if isEnum && len(enumFields) == 0 {
 				// Java requires a separator before enum body declarations when the constant list is empty:
 				// `enum E { ; int x; }`.
 				attrsB.WriteString("\t;\n")
@@ -1924,7 +1922,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 				attrsB.WriteString("\n")
 			}
 		}
-		if isEnum && len(fields) == 0 && len(methods) > 0 {
+		if isEnum && len(fields) == 0 {
 			attrsB.WriteString("\n\t;\n")
 		}
 		if len(methods) > 0 {
@@ -2100,7 +2098,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	}
 	if reordered, closed := c.native8LambdaSourceIdentityLayout(full, members, methods); closed {
 		full = reordered
-	} else {
+	} else if !c.precisionLambdaIdentityLayoutClosed(full, members, methods) {
 		if c.Work != nil && c.Work.Err() != nil {
 			return "", c.Work.Err()
 		}
@@ -2153,6 +2151,7 @@ type dumpedFields struct {
 func (c *ClassObjectDumper) DumpFields() ([]dumpedFields, error) {
 	genuineEnum := c.isGenuineEnum()
 	fields := make([]dumpedFields, 0, len(c.obj.Fields))
+	assertionIndex := -1
 	for _, field := range c.obj.Fields {
 		fieldName, _ := c.obj.getUtf8(field.NameIndex)
 		if c.nativeAssertionProtocol() != nil && fieldName == nativeAssertionField {
@@ -2328,11 +2327,19 @@ func (c *ClassObjectDumper) DumpFields() ([]dumpedFields, error) {
 		// Declaration identity is invariant under source ownership projection.
 		// A same-typed ordinary alias is not a newly initialized enum constant.
 		fields[len(fields)-1].enumConstant = genuineEnum && field.AccessFlags == 0x4019 && descriptor == "L"+c.obj.GetClassName()+";"
+		if c.leadingAssertionFieldInitializer && name == nativeAssertionField && descriptor == "Z" && field.AccessFlags&0x1018 == 0x1018 && c.fieldDefaultValue[name] != "" {
+			assertionIndex = len(fields) - 1
+		}
 		if len(annotations) != 0 {
 			// Keep annotations separate from the declaration: enum constants
 			// have a different source spelling but are original field members.
 			fields[len(fields)-1].annotations = strings.Join(annotations, " ") + " "
 		}
+	}
+	if assertionIndex > 0 {
+		flag := fields[assertionIndex]
+		copy(fields[1:assertionIndex+1], fields[:assertionIndex])
+		fields[0] = flag
 	}
 	return fields, nil
 }
@@ -4149,6 +4156,10 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	//}
 	//println(name)
 	finalFieldMap := map[string]struct{}{}
+	var enumConstantFields map[string]bool
+	if name == "<clinit>" && c.isGenuineEnum() {
+		enumConstantFields = make(map[string]bool)
+	}
 	finalInitializerKeepsStatus := c.originalFieldInitializerStatuses()
 	finalFieldRenderNameToRaw := map[string]string{}
 	classStaticInitializersMustHoist := slices.Contains(c.obj.AccessFlagsVerbose, "interface") || slices.Contains(c.obj.AccessFlagsVerbose, "annotation")
@@ -4156,6 +4167,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		var finalFalg uint16 = 0x0010
 		if field.AccessFlags&finalFalg == finalFalg {
 			rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
+			if enumConstantFields != nil && field.AccessFlags&0x4000 != 0 {
+				enumConstantFields[rawName] = true
+			}
 			finalFieldMap[rawName] = struct{}{}
 			finalFieldRenderNameToRaw[class_context.SafeIdentifier(rawName)] = rawName
 			if field.AccessFlags&8 != 0 {
@@ -4171,13 +4185,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		// A SAM header is a different source declaration from the physical
 		// implementation method, including nonsynthetic implementations.
 		var parameterNamesKnown bool
-		originalParameterNames, parameterNamesKnown = c.originalOrdinaryMethodParameterNames(method, descriptor)
+		originalParameterNames, parameterNamesKnown = c.ordinarySourceParameterNames(method, descriptor)
 		if !parameterNamesKnown {
 			if c.Work != nil && c.Work.Check() != nil {
 				return nil, c.Work.Check()
 			}
 			// Analysis output keeps the member. Slot names are not a source certificate.
-			if !c.options.RetainUnprovedSource {
+			if !c.options.RetainUnprovedSource || c.options.Mode == Precision {
 				return nil, fmt.Errorf("unproved original ordinary parameter names")
 			}
 			originalParameterNames = nil
@@ -4302,6 +4316,11 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			methodLocalParams := params
 			if err != nil {
 				return dumped, utils.Wrap(err, "ParseBytesCode failed")
+			}
+			if projected, closed := c.projectSerializableArrowReturn(method, codeAttr, statementList); closed {
+				statementList = projected
+			} else {
+				return nil, fmt.Errorf("serialized lambda factory return is unproved")
 			}
 			priorConstructorBridge := funcCtx.ConstructorInvokeBridge
 			funcCtx.ConstructorInvokeBridge = nil
@@ -4692,9 +4711,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			ctorFieldAssignCount := countConstructorFieldAssignments(statementList, funcCtx.ClassName)
 			instanceHoistCandidates := inertConstructorFieldPrefix(statementList, funcCtx.ClassName)
 			var staticHoistCandidates map[*statements.AssignStatement]bool
-			var leadingEnumAssertion *statements.AssignStatement
+			var leadingAssertion *statements.AssignStatement
 			if funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist {
-				staticHoistCandidates, leadingEnumAssertion = c.orderedStaticInitializerPrefix(codeAttr, statementList)
+				staticHoistCandidates, leadingAssertion = c.orderedStaticInitializerPrefix(codeAttr, statementList)
 			}
 			initializerPrefix, initializerErr := c.nativeAnonymousOwnerInitializerPrefix(statementList)
 			if initializerErr != nil {
@@ -4807,7 +4826,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					})
 				case *statements.AssignStatement:
 					foundFieldInit := false
-					blockClinitLambdaHoist := funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist && c.obj.AccessFlags&0x4000 == 0
+					blockClinitLambdaHoist := funcCtx.FunctionName == "<clinit>" && !classStaticInitializersMustHoist
 					isClinitLambdaRHS := func(val values.JavaValue, rhs string) bool {
 						if !blockClinitLambdaHoist {
 							return false
@@ -4840,11 +4859,14 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					} else if v, ok := ret.LeftValue.(*values.JavaClassMember); ok && ret.JavaValue != nil {
 						if (funcCtx.FunctionName == "<clinit>" && classStaticInitializersMustHoist) || v.Name == funcCtx.ClassName {
 							if _, ok := finalFieldMap[v.Member]; ok {
-								if rhs := values.ErasedFactoryAssignmentView(ret.JavaValue, values.SourceFieldType(funcCtx, ret.LeftValue), funcCtx).String(funcCtx); !isClinitLambdaRHS(ret.JavaValue, rhs) && staticHoistAllowedHere && (funcCtx.FunctionName != "<clinit>" || classStaticInitializersMustHoist || staticHoistCandidates[ret]) && canHoistFieldValueInitializer(ret.JavaValue, rhs) && finalInitializerKeepsStatus[v.Member] &&
+								if rhs := values.ErasedFactoryAssignmentView(ret.JavaValue, values.SourceFieldType(funcCtx, ret.LeftValue), funcCtx).String(funcCtx); (enumConstantFields[v.Member] || !isClinitLambdaRHS(ret.JavaValue, rhs)) && staticHoistAllowedHere && (funcCtx.FunctionName != "<clinit>" || classStaticInitializersMustHoist || staticHoistCandidates[ret]) && canHoistFieldValueInitializer(ret.JavaValue, rhs) && finalInitializerKeepsStatus[v.Member] &&
 									(!EnableFieldInitHoistGuard || (ctorFieldAssignCount[v.Member] <= 1 && crossCtorStoreOK(fieldStoreTotal, v.Member))) {
 									foundFieldInit = true
 									c.fieldDefaultValue[v.Member] = rhs
 									hoistEventCount++
+									if ret == leadingAssertion {
+										c.leadingAssertionFieldInitializer = true
+									}
 								}
 							}
 						}
@@ -5262,7 +5284,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					default:
 						// A top-level <clinit> statement that produced no hoist event stays in the
 						// static block; from here on nothing may be lifted ahead of it.
-						if hoistEventCount == hoistBefore && statement != leadingEnumAssertion {
+						if hoistEventCount == hoistBefore && (statement != leadingAssertion || !c.isGenuineEnum()) {
 							staticHoistBarrierHit = true
 						}
 					}
@@ -6706,32 +6728,26 @@ func (c *ClassObjectDumper) isSyntheticAccessBridgeCtor(descriptor string, acces
 	if !isSyntheticMethod(accessFlags) {
 		return false
 	}
-	mt, err := types.ParseMethodDescriptor(descriptor)
-	if err != nil || mt == nil || mt.FunctionType() == nil {
+	bridge := c.constructorForwardingPacketsWithHeader(accessFlags, true)[descriptor]
+	if bridge == nil {
 		return false
 	}
-	pts := mt.FunctionType().ParamTypes
-	if len(pts) == 0 {
+	if bridge.marker == "java/lang/Void" {
+		return true
+	}
+	marker, known := c.nativeAnnotationDeclarationResolver()(bridge.marker)
+	if !known || marker == nil || marker.GetClassName() != bridge.marker || marker.AccessFlags&0x1000 == 0 || len(marker.Fields) != 0 || len(marker.Methods) > 1 {
 		return false
 	}
-	cls, ok := pts[len(pts)-1].RawType().(*types.JavaClass)
-	if !ok {
+	if len(marker.Methods) == 0 {
+		return true
+	}
+	method := marker.Methods[0]
+	if method == nil {
 		return false
 	}
-	name := cls.Name
-	if i := strings.LastIndexAny(name, "./"); i >= 0 {
-		name = name[i+1:]
-	}
-	d := strings.LastIndexByte(name, '$')
-	if d < 0 || d == len(name)-1 {
-		return false
-	}
-	for _, r := range name[d+1:] {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	name, known := sourceBridgeUTF8(marker, method.NameIndex)
+	return known && name == "<init>"
 }
 
 // hasOuterThisField reports whether the class carries a synthetic enclosing-instance field `this$0`,

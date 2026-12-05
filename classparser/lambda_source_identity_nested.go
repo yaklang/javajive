@@ -2,7 +2,6 @@ package javaclassparser
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -66,6 +65,10 @@ func (c *ClassObjectDumper) native8NestedLambdaSourceIdentityEvents(source strin
 }
 
 func (c *ClassObjectDumper) nestedLambdaSourceFactoryEvents(source string, arrows []int, methods []*dumpedMethods, charge func(int64) bool, references bool) ([]nativeLambdaSourceIdentityEvent, bool) {
+	return c.nestedLambdaSourceFactoryEventsWithNames(source, arrows, methods, charge, references, true)
+}
+
+func (c *ClassObjectDumper) nestedLambdaSourceFactoryEventsWithNames(source string, arrows []int, methods []*dumpedMethods, charge func(int64) bool, references, exactNames bool) ([]nativeLambdaSourceIdentityEvent, bool) {
 	type rootDeclaration struct {
 		body *dumpedMethods
 		text string
@@ -151,16 +154,14 @@ func (c *ClassObjectDumper) nestedLambdaSourceFactoryEvents(source string, arrow
 			if !scope.reference && !walk(child, root, content[scope.open+1:scope.end], offset+scope.open+1, depth+1) {
 				return false
 			}
-			factoryName, named := c.originalLambdaFactoryNameComponent(factory, receipt.method)
-			implementation, known := sourceBridgeUTF8(c.obj, receipt.method.NameIndex)
-			prefix := "lambda$" + factoryName + "$"
-			if !named || !known || len(implementation) <= len(prefix) || implementation[:len(prefix)] != prefix {
-				return false
-			}
-			suffix := implementation[len(prefix):]
-			ordinal, err := strconv.Atoi(suffix)
-			if err != nil || ordinal < 0 || suffix != strconv.Itoa(ordinal) {
-				return false
+			ordinal := 0
+			if exactNames {
+				factoryName, named := c.originalLambdaFactoryNameComponent(factory, receipt.method)
+				var known bool
+				ordinal, known = c.lambdaSourceOrdinal(receipt.method, factoryName)
+				if !named || !known {
+					return false
+				}
 			}
 			events = append(events, nativeLambdaSourceIdentityEvent{ordinal: ordinal, parent: root, body: child})
 		}

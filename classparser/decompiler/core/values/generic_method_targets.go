@@ -228,11 +228,52 @@ func newReceiverTypeQuery() *receiverTypeQuery {
 }
 
 func methodSignatureAgrees(ctx *class_context.ClassContext, owner, sig, descriptor string) bool {
-	if ctx == nil || sig == "" || len(owner)+len(sig) > 65535 || !erasedResultSignatureWork(ctx, sig, owner) {
-		return false
+	if ctx != nil && owner == ctx.ClassSig && sig == ctx.CurrentMethodSig && descriptor == ctx.CurrentMethodDesc &&
+		strings.HasPrefix(ctx.FunctionName, "lambda$") && strings.HasPrefix(sig, "<") &&
+		(strings.HasSuffix(sig, ">()") || strings.HasSuffix(sig, ">()V")) {
+		// A lambda body can borrow just the enclosing method's formal header.
+		// Its physical descriptor describes captured operands and SAM arguments.
+		if _, _, err := callbinding.Descriptor(descriptor); err != nil {
+			return false
+		}
+		sig, descriptor = strings.TrimSuffix(sig, "V")+"V", "()V"
 	}
-	erased, _, ok := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{owner}, sig)
+	erased, ok := lexicalMethodErasure(ctx, owner, sig)
 	return ok && erased == descriptor
+}
+
+func lexicalMethodErasure(ctx *class_context.ClassContext, owner, sig string) (string, bool) {
+	if ctx == nil || sig == "" || len(owner)+len(sig) > 65535 || len(ctx.LexicalTypeParamSignatures) > 128 || !erasedResultSignatureWork(ctx, sig, owner) {
+		return "", false
+	}
+	if len(ctx.LexicalTypeParamSignatures) == 0 {
+		erased, _, ok := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{owner}, sig)
+		return erased, ok
+	}
+	var scopes []types.LexicalTypeScope
+	// Context stores the nearest binder first. Erasure builds its environment
+	// from the outside in, retaining the declaration scope of dependent bounds.
+	for _, scope := range append([]string{owner}, ctx.LexicalTypeParamSignatures...) {
+		if scope == "" || slices.ContainsFunc(scopes, func(s types.LexicalTypeScope) bool { return s.Signature == scope }) {
+			continue
+		}
+		if len(scope) > 65535 || !erasedResultSignatureWork(ctx, scope, "") {
+			return "", false
+		}
+		scopes = append(scopes, types.LexicalTypeScope{Signature: scope, Method: strings.Contains(scope, "(")})
+	}
+	slices.Reverse(scopes)
+	erased, _, ok := types.EraseLexicalScopedMethodSignatureWithThrows(scopes, sig)
+	return erased, ok
+}
+
+func currentMethodScopeAgrees(ctx *class_context.ClassContext) bool {
+	sig, descriptor := ctx.CurrentMethodSig, ctx.CurrentMethodDesc
+	if descriptor != "" {
+		return methodSignatureAgrees(ctx, ctx.ClassSig, sig, descriptor)
+	}
+	_, ok := lexicalMethodErasure(ctx, ctx.ClassSig, sig)
+	return ok
 }
 
 // InstantiatedReceiverSignature verifies the selected declaration in its original
@@ -669,8 +710,7 @@ func (f *FunctionCallExpression) erasedCallerArgumentAgrees(i int, bound types.J
 	if !known || signature == "" || len(owner)+len(signature) > 65535 || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, int64(len(owner)+len(signature))+1) != nil {
 		return false
 	}
-	erased, _, valid := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{owner}, signature)
-	if !valid || erased != f.Descriptor {
+	if !methodSignatureAgrees(ctx, owner, signature, f.Descriptor) {
 		return false
 	}
 	descriptor, err := types.ParseMethodDescriptor(f.Descriptor)

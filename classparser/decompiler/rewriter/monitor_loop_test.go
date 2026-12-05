@@ -1,6 +1,7 @@
 package rewriter
 
 import (
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
@@ -8,6 +9,46 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"testing"
 )
+
+func TestUnmatchedMonitorEntryKeepsBothMarkers(t *testing.T) {
+	root := core.NewNode(statements.NewMiddleStatement("start", nil))
+	enter := core.NewNode(statements.NewMiddleStatement("monitor_enter", values.JavaNull))
+	exit := core.NewNode(statements.NewMiddleStatement("monitor_exit", values.JavaNull))
+	root.AddNext(enter)
+	enter.AddNext(exit)
+	if err := SynchronizeRewriter(NewRootStatementManager(root), enter); err != nil {
+		t.Fatal(err)
+	}
+	if root.Next[0] != enter || enter.Next[0] != exit || exit.Source[0] != enter {
+		t.Fatal("unmatched monitor pair was split")
+	}
+}
+
+func TestReleasedMonitorContainersRespectTransferTarget(t *testing.T) {
+	truth := values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean))
+	exit := statements.NewOriginalMonitorStatement("monitor_exit", values.JavaNull, 42, 3)
+	arm := func(label string) []statements.Statement {
+		return []statements.Statement{exit, statements.NewSourceTransferStatement("break", label)}
+	}
+	labeledLoop := statements.NewDoWhileStatement(truth, []statements.Statement{statements.NewWhileStatement(truth, arm("outer"))})
+	labeledLoop.Label = "outer"
+	for _, st := range []statements.Statement{
+		labeledLoop, statements.NewWhileStatement(truth, arm("")), &statements.ForStatement{SubStatements: arm("")},
+		statements.NewLabeledBlockStatement("done", arm("done")),
+	} {
+		copy, n, heldExit, ok := stripMonitorContainer(st, nil, 3, 0)
+		if !ok || heldExit || n != 1 || copy == st {
+			t.Fatalf("failed to prove released %T", st)
+		}
+		if _, _, _, ok := stripMonitorContainer(st, nil, 7, 0); ok {
+			t.Fatal("removed another monitor's release")
+		}
+	}
+	labeledLoop.Body = []statements.Statement{statements.NewWhileStatement(truth, arm(""))}
+	if _, _, _, ok := stripMonitorContainer(labeledLoop, nil, 3, 0); ok {
+		t.Fatal("inner break released outer loop")
+	}
+}
 
 func TestReleasedMonitorLoopRequiresPairedStructuredTransfers(t *testing.T) {
 	transfer := func(name string) *statements.CustomStatement {
@@ -59,11 +100,11 @@ func TestReleasedMonitorLoopRequiresPairedStructuredTransfers(t *testing.T) {
 		t.Fatal("unbounded traversal")
 	}
 	for _, cond := range []values.JavaValue{nil, values.NewJavaLiteral(false, types.NewJavaPrimer(types.JavaBoolean)), values.NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger))} {
-		if isUnconditionalMonitorLoop(statements.NewDoWhileStatement(cond, nil)) {
+		if isUnconditionalMonitorCondition(cond) {
 			t.Fatal("implicit condition exit is not a released transfer")
 		}
 	}
-	if !isUnconditionalMonitorLoop(statements.NewDoWhileStatement(values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean)), nil)) {
+	if !isUnconditionalMonitorCondition(values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean))) {
 		t.Fatal("missing literal true proof")
 	}
 }

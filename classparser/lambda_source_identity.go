@@ -35,6 +35,10 @@ func nativeLambdaSourceIdentityOrderClosed(events []nativeLambdaSourceIdentityEv
 }
 
 func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, members []string, methods []*dumpedMethods) ([]nativeLambdaSourceIdentityEvent, bool) {
+	return c.lambdaSourceIdentityEvents(source, members, methods, true)
+}
+
+func (c *ClassObjectDumper) lambdaSourceIdentityEvents(source string, members []string, methods []*dumpedMethods, exactNames bool) ([]nativeLambdaSourceIdentityEvent, bool) {
 	if c == nil {
 		return nil, false
 	}
@@ -80,6 +84,14 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, mem
 	if !compilerKnown || len(c.obj.Methods) > 4096 || len(source) > 16<<20 || len(members) > 4096 || len(methods) > 4096 || len(c.lambdaMethodSourceBodies) > 4096 || !nativeProofWork(c.Work, int64(len(source))+int64(len(members))+1) || c.Work != nil && c.Work.CheckAlloc(int64(len(source))*2+4096*128) != nil {
 		return nil, false
 	}
+	declared := map[*MemberInfo]bool{}
+	if !exactNames {
+		for _, body := range methods {
+			if body != nil && !body.sourceReconstructionFailed() {
+				declared[body.member] = true
+			}
+		}
+	}
 	for _, method := range c.obj.Methods {
 		if method == nil || !nativeProofWork(c.Work, 1) {
 			return nil, false
@@ -88,6 +100,9 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, mem
 		// ordinal apparently correct. Private synthetic declarations
 		// still need actual consumed body receipts, not just a matching prefix.
 		if (method.AccessFlags == 0x100a || method.AccessFlags == 0x1002) && c.lambdaMethodSourceBodies[method] == nil && !(c.serializableReferenceSourceClosed && c.serializableReferencePlan != nil && c.serializableReferencePlan.helper == method) && !(c.allowRetainedSerializableLambda(c.Work) && isSyntheticDeserializeLambdaMethod(c.obj, method)) {
+			if !exactNames && declared[method] {
+				continue
+			}
 			// Enum regeneration separately owns its original backing-array
 			// helper. A private synthetic flag alone does not make that helper
 			// a consumed lambda body. Reopen its existing typed compiler proof;
@@ -147,9 +162,9 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, mem
 				if !c.compilerReferenceCounterScopeClosed() {
 					return nil, false
 				}
-				return c.nestedLambdaSourceFactoryEvents(text, arrows, methods, charge, true)
+				return c.nestedLambdaSourceFactoryEventsWithNames(text, arrows, methods, charge, true, exactNames)
 			}
-			return c.native8NestedLambdaSourceIdentityEvents(text, arrows, methods, charge)
+			return c.nestedLambdaSourceFactoryEventsWithNames(text, arrows, methods, charge, false, exactNames)
 		}
 	}
 	byArrow := map[int]nativeLambdaSourceIdentityEvent{}
@@ -218,8 +233,7 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, mem
 		if !owned {
 			return nil, false
 		}
-		component, named := c.originalLambdaFactoryNameComponent(factory, receipt.method)
-		if !named || (component == "static" || c.options.SourceCompiler == ModernJavac) && parent.lambdaEmission == nil {
+		if c.options.SourceCompiler == ModernJavac && parent.lambdaEmission == nil {
 			return nil, false
 		}
 		position, known := 0, false
@@ -235,11 +249,14 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, mem
 		if _, duplicate := byArrow[position]; duplicate {
 			return nil, false
 		}
-		implementation, known := sourceBridgeUTF8(c.obj, receipt.method.NameIndex)
-		suffix, prefixed := strings.CutPrefix(implementation, "lambda$"+component+"$")
-		ordinal, err := strconv.Atoi(suffix)
-		if !named || !known || !prefixed || err != nil || ordinal < 0 || suffix != strconv.Itoa(ordinal) {
-			return nil, false
+		ordinal := 0
+		if exactNames {
+			component, named := c.originalLambdaFactoryNameComponent(factory, receipt.method)
+			var known bool
+			ordinal, known = c.lambdaSourceOrdinal(receipt.method, component)
+			if !named || !known || component == "static" && parent.lambdaEmission == nil {
+				return nil, false
+			}
 		}
 		block := ""
 		if canonical := c.lambdaMethodSourceBodies[method]; canonical != nil && len(canonical.shared) != 0 {
@@ -263,7 +280,17 @@ func (c *ClassObjectDumper) native8LambdaSourceIdentityEvents(source string, mem
 		}
 		ordered = append(ordered, event)
 	}
-	return c.normalizeSharedLambdaCounters(ordered)
+	if exactNames {
+		return c.normalizeSharedLambdaCounters(ordered)
+	}
+	return ordered, true
+}
+
+func (c *ClassObjectDumper) lambdaSourceOrdinal(method *MemberInfo, component string) (int, bool) {
+	implementation, known := sourceBridgeUTF8(c.obj, method.NameIndex)
+	suffix, prefixed := strings.CutPrefix(implementation, "lambda$"+component+"$")
+	ordinal, err := strconv.Atoi(suffix)
+	return ordinal, known && prefixed && err == nil && ordinal >= 0 && suffix == strconv.Itoa(ordinal)
 }
 
 // Capture substitution is observed by the existing completed writer. Reopen

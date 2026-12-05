@@ -2,6 +2,8 @@ package lower
 
 import (
 	"math"
+	"math/bits"
+	"slices"
 	"sort"
 
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
@@ -52,49 +54,73 @@ type defKindInfo struct {
 	instruction int
 }
 
-// defSet is an immutable ascending set of definition IDs reaching a register.
-type defSet []int
+// Each immutable bitset stores only the span from its first to last word.
+// Thus a singleton definition costs one word regardless of its ID.
+type defSet struct {
+	base  int
+	words []uint64
+}
+
+func singleDef(id int) defSet {
+	return defSet{base: id / 64, words: []uint64{1 << (uint(id) % 64)}}
+}
+
+func (s defSet) each(visit func(int)) {
+	for i, word := range s.words {
+		for word != 0 {
+			visit(64*(s.base+i) + bits.TrailingZeros64(word))
+			word &= word - 1
+		}
+	}
+}
 
 func unionDefSets(left, right defSet) defSet {
-	if len(left) == 0 {
+	if len(left.words) == 0 {
 		return right
 	}
-	if len(right) == 0 {
+	if len(right.words) == 0 {
 		return left
 	}
 	if defSetsEqual(left, right) {
 		return left
 	}
-	merged := make(defSet, 0, len(left)+len(right))
-	i, j := 0, 0
-	for i < len(left) && j < len(right) {
-		if left[i] < right[j] {
-			merged = append(merged, left[i])
-			i++
-		} else if right[j] < left[i] {
-			merged = append(merged, right[j])
-			j++
-		} else {
-			merged = append(merged, left[i])
-			i++
-			j++
-		}
+	base := min(left.base, right.base)
+	end := max(left.base+len(left.words), right.base+len(right.words))
+	words := make([]uint64, end-base)
+	copy(words[left.base-base:], left.words)
+	for i, word := range right.words {
+		words[right.base-base+i] |= word
 	}
-	merged = append(merged, left[i:]...)
-	merged = append(merged, right[j:]...)
-	return merged
+	return defSet{base: base, words: words}
 }
 
 func defSetsEqual(left, right defSet) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for i := range left {
-		if left[i] != right[i] {
-			return false
+	return left.base == right.base && slices.Equal(left.words, right.words)
+}
+
+// withoutWide kills definitions whose upper word is overwritten.
+func (s defSet) withoutWide(wide []uint64) defSet {
+	for i, word := range s.words {
+		if word&wide[s.base+i] != 0 {
+			words := slices.Clone(s.words)
+			for j := i; j < len(words); j++ {
+				words[j] &^= wide[s.base+j]
+			}
+			for len(words) != 0 && words[len(words)-1] == 0 {
+				words = words[:len(words)-1]
+			}
+			if len(words) == 0 {
+				return defSet{}
+			}
+			base := s.base
+			for words[0] == 0 {
+				base++
+				words = words[1:]
+			}
+			return defSet{base: base, words: words}
 		}
 	}
-	return true
+	return s
 }
 
 type defState map[uint16]defSet
@@ -182,30 +208,10 @@ func (l *methodLowerer) assignWebs() bool {
 
 	pinned := make([]bool, registerCount)
 	unreachableTouched := make([]bool, registerCount)
-	for r, mask := range l.method.PolyZeroRegisters {
-		if mask != 0 && r < registerCount {
-			pinned[r] = true
-		}
-	}
+	constructors := make(map[int]ir.Allocation)
 	for _, alloc := range l.method.Allocations {
-		if alloc.NewInstruction >= 0 && alloc.NewInstruction < len(l.method.Instructions) {
-			regs := l.method.Instructions[alloc.NewInstruction].Regs
-			if len(regs) > 0 && int(regs[0]) < registerCount {
-				pinned[regs[0]] = true
-			}
-		}
 		for _, site := range alloc.Constructors {
-			if site >= 0 && site < len(l.method.Instructions) {
-				regs := l.method.Instructions[site].Regs
-				if len(regs) > 0 && int(regs[0]) < registerCount {
-					pinned[regs[0]] = true
-				}
-			}
-		}
-		for _, alias := range alloc.AliasRegisters {
-			if int(alias) < registerCount {
-				pinned[alias] = true
-			}
+			constructors[site] = alloc
 		}
 	}
 
@@ -222,31 +228,6 @@ func (l *methodLowerer) assignWebs() bool {
 					if int(d) < registerCount {
 						unreachableTouched[d] = true
 					}
-				}
-			}
-			continue
-		}
-		for _, idx := range block.Instructions {
-			insn := l.method.Instructions[idx]
-			if insn.Opcode >= 0x01 && insn.Opcode <= 0x03 && len(insn.Regs) >= 2 {
-				if srcCat := l.method.CategoryAt(idx, insn.Regs[1]); srcCat.Kind == ir.Null && srcCat.Allocation == ir.PolyZeroAllocation {
-					if int(insn.Regs[0]) < registerCount {
-						pinned[insn.Regs[0]] = true
-					}
-					if int(insn.Regs[1]) < registerCount {
-						pinned[insn.Regs[1]] = true
-					}
-				}
-			}
-			uses, defs := l.method.EffectsAt(idx)
-			for _, r := range uses {
-				if int(r) < registerCount && l.method.CategoryAt(idx, r).Kind == ir.Uninitialized {
-					pinned[r] = true
-				}
-			}
-			for _, r := range defs {
-				if int(r) < registerCount && l.method.CategoryAt(idx, r).Kind == ir.Uninitialized {
-					pinned[r] = true
 				}
 			}
 		}
@@ -288,9 +269,6 @@ func (l *methodLowerer) assignWebs() bool {
 		jvmLocal += words
 	}
 	for _, p := range params {
-		if pinned[p.reg] {
-			continue
-		}
 		id := len(defs)
 		defs = append(defs, defKindInfo{
 			reg:         p.reg,
@@ -303,90 +281,70 @@ func (l *methodLowerer) assignWebs() bool {
 	}
 
 	instDefID := make(map[regUseKey]int)
-	wideInsnDef := make(map[int]uint16) // insn idx -> base reg if wide def
+	defByInsn := make(map[int]int)
 	for _, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
 		}
 		for _, idx := range block.Instructions {
+			if _, initializes := constructors[idx]; initializes {
+				// Initialization changes the verifier type in place. Every
+				// alias retains the reaching definition of its own register.
+				continue
+			}
 			_, effDefs := l.method.EffectsAt(idx)
+			var r uint16
+			var w int
 			if len(effDefs) == 0 {
-				if def, ok := l.method.DefinitionAt(idx); ok && def.Register >= 0 && int(def.Register) < registerCount {
-					r := uint16(def.Register)
-					w := def.Category.Kind.Words()
-					if w == 2 {
-						wideInsnDef[idx] = r
-					}
-					if !pinned[r] {
-						id := len(defs)
-						defs = append(defs, defKindInfo{reg: r, width: w, instruction: idx})
-						instDefID[regUseKey{index: idx, reg: r}] = id
-					}
+				def, ok := l.method.DefinitionAt(idx)
+				if !ok || def.Register < 0 || int(def.Register) >= registerCount {
+					continue
 				}
-				continue
+				r, w = uint16(def.Register), def.Category.Kind.Words()
+			} else {
+				r = effDefs[0]
+				w = l.instructionDefWidth(idx, r, effDefs)
 			}
-			r := effDefs[0]
-			if int(r) >= registerCount {
-				continue
-			}
-			w := l.instructionDefWidth(idx, r, effDefs)
-			if w == 2 {
-				wideInsnDef[idx] = r
-			}
-			if !pinned[r] {
-				id := len(defs)
-				defs = append(defs, defKindInfo{reg: r, width: w, instruction: idx})
-				instDefID[regUseKey{index: idx, reg: r}] = id
-			}
+			id := len(defs)
+			defs = append(defs, defKindInfo{reg: r, width: w, instruction: idx})
+			instDefID[regUseKey{index: idx, reg: r}] = id
+			defByInsn[idx] = id
 		}
 	}
-	if len(defs) > 65535 || len(l.method.Instructions)*len(defs) > 100000 {
+	words := (len(defs) + 63) / 64
+	if len(defs) > math.MaxUint16 || int64(len(l.method.Instructions))*int64(words) > 200000 {
 		return false
+	}
+	singletons := make([]defSet, len(defs))
+	wideDefs := make([]uint64, words)
+	for i, def := range defs {
+		singletons[i] = singleDef(i)
+		if def.width == 2 {
+			wideDefs[i/64] |= 1 << (uint(i) % 64)
+		}
 	}
 
 	transferDefs := func(idx int, state defState) {
-		_, effDefs := l.method.EffectsAt(idx)
-		var base uint16
-		hasDef := false
-		width := 1
-		if len(effDefs) > 0 {
-			base = effDefs[0]
-			hasDef = true
-			width = l.instructionDefWidth(idx, base, effDefs)
-		} else if def, ok := l.method.DefinitionAt(idx); ok && def.Register >= 0 {
-			base = uint16(def.Register)
-			hasDef = true
-			width = def.Category.Kind.Words()
-		}
-		if !hasDef || int(base) >= registerCount {
+		d, ok := defByInsn[idx]
+		if !ok {
 			return
 		}
+		base := defs[d].reg
 		// Writing base kills any active wide def that starts at base-1.
 		if base > 0 {
 			if prev, ok := state[base-1]; ok {
-				var filtered defSet
-				for _, d := range prev {
-					if defs[d].width < 2 {
-						filtered = append(filtered, d)
-					}
-				}
-				if len(filtered) == 0 {
+				filtered := prev.withoutWide(wideDefs)
+				if len(filtered.words) == 0 {
 					delete(state, base-1)
-				} else if len(filtered) != len(prev) {
+				} else {
 					state[base-1] = filtered
 				}
 			}
 		}
-		if width == 2 && int(base)+1 < registerCount {
+		if defs[d].width == 2 && int(base)+1 < registerCount {
 			delete(state, base+1)
 		}
-		if pinned[base] {
-			delete(state, base)
-			return
-		}
-		if d, ok := instDefID[regUseKey{index: idx, reg: base}]; ok {
-			state[base] = defSet{d}
-		}
+		state[base] = singletons[d]
 	}
 
 	numBlocks := len(l.method.Blocks)
@@ -399,7 +357,7 @@ func (l *methodLowerer) assignWebs() bool {
 	entryState := make(defState)
 	for _, p := range params {
 		if id := entryDefByReg[p.reg]; id >= 0 {
-			entryState[p.reg] = defSet{id}
+			entryState[p.reg] = singletons[id]
 		}
 	}
 	reachIn[0] = copyDefState(entryState)
@@ -529,7 +487,6 @@ func (l *methodLowerer) assignWebs() bool {
 			}
 		}
 	}
-	_ = wideInsnDef
 
 	// Build Union-Find webs across all instruction uses.
 	ufParent := make([]int, len(defs))
@@ -574,6 +531,9 @@ func (l *methodLowerer) assignWebs() bool {
 		st := copyDefState(reachIn[blockIdx])
 		for _, idx := range block.Instructions {
 			uses, _ := l.method.EffectsAt(idx)
+			if alloc, ok := constructors[idx]; ok && alloc.Fused {
+				uses = append(uses, alloc.AliasRegisters...)
+			}
 			prevWide := false
 			var prevReg uint16
 			for _, u := range uses {
@@ -592,19 +552,19 @@ func (l *methodLowerer) assignWebs() bool {
 					continue
 				}
 				reaching := st[u]
-				if len(reaching) == 0 {
+				if len(reaching.words) == 0 {
 					pinned[u] = true
 					continue
 				}
-				root := reaching[0]
-				for _, d := range reaching[1:] {
+				root := 64*reaching.base + bits.TrailingZeros64(reaching.words[0])
+				reaching.each(func(d int) {
 					root = ufUnion(root, d)
-				}
+				})
 				root = ufFind(root)
 				if w := cat.Kind.Words(); w > webWidth[root] {
 					webWidth[root] = w
 				}
-				useWebDef[regUseKey{index: idx, reg: u}] = reaching[0]
+				useWebDef[regUseKey{index: idx, reg: u}] = root
 			}
 			transferDefs(idx, st)
 		}
@@ -614,6 +574,14 @@ func (l *methodLowerer) assignWebs() bool {
 	// zero constants stay consistent with their web and mixed-kind webs or
 	// pinned registers get separate JVM locals per LocalKind.
 	webKindMask := make([]uint8, len(defs))
+	for idx, mask := range l.method.PolyZeroDefinitions {
+		def, ok := l.method.DefinitionAt(idx)
+		if ok {
+			if d, exists := instDefID[regUseKey{index: idx, reg: uint16(def.Register)}]; exists {
+				webKindMask[ufFind(d)] |= mask
+			}
+		}
+	}
 	webHasWide := make([]bool, len(defs))
 	pinnedNarrowMask := make([]uint8, registerCount)
 	pinnedHasWide := make([]bool, registerCount)
@@ -746,12 +714,22 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 
-	// Assign remaining webs in deterministic defID order.
+	// Reserve allocation and alias homes after ordinary webs, retaining the
+	// slot order of methods where an allocation owns its register throughout.
+	// Only the web carrying the uninitialized object needs this reservation.
+	var ordinary, allocations []int
 	for i := range defs {
 		root := ufFind(i)
-		if pinned[defs[i].reg] || webAssigned[root] {
+		if root != i || pinned[defs[i].reg] || webAssigned[root] {
 			continue
 		}
+		if !defs[i].isEntry && l.definitionCategoryAt(defs[i].instruction, defs[i].reg).Kind == ir.Uninitialized {
+			allocations = append(allocations, root)
+		} else {
+			ordinary = append(ordinary, root)
+		}
+	}
+	for _, root := range append(ordinary, allocations...) {
 		if int(l.homeBase)+next+webWidth[root] > math.MaxUint16 {
 			return false
 		}
@@ -873,7 +851,7 @@ func (l *methodLowerer) assignWebs() bool {
 	l.polySlots = nil
 	for r := 0; r < registerCount; r++ {
 		var polyMask uint8
-		if r < len(l.method.PolyZeroRegisters) {
+		if pinned[r] && r < len(l.method.PolyZeroRegisters) {
 			polyMask = l.method.PolyZeroRegisters[r]
 		}
 		if pinned[r] && (hasMultipleNarrowBits(pinnedNarrowMask[r]) || (pinnedNarrowMask[r] != 0 && pinnedHasWide[r])) {

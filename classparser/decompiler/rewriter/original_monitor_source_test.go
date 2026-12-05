@@ -150,3 +150,20 @@ func TestOriginalMonitorHandlerRequiresExactReleaseAndPrimary(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalMonitorUncoveredReleaseWithOriginalRethrow(t *testing.T) {
+	tr := finallyFixture()
+	caught := tr.Exception[1]
+	throw := statements.NewThrowStatement(caught)
+	throw.HasOriginPC, throw.OriginPC = true, 45
+	tr.Exception = []*values.JavaRef{caught}
+	tr.CatchBodies = [][]statements.Statement{{statements.NewOriginalMonitorStatement("monitor_exit", nil, 42, 3), throw}}
+	tr.Handlers = []statements.CatchHandler{{EntryPC: 40, CatchAll: true, ProtectedRanges: [][2]int{{10, 12}}}}
+	if !originalMonitorHandlerClosed(tr, 3) {
+		t.Fatal("uncovered original unlock and rethrow was rejected")
+	}
+	throw.ThrownValue = values.JavaNull
+	if originalMonitorHandlerClosed(tr, 3) {
+		t.Fatal("accepted a different throw operand")
+	}
+}

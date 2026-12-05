@@ -122,6 +122,9 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 	}
 	if funcCtx != nil {
 		if ft, ok := funcCtx.FunctionType.(*types.JavaFuncType); ok && ft != nil && ft.ReturnType != nil {
+			if cast, bridge := genericTargetCast(funcCtx, ft.ReturnType, r.JavaValue); cast != "" {
+				return "return " + renderGenericTarget(cast, bridge, r.JavaValue.String(funcCtx))
+			}
 			if target, ok := ft.ReturnType.RawType().(*types.JavaPrimer); ok && target.Name == types.JavaBoolean {
 				if view, ok := values.BooleanStackConsumerView(r.JavaValue); ok {
 					return "return " + view.String(funcCtx)
@@ -958,17 +961,6 @@ func typeVarReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue) 
 	vt := v.Type()
 	if vt == nil {
 		return ""
-	}
-	if funcCtx.RetainUnprovedSource && ft.ReturnType.IsArray() && vt.IsArray() && !arrayTypeVar {
-		if retElem := ft.ReturnType.ElementType(); retElem != nil {
-			if retPt, isParam := types.AsParameterizedType(retElem); isParam && retPt != nil {
-				if vElem := vt.ElementType(); vElem != nil {
-					if vRaw, okV := types.RawClassFQN(vElem); okV && sameDottedClass(retPt.RawClassName, vRaw) && vt.String(funcCtx) != retStr {
-						return retStr
-					}
-				}
-			}
-		}
 	}
 	raw := vt.RawType()
 	if raw == nil {
@@ -2585,6 +2577,15 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		// `return x` would then mismatch the method's return type. Prefer the variable type
 		// for a null initializer; for every other case this is identical to the value type.
 		declType := a.JavaValue.Type()
+		if ref, ok := a.LeftValue.(*values.JavaRef); ok && ref.Type() != nil {
+			slot := ref.Type()
+			name, _ := types.RawClassFQN(slot)
+			if values.IntegralNarrowingCast(slot, rhsVal, false) != "" || funcCtx.IsTypeParam(name) {
+				declType = slot
+			} else if cast, _ := genericTargetCast(funcCtx, slot, rhsVal); cast != "" {
+				declType = slot
+			}
+		}
 		if rhsVal != a.JavaValue && a.LeftValue != nil && a.LeftValue.Type() != nil {
 			declType = a.LeftValue.Type()
 		}
@@ -2717,6 +2718,9 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 			}
 		}
 		rhsStr = rhsVal.String(funcCtx)
+		if cast, bridge := genericTargetCast(funcCtx, declType, rhsVal); cast != "" {
+			return fmt.Sprintf("%s %s = %s", declType.String(funcCtx), a.LeftValue.String(funcCtx), renderGenericTarget(cast, bridge, rhsStr))
+		}
 		scopedResult := !inferredFormalResult && values.ScopedErasureView(funcCtx, declType, rhsVal)
 		if scopedResult {
 			rhsStr = fmt.Sprintf("(%s) (%s)", declType.String(funcCtx), rhsStr)
@@ -2745,18 +2749,20 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		}
 		// Arithmetic, bitwise and shift operators promote narrow integer operands to int under JLS
 		// 5.6. Restore the cast before a narrow local initializer.
-		if cast := narrowingInitCast(a.LeftValue.Type(), declType); cast != "" {
-			assign = fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, a.JavaValue.String(funcCtx))
-			declType = a.LeftValue.Type()
+		if cast := values.IntegralNarrowingCast(declType, rhsVal, true); cast != "" {
+			assign = fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsStr)
 		}
 		// WebDeclType and later wideners can put the union back after the earlier collapse.
 		declType = localDeclType(declType)
 		return declType.String(funcCtx) + " " + assign
 	} else {
+		if cast, bridge := genericTargetCast(funcCtx, targetView, rhsVal); cast != "" {
+			return fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), renderGenericTarget(cast, bridge, rhsStr))
+		}
 		// Restore narrowing on reassignment to a byte, char or short target when the JVM store
 		// truncates an int value implicitly.
 		if a.LeftValue != nil && a.JavaValue != nil {
-			if cast := narrowingInitCast(a.LeftValue.Type(), a.JavaValue.Type()); cast != "" {
+			if cast := values.IntegralNarrowingCast(targetView, rhsVal, true); cast != "" {
 				return fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsVal.String(funcCtx))
 			}
 		}

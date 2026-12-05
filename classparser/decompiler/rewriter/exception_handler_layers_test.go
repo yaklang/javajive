@@ -3,11 +3,58 @@ package rewriter
 import (
 	"testing"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
+
+func TestExceptionLayersCanSkipOnlyAnInertEntryInstruction(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		code, size, gap int
+		wide, want      bool
+	}{
+		{"astore_0", core.OP_ASTORE_0, 1, 1, false, true},
+		{"pop", core.OP_POP, 1, 1, false, true},
+		{"astore", core.OP_ASTORE, 2, 2, false, true},
+		{"wide astore", core.OP_ASTORE, 4, 4, true, true},
+		{"load", core.OP_ALOAD_0, 1, 1, false, false},
+		{"uncovered instruction", core.OP_POP, 1, 2, false, false},
+		{"nonconsecutive successor", core.OP_POP, 2, 2, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := layerTestTree()
+			pc := tr.Handlers[0].EntryPC
+			tr.CatchBodies[0][0].(*statements.ReturnStatement).JavaValue = layerTestCall(pc + tc.gap)
+			for i := 1; i < len(tr.Handlers); i++ {
+				tr.Handlers[i].ProtectedRanges = [][2]int{{0, 5}, {pc + tc.gap, 20}}
+			}
+			entry := &core.OpCode{Instr: &core.Instruction{OpCode: tc.code}, CurrentOffset: uint16(pc), IsWide: tc.wide}
+			next := &core.OpCode{Instr: &core.Instruction{OpCode: core.OP_NOP}, CurrentOffset: uint16(pc + tc.size)}
+			m := &RewriteManager{originalHandlers: []core.HandlerRange{{HandlerPc: uint16(pc)}}}
+			m.SetHandlerEntryInstructions(&core.SemanticCFG{Nodes: []*core.OpCode{entry, next}})
+			if _, ok := restoreHandlerLayers(tr, m.handlerEntryNext); ok != tc.want {
+				t.Fatalf("layering=%v want %v", ok, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanonicalHandlerRangeLimit(t *testing.T) {
+	var ranges [][2]int
+	for i := 0; i < 512; i++ {
+		ranges = append(ranges, [2]int{i, i + 1})
+	}
+	merged, ok := canonicalHandlerRanges(ranges)
+	if !ok || len(merged) != 1 || merged[0] != [2]int{0, 512} {
+		t.Fatal("expected a single merged range")
+	}
+	if _, ok := canonicalHandlerRanges(append(ranges, [2]int{512, 513})); ok {
+		t.Fatal("oversized table accepted")
+	}
+}
 
 func layerTestRef(name string) *values.JavaRef {
 	return values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass(name))

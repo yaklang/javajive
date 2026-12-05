@@ -25,6 +25,7 @@ import (
 	"github.com/yaklang/javajive/dex2jar/lower"
 	"github.com/yaklang/javajive/dex2jar/model"
 	dexreport "github.com/yaklang/javajive/dex2jar/report"
+	"github.com/yaklang/javajive/internal/dexparser"
 	"github.com/yaklang/javajive/internal/inputkind"
 )
 
@@ -405,6 +406,7 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 	detailed.Summary.DEXFiles = len(app.Files)
 	entries := make([]jarEntry, 0)
 	seen := make(map[string]string)
+	dexparser.ReconcileInnerClasses(app.Files...)
 	hierarchy := applicationHierarchy(app)
 	converted := make([]convertedClass, 0, len(hierarchy))
 	lowerPolicy := lower.Strict

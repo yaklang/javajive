@@ -2,6 +2,7 @@ package javaclassparser
 
 import (
 	"encoding/binary"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -23,6 +24,8 @@ type serializableReferenceTuple struct {
 	name, descriptor, functional string
 	sam, instantiated            string
 	implementation               nativeLambdaHandleTarget
+	arrow                        *MemberInfo
+	kind                         uint8
 }
 
 type serializableReferenceSite struct {
@@ -47,6 +50,10 @@ func serializableConstant(object *ClassObject, index uint16) ConstantInfo {
 }
 
 func serializableReferenceTupleAt(object *ClassObject, bootstrap *BootstrapMethodsAttribute, index uint16) (serializableReferenceTuple, bool) {
+	return serializableLambdaTupleAt(object, bootstrap, index, nil)
+}
+
+func serializableLambdaTupleAt(object *ClassObject, bootstrap *BootstrapMethodsAttribute, index uint16, arrows map[nativeLambdaHandleTarget]*MemberInfo) (serializableReferenceTuple, bool) {
 	tuple := serializableReferenceTuple{index: index}
 	dynamic, ok := serializableConstant(object, index).(*ConstantInvokeDynamicInfo)
 	if !ok || dynamic == nil || bootstrap == nil || int(dynamic.BootstrapMethodAttrIndex) >= len(bootstrap.BootstrapMethods) {
@@ -62,22 +69,22 @@ func serializableReferenceTupleAt(object *ClassObject, bootstrap *BootstrapMetho
 		return tuple, false
 	}
 	args := method.BootstrapArguments
-	if len(args) != 4 && len(args) != 5 {
+	if len(args) < 4 {
 		return tuple, false
 	}
 	flags, ok := serializableConstant(object, args[3]).(*ConstantIntegerInfo)
-	if !ok || flags == nil || len(args) == 4 && flags.Value != 1 || len(args) == 5 && flags.Value != 5 {
+	if !ok || flags == nil || flags.Value&1 == 0 || !nativeLambdaBodyMarkerArgumentsWithOptions(args, func(i uint16) ConstantInfo { return serializableConstant(object, i) }, true) {
 		return tuple, false
-	}
-	if len(args) == 5 {
-		bridges, ok := serializableConstant(object, args[4]).(*ConstantIntegerInfo)
-		if !ok || bridges == nil || bridges.Value != 0 {
-			return tuple, false
-		}
 	}
 	impl, ok := serializableConstant(object, args[1]).(*ConstantMethodHandleInfo)
 	tuple.implementation, known = nativeLambdaOriginalHandleTarget(object, impl)
-	if !ok || impl == nil || impl.ReferenceKind != 6 || !known {
+	if !ok || impl == nil || !known {
+		return tuple, false
+	}
+	tuple.kind = impl.ReferenceKind
+	tuple.arrow = arrows[tuple.implementation]
+	if tuple.arrow == nil && (tuple.kind != 6 || flags.Value != 1 && flags.Value != 5) ||
+		tuple.arrow != nil && !nativeLambdaImplementationHandle(object, tuple.arrow, impl, tuple.implementation) {
 		return tuple, false
 	}
 	methodType := func(index uint16) (string, bool) {
@@ -92,7 +99,7 @@ func serializableReferenceTupleAt(object *ClassObject, bootstrap *BootstrapMetho
 		return tuple, false
 	}
 	tuple.instantiated, known = methodType(args[2])
-	if !known || tuple.instantiated != tuple.implementation.descriptor {
+	if !known {
 		return tuple, false
 	}
 	nat, ok := serializableConstant(object, dynamic.NameAndTypeIndex).(*ConstantNameAndTypeInfo)
@@ -105,13 +112,25 @@ func serializableReferenceTupleAt(object *ClassObject, bootstrap *BootstrapMetho
 	}
 	tuple.descriptor, known = sourceBridgeUTF8(object, nat.DescriptorIndex)
 	inputs, result, err := callbinding.Descriptor(tuple.descriptor)
-	if !known || err != nil || len(inputs) != 0 || len(result) < 3 || result[0] != 'L' || result[len(result)-1] != ';' {
+	if !known || err != nil || len(result) < 3 || result[0] != 'L' || result[len(result)-1] != ';' {
 		return tuple, false
 	}
 	tuple.functional = result[1 : len(result)-1]
 	samInputs, _, samErr := callbinding.Descriptor(tuple.sam)
-	actualInputs, _, actualErr := callbinding.Descriptor(tuple.instantiated)
-	return tuple, samErr == nil && actualErr == nil && len(samInputs) == len(actualInputs)
+	actualInputs, actualResult, actualErr := callbinding.Descriptor(tuple.instantiated)
+	if samErr != nil || actualErr != nil || len(samInputs) != len(actualInputs) {
+		return tuple, false
+	}
+	if tuple.arrow == nil {
+		return tuple, len(inputs) == 0 && tuple.instantiated == tuple.implementation.descriptor
+	}
+	if tuple.kind != 6 {
+		if len(inputs) == 0 || inputs[0] != "L"+tuple.implementation.owner+";" {
+			return tuple, false
+		}
+		inputs = inputs[1:]
+	}
+	return tuple, "("+strings.Join(inputs, "")+strings.Join(actualInputs, "")+")"+actualResult == tuple.implementation.descriptor
 }
 
 func serializableOriginalCode(object *ClassObject, method *MemberInfo, work *workbudget.Budget) (*CodeAttribute, []*core.OpCode, bool) {
@@ -143,7 +162,11 @@ func serializableOriginalCode(object *ClassObject, method *MemberInfo, work *wor
 }
 
 func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Budget) *serializableReferenceProtocol {
-	if object == nil || object.MajorVersion != 52 || object.MinorVersion != 0 || len(object.Methods) > 4096 || len(object.ConstantPool) > 65535 || !nativeProofWork(work, int64(len(object.ConstantPool)+len(object.Methods))+1) || work != nil && work.CheckAlloc(int64(len(object.Methods))*128+int64(len(object.ConstantPool))*32) != nil {
+	return buildSerializableLambdaProtocol(object, work, false)
+}
+
+func buildSerializableLambdaProtocol(object *ClassObject, work *workbudget.Budget, allowArrows bool) *serializableReferenceProtocol {
+	if object == nil || (!allowArrows && object.MajorVersion != 52) || object.MajorVersion < 52 || object.MajorVersion > 65 || object.MinorVersion != 0 || len(object.Methods) > 4096 || len(object.ConstantPool) > 65535 || !nativeProofWork(work, int64(len(object.ConstantPool)+len(object.Methods))+1) || work != nil && work.CheckAlloc(int64(len(object.Methods))*128+int64(len(object.ConstantPool))*32) != nil {
 		return nil
 	}
 	var bootstrap *BootstrapMethodsAttribute
@@ -163,6 +186,36 @@ func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Bu
 		return nil
 	}
 	plan := &serializableReferenceProtocol{object: object, owner: owner}
+	var arrows map[nativeLambdaHandleTarget]*MemberInfo
+	if allowArrows {
+		for _, entry := range object.ConstantPool {
+			h, ok := entry.(*ConstantMethodHandleInfo)
+			if !ok || h == nil || h.ReferenceKind < 5 {
+				continue
+			}
+			target, known := nativeLambdaOriginalHandleTarget(object, h)
+			if !known || target.owner == owner && target.name == "$deserializeLambda$" && target.descriptor == serializedLambdaDescriptor {
+				return nil
+			}
+		}
+		arrows = map[nativeLambdaHandleTarget]*MemberInfo{}
+		for _, method := range object.Methods {
+			if method == nil || !nativeProofWork(work, 1) {
+				return nil
+			}
+			if !sourceLambdaImplementationFlags(method.AccessFlags) {
+				continue
+			}
+			name, named := sourceBridgeUTF8(object, method.NameIndex)
+			descriptor, typed := sourceBridgeUTF8(object, method.DescriptorIndex)
+			if !named || !typed {
+				return nil
+			}
+			if name != "$deserializeLambda$" && name != "<init>" && name != "<clinit>" {
+				arrows[nativeLambdaHandleTarget{owner, name, descriptor, object.AccessFlags&0x0200 != 0}] = method
+			}
+		}
+	}
 	var helperOps []*core.OpCode
 	var helperCode *CodeAttribute
 	names := map[string]serializableReferenceTuple{}
@@ -191,7 +244,7 @@ func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Bu
 			return nil
 		}
 		if name == "$deserializeLambda$" {
-			if plan.helper != nil || descriptor != serializedLambdaDescriptor || method.AccessFlags != 0x100a || len(method.Attributes) != 1 || len(code.ExceptionTable) != 0 || code.MaxLocals != 3 || code.MaxStack != 3 || len(ops) > 4096 {
+			if plan.helper != nil || descriptor != serializedLambdaDescriptor || method.AccessFlags != 0x100a || len(method.Attributes) != 1 || len(code.ExceptionTable) != 0 || code.MaxLocals != 3 || code.MaxStack < 3 || len(ops) > 4096 {
 				return nil
 			}
 			for _, attribute := range code.Attributes {
@@ -212,7 +265,7 @@ func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Bu
 			continue
 		}
 		for _, op := range ops {
-			if !nativeProofWork(work, 1) {
+			if !nativeProofWork(work, 1) || (allowArrows && !nativeLambdaExclusiveOpcodeUse(object, owner, "$deserializeLambda$", serializedLambdaDescriptor, nil, op)) {
 				return nil
 			}
 			if !nativeEnumOpcode(op, core.OP_INVOKEDYNAMIC) {
@@ -222,7 +275,7 @@ func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Bu
 				return nil
 			}
 			index := binary.BigEndian.Uint16(op.Data)
-			tuple, known := serializableReferenceTupleAt(object, bootstrap, index)
+			tuple, known := serializableLambdaTupleAt(object, bootstrap, index, arrows)
 			if !known {
 				continue
 			}
@@ -238,7 +291,7 @@ func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Bu
 			plan.sites = append(plan.sites, serializableReferenceSite{method: method, code: code, pc: int(op.CurrentOffset), tuple: tuple})
 		}
 	}
-	if plan.helper == nil || len(names) == 0 || len(names) > 32 || !serializableDeserializerProtocol(object, helperCode, helperOps, names, occurrences, bootstrap, work) {
+	if plan.helper == nil || len(names) == 0 || len(names) > 32 || !serializableDeserializerProtocol(object, helperCode, helperOps, names, occurrences, bootstrap, work, arrows) {
 		return nil
 	}
 	return plan
@@ -249,7 +302,8 @@ func buildSerializableReferenceProtocol(object *ClassObject, work *workbudget.Bu
 // temporaries. Every successful branch must check the same ordered tuple and
 // return its exact original factory; every other branch must reach the same
 // failure constructor. No unvisited executable instruction is permitted.
-func serializableDeserializerProtocol(object *ClassObject, code *CodeAttribute, ops []*core.OpCode, names map[string]serializableReferenceTuple, occurrences map[string]int, bootstrap *BootstrapMethodsAttribute, work *workbudget.Budget) bool {
+func serializableDeserializerProtocol(object *ClassObject, code *CodeAttribute, ops []*core.OpCode, names map[string]serializableReferenceTuple, occurrences map[string]int, bootstrap *BootstrapMethodsAttribute, work *workbudget.Budget, arrows map[nativeLambdaHandleTarget]*MemberInfo) bool {
+	maxStack := 3
 	proof := &serializableProtocolCursor{object: object, code: code, ops: ops, work: work, used: map[int]bool{}, offsets: map[int]int{}}
 	for i, op := range ops {
 		if op == nil || op.Instr == nil {
@@ -278,11 +332,7 @@ func serializableDeserializerProtocol(object *ClassObject, code *CodeAttribute, 
 		if !utf8.ValidString(name) || !nativeProofWork(work, int64(len(name))+1) || work != nil && work.CheckAlloc(int64(len(name))*4+128) != nil {
 			return false
 		}
-		var hash uint32
-		for _, unit := range utf16.Encode([]rune(name)) {
-			hash = hash*31 + uint32(unit)
-		}
-		key := int(int32(hash))
+		key := int(int32(serializableStringHash(name)))
 		if buckets[key] == nil {
 			buckets[key] = map[string]bool{}
 		}
@@ -339,7 +389,7 @@ func serializableDeserializerProtocol(object *ClassObject, code *CodeAttribute, 
 		// Require the original multiplicity and exact tuple on every route;
 		// neither a class name nor redundant-looking code can skip a check.
 		for occurrence := 0; occurrence < occurrences[name]; occurrence++ {
-			if !proof.take(&p, core.OP_ALOAD_0) || !proof.member(&p, core.OP_INVOKEVIRTUAL, "java/lang/invoke/SerializedLambda", "getImplMethodKind", "()I") || !proof.integer(&p, 6) {
+			if !proof.take(&p, core.OP_ALOAD_0) || !proof.member(&p, core.OP_INVOKEVIRTUAL, "java/lang/invoke/SerializedLambda", "getImplMethodKind", "()I") || !proof.integer(&p, int(tuple.kind)) {
 				return false
 			}
 			next, known := proof.branch(&p, core.OP_IF_ICMPNE)
@@ -358,10 +408,22 @@ func serializableDeserializerProtocol(object *ClassObject, code *CodeAttribute, 
 					return false
 				}
 			}
+			captures, _, err := callbinding.Descriptor(tuple.descriptor)
+			if err != nil {
+				return false
+			}
+			words := 0
+			for i, descriptor := range captures {
+				if !proof.capturedArgument(&p, i, descriptor) {
+					return false
+				}
+				maxStack = max(maxStack, words+2)
+				words += constructorEffectType(descriptor).width()
+			}
 			if p >= len(ops) || !nativeEnumOpcode(ops[p], core.OP_INVOKEDYNAMIC) || len(ops[p].Data) != 4 || ops[p].Data[2] != 0 || ops[p].Data[3] != 0 {
 				return false
 			}
-			actual, known := serializableReferenceTupleAt(object, bootstrap, binary.BigEndian.Uint16(ops[p].Data))
+			actual, known := serializableLambdaTupleAt(object, bootstrap, binary.BigEndian.Uint16(ops[p].Data), arrows)
 			if !known || actual != tuple || !proof.take(&p, core.OP_INVOKEDYNAMIC) || !proof.take(&p, core.OP_ARETURN) {
 				return false
 			}
@@ -379,7 +441,40 @@ func serializableDeserializerProtocol(object *ClassObject, code *CodeAttribute, 
 		return false
 	}
 	text, known := proof.text(&p)
-	return known && text == "Invalid lambda deserialization" && proof.member(&p, core.OP_INVOKESPECIAL, "java/lang/IllegalArgumentException", "<init>", "(Ljava/lang/String;)V") && proof.take(&p, core.OP_ATHROW) && len(proof.used) == len(ops)
+	return known && text == "Invalid lambda deserialization" && int(code.MaxStack) == maxStack && proof.member(&p, core.OP_INVOKESPECIAL, "java/lang/IllegalArgumentException", "<init>", "(Ljava/lang/String;)V") && proof.take(&p, core.OP_ATHROW) && len(proof.used) == len(ops)
+}
+
+func serializableStringHash(text string) uint32 {
+	var hash uint32
+	for _, unit := range utf16.Encode([]rune(text)) {
+		hash = hash*31 + uint32(unit)
+	}
+	return hash
+}
+
+func (c *serializableProtocolCursor) capturedArgument(p *int, index int, descriptor string) bool {
+	if !c.take(p, core.OP_ALOAD_0) || !c.integer(p, index) || !c.member(p, core.OP_INVOKEVIRTUAL, "java/lang/invoke/SerializedLambda", "getCapturedArg", "(I)Ljava/lang/Object;") {
+		return false
+	}
+	class := descriptor
+	var unbox string
+	if len(descriptor) == 1 {
+		wrappers := []string{"Boolean", "Byte", "Character", "Short", "Integer", "Long", "Float", "Double"}
+		unboxers := []string{"booleanValue", "byteValue", "charValue", "shortValue", "intValue", "longValue", "floatValue", "doubleValue"}
+		i := strings.Index("ZBCSIJFD", descriptor)
+		if i < 0 {
+			return false
+		}
+		class = "java/lang/" + wrappers[i]
+		unbox = unboxers[i]
+	} else if descriptor[0] == 'L' {
+		class = descriptor[1 : len(descriptor)-1]
+	}
+	if class == "java/lang/Object" && (*p == len(c.ops) || !nativeEnumOpcode(c.ops[*p], core.OP_CHECKCAST)) {
+		return true
+	}
+	return *p < len(c.ops) && nativeEnumClassOperand(c.object, c.ops[*p], class) && c.take(p, core.OP_CHECKCAST) &&
+		(unbox == "" || c.member(p, core.OP_INVOKEVIRTUAL, class, unbox, "()"+descriptor))
 }
 
 type serializableProtocolCursor struct {

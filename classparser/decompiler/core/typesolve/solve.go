@@ -101,14 +101,15 @@ type pending struct {
 }
 
 type solver struct {
-	co        *ssalower.CoalescedPlan
-	counter   ssabuild.WorkCounter
-	vars      map[ssalower.WebID]*variable
-	queue     []pending
-	opts      Options
-	hierarchy map[string]hierarchyNode
-	closures  map[string]closure
-	captures  map[int]*captureBounds
+	co            *ssalower.CoalescedPlan
+	counter       ssabuild.WorkCounter
+	vars          map[ssalower.WebID]*variable
+	queue         []pending
+	opts          Options
+	hierarchy     map[string]hierarchyNode
+	closures      map[string]closure
+	captures      map[int]*captureBounds
+	caughtClasses map[string]bool
 }
 
 // As in coalescing, only checked analysis errors unwind the transaction.
@@ -172,7 +173,8 @@ func SolveWithOptions(co *ssalower.CoalescedPlan, opts Options) (solution *Solut
 			}
 			// A verifier join at a phi is an approximation of its inputs.
 			// Seed actual definitions so that the join cannot hide their classes.
-			if info.Origin.Kind == ssabuild.OriginTop || info.Origin.Kind == ssabuild.OriginPhi {
+			if info.Origin.Kind == ssabuild.OriginTop || info.Origin.Kind == ssabuild.OriginPhi ||
+				info.Origin.Kind == ssabuild.OriginInstr && info.Origin.Slot == -1 {
 				continue
 			}
 			if info.Origin.Kind == ssabuild.OriginInstr && info.Origin.Slot >= 0 && s.producer(info.Origin.PC) != 0 {
@@ -189,6 +191,29 @@ func SolveWithOptions(co *ssalower.CoalescedPlan, opts Options) (solution *Solut
 			if info.Type.Kind == frametransfer.Ref && info.Type.Class != "" {
 				s.add(v, bound{direction: lower, class: info.Type.Class})
 			}
+		}
+	}
+	caught := co.Lowered.IR.CaughtClasses()
+	s.caughtClasses = make(map[string]bool, len(caught))
+	entries := make(map[methodir.BlockID]uint16, len(co.Exception.Catch))
+	for _, b := range co.Lowered.SSA.Blocks {
+		if _, handler := caught[b.First]; handler {
+			entries[b.ID] = b.First
+		}
+	}
+	for _, binding := range co.Exception.Catch {
+		v := s.vars[ssalower.WebID(binding.Destination)]
+		names := caught[entries[binding.Handler]]
+		if len(names) == 0 {
+			names = []string{binding.Type.Class}
+		}
+		s.work(len(names))
+		for _, class := range names {
+			s.add(v, bound{direction: lower, class: class})
+			s.caughtClasses[class] = true
+		}
+		if s.trackCapture() {
+			s.add(v, bound{ordinary: true})
 		}
 	}
 	ret := s.parameters()
@@ -402,10 +427,10 @@ func (s *solver) instruction(ins methodir.Instr, rec ssabuild.InstructionValues,
 		}
 		return s.origin(rec.Results[0])
 	}
-	numeric := func(origins []ssabuild.Origin) {
+	numeric := func(origins []ssabuild.Origin, dir direction, k IntKind) {
 		s.work(len(origins))
 		for _, o := range origins {
-			s.integer(s.origin(o), lower, IntInt)
+			s.integer(s.origin(o), dir, k)
 		}
 	}
 	op := ins.Opcode
@@ -486,8 +511,10 @@ func (s *solver) instruction(ins methodir.Instr, rec ssabuild.InstructionValues,
 		op == core.OP_TABLESWITCH, op == core.OP_LOOKUPSWITCH,
 		op >= core.OP_IFLT && op <= core.OP_IFLE, op >= core.OP_IF_ICMPLT && op <= core.OP_IF_ICMPLE,
 		op == core.OP_NEWARRAY, op == core.OP_ANEWARRAY, op == core.OP_MULTIANEWARRAY:
-		numeric(rec.Uses)
-		numeric(rec.Results)
+		// Promotion constrains the operation, not the declaration of an
+		// operand that already has a narrower numeric type.
+		numeric(rec.Uses, family, IntConflictNumeric)
+		numeric(rec.Results, lower, IntInt)
 	case op == core.OP_IAND, op == core.OP_IOR, op == core.OP_IXOR:
 		v := result()
 		v.bitwiseResult = true
@@ -543,6 +570,11 @@ const (
 // common supertype of definitions, or the tightest available use bound when
 // there is no numeric definition. Boolean evidence yields to numeric evidence.
 func (s *solver) intKind(v *variable) IntKind {
+	// An int definition keeps its full range. A narrower consumer must
+	// perform the conversion at the store or invocation.
+	if v.seen[bound{direction: lower, integer: IntInt}] {
+		return IntInt
+	}
 	if !v.seen[bound{direction: family, integer: IntConflictNumeric}] {
 		if v.seen[bound{direction: family, integer: IntBoolean}] {
 			return IntBoolean

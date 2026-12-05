@@ -321,7 +321,7 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	}
 	tryCatchSt.TryBody = append(tryCatchSt.TryBody, tryBody...)
 	tryCatchSt.CatchBodies = append(tryCatchSt.CatchBodies, catchBodies...)
-	if layered, ok := restoreExceptionHandlerLayers(tryCatchSt); ok {
+	if layered, ok := restoreHandlerLayers(tryCatchSt, manager.handlerEntryNext); ok {
 		*tryCatchSt = *layered
 	}
 	endNodes = lo.Filter(endNodes, func(item *core.Node, index int) bool {

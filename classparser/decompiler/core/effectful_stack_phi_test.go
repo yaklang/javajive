@@ -4,8 +4,44 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"strings"
 	"testing"
 )
+
+func TestConcatGroupsAssignmentOperand(t *testing.T) {
+	intType := types.NewJavaPrimer(types.JavaInteger)
+	ref := values.NewJavaRef(utils.NewRootVariableId(), nil, intType)
+	assignment := values.NewAssignmentExpression(ref, values.NewJavaLiteral(1, intType), -1, nil)
+	if !t18ConcatArgNeedsParens(values.NewSlotValue(assignment, intType)) {
+		t.Fatal("concatenation would capture the left operand of the assignment")
+	}
+}
+
+func TestPartialProtectionKeepsBranchCastProducer(t *testing.T) {
+	code := []byte{OP_ILOAD_0, OP_IFEQ, 0, 10, OP_ALOAD_1, OP_CHECKCAST, 0, 1, OP_GOTO, 0, 4, OP_ACONST_NULL, OP_ARETURN, OP_POP, OP_ACONST_NULL, OP_ARETURN}
+	d := NewDecompiler(code, func(int) values.JavaValue { return values.NewJavaClassValue(types.NewJavaClass("p.Child")) })
+	ft, _ := types.ParseMethodDescriptor("(ZLjava/lang/Object;)Ljava/lang/Object;")
+	d.FunctionType = ft.FunctionType()
+	d.FunctionContext.IsStatic = true
+	d.FunctionContext.FunctionType = d.FunctionType
+	if err := d.ParseOpcode(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ScanJmp(); err != nil {
+		t.Fatal(err)
+	}
+	// Isolate the value-planning pass on the normal diamond. Supply its
+	// exception domains separately from the catch-region structuring graph.
+	d.ExceptionTable = []*ExceptionTableEntry{{StartPc: 4, EndPc: 8, HandlerPc: 13}}
+	if err := d.CalcOpcodeStackInfo(); err == nil || !strings.Contains(err.Error(), "branch-local cast") {
+		t.Fatalf("unowned cast remained eligible for expression reconstruction: %v", err)
+	}
+	for _, op := range d.Opcodes() {
+		if op.Instr.OpCode == OP_CHECKCAST && (d.inlineCheckcast[op] || len(op.stackProduced) == 0) {
+			t.Fatal("lost branch-local cast producer")
+		}
+	}
+}
 
 func TestEffectfulStackPhiRequiresClosedForwardRegion(t *testing.T) {
 	for _, kind := range []string{"valid", "field store", "static store", "snapshot operand", "snapshot result", "snapshot missing ref", "snapshot missing value", "snapshot other PC", "snapshot overflow", "pure pop", "outside entry", "back edge", "handler", "protected effect", "extra stack word", "conditional predecessor", "missing simulation"} {
@@ -92,7 +128,7 @@ func TestEffectfulStackPhiRequiresClosedForwardRegion(t *testing.T) {
 }
 
 func TestDeclinedExpressionPhiRetainsClosedRegionProof(t *testing.T) {
-	for _, kind := range []string{"closed", "outside entry", "protected", "unequal depth", "nonprivate edge"} {
+	for _, kind := range []string{"closed", "same handlers", "reordered handlers", "different catch type", "outside entry", "protected", "unequal depth", "nonprivate edge"} {
 		t.Run(kind, func(t *testing.T) {
 			root := &OpCode{CurrentOffset: 1, Instr: &Instruction{OpCode: OP_IFEQ}}
 			left := &OpCode{CurrentOffset: 10, Instr: &Instruction{OpCode: OP_GOTO}, Source: []*OpCode{root}}
@@ -110,6 +146,18 @@ func TestDeclinedExpressionPhiRetainsClosedRegionProof(t *testing.T) {
 			slot := values.NewSlotValue(a, typ)
 			d := &Decompiler{opcodeToSimulateStack: map[*OpCode]*StackSimulationImpl{merge: NewStackSimulation(NewEmptyStackEntry(), nil, utils.NewRootVariableId())}}
 			switch kind {
+			case "same handlers", "reordered handlers", "different catch type":
+				d.ExceptionTable = []*ExceptionTableEntry{
+					{StartPc: 1, EndPc: 20, HandlerPc: 80, CatchType: 1},
+					{StartPc: 1, EndPc: 20, HandlerPc: 90, CatchType: 2},
+					{StartPc: 20, EndPc: 31, HandlerPc: 80, CatchType: 1},
+					{StartPc: 20, EndPc: 31, HandlerPc: 90, CatchType: 2},
+				}
+				if kind == "reordered handlers" {
+					d.ExceptionTable[2], d.ExceptionTable[3] = d.ExceptionTable[3], d.ExceptionTable[2]
+				} else if kind == "different catch type" {
+					d.ExceptionTable[2].CatchType = 2
+				}
 			case "outside entry":
 				right.Source = append(right.Source, &OpCode{CurrentOffset: 2})
 			case "protected":
@@ -119,10 +167,11 @@ func TestDeclinedExpressionPhiRetainsClosedRegionProof(t *testing.T) {
 			case "nonprivate edge":
 				right.Target = append(right.Target, left)
 			}
-			if got := d.lowerClosedStackPhi(merge, []*OpCode{root}, slot, false); got != (kind == "closed") {
+			accepted := kind == "closed" || kind == "same handlers"
+			if got := d.lowerClosedStackPhi(merge, []*OpCode{root}, slot, false); got != accepted {
 				t.Fatalf("lowered=%v", got)
 			}
-			if kind != "closed" {
+			if !accepted {
 				if slot.GetValue() != a || len(d.effectfulStackPhiEdges) != 0 || len(d.disFoldRef) != 0 {
 					t.Fatal("rejected expression proof changed IR")
 				}

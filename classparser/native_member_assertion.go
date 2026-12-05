@@ -51,7 +51,8 @@ func nativeMemberAssertionProofMode(obj *ClassObject, outermost string, work *wo
 	}
 	desc, ok := sourceBridgeUTF8(obj, flag.DescriptorIndex)
 	flags, onlySynthetic, known := nativeMemberEffectiveFieldFlags(flag, work)
-	if !ok || desc != "Z" || !known || !onlySynthetic || flags != 0x1018 || obj.MinorVersion != 0 || (obj.MajorVersion != 51 && obj.MajorVersion != 52) {
+	version := obj.MajorVersion == 51 || obj.MajorVersion == 52 || allowSuffix && obj.MajorVersion >= 53 && obj.MajorVersion <= 65
+	if !ok || desc != "Z" || !known || !onlySynthetic || flags != 0x1018 || obj.MinorVersion != 0 || !version {
 		return nil, false
 	}
 	// Hidden field handles cannot borrow the ordinary assertion-read proof.

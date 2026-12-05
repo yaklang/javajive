@@ -1,6 +1,9 @@
 package javaclassparser
 
 import (
+	"encoding/binary"
+
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/workbudget"
@@ -19,6 +22,8 @@ func (c *ClassObjectDumper) orderedStaticInitializerPrefix(code *CodeAttribute, 
 		return nil, nil
 	}
 	declarations := map[staticInitializerFieldKey]int{}
+	assertionKey := staticInitializerFieldKey{nativeAssertionField, "Z"}
+	assertionField := false
 	for i, f := range c.obj.Fields {
 		if f == nil {
 			return nil, nil
@@ -33,89 +38,72 @@ func (c *ClassObjectDumper) orderedStaticInitializerPrefix(code *CodeAttribute, 
 			return nil, nil
 		}
 		declarations[key] = i
-		if c.options.RetainUnprovedSource && name == nativeAssertionField && desc == "Z" && f.AccessFlags&0x1000 != 0 && c.isGenuineEnum() {
-			// The synthetic flag has no enum constant declaration position.
-			declarations[key] = -1
+		if key == assertionKey && f.AccessFlags&0x1018 == 0x1018 {
+			assertionField = true
 		}
 	}
 	writes, err := c.decodeInterfaceWrites(code, false)
 	if err != nil {
 		return nil, nil
 	}
+	assertionPC := -1
+	if assertionField && len(body) > 0 {
+		store, count := -1, 0
+		for _, write := range writes {
+			if write.name == assertionKey.name && write.descriptor == assertionKey.descriptor {
+				store = write.pc
+				count++
+			}
+		}
+		if count == 1 && c.leadingAssertionStore(code, store) {
+			declarations[assertionKey] = -1
+			assertionPC = store
+		}
+	}
 	prefix := orderedStaticStorePrefix(body, c.obj.GetClassName(), declarations, writes, code.ExceptionTable, c.Work)
-	if declarations[staticInitializerFieldKey{nativeAssertionField, "Z"}] == -1 {
-		enumConst := map[string]bool{}
-		for _, f := range c.obj.Fields {
-			if f != nil && f.AccessFlags&0x4000 != 0 {
-				if name, ok := sourceBridgeUTF8(c.obj, f.NameIndex); ok {
-					enumConst[name] = true
-				}
-			}
+	for assignment := range prefix {
+		if assignment.OriginPC == assertionPC {
+			return prefix, assignment
 		}
-		var assertion *statements.AssignStatement
-		allRestEnumConstants := true
-		for a := range prefix {
-			f, ok := a.LeftValue.(*values.JavaClassMember)
-			if !ok || f == nil {
-				allRestEnumConstants = false
-				break
-			}
-			if f.Member == nativeAssertionField && f.Description == "Z" {
-				if isDesiredAssertionStatusExpr(a.JavaValue) {
-					assertion = a
-				} else {
-					allRestEnumConstants = false
-				}
-				continue
-			}
-			if !enumConst[f.Member] {
-				allRestEnumConstants = false
-			}
-		}
-		if assertion != nil && allRestEnumConstants {
-			return prefix, assertion
-		}
-		delete(declarations, staticInitializerFieldKey{nativeAssertionField, "Z"})
-		return orderedStaticStorePrefix(body, c.obj.GetClassName(), declarations, writes, code.ExceptionTable, c.Work), nil
 	}
 	return prefix, nil
 }
 
-func isDesiredAssertionStatusExpr(v values.JavaValue) bool {
-	for steps := 0; steps < 8; steps++ {
-		v = values.UnpackSoltValue(v)
-		switch e := v.(type) {
-		case *values.JavaExpression:
-			if e != nil && len(e.Values) == 1 && e.Op == values.Not {
-				v = e.Values[0]
-				continue
-			}
-			if e != nil && len(e.Values) == 2 && e.Op == values.XOR {
-				if lit, ok := values.UnpackSoltValue(e.Values[1]).(*values.JavaLiteral); ok && (lit.Data == 1 || lit.Data == true) {
-					v = e.Values[0]
-					continue
-				}
-				if lit, ok := values.UnpackSoltValue(e.Values[0]).(*values.JavaLiteral); ok && (lit.Data == 1 || lit.Data == true) {
-					v = e.Values[1]
-					continue
-				}
-			}
-		case *values.JavaCompare:
-			if e != nil {
-				if lit, ok := values.UnpackSoltValue(e.JavaValue2).(*values.JavaLiteral); ok && (lit.Data == 0 || lit.Data == false) {
-					v = e.JavaValue1
-					continue
-				}
-			}
-		}
-		break
-	}
-	call, ok := v.(*values.FunctionCallExpression)
-	if !ok || call == nil || call.FunctionName != "desiredAssertionStatus" || len(call.Arguments) != 0 {
+func (c *ClassObjectDumper) leadingAssertionStore(code *CodeAttribute, store int) bool {
+	raw := code.Code
+	if store < 0 || store+3 > len(raw) || len(raw) < 8 {
 		return false
 	}
-	_, isClassLit := values.UnpackSoltValue(call.Object).(*values.JavaClassValue)
-	return isClassLit
+	loadSize, classIndex := 2, uint16(raw[1])
+	switch raw[0] {
+	case core.OP_LDC:
+	case core.OP_LDC_W:
+		loadSize, classIndex = 3, binary.BigEndian.Uint16(raw[1:3])
+	default:
+		return false
+	}
+	if _, known := sourceBridgeClassName(c.obj, classIndex); !known || raw[loadSize] != core.OP_INVOKEVIRTUAL {
+		return false
+	}
+	invoke := &core.OpCode{Instr: &core.Instruction{OpCode: core.OP_INVOKEVIRTUAL}, Data: raw[loadSize+1 : loadSize+3]}
+	callee := constructorMotionMember(c.obj, invoke, core.OP_INVOKEVIRTUAL)
+	if callee == nil || callee.Name != "java/lang/Class" || callee.Member != "desiredAssertionStatus" || callee.Description != "()Z" {
+		return false
+	}
+	for _, handler := range code.ExceptionTable {
+		if handler == nil || int(handler.StartPc) <= store || int(handler.HandlerPc) <= store {
+			return false
+		}
+	}
+	start := loadSize + 3
+	switch store - start {
+	case 2:
+		return raw[start] == core.OP_ICONST_1 && raw[start+1] == core.OP_IXOR
+	case 8:
+		return raw[start] == core.OP_IFNE && binary.BigEndian.Uint16(raw[start+1:]) == 7 && raw[start+3] == core.OP_ICONST_1 &&
+			raw[start+4] == core.OP_GOTO && binary.BigEndian.Uint16(raw[start+5:]) == 4 && raw[start+7] == core.OP_ICONST_0
+	}
+	return false
 }
 
 func orderedStaticStorePrefix(body []statements.Statement, owner string, declarations map[staticInitializerFieldKey]int, writes []interfaceFieldWrite, handlers []*ExceptionTableEntry, work *workbudget.Budget) map[*statements.AssignStatement]bool {

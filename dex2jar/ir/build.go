@@ -713,11 +713,32 @@ func mergeCategory(left, right Category) (Category, bool, error) {
 	if left.Kind == Uninitialized && right.Kind == Uninitialized && left.Allocation != right.Allocation {
 		return Category{Kind: Conflict}, true, fmt.Errorf("different allocation identities merge")
 	}
+	if left.Kind == Reference && right.Kind == Reference && left.Descriptor != "" && right.Descriptor != "" {
+		joined := Category{Kind: Reference, Descriptor: joinReferenceDescriptors(left.Descriptor, right.Descriptor)}
+		return joined, joined != left, nil
+	}
 	if left.Descriptor == "" && right.Descriptor != "" {
 		left.Descriptor = right.Descriptor
 		return left, true, nil
 	}
 	return left, false, nil
+}
+
+// joinReferenceDescriptors keeps each common covariant array dimension.
+// Primitive components are invariant, including at the innermost dimension.
+func joinReferenceDescriptors(a, b string) string {
+	if a == b {
+		return a
+	}
+	depth := 0
+	for len(a) > 1 && len(b) > 1 && a[0] == '[' && b[0] == '[' {
+		a, b = a[1:], b[1:]
+		if (a[0] != 'L' && a[0] != '[') || (b[0] != 'L' && b[0] != '[') {
+			break
+		}
+		depth++
+	}
+	return strings.Repeat("[", depth) + "Ljava/lang/Object;"
 }
 
 // mergeUntyped joins a constant whose interpretation is still open with the
@@ -771,19 +792,19 @@ func mergeUntyped(left, right Category) (Category, bool, error) {
 }
 
 // exceptionTypes maps every handler address to the catch type that dispatches
-// to it. A typed handler wins over a catch-all sharing the same entry.
+// to it. Distinct catch types share the Throwable verification type.
 func exceptionTypes(code *model.Code) map[uint32]string {
 	types := make(map[uint32]string)
 	for _, try := range code.Tries {
 		for _, handler := range try.Handler.Handlers {
-			if _, ok := types[handler.Address]; !ok {
+			if previous, ok := types[handler.Address]; !ok {
 				types[handler.Address] = handler.Type
+			} else if previous != handler.Type {
+				types[handler.Address] = "Ljava/lang/Throwable;"
 			}
 		}
 		if try.Handler.CatchAllAddress != nil {
-			if _, ok := types[*try.Handler.CatchAllAddress]; !ok {
-				types[*try.Handler.CatchAllAddress] = "Ljava/lang/Throwable;"
-			}
+			types[*try.Handler.CatchAllAddress] = "Ljava/lang/Throwable;"
 		}
 	}
 	return types

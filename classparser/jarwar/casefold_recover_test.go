@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	javaclassparser "github.com/yaklang/javajive/classparser"
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 )
 
@@ -29,14 +30,34 @@ func TestCaseFoldAndIllegalFilenameRecovery(t *testing.T) {
 	}{
 		{"D0/A.class", buildMinimalClassBytes("D0/A")},
 		{"D0/a.class", buildMinimalClassBytes("D0/a")},
-		{"?/??.class", buildMinimalClassBytes("?/??")},
+		{"D0/A.Java/Foo.class", buildMinimalClassBytes("D0/Foo")},
 	})
 	src := t23WriteArchive(t, archive, ".jar")
-
-	strictDst := t.TempDir()
-	if err := AutoDecompile(src, strictDst); err == nil {
-		t.Fatal("strict AutoDecompile unexpectedly accepted case-fold collision")
+	for _, structured := range []bool{false, true} {
+		dst := t.TempDir()
+		if _, err := AutoDecompileWithOptions(src, dst, ArchiveOptions{Mode: javaclassparser.Precision, Structured: structured}); err != nil {
+			t.Fatalf("precision export (structured=%v): %v", structured, err)
+		}
+		files := t23Files(t, dst)
+		isolated := 0
+		for _, file := range files {
+			if strings.Contains(file, "/__case") {
+				isolated++
+			}
+		}
+		if len(files) != 3 || isolated != 2 {
+			t.Fatalf("expected all three sources and two isolated paths, got %v", files)
+		}
 	}
+	archive = t23ZipOrdered(t, []struct {
+		name string
+		body []byte
+	}{
+		{"D0/A.class", buildMinimalClassBytes("D0/A")},
+		{"D0/a.class", buildMinimalClassBytes("D0/a")},
+		{"?/??.class", buildMinimalClassBytes("?/??")},
+	})
+	src = t23WriteArchive(t, archive, ".jar")
 
 	recoverDst := t.TempDir()
 	if _, err := AutoDecompileWithOptions(src, recoverDst, ArchiveOptions{
@@ -125,7 +146,7 @@ func TestBestEffortEscapesIllegalJavaPackageDirectories(t *testing.T) {
 		t.Fatalf("structured RetainUnprovedSource failed: %v", err)
 	}
 	wantOutputs := map[string]bool{
-		"sources/_u266b/A.java":                  false,
+		"sources/_u266b/A.java":                 false,
 		"sources/WEB-INF/classes/_u266b/B.java": false,
 		"resources/res/\u266b/note.txt":         false,
 	}

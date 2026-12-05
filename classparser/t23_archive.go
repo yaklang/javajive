@@ -25,12 +25,13 @@ func ArchiveOptionsFrom(opts DecompileOptions) filesys.ArchiveOptions {
 		budget = filesys.WrapWorkBudget(work, lim)
 	}
 	return filesys.ArchiveOptions{
-		Limits:        lim,
-		Work:          work,
-		Budget:        budget,
-		Context:       opts.Context,
-		TargetRelease: opts.TargetRelease,
-		SafeArchive:   true,
+		Limits:                  lim,
+		Work:                    work,
+		Budget:                  budget,
+		Context:                 opts.Context,
+		TargetRelease:           opts.TargetRelease,
+		SafeArchive:             true,
+		AllowCaseFoldCollisions: true,
 	}
 }
 

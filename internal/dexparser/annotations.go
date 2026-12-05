@@ -266,8 +266,7 @@ func (p *parser) stringArrayElement(annotation model.Annotation, name, field str
 }
 
 // translateSystemAnnotations folds DEX system annotations into class metadata
-// that the classfile can express. Annotations whose JVM form needs a newer
-// classfile version than the builder emits are dropped deliberately.
+// that the classfile can express.
 func (p *parser) translateSystemAnnotations(c *model.Class) error {
 	kept := c.Annotations[:0]
 	for _, annotation := range c.Annotations {
@@ -326,10 +325,10 @@ func (p *parser) translateSystemAnnotations(c *model.Class) error {
 			if err := p.applyAnnotationDefaults(c, annotation); err != nil {
 				return err
 			}
-		default:
-			// MethodParameters, Record, PermittedSubclasses, NestHost and other
-			// post-Java-5 system annotations have no representation in a
-			// major-version-49 classfile and are dropped here.
+		case "Ldalvik/annotation/NestHost;", "Ldalvik/annotation/NestMembers;",
+			"Ldalvik/annotation/Record;", "Ldalvik/annotation/PermittedSubclasses;":
+			// Keep the encoded elements with their owning file's index tables.
+			kept = append(kept, annotation)
 		}
 	}
 	c.Annotations = kept
@@ -443,42 +442,12 @@ func (p *parser) applyInnerClass(c *model.Class, annotation model.Annotation) er
 	}
 	// The InnerClass annotation carries only the simple name and flags. The
 	// declaring class comes from a MemberClasses row on the outer class or an
-	// EnclosingClass annotation; fillInnerClassOuters links it afterwards
+	// EnclosingClass annotation; ReconcileInnerClasses links it afterwards
 	// instead of parsing "$" out of the descriptor.
 	c.InnerClasses = append(c.InnerClasses, model.InnerClass{
 		Inner: c.Descriptor, Name: name, Flags: flags,
 	})
 	return nil
-}
-
-// fillInnerClassOuters links nested classes to their declaring class using only
-// evidence present in the file: a MemberClasses row declared by the outer class,
-// or an EnclosingClass annotation on the nested class itself.
-func (p *parser) fillInnerClassOuters() {
-	memberOf := make(map[string]string)
-	for index := range p.file.Classes {
-		outer := &p.file.Classes[index]
-		for _, row := range outer.InnerClasses {
-			if row.Outer == outer.Descriptor && row.Inner != "" {
-				memberOf[row.Inner] = outer.Descriptor
-			}
-		}
-	}
-	for index := range p.file.Classes {
-		class := &p.file.Classes[index]
-		for row := range class.InnerClasses {
-			if class.InnerClasses[row].Outer != "" {
-				continue
-			}
-			if class.Enclosing != nil && class.Enclosing.Class != "" {
-				class.InnerClasses[row].Outer = class.Enclosing.Class
-				continue
-			}
-			if outer, ok := memberOf[class.Descriptor]; ok {
-				class.InnerClasses[row].Outer = outer
-			}
-		}
-	}
 }
 
 func protoDescriptor(proto model.Proto) (string, error) {

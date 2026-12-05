@@ -2505,6 +2505,8 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				}
 			}
 			switch {
+			case slices.Contains(code.ExceptionTypeIndexes, uint16(0)):
+				typ = types.NewJavaClass("java.lang.Throwable")
 			case len(multiTypes) > 1:
 				typ = types.NewMultiCatchType(multiTypes)
 			case len(multiTypes) == 1:
@@ -2691,6 +2693,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			// evaluation and local definitions remain available. The branch
 			// proof only controls adoption of that producer into the ternary.
 			if check == nil {
+				if cast.OriginPC >= int(entry.CurrentOffset) && cast.OriginPC < int(merge.CurrentOffset) {
+					return value
+				}
 				return resolved
 			}
 		} else {
@@ -3201,6 +3206,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 						continue
 					}
 				}
+				return fmt.Errorf("unsupported branch-local cast at stack join pc %d", mergeNode.CurrentOffset)
 			}
 			if os.Getenv("DEBUG_TERNARY") != "" {
 				log.Errorf("TERNARY %s.%s %v merge=%d offset=%d ifNodes=%d ok=%v sharedLeaf=%v middle=%v built=%d",

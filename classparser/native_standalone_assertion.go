@@ -18,7 +18,7 @@ type nativeStandaloneAssertion struct {
 }
 
 func (c *ClassObjectDumper) prepareNativeStandaloneAssertion() {
-	if c.nativeStandaloneAssertionOff || c.nativeStandaloneAssertion != nil || c.nativeAssertionProtocol() != nil || c.nativeCaptureFields != nil || c.nativeMethodLocalCurrent != nil || c.nativeMemberCurrent != nil || c.nativeEnumConstantCurrent != nil || c.obj == nil || c.obj.AccessFlags&0x2200 != 0 || c.options.TargetSourceVersion != 0 && c.options.TargetSourceVersion != 8 {
+	if c.nativeStandaloneAssertionOff || c.nativeStandaloneAssertion != nil || c.nativeAssertionProtocol() != nil || c.nativeCaptureFields != nil || c.nativeMethodLocalCurrent != nil || c.nativeMemberCurrent != nil || c.nativeEnumConstantCurrent != nil || c.obj == nil || c.obj.AccessFlags&0x2200 != 0 || c.options.TargetSourceVersion < 0 {
 		return
 	}
 	// Avoid a whole-method packet scan for classes without an assertion flag.
@@ -33,8 +33,9 @@ func (c *ClassObjectDumper) prepareNativeStandaloneAssertion() {
 		}
 		present = present || name == nativeAssertionField
 	}
-	physicalEnum := c.obj.AccessFlags&0x4000 != 0 && c.obj.GetSupperClassName() == "java/lang/Enum" && c.options.sourceConstructorLowering != nil && c.nativeEnumBacking != nil && c.nativeEnumBacking.object == c.obj
-	if !present || c.obj.AccessFlags&0x4000 != 0 && !physicalEnum || !physicalEnum && !nativeMemberTopLevelEvidence(c.obj, c.Work) || !nativeDeclarationNamesCompatible(c.obj, c.Work) {
+	enum := c.isGenuineEnum() && c.nativeEnumBacking != nil && c.nativeEnumBacking.object == c.obj
+	physicalEnum := enum && c.options.sourceConstructorLowering != nil
+	if !present || c.obj.AccessFlags&0x4000 != 0 && !enum || !physicalEnum && !nativeMemberTopLevelEvidence(c.obj, c.Work) || !nativeDeclarationNamesCompatible(c.obj, c.Work) {
 		return
 	}
 	// javac installs its flag before ordinary static initialization. The

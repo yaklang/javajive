@@ -221,7 +221,7 @@ func (p *parser) parseSection(off, totalLen uint64, is041 bool) (*model.File, er
 	if err := p.parseClasses(); err != nil {
 		return nil, err
 	}
-	p.fillInnerClassOuters()
+	ReconcileInnerClasses(p.file)
 	if err := p.checkAnnotationMethodMembership(); err != nil {
 		return nil, err
 	}

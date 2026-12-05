@@ -49,9 +49,6 @@ func translateAnnotations(file *model.File, annotations []model.Annotation) (tra
 					return out, err
 				}
 				out.defaultVal = &converted
-			default:
-				// InnerClass/EnclosingClass/EnclosingMethod/MemberClasses are
-				// class-level; post-Java-5 annotations are dropped deliberately.
 			}
 			continue
 		}

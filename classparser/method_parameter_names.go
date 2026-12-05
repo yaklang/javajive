@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -19,6 +20,14 @@ import (
 // missing name or duplicate spelling cannot be repaired while retaining the
 // original Parameter.getName()/isNamePresent() result.
 func (c *ClassObjectDumper) originalOrdinaryMethodParameterNames(method *MemberInfo, descriptor string) ([]string, bool) {
+	return c.readOrdinaryMethodParameterNames(method, descriptor, false)
+}
+
+func (c *ClassObjectDumper) ordinarySourceParameterNames(method *MemberInfo, descriptor string) ([]string, bool) {
+	return c.readOrdinaryMethodParameterNames(method, descriptor, c.options.Mode == Precision || c.options.RetainUnprovedSource)
+}
+
+func (c *ClassObjectDumper) readOrdinaryMethodParameterNames(method *MemberInfo, descriptor string, allowUnnamedSource bool) ([]string, bool) {
 	if c == nil || c.obj == nil || method == nil || !nativeProofWork(c.Work, 1) {
 		return nil, false
 	}
@@ -84,14 +93,33 @@ func (c *ClassObjectDumper) originalOrdinaryMethodParameterNames(method *MemberI
 	}
 	names := make([]string, len(physical))
 	seen := map[string]bool{}
+	unspellable := false
 	for i := range names {
 		entry := table.Info[1+4*i : 5+4*i]
 		index, flags := binary.BigEndian.Uint16(entry[:2]), binary.BigEndian.Uint16(entry[2:])
 		text, known := sourceBridgeUTF8(c.obj, index)
-		if !known || text == "" || flags & ^uint16(0x10) != 0 || !nativeProofWork(c.Work, int64(len(text))+1) || c.Work != nil && c.Work.CheckAlloc(int64(len(text))*8+128) != nil || !class_context.PreservesJava8Identifier(text) || seen[text] {
+		if !known || text == "" || flags & ^uint16(0x10) != 0 || !class_context.PreservesJava8Identifier(text) || seen[text] ||
+			allowUnnamedSource && strings.HasPrefix(text, "$this$") {
+			if !allowUnnamedSource || name == "<init>" {
+				return nil, false
+			}
+			unspellable = true
+			continue
+		}
+		if !nativeProofWork(c.Work, int64(len(text))+1) || c.Work != nil && c.Work.CheckAlloc(int64(len(text))*8+128) != nil {
 			return nil, false
 		}
 		names[i], seen[text] = text, true
+	}
+	if unspellable {
+		textWork := int64(0)
+		_, present, err := sourceParameterRows(c.obj, method, c.Work, &textWork)
+		if !present || err != nil {
+			return nil, false
+		}
+		for i := range names {
+			names[i] = fmt.Sprintf("var%d", i)
+		}
 	}
 	return names, true
 }
@@ -110,7 +138,7 @@ type ordinaryMethodParameterNameBinding struct {
 // local namespace allocation; the final header must retain those same IDs.
 // This grants no invocation, capture, initialization, or ownership permission.
 func (c *ClassObjectDumper) bindOrdinaryMethodParameterNames(method *MemberInfo, descriptor string, names []string, header []values.JavaValue) (*ordinaryMethodParameterNameBinding, bool) {
-	fresh, known := c.originalOrdinaryMethodParameterNames(method, descriptor)
+	fresh, known := c.ordinarySourceParameterNames(method, descriptor)
 	if !known {
 		return nil, false
 	}
@@ -162,7 +190,7 @@ func (c *ClassObjectDumper) ordinaryMethodParameterNamesClosed(binding *ordinary
 	if c == nil || c.obj == nil || binding.method == nil || len(binding.names) != len(binding.identities) {
 		return false
 	}
-	fresh, known := c.originalOrdinaryMethodParameterNames(binding.method, binding.descriptor)
+	fresh, known := c.ordinarySourceParameterNames(binding.method, binding.descriptor)
 	name, named := sourceBridgeUTF8(c.obj, binding.method.NameIndex)
 	if !known || !named || c.obj != binding.object || name != binding.name || !slices.Equal(binding.names, fresh) || len(header) != len(binding.identities) || c.FuncCtx == nil || c.CurrentMethod != binding.method || c.FuncCtx.FunctionName != binding.name || c.FuncCtx.CurrentMethodDesc != binding.descriptor || c.FuncCtx.IsStatic != (binding.method.AccessFlags&8 != 0) {
 		return false

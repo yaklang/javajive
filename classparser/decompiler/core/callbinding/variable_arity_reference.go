@@ -298,6 +298,19 @@ func (q *variableArityQuery) applicable(arguments, parameters []string, loose bo
 	return !unknown, !unknown
 }
 
+// FixedArgumentsApplicable checks loose invocation conversions for non-poly
+// source operands. An incomplete reference hierarchy leaves applicability unknown.
+func FixedArgumentsApplicable(arguments, parameters []string, provider Provider, work *workbudget.Budget) (bool, bool) {
+	if len(arguments) != len(parameters) {
+		return false, true
+	}
+	if provider == nil {
+		return false, false
+	}
+	q := variableArityQuery{provider: provider, work: work, remaining: 1 << 20, types: map[[2]string]variableArityTruth{}}
+	return q.applicable(arguments, parameters, true)
+}
+
 func (q *variableArityQuery) moreSpecific(a, b variableArityCandidate, arity int) (bool, bool) {
 	for i := 0; i < arity; i++ {
 		value, known := q.subtype(a.variableParameter(i), b.variableParameter(i))

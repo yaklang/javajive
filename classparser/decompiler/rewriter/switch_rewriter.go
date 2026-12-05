@@ -421,7 +421,7 @@ func externalSharedSwitchContinuation(manager *RewriteManager, owner *core.Node,
 		}
 		seen[start] = true
 		for exit := range caseBodyExitNodes(manager, owner, start) {
-			if exit == nil || labels[exit] || IsEndNode(exit) || exit.IsCatchStart || !exit.HasOriginPC || exit.OriginPC <= owner.OriginPC || utils.IsDominate(manager.DominatorMap, owner, exit) {
+			if exit == nil || labels[exit] || IsEndNode(exit) || exit.IsCatchStart || !exit.HasOriginPC || exit.OriginPC <= owner.OriginPC || manager.ownsNode(owner, exit) {
 				continue
 			}
 			counts[exit]++
@@ -496,28 +496,28 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	// even when all explicit cases return and none contributes a break edge.
 	// Keep the common expression after the condition; do not copy its effects
 	// into a default arm or let dominance-based collection discard it.
-	if def := caseMap.GetMust(switchLabel{Default: true}); externalSharedSwitchDefaultContinuation(manager, node, def) {
-		mergeNode = def
-		node.SwitchEmptyDefaultMerge = true
-	}
-	// Bug K: an EMPTY `default` whose target is the switch's natural exit/merge point. When no
-	// dominated non-start node was found as the merge (endNodes empty), the default's target node may
-	// itself BE the post-switch merge: every case body `break`s (goto) to it and the default/no-match
-	// edge falls straight through to it with no default body of its own. Because that node is the
-	// default's "start node" it was excluded from the merge search, so the old fallback treated it as
-	// the default BODY, dropped every case `break` (all cases fell through), and absorbed the
-	// post-switch code into `default:` (Base32 decode length miscomputed). Detect it precisely: the
-	// default target is a CONVERGENCE point reached by TWO OR MORE distinct case bodies inside the
-	// switch region (each case `break`s/`goto`s to it). A real default body, in contrast, is reached
-	// by at most ONE in-switch predecessor (the single case that falls through into it) plus the
-	// switch's own default edge - so requiring >=2 in-switch predecessors avoids misclassifying
-	// fall-through-into-default (case3 -> default body -> end) as the merge. An empty `default: break;`
-	// is equivalent to no default, so we promote that convergence node to the real merge - the unified
-	// break-insertion below then gives every case an explicit `break` and the post-switch code is
-	// emitted after the switch.
-	// A shared default continuation is stronger evidence than an arbitrary
-	// idom child. Other candidates can be interior fall-through conditions.
-	if def := caseMap.GetMust(switchLabel{Default: true}); def != nil && countOtherCasesExitingTo(manager, node, def, startNodes) >= 2 {
+	def := caseMap.GetMust(switchLabel{Default: true})
+	promoteDefault := externalSharedSwitchDefaultContinuation(manager, node, def) ||
+		def != nil && countOtherCasesExitingTo(manager, node, def, startNodes) >= 2
+	sharedTail := mergeNode != nil && def != nil && (promoteDefault || !manager.ownsNode(node, def)) &&
+		countOtherCasesExitingTo(manager, node, mergeNode, startNodes) >= 2 && switchTailReaches(manager, node, mergeNode, def)
+	if sharedTail {
+		// The default skips the shared tail. Give this bypass its own lexical
+		// destination before detaching the ordinary case-to-tail edges.
+		region := manager.primaryForwardRegion(node)
+		if region == nil || region.exit != def {
+			region = manager.insertForwardRegion(node, &forwardRegion{exit: def, label: manager.NewLoopLabel()})
+		}
+		for _, src := range slices.Clone(def.Source) {
+			if !manager.ownsNode(node, src) || manager.ownsNode(mergeNode, src) || encodedJumpTo(src, def) {
+				continue
+			}
+			jump := manager.NewNode(statements.NewSourceTransferStatement("break", region.label))
+			jump.AddNext(def)
+			jump.EncodedJumps = map[*core.Node]bool{def: true}
+			replaceNextInPlace(src, def, jump)
+		}
+	} else if promoteDefault {
 		mergeNode = def
 		node.SwitchEmptyDefaultMerge = true
 	}
@@ -573,8 +573,10 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			}
 		}
 	}
-	if shared := externalSharedSwitchContinuation(manager, node, startNodes); shared != nil {
-		mergeNode = shared
+	if !sharedTail {
+		if shared := externalSharedSwitchContinuation(manager, node, startNodes); shared != nil {
+			mergeNode = shared
+		}
 	}
 	if mergeNode != nil {
 		node.SwitchHasProvedMerge = true
@@ -584,7 +586,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		for len(pending) > 0 {
 			n := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
-			if n == nil || n == node || n == mergeNode || owned[n] || !manager.Dominates(node, n) {
+			if n == nil || n == node || n == mergeNode || sharedTail && n == def || owned[n] || !manager.ownsNode(node, n) {
 				continue
 			}
 			owned[n] = true
@@ -607,14 +609,14 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 				continue
 			}
 			// Preserve forward jumps from outside the switch that share its continuation.
-			if !owned[source] || !utils.IsDominate(manager.DominatorMap, node, source) {
+			if !owned[source] || !manager.ownsNode(node, source) {
 				continue
 			}
 			// Any predecessor equal to or dominated by mergeNode is a back-edge
 			// of a loop headed at mergeNode (control has already left this
 			// switch), never a case body exiting the switch. Rewriting it into
 			// a break leaf would sever that post-switch loop's back-edge.
-			if source == mergeNode || utils.IsDominate(manager.DominatorMap, mergeNode, source) {
+			if source == mergeNode || manager.ownsNode(mergeNode, source) {
 				continue
 			}
 			breakLabel := ""
@@ -670,10 +672,10 @@ func switchBreakNeedsLabel(manager *RewriteManager, owner, source, mergeNode *co
 		if sw == nil || sw == owner {
 			continue
 		}
-		if utils.IsDominate(manager.DominatorMap, owner, sw) &&
-			(sw == source || utils.IsDominate(manager.DominatorMap, sw, source)) {
+		if manager.ownsNode(owner, sw) &&
+			(sw == source || manager.ownsNode(sw, source)) {
 			if sw.SwitchHasProvedMerge && sw.MergeNode != nil &&
-				(source == sw.MergeNode || utils.IsDominate(manager.DominatorMap, sw.MergeNode, source)) {
+				(source == sw.MergeNode || manager.ownsNode(sw.MergeNode, source)) {
 				continue
 			}
 			return true
@@ -683,8 +685,8 @@ func switchBreakNeedsLabel(manager *RewriteManager, owner, source, mergeNode *co
 		if loop == nil || len(loop.Next) == 0 {
 			continue
 		}
-		if utils.IsDominate(manager.DominatorMap, owner, loop) &&
-			(loop == source || utils.IsDominate(manager.DominatorMap, loop, source)) {
+		if manager.ownsNode(owner, loop) &&
+			(loop == source || manager.ownsNode(loop, source)) {
 			if !manager.loopBody(loop, loop.Next[0], manager.LoopRegionReducible).Has(source) {
 				continue
 			}
@@ -701,13 +703,13 @@ func externalSharedSwitchDefaultContinuation(manager *RewriteManager, owner, tar
 	loop := sharedSwitchContinuationLoop(manager, owner, target)
 	if manager == nil || owner == nil || target == nil || !owner.HasOriginPC || !target.HasOriginPC || target.OriginPC <= owner.OriginPC ||
 		target.HideNext != nil || target.IsCatchStart || target.IsTryCatch || target.IsCircle || target.IsInCircle && loop == nil ||
-		len(target.EncodedJumps) != 0 || utils.IsDominate(manager.DominatorMap, owner, target) ||
+		len(target.EncodedJumps) != 0 || manager.ownsNode(owner, target) ||
 		!(sameProtectedMembership(manager.RootNode, owner, target) || sharedReturnOperandProtection(manager, owner, target)) {
 		return false
 	}
 	external := false
 	for _, predecessor := range target.Source {
-		if predecessor == owner || utils.IsDominate(manager.DominatorMap, owner, predecessor) {
+		if predecessor == owner || manager.ownsNode(owner, predecessor) {
 			continue
 		}
 		if encodedJumpTo(predecessor, target) {
@@ -729,7 +731,7 @@ func externalSharedSwitchDefaultContinuation(manager *RewriteManager, owner, tar
 			}
 			seen[n] = true
 			if _, conditional := n.Statement.(*statements.ConditionStatement); conditional &&
-				utils.IsDominate(manager.DominatorMap, n, owner) && utils.IsDominate(manager.DominatorMap, n, predecessor) && utils.IsDominate(manager.DominatorMap, n, target) {
+				manager.ownsNode(n, owner) && manager.ownsNode(n, predecessor) && manager.ownsNode(n, target) {
 				owned = true
 				break
 			}
@@ -782,7 +784,7 @@ func externalSharedSwitchDefaultContinuation(manager *RewriteManager, owner, tar
 			// A continue of this exact enclosing loop is an abrupt switch
 			// exit. Preserve the edge for loop lowering; it does not enter
 			// the switch's shared normal continuation.
-			if loop != nil && next == loop && !terminal && utils.IsDominate(manager.DominatorMap, loop, source) {
+			if loop != nil && next == loop && !terminal && manager.ownsNode(loop, source) {
 				continue
 			}
 			if next == target {
@@ -794,7 +796,7 @@ func externalSharedSwitchDefaultContinuation(manager *RewriteManager, owner, tar
 			if terminal && IsEndNode(next) {
 				continue
 			}
-			if next == nil || terminal || !utils.IsDominate(manager.DominatorMap, owner, next) || IsEndNode(next) || !visit(next) {
+			if next == nil || terminal || !manager.ownsNode(owner, next) || IsEndNode(next) || !visit(next) {
 				return false
 			}
 		}
@@ -818,7 +820,7 @@ func splitExternalSharedSwitchReturns(manager *RewriteManager, owner *core.Node)
 	type edge struct{ source, target *core.Node }
 	var edges []edge
 	core.WalkGraph(owner, func(source *core.Node) ([]*core.Node, error) {
-		if source != owner && !utils.IsDominate(manager.DominatorMap, owner, source) {
+		if source != owner && !manager.ownsNode(owner, source) {
 			return nil, nil
 		}
 		for _, target := range source.Next {
@@ -826,7 +828,7 @@ func splitExternalSharedSwitchReturns(manager *RewriteManager, owner *core.Node)
 			if !ok || len(target.Source) < 2 || target.HideNext != nil ||
 				target.IsTryCatch || target.IsCatchStart || target.IsCircle || target.IsInCircle ||
 				len(target.EncodedJumps) != 0 || encodedJumpTo(source, target) ||
-				utils.IsDominate(manager.DominatorMap, owner, target) {
+				manager.ownsNode(owner, target) {
 				continue
 			}
 			if ret.JavaValue != nil {
@@ -865,8 +867,11 @@ func splitExternalSharedSwitchReturns(manager *RewriteManager, owner *core.Node)
 
 func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	startSwitchNode := node
-	if err := SwitchRewriter1(manager, node); err != nil {
-		return err
+	if !node.SwitchPrepared {
+		if err := SwitchRewriter1(manager, node); err != nil {
+			return err
+		}
+		manager.refreshDominatorsShared()
 	}
 	//switchNode := node
 	middleStatement := node.Statement.(*statements.MiddleStatement)
@@ -1105,7 +1110,36 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	// second, unconditional transfer after normally completing cases.
 	markEncodedJumps(switchNode, bodyNodes)
 
-	return nil
+	return finishForwardRegion(manager, node, switchNode)
+}
+
+// Only normal forward paths within this switch witness a skipped tail.
+// In particular a path back through the switch or through an enclosing loop
+// must not turn a case-to-case fall-through into a forward block exit.
+func switchTailReaches(m *RewriteManager, owner, tail, def *core.Node) bool {
+	if m.ownsNode(def, owner) || m.ownsNode(def, tail) {
+		return false
+	}
+	seen := map[*core.Node]bool{}
+	stack := []*core.Node{tail}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[n] || n == owner || !m.ownsNode(owner, n) {
+			continue
+		}
+		seen[n] = true
+		for _, next := range n.Next {
+			if encodedJumpTo(n, next) {
+				continue
+			}
+			if next == def {
+				return true
+			}
+			stack = append(stack, next)
+		}
+	}
+	return false
 }
 
 // Removing GOTOs and lowering loop edges can map distinct physical switch

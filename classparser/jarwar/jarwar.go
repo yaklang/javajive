@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/yaklang/javajive/classparser"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -25,8 +26,7 @@ type JarWar struct {
 	ManifestMF JarManifest
 	fs         *javaclassparser.JarFS
 
-	bestEffort  bool
-	writtenFold map[string]int
+	bestEffort bool
 
 	// 存储反编译失败的文件列表
 	failedDecompiledFiles map[string]struct{}
@@ -117,7 +117,7 @@ func (j *JarWar) DumpToLocalFileSystem(dir string) error {
 	}
 
 	var tasks []dumpTask
-	if err := j.collectDumpTasks(dir, ".", &tasks); err != nil {
+	if err := j.collectDumpTasks(dir, ".", &tasks, &caseFoldPaths{}); err != nil {
 		return fmt.Errorf("archive file system dump failed: %w", err)
 	}
 	if len(tasks) == 0 {
@@ -188,30 +188,13 @@ func (j *JarWar) recordFailedFile(visiblePath string) {
 	j.failedFilesLock.Unlock()
 }
 
-func (j *JarWar) bestEffortOutputPath(rel string) string {
-	return j.bestEffortDisambiguate(sanitizeBestEffortPath(rel))
-}
-
-func (j *JarWar) bestEffortClassOutputPath(rel string) string {
-	return j.bestEffortDisambiguate(sanitizeBestEffortClassPath(rel))
-}
-
-func (j *JarWar) bestEffortDisambiguate(sanitized string) string {
-	j.failedFilesLock.Lock()
-	defer j.failedFilesLock.Unlock()
-	if j.writtenFold == nil {
-		j.writtenFold = make(map[string]int)
-	}
-	return disambiguateCaseFoldPath(sanitized, j.writtenFold)
-}
-
-func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask) error {
+func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, paths *caseFoldPaths) error {
 	entries, err := j.fs.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("read archive directory %q: %w", directory, err)
 	}
 	for _, entry := range entries {
-		entryPath := filepath.ToSlash(filepath.Join(directory, entry.Name()))
+		entryPath := path.Join(directory, javaclassparser.EntryOriginalName(entry))
 		info, statErr := j.fs.Stat(entryPath)
 		if statErr != nil {
 			if j.bestEffort {
@@ -225,6 +208,8 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask) err
 			outDir := entryPath
 			if j.bestEffort {
 				outDir = sanitizeBestEffortPath(entryPath)
+			} else {
+				outDir = disambiguateCaseFoldPath(outDir, paths, true)
 			}
 			target, joinErr := SafeJoin(root, outDir)
 			if joinErr != nil {
@@ -240,34 +225,28 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask) err
 					return fmt.Errorf("create archive directory %q: %w", entryPath, mkdirErr)
 				}
 			}
-			if walkErr := j.collectDumpTasks(root, entryPath, tasks); walkErr != nil {
+			if walkErr := j.collectDumpTasks(root, entryPath, tasks, paths); walkErr != nil {
 				return walkErr
 			}
 			continue
 		}
 
-		actualPath := entryPath
-		if filepath.Ext(actualPath) == ".java" {
-			if _, err := j.fs.ReadRawFile(actualPath); err != nil {
-				actualPath = strings.TrimSuffix(actualPath, ".java") + ".class"
-			}
-		}
-		isClass := filepath.Ext(actualPath) == ".class"
-		outPath := entryPath
+		isClass := filepath.Ext(entryPath) == ".class"
+		outPath := path.Join(directory, entry.Name())
 		if isClass {
-			outPath = strings.TrimSuffix(actualPath, ".class") + ".java"
+			outPath = strings.TrimSuffix(entryPath, ".class") + ".java"
 		}
 		if j.bestEffort {
 			if isClass {
-				outPath = j.bestEffortClassOutputPath(outPath)
+				outPath = sanitizeBestEffortClassPath(outPath)
 			} else {
-				outPath = j.bestEffortOutputPath(outPath)
+				outPath = sanitizeBestEffortPath(outPath)
 			}
 		}
 		*tasks = append(*tasks, dumpTask{
 			visiblePath: entryPath,
-			entryPath:   actualPath,
-			outPath:     outPath,
+			entryPath:   entryPath,
+			outPath:     disambiguateCaseFoldPath(outPath, paths, false),
 			isClass:     isClass,
 		})
 	}
@@ -455,22 +434,63 @@ func isWindowsReservedDeviceName(stem string) bool {
 	return false
 }
 
-func disambiguateCaseFoldPath(rel string, used map[string]int) string {
-	if used == nil {
-		return rel
-	}
-	lower := strings.ToLower(rel)
-	if used[lower] == 0 {
-		used[lower] = 1
-		return rel
-	}
-	dir, base := path.Split(rel)
-	for n := 2; ; n++ {
-		candidate := fmt.Sprintf("%s__case%d/%s", dir, n, base)
-		candLower := strings.ToLower(candidate)
-		if used[candLower] == 0 {
-			used[candLower] = 1
-			return candidate
+type caseFoldPaths struct {
+	exactFiles map[string]bool
+	used       map[string]bool
+	dirs       map[string]string
+	next       map[string]int
+}
+
+func outputPathFold(path string) string {
+	return strings.Map(func(r rune) rune {
+		key := unicode.ToUpper(r)
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			key = min(key, unicode.ToUpper(next))
 		}
+		return key
+	}, path)
+}
+
+func disambiguateCaseFoldPath(rel string, paths *caseFoldPaths, directory bool) string {
+	if paths.used == nil {
+		paths.used = make(map[string]bool)
+		paths.dirs = make(map[string]string)
+		paths.next = make(map[string]int)
+		paths.exactFiles = make(map[string]bool)
 	}
+	if !directory {
+		paths.exactFiles[rel] = true
+	}
+	requested, parent := "", ""
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		requested = path.Join(requested, part)
+		isDir := i < len(parts)-1 || directory
+		if existing, ok := paths.dirs[requested]; isDir && ok {
+			parent = existing
+			continue
+		}
+		candidate := path.Join(parent, part)
+		key := outputPathFold(candidate)
+		if paths.used[key] {
+			n := max(paths.next[parent], 2)
+			for ; ; n++ {
+				isolation := path.Join(parent, fmt.Sprintf("__case%d", n))
+				folded := outputPathFold(isolation)
+				if !paths.used[folded] {
+					paths.used[folded] = true
+					paths.next[parent] = n + 1
+					candidate = path.Join(isolation, part)
+					key = path.Join(folded, outputPathFold(part))
+					break
+				}
+			}
+		}
+		paths.used[key] = true
+		if isDir {
+			paths.dirs[requested] = candidate
+		}
+		parent = candidate
+	}
+	return parent
 }

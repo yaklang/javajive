@@ -228,6 +228,9 @@ type Method struct {
 	// PolyZeroRegisters records which 32-bit JVM local categories each
 	// polymorphic-zero register requires in lowering.
 	PolyZeroRegisters []uint8
+	// PolyZeroDefinitions identifies the demanded local kinds for each zero
+	// definition or copying move, independently of other register lifetimes.
+	PolyZeroDefinitions map[int]uint8
 }
 
 func contextFor(in Input) Context {

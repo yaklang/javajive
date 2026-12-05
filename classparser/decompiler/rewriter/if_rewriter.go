@@ -42,15 +42,19 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 	// like a second region exit until its selected edge has its own owner.
 	materializeForwardRegionExits(manager, ifNode)
 	sealOwnerForwardRegionArmExits(manager, ifNode)
-	err := CalcEnd(manager.DominatorMap, ifNode)
-	if err != nil {
-		return err
-	}
 	// A dominated successor can already be outside an enclosing try. Keep
 	// its original boundary live before either arm consumes that successor.
 	protectedStops := typedProtectedIfCollectionStops(manager, ifNode)
 	forwardStops := pendingForwardRegionExits(manager, ifNode)
 	trueNode, falseNode := ifBranchNodes(ifNode)
+	// Only shared terminal arms below consume the local merge. Decide before
+	// detaching successors, while the original predecessor counts are live.
+	ifNode.MergeNode = nil
+	if trueNode != nil && falseNode != nil && trueNode != falseNode && len(trueNode.Source) > 1 && len(falseNode.Source) > 1 {
+		if err := CalcEnd(manager.DominatorMap, ifNode); err != nil {
+			return err
+		}
+	}
 	var sharedTarget *core.Node
 	if trueNode == falseNode {
 		sharedTarget = trueNode
@@ -549,98 +553,57 @@ func __CalcEnd(domTree map[*core.Node][]*core.Node, ifNode *core.Node) error {
 	ifNode.MergeNode = mergeNode
 	return nil
 }
-func CalcEnd(domTree map[*core.Node][]*core.Node, ifNode *core.Node) error {
+func CalcEnd(_ map[*core.Node][]*core.Node, ifNode *core.Node) error {
 	if ifNode == nil {
 		return nil
 	}
 	ifNode.MergeNode = nil
-	trueNode, falseNode := ifBranchNodes(ifNode)
-	if trueNode == nil || falseNode == nil {
+	a, b := ifBranchNodes(ifNode)
+	if a == nil || b == nil {
 		return nil
 	}
-
-	domTree = GenerateDominatorTree(ifNode)
-	doms := domTree[ifNode]
-	switch len(doms) {
-	case 1:
-		ok1 := false
-		if trueNode != nil {
-			err := core.WalkGraph[*core.Node](trueNode, func(node *core.Node) ([]*core.Node, error) {
-				if node == ifNode {
-					return nil, nil
-				}
-				if node == doms[0] {
-					ok1 = true
-					return nil, nil
-				}
-				return node.Next, nil
-			})
-			if err != nil {
-				return err
+	// A closed two-edge diamond has exactly the two entries and their join
+	// as immediate children, even if the join leads into a loop.
+	if len(ifNode.Next) == 2 && a != b && a != ifNode && b != ifNode &&
+		(a == ifNode.Next[0] && b == ifNode.Next[1] || a == ifNode.Next[1] && b == ifNode.Next[0]) &&
+		len(a.Next) == 1 && len(b.Next) == 1 && a.Next[0] == b.Next[0] &&
+		a.Next[0] != ifNode && a.Next[0] != a && a.Next[0] != b {
+		ifNode.MergeNode = a.Next[0]
+		return nil
+	}
+	var graph statementGraphSnapshot
+	graph.build(ifNode)
+	// Paths through the head again begin a new decision. Cutting these edges
+	// preserves rooted dominance and gives the reachability queries that boundary.
+	for i, row := range graph.succs {
+		kept := row[:0]
+		for _, next := range row {
+			if next != 0 {
+				kept = append(kept, next)
 			}
 		}
-		ok2 := false
-		if falseNode != nil {
-			err := core.WalkGraph[*core.Node](falseNode, func(node *core.Node) ([]*core.Node, error) {
-				if node == ifNode {
-					return nil, nil
-				}
-				if node == doms[0] {
-					ok2 = true
-					return nil, nil
-				}
-				return node.Next, nil
-			})
-			if err != nil {
-				return err
+		graph.succs[i] = kept
+	}
+	parents := immediateDominators(graph.succs, reverseEdges(graph.succs), 0)
+	var children []*core.Node
+	for i := 1; i < len(parents); i++ {
+		if parents[i] == 0 {
+			children = append(children, graph.nodes[i])
+			if len(children) > 3 {
+				return nil
 			}
 		}
-
-		if ok1 && ok2 {
-			ifNode.MergeNode = doms[0]
-		}
-	case 2:
-		for _, dom := range doms {
-			ok1 := false
-			err := core.WalkGraph[*core.Node](trueNode, func(node *core.Node) ([]*core.Node, error) {
-				if node == ifNode {
-					return nil, nil
-				}
-				if node == dom {
-					ok1 = true
-					return nil, nil
-				}
-				return node.Next, nil
-			})
-			if err != nil {
-				return err
+	}
+	for _, child := range children {
+		if len(children) == 3 {
+			if child == a || child == b {
+				continue
 			}
-			ok2 := false
-			err = core.WalkGraph[*core.Node](falseNode, func(node *core.Node) ([]*core.Node, error) {
-				if node == ifNode {
-					return nil, nil
-				}
-				if node == dom {
-					ok2 = true
-					return nil, nil
-				}
-				return node.Next, nil
-			})
-			if err != nil {
-				return err
-			}
-			if ok1 && ok2 {
-				ifNode.MergeNode = dom
-				break
-			}
+		} else if a == ifNode || b == ifNode || !graph.CanReach(a, child) || !graph.CanReach(b, child) {
+			continue
 		}
-	case 3:
-		candidates := utils2.NodeFilter(doms, func(node *core.Node) bool {
-			return node != trueNode && node != falseNode
-		})
-		if len(candidates) > 0 {
-			ifNode.MergeNode = candidates[0]
-		}
+		ifNode.MergeNode = child
+		break
 	}
 	return nil
 }

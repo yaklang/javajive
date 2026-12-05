@@ -66,11 +66,11 @@ func RecoverCatchAllFinally(tr *statements.TryCatchStatement) (*FinallyRegion, b
 		}
 	}
 	body := finallyWithoutEnd(tr.CatchBodies[last])
-	if len(body) == 0 || len(body) > 9 || tr.Exception[last] == nil {
+	if len(body) == 0 || len(body) > maxCleanupStatements+1 || tr.Exception[last] == nil {
 		return nil, false
 	}
 	cleanup, ok := finallyHandlerCleanup(body, tr.Exception[last], h.ProtectedRanges)
-	if !ok || len(cleanup) == 0 {
+	if !ok || len(cleanup) == 0 || len(cleanup) > maxCleanupStatements {
 		return nil, false
 	}
 	excluded := append([]*values.JavaRef{}, tr.Exception...)
@@ -81,7 +81,7 @@ func RecoverCatchAllFinally(tr *statements.TryCatchStatement) (*FinallyRegion, b
 	scope := append([]statements.Statement(nil), queue...)
 	scope = append(scope, tr.CatchBodies[last]...)
 	seen := map[statements.Statement]bool{}
-	for len(queue) > 0 && len(seen) < 256 {
+	for len(queue) > 0 && len(seen) < 1024 {
 		st := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
 		if st == nil || seen[st] {
@@ -115,7 +115,7 @@ func RecoverCatchAllFinally(tr *statements.TryCatchStatement) (*FinallyRegion, b
 	if !sameFinallyCleanupBlock(rows, cleanup, cleanup, excluded, scope) {
 		return nil, false
 	}
-	p := finallyProof{cleanup: cleanup, rows: rows, excluded: excluded, scope: scope, remaining: 256, allowContinuation: true}
+	p := finallyProof{cleanup: cleanup, rows: rows, excluded: excluded, scope: scope, remaining: 1024, allowContinuation: true}
 	// The try arm is protected by every typed catch, whereas catch bodies are
 	// protected only by the raw catch-all. Preserve that distinction for folded
 	// calls and casts, not just the PC of their enclosing statement.

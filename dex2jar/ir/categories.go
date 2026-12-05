@@ -207,6 +207,11 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				continue
 			}
 			record = append(record, item)
+			// A reference use does not define the register. Preserve the
+			// descriptor from its definitions and wait for unresolved loop edges.
+			if category.Kind == Reference && (state[register].Kind == Reference || state[register].Kind == Unknown) {
+				continue
+			}
 			merged, _, err := mergeCategory(state[register], category)
 			if err != nil {
 				if !final {

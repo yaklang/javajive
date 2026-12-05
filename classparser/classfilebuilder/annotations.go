@@ -396,3 +396,77 @@ func classIndexFor(pool *ConstantPool, descriptor string) (uint16, error) {
 	}
 	return pool.Class(name)
 }
+
+// RecordComponent describes one JVMS §4.7.30 record_component_info entry.
+type RecordComponent struct {
+	Name, Descriptor, Signature string
+	Visible, Invisible          []Annotation
+}
+
+// RecordAttribute encodes a JVMS §4.7.30 Record attribute payload, including
+// per-component Signature and RuntimeVisible/InvisibleAnnotations sub-attributes.
+func RecordAttribute(pool *ConstantPool, components []RecordComponent) ([]byte, error) {
+	if len(components) > math.MaxUint16 {
+		return nil, fmt.Errorf("record component count %d exceeds 65535", len(components))
+	}
+	out := &byteWriter{}
+	out.u2(uint16(len(components)))
+	for _, c := range components {
+		nameIdx, err := pool.UTF8(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		descIdx, err := pool.UTF8(c.Descriptor)
+		if err != nil {
+			return nil, err
+		}
+		out.u2(nameIdx)
+		out.u2(descIdx)
+		type rawAttr struct {
+			name uint16
+			data []byte
+		}
+		var attrs []rawAttr
+		if c.Signature != "" {
+			sigPayload, err := encodeSignature(pool, c.Signature)
+			if err != nil {
+				return nil, err
+			}
+			sigName, err := pool.UTF8("Signature")
+			if err != nil {
+				return nil, err
+			}
+			attrs = append(attrs, rawAttr{name: sigName, data: sigPayload})
+		}
+		for i, set := range [][]Annotation{c.Visible, c.Invisible} {
+			if len(set) == 0 {
+				continue
+			}
+			if len(set) > math.MaxUint16 {
+				return nil, fmt.Errorf("record component %q annotation count %d exceeds 65535", c.Name, len(set))
+			}
+			body := &byteWriter{}
+			body.u2(uint16(len(set)))
+			for _, annotation := range set {
+				if err := writeAnnotation(pool, body, annotation); err != nil {
+					return nil, err
+				}
+			}
+			attrName, err := pool.UTF8([]string{"RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"}[i])
+			if err != nil {
+				return nil, err
+			}
+			attrs = append(attrs, rawAttr{name: attrName, data: body.data})
+		}
+		out.u2(uint16(len(attrs)))
+		for _, attr := range attrs {
+			if err := validateAttributePayloadLength(uint64(len(attr.data))); err != nil {
+				return nil, err
+			}
+			out.u2(attr.name)
+			out.u4(uint32(len(attr.data)))
+			out.bytes(attr.data)
+		}
+	}
+	return out.data, nil
+}

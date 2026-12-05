@@ -78,7 +78,7 @@ func (m *MethodIR) Canonical() string {
 	handlers := append([]Handler(nil), m.Handlers...)
 	sort.Slice(handlers, func(i, j int) bool { return handlers[i].Order < handlers[j].Order })
 	for _, h := range handlers {
-		fmt.Fprintf(&b, "handler %d [%d,%d)->%d type=%d\n", h.Order, h.StartPC, h.EndPC, h.HandlerPC, h.CatchType)
+		fmt.Fprintf(&b, "handler %d [%d,%d)->%d type=%d class=%q\n", h.Order, h.StartPC, h.EndPC, h.HandlerPC, h.CatchType, h.CatchClass)
 	}
 	vals := append([]Value(nil), m.Values...)
 	sort.Slice(vals, func(i, j int) bool { return vals[i].ID < vals[j].ID })

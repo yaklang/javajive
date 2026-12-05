@@ -33,7 +33,6 @@ func decompileArchiveStructured(from, to string, options ArchiveOptions) (Archiv
 		Work:          options.Work,
 		TargetRelease: options.TargetRelease,
 	})
-	archiveOptions.AllowCaseFoldCollisions = options.RetainUnprovedSource
 	zipFS, err := filesys.NewZipFSFromLocalWithOptions(from, filesys.WithArchiveOptions(archiveOptions))
 	if err != nil {
 		return ArchiveReport{}, fmt.Errorf("open archive %q: %w", from, err)
@@ -50,10 +49,7 @@ func decompileArchiveStructured(from, to string, options ArchiveOptions) (Archiv
 	}
 
 	var report ArchiveReport
-	var usedFold map[string]int
-	if options.RetainUnprovedSource {
-		usedFold = make(map[string]int)
-	}
+	usedFold := &caseFoldPaths{}
 	exportErr := exportStructuredArchive(to, decompiler, "", 0, options.MaxAnalysisUpdates, options.RetainUnprovedSource, usedFold, &report)
 	closeErr := decompilerOwner.Close()
 	if exportErr != nil {
@@ -103,11 +99,11 @@ func prepareStructuredRoot(root string) error {
 	return nil
 }
 
-func exportStructuredArchive(root string, decompiler *javaclassparser.JarFS, archivePath string, depth, maxAnalysisUpdates int, retainUnproved bool, usedFold map[string]int, report *ArchiveReport) error {
+func exportStructuredArchive(root string, decompiler *javaclassparser.JarFS, archivePath string, depth, maxAnalysisUpdates int, retainUnproved bool, usedFold *caseFoldPaths, report *ArchiveReport) error {
 	return walkStructuredDirectory(root, decompiler, ".", archivePath, depth, maxAnalysisUpdates, retainUnproved, usedFold, report)
 }
 
-func walkStructuredDirectory(root string, decompiler *javaclassparser.JarFS, directory, archivePath string, depth, maxAnalysisUpdates int, retainUnproved bool, usedFold map[string]int, report *ArchiveReport) error {
+func walkStructuredDirectory(root string, decompiler *javaclassparser.JarFS, directory, archivePath string, depth, maxAnalysisUpdates int, retainUnproved bool, usedFold *caseFoldPaths, report *ArchiveReport) error {
 	entries, err := decompiler.ReadDir(directory)
 	if err != nil {
 		return fmt.Errorf("read archive directory %q: %w", provenancePath(archivePath, cleanArchivePath(directory)), err)
@@ -136,7 +132,7 @@ func walkStructuredDirectory(root string, decompiler *javaclassparser.JarFS, dir
 	return nil
 }
 
-func exportNestedArchive(root string, parent *javaclassparser.JarFS, entryPath, parentArchive string, depth, maxAnalysisUpdates int, retainUnproved bool, usedFold map[string]int, report *ArchiveReport) error {
+func exportNestedArchive(root string, parent *javaclassparser.JarFS, entryPath, parentArchive string, depth, maxAnalysisUpdates int, retainUnproved bool, usedFold *caseFoldPaths, report *ArchiveReport) error {
 	parentZip := parent.ZipFS
 	raw, err := parentZip.ReadFile(entryPath)
 	if err != nil {
@@ -145,10 +141,11 @@ func exportNestedArchive(root string, parent *javaclassparser.JarFS, entryPath, 
 	provenance := provenancePath(parentArchive, entryPath)
 	outputPath := path.Join(structuredArchivesRoot, provenance)
 	if retainUnproved {
-		outputPath = disambiguateCaseFoldPath(sanitizeBestEffortPath(outputPath), usedFold)
-	} else if err := reserveStructuredOutput(report, outputPath); err != nil {
-		return err
+		outputPath = sanitizeBestEffortPath(outputPath)
+	} else if usedFold.exactFiles[outputPath] {
+		return pathRejected("structured output collision")
 	}
+	outputPath = disambiguateCaseFoldPath(outputPath, usedFold, false)
 	if err := writeStructuredFile(root, outputPath, raw); err != nil {
 		return fmt.Errorf("preserve nested archive %q: %w", provenance, err)
 	}
@@ -176,7 +173,7 @@ func exportNestedArchive(root string, parent *javaclassparser.JarFS, entryPath, 
 	return nil
 }
 
-func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryPath, archivePath string, retainUnproved bool, usedFold map[string]int, report *ArchiveReport) error {
+func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryPath, archivePath string, retainUnproved bool, usedFold *caseFoldPaths, report *ArchiveReport) error {
 	outcome, err := decompiler.ReadClassOutcome(entryPath)
 	if err != nil {
 		return fmt.Errorf("read archive entry %q: %w", provenancePath(archivePath, entryPath), err)
@@ -209,31 +206,17 @@ func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryP
 		if kind == "source" {
 			sanitized = sanitizeBestEffortClassPath(outputPath)
 		}
-		outputPath = disambiguateCaseFoldPath(sanitized, usedFold)
-	} else if err := reserveStructuredOutput(report, outputPath); err != nil {
-		return err
+		outputPath = sanitized
+	} else if usedFold.exactFiles[outputPath] {
+		return pathRejected("structured output collision")
 	}
+	outputPath = disambiguateCaseFoldPath(outputPath, usedFold, false)
 	if err := writeStructuredFile(root, outputPath, data); err != nil {
 		return fmt.Errorf("write archive entry %q: %w", provenancePath(archivePath, entryPath), err)
 	}
 	entryReport.Kind = kind
 	entryReport.OutputPath = outputPath
 	report.Entries = append(report.Entries, entryReport)
-	return nil
-}
-
-func reserveStructuredOutput(report *ArchiveReport, outputPath string) error {
-	folded := strings.ToLower(outputPath)
-	for _, entry := range report.Entries {
-		if strings.ToLower(entry.OutputPath) == folded {
-			return pathRejected("structured output collision")
-		}
-	}
-	for _, archive := range report.Archives {
-		if strings.ToLower(archive.OutputPath) == folded {
-			return pathRejected("structured output collision")
-		}
-	}
 	return nil
 }
 
