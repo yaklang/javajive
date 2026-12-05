@@ -415,6 +415,7 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 		lowerPolicy = lower.StubUnsupportedMethods
 	case FailureRecover:
 		lowerPolicy = lower.Recover
+		recoverDesugaredSignatures(app, hierarchy)
 		for _, diag := range synthesizeR8InlinedConstructors(app, hierarchy) {
 			appendConversionDiagnostic(&detailed, diag)
 			detailed.Summary.Warnings++

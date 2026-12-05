@@ -4,7 +4,143 @@ import (
 	"slices"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
+
+// A normal jump may resume at the first protected instruction. A jump into
+// the interior needs instruction-level dispatch because wrapping its target
+// in a try node would run the preceding protected statements as well.
+func (d *Decompiler) closedTryEntries(in *StructuringEvidence) (bool, error) {
+	var stats ExceptionIndexStats
+	sweep, err := newExceptionSweep(ExceptionTableAsRanges(d.ExceptionTable), d.Work, &stats)
+	if err != nil {
+		return false, err
+	}
+	g := d.semanticCFG
+	for _, op := range g.Nodes {
+		if !in.reachable[op] {
+			continue
+		}
+		pc := op.CurrentOffset
+		if err := sweep.advanceTo(pc, d.Work, &stats); err != nil {
+			return false, err
+		}
+		for _, i := range g.incoming[op] {
+			edge := g.Edges[i]
+			if edge.Kind == EdgeException || edge.Kind == EdgeFallthrough || !in.reachable[edge.From] {
+				continue
+			}
+			if err := d.Work.Charge(workbudget.CounterGraphScans, int64(len(sweep.active)+1)); err != nil {
+				return false, err
+			}
+			for _, j := range sweep.active {
+				row := sweep.table[j]
+				from := edge.From.CurrentOffset
+				if pc != row.StartPc && (from < row.StartPc || from >= row.EndPc) {
+					return false, nil
+				}
+			}
+		}
+	}
+	return true, nil
+}
+
+func (d *Decompiler) privateCatchEntry(op *OpCode) bool {
+	if !isReferenceStoreOpcodeForDispatch(op) && op.Instr.OpCode != OP_POP {
+		return false
+	}
+	for _, i := range d.semanticCFG.incoming[op] {
+		if d.semanticCFG.Edges[i].Kind != EdgeException {
+			return false
+		}
+	}
+	return true
+}
+
+// Seed the stack before building any handler operand, including operands
+// captured by render closures. Normal predecessors assign their own stack
+// word on their selected edge. Each catch adapter owns its exceptional word.
+func (d *Decompiler) pushDispatchCatch(in *StructuringEvidence, op *OpCode, sim *StackSimulationImpl) {
+	pc := op.CurrentOffset
+	typ := in.catchTypes[pc]
+	shared := false
+	for _, i := range d.semanticCFG.incoming[op] {
+		e := d.semanticCFG.Edges[i]
+		if e.Kind != EdgeException && in.reachable[e.From] {
+			shared = true
+			break
+		}
+	}
+	sim.stackEntry = NewEmptyStackEntry()
+	value := values.NewCaughtExceptionValue(int(pc), typ)
+	if op.Instr.OpCode == OP_POP && !shared {
+		sim.Push(value)
+		return
+	}
+	local := sim.NewVar(value)
+	local.Val = nil // Each selected ingress supplies its runtime value.
+	in.Bindings[pc], in.stackInputs[pc] = local, local
+	web := d.ActiveSSA.CatchByHandlerPC[pc].Destination
+	if web > 0 {
+		if !shared && in.WebRefs[web] == nil && d.ActiveSSA.Webs[web].ParamSlot < 0 {
+			in.WebRefs[web] = local
+		} else if r, _ := d.perSiteWebRef(sim, web, typ); r != nil && r != local {
+			in.CatchWebRefs[pc] = r
+		}
+	}
+	d.disFoldRef = append(d.disFoldRef, local)
+	sim.Push(local)
+}
+
+// A normal predecessor can bring a different reference to a handler PC.
+// Determine the carrier's declaration from all reachable ingresses before
+// checking the operands of any handler (including a backward transfer).
+func (d *Decompiler) joinDispatchCatchInputs(in *StructuringEvidence) error {
+	g := d.semanticCFG
+	for _, op := range g.Nodes {
+		ref := in.Bindings[op.CurrentOffset]
+		if ref == nil {
+			continue
+		}
+		if err := d.Work.Charge(workbudget.CounterGraphScans, int64(1+len(g.incoming[op]))); err != nil {
+			return err
+		}
+		for _, i := range g.incoming[op] {
+			e := g.Edges[i]
+			if e.Kind == EdgeException || !in.reachable[e.From] {
+				continue
+			}
+			top := e.From.StackEntry
+			if top == nil || top.parent == nil || top.parent.parent != nil || top.value == nil {
+				return ErrSSALoweringCoverage
+			}
+			if values.IsNullLiteral(values.UnpackSoltValue(top.value)) {
+				continue
+			}
+			src := slotDeclType(top.value)
+			if src == nil || !boundaryStackValueIsReference(top.value) {
+				return ErrSSALoweringCoverage
+			}
+			name, _ := types.ClassFQNOf(src)
+			prev, _ := types.ClassFQNOf(ref.Type())
+			supers := d.FunctionContext.SiblingSuperTypes
+			if !src.IsArray() && types.IsReferenceSubtypeBridged(name, prev, supers) {
+				continue
+			}
+			lub := types.CommonSuperTypeVia(ref.Type(), src, supers)
+			if lub == nil {
+				lub = types.NewJavaClass("java.lang.Object")
+				if !src.IsArray() && types.IsReferenceSubtypeBridged(name, "java.lang.Throwable", supers) && types.IsReferenceSubtypeBridged(prev, "java.lang.Throwable", supers) {
+					lub = types.NewJavaClass("java.lang.Throwable")
+				}
+			}
+			ref.ResetVarType(lub)
+		}
+	}
+	return nil
+}
 
 type loweredTryDispatch struct {
 	anchor *Node

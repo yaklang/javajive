@@ -234,7 +234,7 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, pat
 		isClass := filepath.Ext(entryPath) == ".class"
 		outPath := path.Join(directory, entry.Name())
 		if isClass {
-			outPath = strings.TrimSuffix(entryPath, ".class") + ".java"
+			outPath = archiveJavaPath(entryPath)
 		}
 		if j.bestEffort {
 			if isClass {
@@ -253,9 +253,18 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, pat
 	return nil
 }
 
+func archiveJavaPath(entry string) string {
+	stem := strings.TrimSuffix(entry, path.Ext(entry))
+	if strings.HasSuffix(stem, "$-CC") {
+		base := path.Base(stem)
+		stem = strings.TrimSuffix(stem, base) + class_context.SafeIdentifier(base)
+	}
+	return stem + ".java"
+}
+
 func (j *JarWar) executeDumpTask(root string, task dumpTask) error {
 	if task.isClass {
-		decompiled, err := j.fs.ReadFile(task.entryPath)
+		outcome, err := j.fs.ReadClassOutcome(task.entryPath)
 		if err != nil {
 			j.recordFailedFile(task.visiblePath)
 			if j.bestEffort {
@@ -264,6 +273,10 @@ func (j *JarWar) executeDumpTask(root string, task dumpTask) error {
 			}
 			return fmt.Errorf("decompile archive entry %q: %w", task.entryPath, err)
 		}
+		if outcome.Folded {
+			return nil
+		}
+		decompiled := outcome.Source
 		if err := j.writeFlatFile(root, task.outPath, decompiled); err != nil {
 			if j.bestEffort {
 				log.Warnf("write archive entry %q failed: %v", task.entryPath, err)

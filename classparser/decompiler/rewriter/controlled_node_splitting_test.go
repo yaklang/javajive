@@ -116,6 +116,128 @@ func TestControlledNodeSplittingRollback(t *testing.T) {
 	}
 }
 
+func TestSplitCapturesDeferredPredicate(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		m := splitFixture()
+		c := m.RootNode.Next[0].Statement.(*statements.ConditionStatement)
+		condition := values.NewBinaryExpression(c.Condition, c.Condition, "&&", c.Condition.Type())
+		use := values.NewTernaryExpression(nil, c.Condition, c.Condition)
+		c.Condition = condition
+		c.BindTernaryCondition(use)
+		if fail {
+			m.Work = workbudget.New(context.Background(), workbudget.Limits{MaxNodeCopies: 1})
+		}
+		ok, err := m.ControlledNodeSplitting()
+		if fail {
+			if ok || !workbudget.Is(err) || use.Condition != nil {
+				t.Fatalf("failed split published a predicate: %v, %v", ok, err)
+			}
+			continue
+		}
+		ref, bound := use.Condition.(*values.JavaRef)
+		if !ok || err != nil || !bound || !ref.IsStackMergePhi() {
+			t.Fatalf("missing captured predicate: %v %v %T", ok, err, use.Condition)
+		}
+		count := 0
+		for _, n := range reachableGraphNodes(m.RootNode) {
+			if a, ok := n.Statement.(*statements.AssignStatement); ok && a.LeftValue == ref {
+				count++
+				branch := n.Next[0].Statement.(*statements.ConditionStatement)
+				if branch.Condition != ref || branch.Callback != nil {
+					t.Fatal("split branch recomputes predicate")
+				}
+			}
+		}
+		if count != 2 {
+			t.Fatalf("captured definitions = %d", count)
+		}
+	}
+}
+
+func TestSplitCopiesClosedExceptionBlocks(t *testing.T) {
+	local := values.NewJavaRef(newTestVariable(), nil, types.NewJavaClass("java.lang.Object"))
+	ex := values.NewJavaRef(newTestVariable(), nil, types.NewJavaClass("java.lang.Exception"))
+	assign := &statements.AssignStatement{LeftValue: local, JavaValue: ex}
+	region := statements.NewTryCatchStatement(nil, [][]statements.Statement{{assign}})
+	region.Exception = []*values.JavaRef{ex}
+	region.Handlers = []statements.CatchHandler{{EntryPC: 9, ProtectedRanges: [][2]int{{1, 5}}}}
+	region.EntryInitializers = []*statements.AssignStatement{{LeftValue: local, JavaValue: values.JavaNull, HasOriginPC: true}}
+	sync := statements.NewSynchronizedStatementFromMonitor(statements.NewOriginalMonitorStatement("monitor_enter", local, 0, 0), []statements.Statement{region})
+	work := workbudget.New(context.Background(), workbudget.Limits{})
+	st, ok := cloneSplitStatement(sync, work)
+	if !ok || work.Used(workbudget.CounterNodeCopies) < 5 || work.Used(workbudget.CounterASTDepth) < 3 {
+		t.Fatal("closed protected AST was not copied and charged")
+	}
+	c := st.(*statements.SynchronizedStatement)
+	r := c.Body[0].(*statements.TryCatchStatement)
+	a := r.CatchBodies[0][0].(*statements.AssignStatement)
+	if _, ok := c.OriginalMonitorEnterPC(); !ok || c.Argument != local || a.LeftValue != local || r.Exception[0] == ex || a.JavaValue != r.Exception[0] ||
+		r.EntryInitializers[0] == region.EntryInitializers[0] || r.EntryInitializers[0].LeftValue != local {
+		t.Fatal("copied handler lost its lexical scope or monitor")
+	}
+	r.Handlers[0].ProtectedRanges[0][0]++
+	a.JavaValue = local
+	if region.Handlers[0].ProtectedRanges[0][0] != 1 || assign.JavaValue != ex {
+		t.Fatal("handler copies alias mutable AST")
+	}
+
+	m := splitFixture()
+	for _, port := range slices.Clone(m.RootNode.Next) {
+		block := core.NewNode(sync)
+		block.Id, block.OriginPC, block.HasOriginPC = port.Id+10, port.OriginPC, true
+		for _, from := range slices.Clone(port.Source) {
+			from.ReplaceNext(port, block)
+		}
+		block.AddNext(port)
+	}
+	split, err := m.ControlledNodeSplitting()
+	if err != nil || !split {
+		t.Fatalf("SESE blocks in a two-entry loop: split=%t error=%v", split, err)
+	}
+	var blocks, copies int
+	for _, n := range reachableGraphNodes(m.RootNode) {
+		if st, ok := n.Statement.(*statements.SynchronizedStatement); ok {
+			blocks++
+			if st != sync {
+				copies++
+			}
+		}
+	}
+	if blocks != 3 || copies != 1 {
+		t.Fatalf("protected blocks=%d distinct copies=%d", blocks, copies)
+	}
+}
+
+func TestPerSiteCapturesDeferredPredicate(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		value := values.NewJavaLiteral(true, types.NewJavaPrimer(types.JavaBoolean))
+		c := statements.NewConditionStatement(value, values.NEQ)
+		use := values.NewTernaryExpression(nil, value, value)
+		c.BindTernaryCondition(use)
+		in := &core.StructuringEvidence{PerSite: true, Blocks: []core.StructuringBlock{
+			{PC: 0, Ops: []statements.Statement{c}, Edges: []core.StructuringEdge{
+				{Key: core.ActiveSSAEdgeKey{Kind: core.EdgeFallthrough, To: 1}},
+				{Key: core.ActiveSSAEdgeKey{Kind: core.EdgeTaken, To: 2}},
+			}},
+			{PC: 1, Ops: []statements.Statement{statements.NewReturnStatement(use)}},
+			{PC: 2, Ops: []statements.Statement{statements.NewReturnStatement(value)}},
+		}}
+		m := splitFixture()
+		root := m.RootNode
+		if fail {
+			in.Blocks[2].Ops = nil
+		}
+		err := m.StructureControlFlow(in, false)
+		if fail {
+			if err == nil || use.Condition != nil || m.RootNode != root {
+				t.Fatal("failed projection published predicate capture")
+			}
+		} else if ref, ok := use.Condition.(*values.JavaRef); err != nil || !ok || !ref.IsStackMergePhi() {
+			t.Fatalf("missing per-site capture: %v %T", err, use.Condition)
+		}
+	}
+}
+
 func TestControlledNodeSplittingCopiesReducedConstituents(t *testing.T) {
 	m := splitFixture()
 	a, b := m.RootNode.Next[0], m.RootNode.Next[1]

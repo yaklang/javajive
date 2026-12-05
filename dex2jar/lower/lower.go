@@ -804,6 +804,9 @@ func addMethod(file *model.File, class *model.Class, method *model.EncodedMethod
 	}
 
 	member := builder.AddMethod(access, method.Method.Name, descriptor)
+	if method.Signature != "" {
+		builder.SetMethodSignature(member, method.Signature)
+	}
 	if annotations := methodAnnotationsOf(class, method.MethodIndex); len(annotations) > 0 {
 		translated, err := translateAnnotations(file, annotations)
 		if err != nil {

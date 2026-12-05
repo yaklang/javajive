@@ -186,15 +186,16 @@ func instructionConstraints(method *Method, file *model.File, index int, current
 			}
 		}
 	case instruction.Opcode >= 0x44 && instruction.Opcode <= 0x51:
-		// The element type is not encoded in the instruction: DEX tracks it in
-		// the array register's type, which the category analysis carries. A known
-		// null reference is also legal under the JVM verifier (it throws NPE at
-		// runtime) and produces Null/default-width values.
+		// The boolean and byte opcodes specify an exact array type even when
+		// the register has an erased descriptor or is null.
 		array := current[instruction.Regs[1]]
 		isNullArray := array.Kind == Null || (array.Kind == Reference && array.Descriptor == "")
 		component := ""
 		arrCategory := Category{Kind: Reference, Descriptor: array.Descriptor}
-		if len(array.Descriptor) >= 2 && array.Descriptor[0] == '[' {
+		if expected := BooleanOrByteArrayDescriptor(instruction.Opcode); expected != "" {
+			arrCategory.Descriptor = expected
+			component = expected[1:]
+		} else if len(array.Descriptor) >= 2 && array.Descriptor[0] == '[' {
 			component = array.Descriptor[1:]
 		} else if isNullArray {
 			arrCategory = refCategory

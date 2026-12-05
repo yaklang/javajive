@@ -1631,11 +1631,12 @@ func filledArrayShape(component string) (classfilebuilder.Opcode, int, string, e
 }
 
 func (l *methodLowerer) emitArray(instruction *ir.Instruction) error {
-	// The element type comes from the array register's flow type; DEX does not
-	// encode it in the instruction.
 	array := l.method.CategoryAt(l.index, instruction.Regs[1])
+	expected := ir.BooleanOrByteArrayDescriptor(instruction.Opcode)
 	component := ""
-	if len(array.Descriptor) >= 2 && array.Descriptor[0] == '[' {
+	if expected != "" {
+		component = expected[1:]
+	} else if len(array.Descriptor) >= 2 && array.Descriptor[0] == '[' {
 		component = array.Descriptor[1:]
 	} else if array.Kind != ir.Null && !(array.Kind == ir.Reference && array.Descriptor == "") {
 		return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("array register v%d has no array type", instruction.Regs[1]))
@@ -1645,6 +1646,13 @@ func (l *methodLowerer) emitArray(instruction *ir.Instruction) error {
 		return methodDiagnostic(l.method.Context, instruction, "", err)
 	}
 	l.loadAs(instruction.Regs[1], classfilebuilder.RefLocal)
+	if expected != "" && array.Descriptor != expected {
+		constant, err := l.builder.Pool().Class(expected)
+		if err != nil {
+			return methodDiagnostic(l.method.Context, instruction, "", err)
+		}
+		l.code.CP(classfilebuilder.CHECKCAST, constant)
+	}
 	l.loadAs(instruction.Regs[2], classfilebuilder.IntLocal)
 	if instruction.Opcode <= 0x4a {
 		l.code.Emit(op)

@@ -26,10 +26,15 @@ type StructuringEvidence struct {
 	Blocks         []StructuringBlock
 	EntryMoves     []statements.Statement
 	Bindings       map[uint16]*values.JavaRef
+	CatchWebRefs   map[uint16]*values.JavaRef
+	ArgumentLocals []*values.JavaRef
 	WebRefs        map[int]*values.JavaRef
 	MoveWebs       map[int]bool
 	certified      bool
 	reachable      map[*OpCode]bool
+	stackInputs    map[uint16]*values.JavaRef
+	catchTypes     map[uint16]types.JavaType
+	argumentSites  map[uint16]bool
 }
 
 type StructuringSite struct {
@@ -83,10 +88,28 @@ func (d *Decompiler) StructuringInput() *StructuringEvidence {
 func (d *Decompiler) certifyStructuring() error {
 	g := d.semanticCFG
 	input := g.structuring
+	if input == nil && d.ActiveSSA != nil && len(d.ActiveSSA.CatchByHandlerPC) != 0 {
+		for _, n := range g.Nodes {
+			if _, handler := d.ActiveSSA.CatchAtHandlerPC(n.CurrentOffset); !handler {
+				continue
+			}
+			if err := d.Work.Charge(workbudget.CounterGraphScans, int64(len(g.incoming[n])+1)); err != nil {
+				return err
+			}
+			if !d.privateCatchEntry(n) {
+				input = &StructuringEvidence{PerSite: true}
+				g.structuring = input
+				break
+			}
+		}
+	}
 	if input == nil {
 		return nil
 	}
 	input.reachable = map[*OpCode]bool{}
+	localRegions := !input.PerSite && input.Normal != nil && input.Layout == nil && d.ActiveSSA != nil &&
+		d.FunctionContext != nil && d.FunctionContext.FunctionName != "<init>"
+	privateHandlers := map[*OpCode]bool{}
 	todo := []*OpCode{g.Nodes[0]}
 	for len(todo) > 0 {
 		op := todo[len(todo)-1]
@@ -98,13 +121,44 @@ func (d *Decompiler) certifyStructuring() error {
 		if err := d.Work.Charge(workbudget.CounterGraphScans, int64(len(g.outgoing[op])+1)); err != nil {
 			return err
 		}
+		var switchEntries map[*OpCode]bool
+		if localRegions && len(d.ExceptionTable) != 0 && IsSwitchOpcode(op.Instr.OpCode) {
+			switchEntries = make(map[*OpCode]bool)
+		}
 		for _, i := range g.outgoing[op] {
 			e := g.Edges[i]
 			todo = append(todo, e.To)
-			if e.Kind == EdgeException {
-				input.PerSite = true
+			if switchEntries != nil && e.Kind != EdgeException {
+				// A shared default/case port has multiple switch roles after
+				// splitting. Keep those roles on original instruction edges.
+				if switchEntries[e.To] {
+					input.PerSite = true
+				}
+				switchEntries[e.To] = true
+			}
+			if e.Kind == EdgeException && !input.PerSite {
+				if site, ok := d.ActiveSSA.SiteAtPC(op.CurrentOffset); ok && len(site.Moves) != 0 {
+					input.PerSite = true
+					continue
+				}
+				private, checked := privateHandlers[e.To]
+				if localRegions && !checked {
+					if err := d.Work.Charge(workbudget.CounterGraphScans, int64(len(g.incoming[e.To])+1)); err != nil {
+						return err
+					}
+					private = d.privateCatchEntry(e.To)
+					privateHandlers[e.To] = private
+				}
+				input.PerSite = !private
 			}
 		}
+	}
+	if localRegions && !input.PerSite && len(d.ExceptionTable) != 0 {
+		closed, err := d.closedTryEntries(input)
+		if err != nil {
+			return err
+		}
+		input.PerSite = !closed
 	}
 	if !input.PerSite {
 		input.certified = d.ActiveSSA != nil
@@ -114,22 +168,12 @@ func (d *Decompiler) certifyStructuring() error {
 		return nil
 	}
 	if d.ActiveSSA == nil {
-		return g.IrreducibleError
+		return fmt.Errorf("%w: per-site projection requires verified frames", ErrSSALoweringCoverage)
 	}
-	for _, op := range g.Nodes {
-		if !input.reachable[op] {
-			continue
-		}
-		if _, handler := d.ActiveSSA.CatchAtHandlerPC(op.CurrentOffset); !handler {
-			continue
-		}
-		for _, i := range g.incoming[op] {
-			e := g.Edges[i]
-			if e.Kind != EdgeException && input.reachable[e.From] {
-				return fmt.Errorf("unsupported_irreducible_control_flow: mixed normal and catch stack entry at PC %d", op.CurrentOffset)
-			}
-		}
-	}
+	input.stackInputs = map[uint16]*values.JavaRef{}
+	input.catchTypes = map[uint16]types.JavaType{}
+	input.CatchWebRefs = map[uint16]*values.JavaRef{}
+	typedRows := map[int]bool{}
 	input.Sites = map[uint16]StructuringSite{}
 	input.Bindings = map[uint16]*values.JavaRef{}
 	var stats ExceptionIndexStats
@@ -181,6 +225,17 @@ func (d *Decompiler) certifyStructuring() error {
 			typ := types.NewJavaClass("java.lang.Throwable")
 			if h.CatchType != 0 {
 				typ = d.GetValueFromPool(int(h.CatchType)).Type()
+			}
+			if !typedRows[i] {
+				typedRows[i] = true
+				joined := typ
+				if previous := input.catchTypes[h.HandlerPc]; previous != nil {
+					joined = types.CommonSuperTypeVia(previous, typ, d.FunctionContext.SiblingSuperTypes)
+					if name, known := types.ClassFQNOf(joined); !known || !types.IsReferenceSubtypeBridged(name, "java.lang.Throwable", d.FunctionContext.SiblingSuperTypes) {
+						joined = types.NewJavaClass("java.lang.Throwable")
+					}
+				}
+				input.catchTypes[h.HandlerPc] = joined
 			}
 			site.Types = append(site.Types, typ)
 			site.Effective = append(site.Effective, row)
@@ -588,6 +643,9 @@ func (d *Decompiler) dispatchWebBindings() map[int]*values.JavaRef {
 
 func (d *Decompiler) projectDispatchOperations(nodes []*Node) error {
 	g, input, p := d.semanticCFG, d.StructuringInput(), d.ActiveSSA
+	if err := d.joinDispatchCatchInputs(input); err != nil {
+		return err
+	}
 	input.DelegationPC = d.ConstructorDelegationPC()
 	byPC := map[uint16][]statements.Statement{}
 	for _, n := range nodes {
@@ -663,52 +721,44 @@ func (d *Decompiler) projectDispatchOperations(nodes []*Node) error {
 			}
 			input.Sites[pc] = site
 		}
-		if len(input.Sites[pc].Effective) > 0 && len(ops) == 0 && op.Instr.OpCode != OP_NEW {
+		if len(input.Sites[pc].Effective) > 0 && len(ops) == 0 && op.Instr.OpCode != OP_NEW && !input.argumentSites[pc] {
 			return fmt.Errorf("unsupported_irreducible_control_flow: missing protected evaluation at PC %d", pc)
 		}
-		if _, handler := p.CatchByHandlerPC[pc]; handler {
-			switch {
-			case input.Bindings[pc] != nil:
-				// The first operation reads the caught object from its dedicated
-				// stack binding. Keep that operation in the handler's own state.
-			case op.Instr.OpCode == OP_POP && len(op.stackConsumed) == 1:
-				v, _ := values.UnpackSoltValue(op.stackConsumed[0]).(*values.CustomValue)
-				if v == nil {
-					return fmt.Errorf("missing discarded catch at PC %d", pc)
-				}
-				origin, known := v.SourceCaughtExceptionEntry()
-				if !known || origin != int(pc) {
-					return fmt.Errorf("unproved discarded catch at PC %d", pc)
-				}
-				ops = nil
-			case isReferenceStoreOpcodeForDispatch(op) && len(ops) == 0 && p.DeadLocalStorePCs[pc]:
-				// No subsequent execution can read the handler's discarded web.
-			case isReferenceStoreOpcodeForDispatch(op) && len(ops) == 1:
-				a, ok := ops[0].(*statements.AssignStatement)
-				if !ok {
-					return fmt.Errorf("unknown handler assignment at PC %d", pc)
-				}
-				r, ok := a.LeftValue.(*values.JavaRef)
-				v, _ := values.UnpackSoltValue(a.JavaValue).(*values.CustomValue)
-				if !ok || v == nil {
-					return fmt.Errorf("missing caught value at PC %d", pc)
-				}
-				origin, known := v.SourceCaughtExceptionEntry()
-				if !known || origin != int(pc) {
-					return fmt.Errorf("unproved catch at PC %d", pc)
-				}
-				input.Bindings[pc] = r
-				ops = nil
-			default:
+		if input.catchTypes[pc] != nil && input.Bindings[pc] == nil {
+			if op.Instr.OpCode != OP_POP || len(op.stackConsumed) != 1 {
 				return fmt.Errorf("unsupported_irreducible_control_flow: unresolved handler entry at PC %d", pc)
 			}
+			v, _ := values.UnpackSoltValue(op.stackConsumed[0]).(*values.CustomValue)
+			origin, known := v.SourceCaughtExceptionEntry()
+			if !known || origin != int(pc) {
+				return fmt.Errorf("unproved discarded catch at PC %d", pc)
+			}
+			ops = nil
 		}
 		b := StructuringBlock{PC: pc, Ops: ops, Negative: op.Negative}
 		for _, i := range g.outgoing[op] {
 			e := g.Edges[i]
 			if e.Kind != EdgeException {
 				key := ActiveSSAEdgeKey{From: pc, To: e.To.CurrentOffset, Kind: e.Kind, CaseValue: e.CaseValue, HandlerOrder: e.HandlerOrder}
-				b.Edges = append(b.Edges, StructuringEdge{key, actions[key]})
+				schedule := actions[key]
+				if ref := input.stackInputs[key.To]; ref != nil {
+					// Save the normal predecessor's stack word before parallel
+					// local moves can clobber its source. Catch adapters write
+					// the same binding only on an exceptional transfer.
+					top := op.StackEntry
+					if top == nil || top.parent == nil || input.Bindings[key.To] != nil && top.parent.parent != nil || !d.boundaryStackWordSupported(top.value, op) {
+						return fmt.Errorf("%w: normal stack input at PC %d", ErrSSALoweringCoverage, key.To)
+					}
+					if input.Bindings[key.To] != nil && !values.IsNullLiteral(values.UnpackSoltValue(top.value)) {
+						src, ok := types.ClassFQNOf(slotDeclType(top.value))
+						dst, known := types.ClassFQNOf(ref.Type())
+						if dst != "java.lang.Object" && (!ok || !known || !types.IsReferenceSubtypeBridged(src, dst, d.FunctionContext.SiblingSuperTypes)) {
+							return fmt.Errorf("%w: normal handler operand at PC %d", ErrSSALoweringCoverage, key.To)
+						}
+					}
+					schedule = append([]statements.Statement{&statements.AssignStatement{LeftValue: ref, JavaValue: top.value}}, schedule...)
+				}
+				b.Edges = append(b.Edges, StructuringEdge{key, schedule})
 				delete(actions, key)
 			}
 		}
@@ -738,8 +788,159 @@ func isReferenceStoreOpcodeForDispatch(op *OpCode) bool {
 	return c == OP_ASTORE || c >= OP_ASTORE_0 && c <= OP_ASTORE_3
 }
 
+// The uninitialized identity may travel through stack permutations, but may
+// not be captured by a local or an opaque expression before initialization.
+func allocationLocalOperations(n *OpCode, ops []statements.Statement, allocation *values.NewExpression) bool {
+	var pending []values.JavaValue
+	if isLocalStoreOpcode(n.Instr.OpCode) {
+		pending = append(pending, n.stackConsumed...)
+	}
+	for _, st := range ops {
+		switch s := st.(type) {
+		case *statements.AssignStatement:
+			ref, ok := s.LeftValue.(*values.JavaRef)
+			if !ok || ref == nil || ref.StackVar != nil || ref.CustomValue != nil || s.ArrayMember != nil {
+				return false
+			}
+			pending = append(pending, s.JavaValue)
+		case *values.JavaExpression:
+			if n.Instr.OpCode != OP_IINC || (s.Op != values.INC && s.Op != values.DEC) {
+				return false
+			}
+			pending = append(pending, s)
+		default:
+			return false
+		}
+	}
+	for visits := 0; len(pending) > 0; visits++ {
+		v := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visits >= 256 || v == allocation {
+			return false
+		}
+		children, known := values.Children(v)
+		if !known || len(children)+len(pending) > 256 {
+			return false
+		}
+		pending = append(pending, children...)
+	}
+	return true
+}
+
+// Put consecutive, same-typed local copies on the argument that receives
+// their value. Keep the destination locals for subsequent arguments and for
+// reads after the constructor. Commit only after every operation is placed.
+func (d *Decompiler) bindAllocationArguments(call *values.FunctionCallExpression, ops map[uint16][]statements.Statement, pcs []uint16) bool {
+	if len(pcs) > 128 || len(call.Arguments) == 0 {
+		return false
+	}
+	if site, ok := d.ActiveSSA.SiteAtPC(uint16(call.OriginPC)); ok && len(site.Moves) != 0 {
+		return false
+	}
+	var writes []*statements.AssignStatement
+	for _, pc := range pcs {
+		for _, op := range ops[pc] {
+			a, ok := op.(*statements.AssignStatement)
+			if !ok {
+				e, ok := op.(*values.JavaExpression)
+				if !ok || len(e.Values) != 2 || e.Op != values.INC && e.Op != values.DEC {
+					return false
+				}
+				operator := values.ADD
+				if e.Op == values.DEC {
+					operator = values.SUB
+				}
+				a = &statements.AssignStatement{LeftValue: e.Values[0], JavaValue: values.NewBinaryExpression(e.Values[0], e.Values[1], operator, e.Typ)}
+			}
+			r, ok := a.LeftValue.(*values.JavaRef)
+			if !ok || r == nil || r.Type() == nil || r.CustomValue != nil || r.StackVar != nil || a.ArrayMember != nil || a.JavaValue == nil || a.Final || len(writes) >= 128 {
+				return false
+			}
+			writes = append(writes, a)
+		}
+	}
+	args := slices.Clone(call.Arguments)
+	var locals []*values.JavaRef
+	arg := 0
+	for i := 0; i < len(writes); {
+		value := writes[i].JavaValue
+		aliases := map[values.JavaValue]bool{}
+		for {
+			a := writes[i]
+			ref := a.LeftValue.(*values.JavaRef)
+			value = &values.AssignmentExpression{Target: ref, Value: value, OriginPC: a.OriginPC, HasOriginPC: a.HasOriginPC}
+			aliases[ref] = true
+			if a.IsFirst {
+				locals = append(locals, ref)
+			}
+			i++
+			if i == len(writes) || !aliases[values.UnpackSoltValue(writes[i].JavaValue)] || !boundaryStackTypeEquivalent(ref.Type(), writes[i].LeftValue.Type()) {
+				break
+			}
+		}
+		for arg < len(args) && !aliases[values.UnpackSoltValue(args[arg])] {
+			if _, literal := values.UnpackSoltValue(args[arg]).(*values.JavaLiteral); !literal {
+				return false
+			}
+			arg++
+		}
+		if arg == len(args) {
+			return false
+		}
+		args[arg] = value
+		arg++
+	}
+	in := d.StructuringInput()
+	call.Arguments = args
+	in.ArgumentLocals = append(in.ArgumentLocals, locals...)
+	if in.argumentSites == nil {
+		in.argumentSites = map[uint16]bool{}
+	}
+	for _, pc := range pcs {
+		in.argumentSites[pc] = true
+	}
+	return true
+}
+
+// Pure local arithmetic can precede an allocation if allocation failure
+// cannot enter a handler that observes those local writes.
+func (d *Decompiler) independentAllocationLocals(ops map[uint16][]statements.Statement, pcs []uint16, site StructuringSite) bool {
+	for _, typ := range site.Types {
+		name, known := types.ClassFQNOf(typ)
+		if !known || !types.IsReferenceSubtypeBridged(name, "java.lang.Exception", d.FunctionContext.SiblingSuperTypes) {
+			return false
+		}
+	}
+	for _, pc := range pcs {
+		for _, st := range ops[pc] {
+			if e, ok := st.(*values.JavaExpression); ok && (e.Op == values.INC || e.Op == values.DEC) {
+				continue
+			}
+			a, ok := st.(*statements.AssignStatement)
+			if !ok || a.ArrayMember != nil {
+				return false
+			}
+			if _, ok := a.LeftValue.(*values.JavaRef); !ok {
+				return false
+			}
+			if effects, _ := values.InspectValue(a.JavaValue); effects != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.Statement) error {
 	g, in := d.semanticCFG, d.StructuringInput()
+	edgeCopies := map[uint16]bool{}
+	if in.PerSite {
+		for _, a := range d.ActiveSSA.Assigns {
+			if a.Split || len(a.Moves) != 0 {
+				edgeCopies[a.Edge.From] = true
+			}
+		}
+	}
 	for _, op := range g.Nodes {
 		if !in.reachable[op] || op.Instr.OpCode != OP_NEW {
 			continue
@@ -760,22 +961,39 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 		if site, ok := d.ActiveSSA.SiteAtPC(pc); ok && len(site.Moves) != 0 {
 			return fail()
 		}
+		var argumentPCs []uint16
+		hasStore, movable := false, !in.Sites[init.CurrentOffset].Dynamic
 		for n := op; n != init; {
 			if err := d.Work.Charge(workbudget.CounterGraphScans, int64(1+len(g.outgoing[n]))); err != nil {
 				return err
 			}
 			if in.PerSite && n != op {
+				if len(ops[n.CurrentOffset]) > 0 {
+					argumentPCs = append(argumentPCs, n.CurrentOffset)
+				}
 				isSnapshotOnly := len(ops[n.CurrentOffset]) > 0 && len(d.evaluationSnapshots[n]) == len(ops[n.CurrentOffset])
 				sameSite := slices.Equal(in.Sites[n.CurrentOffset].Effective, in.Sites[init.CurrentOffset].Effective)
 				siteSpills := false
 				if s, ok := d.ActiveSSA.SiteAtPC(n.CurrentOffset); ok && len(s.Moves) != 0 {
 					siteSpills = true
 				}
-				if isLocalStoreOpcode(n.Instr.OpCode) || n.Instr.OpCode == OP_IINC {
-					return fail()
+				localOps := isLocalStoreOpcode(n.Instr.OpCode) || n.Instr.OpCode == OP_IINC || len(ops[n.CurrentOffset]) != 0 && !isSnapshotOnly
+				if localOps {
+					hasStore = true
+					// Sites contains throwing PCs only. A nonthrowing store
+					// still belongs to the original protected interval.
+					if !MayThrowOpcode(n.Instr.OpCode) {
+						if err := d.Work.Charge(workbudget.CounterGraphScans, int64(2*len(d.ExceptionTable))); err != nil {
+							return err
+						}
+						sameSite = slices.Equal(d.handlersAt(n), d.handlersAt(init))
+					}
+					if !sameSite || siteSpills || !allocationLocalOperations(n, ops[n.CurrentOffset], newObject) {
+						return fail()
+					}
 				}
-				if len(ops[n.CurrentOffset]) != 0 && !isSnapshotOnly {
-					return fail()
+				if MayThrowOpcode(n.Instr.OpCode) && (!sameSite || siteSpills) || edgeCopies[n.CurrentOffset] {
+					movable = false
 				}
 				if !isSnapshotOnly && MayThrowOpcode(n.Instr.OpCode) && (!sameSite || siteSpills) {
 					return fail()
@@ -803,6 +1021,18 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 			// No control edge can enter, leave or split the initialization
 			// corridor. Ordinary expression construction owns its realization.
 			continue
+		}
+		if hasStore && len(argumentPCs) > 0 {
+			// Java allocates and initializes the class before evaluating the
+			// first argument. Preserve that ordering even when argument calls
+			// throw or the allocated class has an observable initializer.
+			if movable && !edgeCopies[pc] && d.bindAllocationArguments(newObject.ConstructorCall, ops, argumentPCs) {
+				for _, argPC := range argumentPCs {
+					delete(ops, argPC)
+				}
+			} else if !d.independentAllocationLocals(ops, argumentPCs, in.Sites[pc]) {
+				return fail()
+			}
 		}
 		// The stack simulator can retain the initialized expression until its
 		// immediately following consumer (astore, areturn, or athrow).
@@ -869,14 +1099,14 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 			if a != nil && values.UnpackSoltValue(a.JavaValue) == newObject {
 				bound = true
 			}
-				if e, ok := st.(*statements.ExpressionStatement); ok && values.UnpackSoltValue(e.Expression) == newObject {
-					if resWeb := d.ActiveSSA.ResultWebByPC[pc]; resWeb > 0 && in.MoveWebs[resWeb] && newObject.Type() != nil {
-						if ref, _ := d.perSiteWebRef(nil, resWeb, newObject.Type()); ref != nil {
-							ops[init.CurrentOffset][idx] = statements.NewAssignStatement(ref, newObject, true)
-						}
+			if e, ok := st.(*statements.ExpressionStatement); ok && values.UnpackSoltValue(e.Expression) == newObject {
+				if resWeb := d.ActiveSSA.ResultWebByPC[pc]; resWeb > 0 && in.MoveWebs[resWeb] && newObject.Type() != nil {
+					if ref, _ := d.perSiteWebRef(nil, resWeb, newObject.Type()); ref != nil {
+						ops[init.CurrentOffset][idx] = statements.NewAssignStatement(ref, newObject, true)
 					}
-					bound = true
 				}
+				bound = true
+			}
 			if r, ok := st.(*statements.ReturnStatement); ok && values.UnpackSoltValue(r.JavaValue) == newObject {
 				bound = true
 			}

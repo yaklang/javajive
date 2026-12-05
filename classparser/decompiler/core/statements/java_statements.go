@@ -17,12 +17,28 @@ import (
 )
 
 type ConditionStatement struct {
-	Condition values.JavaValue
-	Neg       bool
-	Callback  func(values.JavaValue)
+	ternaryUse *values.TernaryExpression
+	Condition  values.JavaValue
+	Neg        bool
+	Callback   func(values.JavaValue)
 	// TernaryChainArm mirrors OpCode.TernaryChainArm: this condition supplies a DISTINCT nested
 	// ternary arm and therefore must not be folded into a short-circuit &&/|| by MergeIf.
 	TernaryChainArm bool
+}
+
+// BindTernaryCondition retains the consumer identity across short-circuit
+// folding. Detached projections can assign its predicate without running an
+// opaque callback on a speculative graph.
+func (c *ConditionStatement) BindTernaryCondition(use *values.TernaryExpression) {
+	c.ternaryUse = use
+	c.Callback = func(v values.JavaValue) { use.Condition = v }
+}
+
+func (c *ConditionStatement) DeferredTernaryUse() *values.TernaryExpression {
+	if c.Callback == nil {
+		return nil
+	}
+	return c.ternaryUse
 }
 
 // ReplaceVar implements Statement.

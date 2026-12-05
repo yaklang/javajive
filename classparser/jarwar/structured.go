@@ -179,6 +179,10 @@ func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryP
 		return fmt.Errorf("read archive entry %q: %w", provenancePath(archivePath, entryPath), err)
 	}
 	data := outcome.Source
+	if outcome.Folded {
+		report.Entries = append(report.Entries, ArchiveEntryReport{SourcePath: provenancePath(archivePath, entryPath), Archive: archivePath, Kind: "folded", Status: outcome.Status})
+		return nil
+	}
 	kind := "resource"
 	outputEntry := entryPath
 	outputRoot := structuredResourcesRoot
@@ -189,7 +193,7 @@ func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryP
 	}
 	if strings.EqualFold(path.Ext(entryPath), ".class") {
 		kind = "source"
-		outputEntry = strings.TrimSuffix(entryPath, path.Ext(entryPath)) + ".java"
+		outputEntry = archiveJavaPath(entryPath)
 		outputRoot = structuredSourcesRoot
 		entryReport.Status = outcome.Status
 		entryReport.StubMethods = outcome.StubMethods

@@ -8,6 +8,7 @@ import (
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
+	coreutils "github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/graph"
 	"github.com/yaklang/javajive/internal/omap"
@@ -19,16 +20,21 @@ const maxSplitVisits = 100000
 var errSplitDeclined = errors.New("local node splitting limit")
 
 type blockInstance struct {
-	origin *core.Node
-	next   []int // original successor slots, including distinct branch roles
+	origin        *core.Node
+	entry         *core.Node // original entry when a private protected region was contracted
+	copyStatement statements.Statement
+	predicate     *statements.AssignStatement
+	next          []int // original successor slots, including distinct branch roles
 }
 type splitGraph struct {
-	blocks     []blockInstance
-	original   int
-	executable int
-	visits     int
-	work       *workbudget.Budget
-	dispatch   bool
+	blocks          []blockInstance
+	original        int
+	executable      int
+	visits          int
+	work            *workbudget.Budget
+	dispatch        bool
+	catchParameters RewriteManager
+	predicates      projectedPredicates
 }
 
 func (g *splitGraph) scan(n int) error {
@@ -50,17 +56,121 @@ func projectDispatchGraph(root *core.Node, work *workbudget.Budget) (*splitGraph
 	return projectInstanceGraph(root, work, true)
 }
 
+// Contract only a complete private diamond. The exclusive bytecode boundary
+// and every handler must lead to the same continuation. A branch into an arm
+// or an unabsorbed handler remains the responsibility of per-site lowering.
+func (g *splitGraph) closedTryBlock(entry *core.Node) (*core.Node, error) {
+	marker, ok := entry.Statement.(*statements.MiddleStatement)
+	if !ok || marker.Flag != statements.MiddleTryStart || !entry.HasProtectedRange || entry.SharedProtectedHandler || len(entry.Next) < 2 {
+		return nil, errSplitDeclined
+	}
+	exit := entry.ProtectedEnd
+	if exit != nil {
+		if _, jump := exit.Statement.(*statements.GOTOStatement); jump && len(exit.Next) == 1 {
+			exit = exit.Next[0]
+		}
+	}
+	if exit == nil || exit == entry {
+		return nil, errSplitDeclined
+	}
+	if err := g.work.Charge(workbudget.CounterNodeCopies, int64(len(entry.Next)+1)); err != nil {
+		return nil, err
+	}
+	region := statements.NewTryCatchStatement(nil, nil)
+	region.PreserveExactDispatch = true
+	seen := map[*core.Node]bool{entry: true}
+	bodies := 0
+	for _, arm := range entry.Next {
+		if arm == nil {
+			return nil, errSplitDeclined
+		}
+		handler := arm.IsCatchStart
+		var body []statements.Statement
+		prev := entry
+		for n := arm; n != exit; n = n.Next[0] {
+			if err := g.scan(1); err != nil {
+				return nil, err
+			}
+			if n == nil || seen[n] || len(n.Source) != 1 || n.Source[0] != prev || len(n.Next) != 1 ||
+				n.HasPendingTryDispatch() || !n.IsTryCatch && len(n.CatchNodeInfo) != 0 || n.HasProtectedRange || n.HideNext != nil || len(n.EncodedJumps) != 0 ||
+				n.IsCatchStart && n != arm || n.CatchHandler != nil && !(n == arm && handler) {
+				return nil, errSplitDeclined
+			}
+			switch n.Statement.(type) {
+			case *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
+			default:
+				return nil, errSplitDeclined
+			}
+			inside := n.HasOriginPC && n.OriginPC >= entry.ProtectedStartPC && n.OriginPC < entry.ProtectedEndPC
+			if !n.HasOriginPC || inside == handler {
+				return nil, errSplitDeclined
+			}
+			seen[n], prev = true, n
+			body = append(body, n.Statement)
+		}
+		if !handler {
+			bodies++
+			region.TryBody = body
+			continue
+		}
+		if arm.CatchHandler == nil || arm.CatchHandler.CatchAll || arm.OriginPC != arm.CatchHandler.EntryPC ||
+			!slices.Equal(arm.CatchHandler.ProtectedRanges, [][2]int{{entry.ProtectedStartPC, entry.ProtectedEndPC}}) || len(body) == 0 {
+			return nil, errSplitDeclined
+		}
+		var caught values.JavaValue
+		switch first := body[0].(type) {
+		case *statements.AssignStatement:
+			if _, ok := first.LeftValue.(*values.JavaRef); !ok {
+				return nil, errSplitDeclined
+			}
+			caught = first.JavaValue
+		case *statements.ExpressionStatement:
+			caught = first.Expression
+		}
+		placeholder, _ := values.UnpackSoltValue(caught).(*values.CustomValue)
+		if pc, ok := placeholder.SourceCaughtExceptionEntry(); !ok || pc != arm.OriginPC {
+			return nil, errSplitDeclined
+		}
+		param := g.catchParameters.newCatchExceptionRef(placeholder.Type())
+		rest := body[1:]
+		if store, ok := body[0].(*statements.AssignStatement); ok {
+			// The slot can also be read after the join. Keep its original
+			// definition distinct from the lexically scoped catch parameter.
+			copy := *store
+			copy.JavaValue = param
+			body[0], rest = &copy, body
+		}
+		region.Exception = append(region.Exception, param)
+		region.CatchBodies = append(region.CatchBodies, rest)
+		region.Handlers = append(region.Handlers, *arm.CatchHandler)
+	}
+	if bodies != 1 || len(region.TryBody) == 0 {
+		return nil, errSplitDeclined
+	}
+	block := core.NewNode(region)
+	block.Id, block.OriginPC, block.HasOriginPC = entry.Id, entry.ProtectedStartPC, true
+	block.Next = []*core.Node{exit}
+	return block, nil
+}
+
 func projectInstanceGraph(root *core.Node, work *workbudget.Budget, dispatch bool) (*splitGraph, error) {
-	g := &splitGraph{work: work, dispatch: dispatch}
+	g := &splitGraph{work: work, dispatch: dispatch, predicates: projectedPredicates{}}
 	nodes := []*core.Node{root}
 	index := map[*core.Node]int{root: 0}
 	for i := 0; i < len(nodes); i++ {
 		n := nodes[i]
-		if n == nil || n.Statement == nil || n.IsTryCatch || n.IsCatchStart || n.HasProtectedRange || n.HideNext != nil || len(n.EncodedJumps) > 0 || n.MergeNode != nil || n.SourceConditionNode != nil {
+		if n == nil || n.Statement == nil || n.HasPendingTryDispatch() || n.IsCatchStart || n.HideNext != nil || len(n.EncodedJumps) > 0 || n.MergeNode != nil {
 			return nil, errSplitDeclined
 		}
-		if n.ProtectedEnd != nil || n.CatchHandler != nil || len(n.CatchNodeInfo) > 0 || n.SwitchPrepared || n.SwitchMergeNode != nil || n.SwitchEmptyCaseMergeNode != nil || n.BodyNodeStart != nil || n.LoopEndNode != nil || n.GetLoopEndNode != nil || n.SetLoopEndNode != nil || n.CircleNodesSet != nil || len(n.ConditionNode)+len(n.OutNodeMap)+len(n.UncertainBreakNodes) > 0 {
+		if n.CatchHandler != nil || !n.IsTryCatch && len(n.CatchNodeInfo) > 0 || n.SwitchPrepared || n.SwitchMergeNode != nil || n.SwitchEmptyCaseMergeNode != nil || n.BodyNodeStart != nil || n.LoopEndNode != nil || n.GetLoopEndNode != nil || n.SetLoopEndNode != nil || n.CircleNodesSet != nil || len(n.ConditionNode)+len(n.OutNodeMap)+len(n.UncertainBreakNodes) > 0 {
 			return nil, errSplitDeclined
+		}
+		if n.HasProtectedRange || n.ProtectedEnd != nil {
+			var err error
+			n, err = g.closedTryBlock(n)
+			if err != nil {
+				return nil, err
+			}
 		}
 		roles := len(n.Next)
 		if n.SwitchCases != nil {
@@ -75,18 +185,43 @@ func projectInstanceGraph(root *core.Node, work *workbudget.Budget, dispatch boo
 		if err := work.Charge(workbudget.CounterGraphEdges, int64(roles)); err != nil {
 			return nil, err
 		}
-		if c, ok := n.Statement.(*statements.ConditionStatement); ok && ((!dispatch && c.Callback != nil) || n.TrueNode == nil || n.FalseNode == nil || slices.Index(n.Next, n.TrueNode()) < 0 || slices.Index(n.Next, n.FalseNode()) < 0) {
-			return nil, errSplitDeclined
-		}
 		if mid, ok := n.Statement.(*statements.MiddleStatement); ok && mid.Flag != "start" && mid.Flag != "end" && mid.Flag != "" && mid.Flag != statements.MiddleSwitch {
 			return nil, errSplitDeclined
 		}
-		b := blockInstance{origin: n}
+		b := blockInstance{origin: n, entry: nodes[i]}
+		switch n.Statement.(type) {
+		case *statements.TryCatchStatement, *statements.SynchronizedStatement:
+			if len(n.Next) > 1 {
+				return nil, errSplitDeclined
+			}
+		}
+		if c, ok := n.Statement.(*statements.ConditionStatement); ok {
+			if c.Callback != nil && (!dispatch || c.DeferredTernaryUse() != nil) {
+				ref := g.predicates.capture(c)
+				if ref == nil {
+					return nil, errSplitDeclined
+				}
+				b.predicate = &statements.AssignStatement{LeftValue: ref, JavaValue: c.Condition, IsFirst: true}
+				node := *n
+				node.Statement = &statements.ConditionStatement{Condition: ref, Neg: c.Neg}
+				if len(n.Next) == 1 || len(n.Next) == 2 && n.Next[0] == n.Next[1] {
+					// Both routes already reach the value consumer. Only the
+					// evaluation at the original predicate PC remains.
+					node.Statement, b.predicate = b.predicate, nil
+					node.TrueNode, node.FalseNode, node.JmpNode = nil, nil, nil
+					node.Next = n.Next[:1]
+				}
+				b.origin = &node
+			}
+			if _, branch := b.origin.Statement.(*statements.ConditionStatement); branch && (c.Condition == nil || n.TrueNode == nil || n.FalseNode == nil || slices.Index(n.Next, n.TrueNode()) < 0 || slices.Index(n.Next, n.FalseNode()) < 0) {
+				return nil, errSplitDeclined
+			}
+		}
 		_, anchor := n.Statement.(*statements.SourceAnchorStatement)
 		if mid, ok := n.Statement.(*statements.MiddleStatement); !anchor && (!ok || mid.Flag == statements.MiddleSwitch) {
 			g.executable++
 		}
-		for _, next := range n.Next {
+		for _, next := range b.origin.Next {
 			id, ok := index[next]
 			if !ok {
 				id = len(nodes)
@@ -98,6 +233,15 @@ func projectInstanceGraph(root *core.Node, work *workbudget.Budget, dispatch boo
 		g.blocks = append(g.blocks, b)
 	}
 	g.original = len(nodes)
+	for _, b := range g.blocks {
+		if source := b.entry.SourceConditionNode; source != nil {
+			_, reachable := index[source]
+			c, ok := source.Statement.(*statements.ConditionStatement)
+			if !reachable || !ok || g.predicates[c.DeferredTernaryUse()] == nil {
+				return nil, errSplitDeclined
+			}
+		}
+	}
 	return g, nil
 }
 
@@ -327,15 +471,19 @@ func (g *splitGraph) candidate(r *reducedGraph) (int, error) {
 	return best, nil
 }
 
-func cloneSplitStatement(st statements.Statement) (statements.Statement, bool) {
+func cloneSplitStatement(st statements.Statement, work *workbudget.Budget) (statements.Statement, bool) {
 	// Keep lexical bindings shared while giving each copied evaluation its
 	// own mutable expression nodes. Opaque renderers and callback captures do
 	// not establish a second executable realization.
 	remaining := 128
-	var operand func(values.JavaValue) (values.JavaValue, bool)
-	operand = func(v values.JavaValue) (values.JavaValue, bool) {
+	catchRefs := map[*values.JavaRef]*values.JavaRef{}
+	take := func() bool {
 		remaining--
-		if remaining < 0 {
+		return remaining >= 0 && work.Charge(workbudget.CounterNodeCopies, 1) == nil
+	}
+	var cloneOperand func(values.JavaValue, int) (values.JavaValue, bool)
+	cloneOperand = func(v values.JavaValue, depth int) (values.JavaValue, bool) {
+		if !take() || work.CheckDepth(workbudget.CounterASTDepth, int64(depth)) != nil {
 			return nil, false
 		}
 		if v == nil || v == values.JavaNull {
@@ -345,14 +493,30 @@ func cloneSplitStatement(st statements.Statement) (statements.Statement, bool) {
 		case *values.JavaLiteral, *values.JavaClassMember, *values.JavaClassValue:
 			return v, true
 		case *values.JavaRef:
+			if r := catchRefs[x]; r != nil {
+				return r, true
+			}
 			return x, x != nil && x.CustomValue == nil && x.StackVar == nil
 		case *values.SlotValue:
-			return operand(x.GetValue())
+			return cloneOperand(x.GetValue(), depth+1)
+		case *values.RefMember:
+			c := *x
+			var ok bool
+			c.Object, ok = cloneOperand(x.Object, depth+1)
+			return &c, ok
+		case *values.CastExpression:
+			c := *x
+			var ok bool
+			c.Value, ok = cloneOperand(x.Value, depth+1)
+			return &c, ok
 		case *values.JavaExpression:
+			if len(x.Values) > remaining {
+				return nil, false
+			}
 			c := *x
 			c.Values = slices.Clone(x.Values)
 			for i, child := range x.Values {
-				item, ok := operand(child)
+				item, ok := cloneOperand(child, depth+1)
 				if !ok {
 					return nil, false
 				}
@@ -360,13 +524,16 @@ func cloneSplitStatement(st statements.Statement) (statements.Statement, bool) {
 			}
 			return &c, true
 		case *values.FunctionCallExpression:
+			if len(x.Arguments) > remaining {
+				return nil, false
+			}
 			c := x.Clone()
 			var ok bool
-			if c.Object, ok = operand(x.Object); !ok {
+			if c.Object, ok = cloneOperand(x.Object, depth+1); !ok {
 				return nil, false
 			}
 			for i, child := range x.Arguments {
-				if c.Arguments[i], ok = operand(child); !ok {
+				if c.Arguments[i], ok = cloneOperand(child, depth+1); !ok {
 					return nil, false
 				}
 			}
@@ -375,61 +542,158 @@ func cloneSplitStatement(st statements.Statement) (statements.Statement, bool) {
 			return nil, false
 		}
 	}
-	switch s := st.(type) {
-	case *statements.ConditionStatement:
-		if s.Callback != nil {
+	var statement func(statements.Statement, int) (statements.Statement, bool)
+	body := func(src []statements.Statement, depth int) ([]statements.Statement, bool) {
+		if len(src) > remaining {
 			return nil, false
 		}
-		c := *s
-		var ok bool
-		c.Condition, ok = operand(s.Condition)
-		return &c, ok
-	case *statements.AssignStatement:
-		c := *s
-		if c.ArrayMember != nil {
-			return nil, false
+		dst := slices.Clone(src)
+		for i, child := range src {
+			var ok bool
+			if dst[i], ok = statement(child, depth); !ok {
+				return nil, false
+			}
 		}
-		var ok bool
-		if c.LeftValue, ok = operand(s.LeftValue); !ok {
-			return nil, false
-		}
-		c.JavaValue, ok = operand(s.JavaValue)
-		return &c, ok
-	case *statements.ExpressionStatement:
-		c := *s
-		var ok bool
-		c.Expression, ok = operand(s.Expression)
-		return &c, ok
-	case *values.JavaExpression:
-		v, ok := operand(s)
-		if !ok {
-			return nil, false
-		}
-		return v.(*values.JavaExpression), true
-	case *statements.MiddleStatement:
-		if s.Flag != statements.MiddleSwitch {
-			return nil, false
-		}
-		c := *s
-		data, ok := s.Data.([]any)
-		if !ok || len(data) < 2 {
-			return nil, false
-		}
-		v, ok := data[1].(values.JavaValue)
-		if !ok {
-			return nil, false
-		}
-		sel, ok := operand(v)
-		if !ok {
-			return nil, false
-		}
-		data = slices.Clone(data)
-		data[1] = sel
-		c.Data = data
-		return &c, true
-	default:
-		return nil, false
+		return dst, true
 	}
+	statement = func(st statements.Statement, depth int) (statements.Statement, bool) {
+		if !take() || work.CheckDepth(workbudget.CounterASTDepth, int64(depth)) != nil {
+			return nil, false
+		}
+		operand := func(v values.JavaValue) (values.JavaValue, bool) { return cloneOperand(v, depth+1) }
+		switch s := st.(type) {
+		case *statements.TryCatchStatement:
+			if len(s.Exception) == 0 || len(s.CatchBodies) != len(s.Exception) || len(s.Exception)+len(s.EntryInitializers) > remaining || len(s.Handlers) > len(s.Exception) {
+				return nil, false
+			}
+			c := *s
+			c.EntryInitializers = slices.Clone(s.EntryInitializers)
+			for i, init := range s.EntryInitializers {
+				if init == nil {
+					return nil, false
+				}
+				copy, ok := statement(init, depth+1)
+				if !ok {
+					return nil, false
+				}
+				c.EntryInitializers[i] = copy.(*statements.AssignStatement)
+			}
+			var ok bool
+			if c.TryBody, ok = body(s.TryBody, depth+1); !ok {
+				return nil, false
+			}
+			c.Exception = slices.Clone(s.Exception)
+			c.Handlers = slices.Clone(s.Handlers)
+			c.CatchBodies = slices.Clone(s.CatchBodies)
+			for i, r := range s.Exception {
+				if r == nil || r.Type() == nil || !take() || catchRefs[r] != nil {
+					return nil, false
+				}
+				c.Exception[i] = values.NewJavaRef(coreutils.NewRootVariableId(), nil, r.Type())
+				catchRefs[r] = c.Exception[i]
+				c.CatchBodies[i], ok = body(s.CatchBodies[i], depth+1)
+				delete(catchRefs, r)
+				if !ok {
+					return nil, false
+				}
+				if i < len(c.Handlers) {
+					count := len(c.Handlers[i].ProtectedRanges)
+					if count > remaining || work.Charge(workbudget.CounterNodeCopies, int64(count)) != nil {
+						return nil, false
+					}
+					remaining -= count
+					c.Handlers[i].ProtectedRanges = slices.Clone(c.Handlers[i].ProtectedRanges)
+				}
+			}
+			return &c, true
+		case *statements.SynchronizedStatement:
+			c := *s
+			var ok bool
+			if c.Argument, ok = operand(s.Argument); !ok {
+				return nil, false
+			}
+			c.Body, ok = body(s.Body, depth+1)
+			return &c, ok
+		case *statements.IfStatement:
+			c := *s
+			var ok bool
+			if c.Condition, ok = operand(s.Condition); !ok {
+				return nil, false
+			}
+			if c.IfBody, ok = body(s.IfBody, depth+1); !ok {
+				return nil, false
+			}
+			c.ElseBody, ok = body(s.ElseBody, depth+1)
+			return &c, ok
+		case *statements.ReturnStatement:
+			c := *s
+			var ok bool
+			c.JavaValue, ok = operand(s.JavaValue)
+			return &c, ok
+		case *statements.CustomStatement:
+			if value, known := s.SourceThrowOperand(); known {
+				c := *s
+				var ok bool
+				c.ThrownValue, ok = operand(value)
+				return &c, ok
+			}
+			return nil, false
+		case *statements.ConditionStatement:
+			if s.Callback != nil {
+				return nil, false
+			}
+			c := *s
+			var ok bool
+			c.Condition, ok = operand(s.Condition)
+			return &c, ok
+		case *statements.AssignStatement:
+			c := *s
+			if c.ArrayMember != nil {
+				return nil, false
+			}
+			var ok bool
+			if c.LeftValue, ok = operand(s.LeftValue); !ok {
+				return nil, false
+			}
+			c.JavaValue, ok = operand(s.JavaValue)
+			return &c, ok
+		case *statements.ExpressionStatement:
+			c := *s
+			var ok bool
+			c.Expression, ok = operand(s.Expression)
+			return &c, ok
+		case *values.JavaExpression:
+			v, ok := operand(s)
+			if !ok {
+				return nil, false
+			}
+			return v.(*values.JavaExpression), true
+		case *statements.MiddleStatement:
+			if s.Flag != statements.MiddleSwitch {
+				return nil, false
+			}
+			c := *s
+			data, ok := s.Data.([]any)
+			if !ok || len(data) < 2 {
+				return nil, false
+			}
+			v, ok := data[1].(values.JavaValue)
+			if !ok {
+				return nil, false
+			}
+			sel, ok := operand(v)
+			if !ok {
+				return nil, false
+			}
+			data = slices.Clone(data)
+			data[1] = sel
+			c.Data = data
+			return &c, true
+		default:
+			return nil, false
+		}
+	}
+	return statement(st, 1)
 }
 
 func (g *splitGraph) split(r *reducedGraph, n int) error {
@@ -446,9 +710,6 @@ func (g *splitGraph) split(r *reducedGraph, n int) error {
 	}
 	for _, i := range group {
 		o := g.blocks[i].origin
-		if _, ok := cloneSplitStatement(o.Statement); !ok {
-			return errSplitDeclined
-		}
 		counts[o] += len(pred) - 1
 		if counts[o] > 4 {
 			return errSplitDeclined
@@ -467,6 +728,21 @@ func (g *splitGraph) split(r *reducedGraph, n int) error {
 		}
 		for _, i := range group {
 			b := g.blocks[i]
+			var ok bool
+			b.copyStatement, ok = cloneSplitStatement(b.origin.Statement, g.work)
+			if ok && b.predicate != nil {
+				var capture statements.Statement
+				capture, ok = cloneSplitStatement(b.predicate, g.work)
+				if ok {
+					b.predicate = capture.(*statements.AssignStatement)
+				}
+			}
+			if !ok {
+				if err := g.work.Check(); err != nil {
+					return err
+				}
+				return errSplitDeclined
+			}
 			if err := g.scan(len(b.next) + 1); err != nil {
 				return err
 			}
@@ -505,8 +781,13 @@ func (g *splitGraph) realize(firstID int) (*core.Node, int, error) {
 		return nil, firstID, err
 	}
 	all := make([]*core.Node, len(g.blocks))
+	entries := make([]*core.Node, len(g.blocks))
 	for i, b := range g.blocks {
 		n := *b.origin
+		// Only certified historical anchors reach this point. Their detached
+		// instances have normal edges and carry no live exception dispatch.
+		n.IsTryCatch, n.CatchNodeInfo = false, nil
+		n.SourceConditionNode = nil
 		n.SwitchJumpOnlyCases = maps.Clone(n.SwitchJumpOnlyCases)
 		n.Next = nil
 		n.Source = nil
@@ -515,9 +796,20 @@ func (g *splitGraph) realize(firstID int) (*core.Node, int, error) {
 		if i >= g.original {
 			firstID++
 			n.Id = firstID
-			n.Statement, _ = cloneSplitStatement(n.Statement)
+			n.Statement = b.copyStatement
 		}
 		all[i] = &n
+		entries[i] = &n
+		if b.predicate != nil {
+			if err := g.work.Charge(workbudget.CounterNodeCopies, 1); err != nil {
+				return nil, firstID, err
+			}
+			firstID++
+			head := core.NewNode(b.predicate)
+			head.Id, head.OriginPC, head.HasOriginPC = firstID, n.OriginPC, n.HasOriginPC
+			head.AddNext(&n)
+			entries[i] = head
+		}
 	}
 	for i, b := range g.blocks {
 		n, o := all[i], b.origin
@@ -528,11 +820,11 @@ func (g *splitGraph) realize(firstID int) (*core.Node, int, error) {
 			return nil, firstID, err
 		}
 		for k, to := range b.next {
-			if g.blocks[to].origin != o.Next[k] {
+			if g.blocks[to].entry != o.Next[k] {
 				return nil, firstID, errSplitDeclined
 			}
-			n.Next = append(n.Next, all[to])
-			all[to].AddSource(n)
+			n.Next = append(n.Next, entries[to])
+			entries[to].AddSource(n)
 		}
 		target := func(old *core.Node) *core.Node {
 			j := slices.Index(o.Next, old)
@@ -578,7 +870,7 @@ func (g *splitGraph) realize(firstID int) (*core.Node, int, error) {
 			}
 		}
 	}
-	return all[0], firstID, nil
+	return entries[0], firstID, nil
 }
 
 func (m *RewriteManager) ControlledNodeSplitting() (bool, error) {
@@ -621,6 +913,7 @@ func (m *RewriteManager) ControlledNodeSplitting() (bool, error) {
 				return false, err
 			}
 			m.RootNode, m.currentNodeId = root, maxID
+			g.predicates.commit()
 			m.splitNormalGraph = true
 			m.refreshDominatorsShared()
 			return true, nil

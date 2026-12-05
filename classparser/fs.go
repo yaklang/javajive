@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yaklang/javajive/internal/filesys"
@@ -23,6 +24,9 @@ import (
 )
 
 type JarFS struct {
+	desugaredOnce       sync.Once
+	desugaredCandidates sync.Map
+	desugaredSources    atomic.Pointer[map[string]ClassDecompileOutcome]
 	jarReleaseMu        sync.Mutex
 	jarReleaseSelection *jarReleaseSelection
 	jarReleaseBinding   *filesys.ZipFS
@@ -116,6 +120,7 @@ const (
 // Source preserves the historical ReadFile bytes. The other fields expose
 // status, diagnostics, and recovery telemetry to structured archive exporters.
 type ClassDecompileOutcome struct {
+	Folded           bool
 	Source           []byte
 	Status           ClassDecompileStatus
 	StubMethods      []string
@@ -273,6 +278,14 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 			return view.decompileClassOutcome(logical, data)
 		}
 	}
+	if root, known := desugaredArchiveRoot(name, cf.GetClassName()); known {
+		if outcome, ok := z.desugaredArchiveOutcome(cf, root); ok {
+			if err := z.classResourceError(*work); err != nil {
+				return ClassDecompileOutcome{}, err
+			}
+			return outcome, nil
+		}
+	}
 	if path.Clean(name) == cf.GetClassName()+".class" {
 		if source, owned := z.nativeMemberSource(cf); owned {
 			z.noteNativeConstructorSource(cf, source)
@@ -283,10 +296,16 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 			return ClassDecompileOutcome{Source: source, Status: ClassDecompileComplete}, nil
 		}
 	}
+	return z.dumpParsedArchiveClass(name, data, cf, work, nil)
+}
+
+func (z *JarFS) dumpParsedArchiveClass(name string, data []byte, cf *ClassObject, work **workbudget.Budget, folding *desugaredCaller) (ClassDecompileOutcome, error) {
 	// Supply original sibling bytes for certified source ownership and enum
 	// constant-body reconstruction. Enum-switch syntax requires its original
 	// typed protocol; a mapping-looking source fragment grants no permission.
 	d := NewClassObjectDumper(cf)
+	d.desugaredCaller = folding
+	d.desugaredRetained = desugaredRetainedHelpers(cf)
 	report := DecompileResult{Members: newMemberLedger(cf)}
 	if z.enableRecoveryEvidence {
 		report.InputHash = fmt.Sprintf("%x", sha256.Sum256(data))
@@ -305,6 +324,9 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 		d.nativeMemberLookup = z.nativeMemberLookup
 	}
 	d.foldSiblingResolver = z.enumSiblingResolver()
+	if root, known := desugaredArchiveRoot(name, cf.GetClassName()); known && root != "" {
+		d.archiveDeclarationResolver = z.desugaredRootResolver(root)
+	}
 	d.declarationResolver = z.declarationResolver
 	if z.archive != nil && z.archive.budget != nil {
 		d.Work = z.archive.budget.Work()
@@ -316,6 +338,9 @@ func (z *JarFS) decompileClassOutcomeBound(name string, data []byte, work **work
 	}
 	*work = d.Work
 	source, err := d.DumpClass()
+	if folding != nil && (d.sourceDegraded || d.nativeCaptureFailed) {
+		folding.failed = true
+	}
 	if err != nil {
 		if isClassResourceError(err) {
 			return ClassDecompileOutcome{}, err

@@ -392,6 +392,9 @@ func addShellMethods(file *model.File, class *model.Class, builder *classfilebui
 }
 
 func addShellMethodMetadata(file *model.File, class *model.Class, method *model.EncodedMethod, proto model.Proto, descriptor string, member *classfilebuilder.Method, builder *classfilebuilder.Class, recoveries *[]Recovery) error {
+	if method.Signature != "" {
+		builder.SetMethodSignature(member, method.Signature)
+	}
 	annotations := methodAnnotationsOf(class, method.MethodIndex)
 	if len(annotations) > 0 {
 		translated, err := translateAnnotations(file, annotations)

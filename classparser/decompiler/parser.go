@@ -16,7 +16,9 @@ import (
 func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, err error) {
 	res, err = parseBytesCodeAttempt(decompiler)
 	var multiSucc *rewriter.MultipleNormalSuccessorsError
-	if err != nil && errors.As(err, &multiSucc) && decompiler != nil && decompiler.StructuringInput() == nil && len(decompiler.ExceptionTable) > 0 && decompiler.ActiveSSA != nil && decompiler.Work.Err() == nil {
+	input := decompiler.StructuringInput()
+	if err != nil && decompiler != nil && decompiler.ActiveSSA != nil && decompiler.Work.Err() == nil &&
+		(input != nil && !input.PerSite && input.Normal != nil || input == nil && errors.As(err, &multiSucc)) {
 		if retry, prepErr := decompiler.PreparePerSiteStructuringAttempt(); prepErr == nil {
 			if retrySts, retryErr := parseBytesCodeAttempt(retry); retryErr == nil {
 				*decompiler = *retry
@@ -54,6 +56,12 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 	statementManager.SetId(decompiler.CurrentId)
 	statementManager.Aggressive = decompiler.Aggressive
 	statementManager.Work = decompiler.Work
+	if in := decompiler.StructuringInput(); in != nil && !in.PerSite && in.Normal != nil && decompiler.HasDeferredConditions() {
+		// Combine short-circuit arms that feed the same ternary before
+		// projection captures the predicate at its evaluation site.
+		statementManager.MergeIf()
+		statementManager.SplitTernaryReturnArms(decompiler.FunctionContext)
+	}
 	if err := statementManager.StructureControlFlow(
 		decompiler.StructuringInput(),
 		decompiler.FunctionContext != nil && decompiler.FunctionContext.FunctionName == "<init>",

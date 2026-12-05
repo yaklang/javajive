@@ -56,6 +56,10 @@ func cachedCompatibilityRegexp(pattern string) *regexp.Regexp {
 }
 
 type ClassObjectDumper struct {
+	desugaredCaller                       *desugaredCaller
+	desugaredBodyNames                    []string
+	desugaredBodyNamespace                string
+	desugaredRetained                     map[string]bool
 	serializableReferenceReady            bool
 	serializableReferencePlan             *serializableReferenceProtocol
 	serializableReferencePackets          map[int]*serializableReferencePacket
@@ -665,6 +669,11 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 }
 
 func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
+	if view := c.desugaredDeclarationView(); view != nil {
+		original, pool := c.obj, c.ConstantPool
+		c.obj, c.ConstantPool = view, view.ConstantPool
+		defer func() { c.obj, c.ConstantPool = original, pool }()
+	}
 	recoveryComments := javaJiveRecoveryComments(c.obj)
 	if recoveryComments != "" {
 		defer func() {
@@ -1945,6 +1954,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		}
 		var importsB strings.Builder
 		for _, s := range funcCtx.GetAllImported() {
+			if c.desugaredCaller != nil && c.desugaredCaller.elidedImports[s] {
+				continue
+			}
 			if utils.StringSliceContain(buildInLib, s) {
 				continue
 			}
@@ -4572,6 +4584,14 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			if !c.ordinaryMethodParameterNamesClosed(parameterNameBinding, samParams) {
 				return nil, fmt.Errorf("original parameter names changed in source namespace")
 			}
+			if c.desugaredCaller != nil {
+				c.foldDesugaredLambdaSites(name+descriptor, statementList, methodLocalParams)
+			}
+			if c.desugaredBodyNames != nil {
+				if !c.bindDesugaredBodyNames(statementList, samParams) {
+					return nil, fmt.Errorf("forwarded body parameter identity or local namespace")
+				}
+			}
 			c.nativeSourceNamesReady = !c.nativeCaptureFailed
 			paramsNewStrList := []string{}
 			// A lambda arrow parameter whose type is a GENERIC class rendered RAW is best emitted WITHOUT
@@ -6853,6 +6873,9 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 		if err != nil {
 			return nil, utils.Wrapf(err, "getUtf8(%v) failed", method.DescriptorIndex)
 		}
+		if c.desugaredCaller != nil && c.desugaredCaller.omit[name+descriptor] {
+			continue
+		}
 		if name == "$deserializeLambda$" {
 			c.prepareSerializableReferenceProtocol()
 			if c.serializableReferencePlan != nil && c.serializableReferencePlan.helper == method {
@@ -6925,7 +6948,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 		// standalone methods: they are only valid inlined as lambda expressions.
 		// Dumping them here would also poison the method cache with a method-declaration
 		// form, breaking later inline rendering at the invokedynamic call site.
-		if strings.HasPrefix(name, "lambda$") && isSyntheticMethod(method.AccessFlags) {
+		if strings.HasPrefix(name, "lambda$") && isSyntheticMethod(method.AccessFlags) && !c.desugaredRetained[name+descriptor] {
 			continue
 		}
 		// Compiler-generated bridge methods (ACC_BRIDGE, instance override bridges) implement

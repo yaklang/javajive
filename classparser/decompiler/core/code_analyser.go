@@ -198,12 +198,12 @@ type Decompiler struct {
 	ClassMajor          uint16
 	// BootstrapReports records T17 dispatch outcomes for this method. Never implies
 	// that a bootstrap handle was executed (ExecutedBootstrap stays false).
-	BootstrapReports        []DispatchResult
-	CurrentId               int
-	BodyStartId             int
-	BaseVarId               *utils2.VariableId
-	Params                  []values.JavaValue
-	ifNodeConditionCallback map[*OpCode]func(value values.JavaValue)
+	BootstrapReports []DispatchResult
+	CurrentId        int
+	BodyStartId      int
+	BaseVarId        *utils2.VariableId
+	Params           []values.JavaValue
+	conditionUses    map[*OpCode]*values.TernaryExpression
 
 	varUserMap     *omap.OrderedMap[*values.JavaRef, []*VarFoldRule]
 	disFoldRef     []*values.JavaRef
@@ -2257,10 +2257,12 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		}
 		return merged
 	}
-	ifNodeToConditionCallback := map[*OpCode]func(values.JavaValue){}
+	conditionUses := map[*OpCode]*values.TernaryExpression{}
+	projection := d.StructuringInput()
 	mergeConditions := newMergeConditionIndex()
 	varTable := map[int]*values.JavaRef{}
 	err := WalkGraph[*OpCode](d.RootOpCode, func(code *OpCode) ([]*OpCode, error) {
+		dispatchCatch := projection != nil && projection.PerSite && projection.reachable[code] && projection.catchTypes[code.CurrentOffset] != nil
 		// NOTE: do not sort code.Target for switch opcodes. The previous sort.Slice used an
 		// invalid comparator (always returning true), which scrambled the case successor order
 		// (which must stay aligned with SwitchJmpCase1's case-value -> index mapping). That made
@@ -2424,9 +2426,29 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					}
 				}
 			}
-			if len(validSources) == 0 {
-				// Keep the conservative empty-stack simulation created above. This path can appear
-				// in hard switch/loop CFGs where all incoming sources were not stack-simulated yet.
+			if len(validSources) == 0 || dispatchCatch {
+				// Keep the initial simulation. Handler ingress supplies its own
+				// stack word, independently of the visited predecessors.
+			} else if in := d.StructuringInput(); in != nil && in.PerSite && !code.IsCatch && size > 0 && (isIfMergeNode || size == 1 && d.ActiveSSA.StackPhiByPC[code.CurrentOffset].Kind != StackPhiUnknown) {
+				// In a dispatcher the selected edge, including a short-circuit
+				// bypass, owns the incoming stack value. Reconstructing a ternary
+				// here would evaluate a predicate again in a later state.
+				top := runtimeStackSimulation.Peek()
+				ref := runtimeStackSimulation.NewVar(top)
+				ref.Val = nil
+				if phi := d.ActiveSSA.StackPhiByPC[code.CurrentOffset]; size == 1 && phi.Kind == StackPhiReference && phi.Class != "" {
+					if strings.HasPrefix(phi.Class, "[") {
+						if typ, err := types.ParseDescriptor(strings.ReplaceAll(phi.Class, ".", "/")); err == nil {
+							ref.ResetVarType(typ)
+						}
+					} else {
+						ref.ResetVarType(types.NewJavaClass(phi.Class))
+					}
+				}
+				ref.MarkStackMergePhi()
+				in.stackInputs[code.CurrentOffset] = ref
+				runtimeStackSimulation.ReplaceTop(ref)
+				d.disFoldRef = append(d.disFoldRef, ref)
 			} else if isIfMergeNode && !d.isProtectedStackStore(code) {
 				validSource := validSources[0]
 				scope := getVarScope(validSource)
@@ -2490,12 +2512,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			code.stackConsumed = append(code.stackConsumed, val)
 			return val
 		})
-		if code.IsCatch {
-			if input := d.StructuringInput(); input != nil && input.PerSite {
-				// A handler receives only the newly thrown object, independent of
-				// the operand stack on the normal path into the protected range.
-				runtimeStackSimulation.stackEntry = NewEmptyStackEntry()
-			}
+		if dispatchCatch {
+			d.pushDispatchCatch(projection, code, runtimeStackSimulation)
+		} else if code.IsCatch && (projection == nil || !projection.PerSite || !projection.reachable[code]) {
 			var typ types.JavaType
 			// Reconstruct a multi-catch clause when several catch types share this handler.
 			multiTypes := make([]types.JavaType, 0, len(code.ExceptionTypeIndexes))
@@ -2517,33 +2536,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				typ = types.NewJavaClass("java.lang.Throwable")
 			}
 			handlerPC := int(code.CurrentOffset)
-			var exceptionValue values.JavaValue = values.NewCaughtExceptionValue(handlerPC, typ)
-			if input := d.StructuringInput(); input != nil && input.PerSite {
-				binding, ok := d.ActiveSSA.CatchAtHandlerPC(code.CurrentOffset)
-				if !ok {
-					return nil, fmt.Errorf("%w: handler stack at PC %d", ErrSSALoweringCoverage, handlerPC)
-				}
-				if len(code.ExceptionTypeIndexes) > 1 {
-					// A shared ingress requires one denotable local type across all adapters.
-					web := d.ActiveSSA.Webs[binding.Destination]
-					if web.RefClass == "" || web.RefClass == "java/lang/Object" {
-						typ = types.NewJavaClass("java.lang.Throwable")
-					} else {
-						typ = types.NewJavaClass(strings.ReplaceAll(web.RefClass, "/", "."))
-					}
-					exceptionValue = values.NewCaughtExceptionValue(handlerPC, typ)
-				}
-				if !isReferenceStoreOpcodeForDispatch(code) && code.Instr.OpCode != OP_POP {
-					local, _ := d.perSiteWebRef(runtimeStackSimulation, binding.Destination, typ)
-					if local == nil {
-						local = runtimeStackSimulation.NewVar(exceptionValue)
-					}
-					input.Bindings[code.CurrentOffset] = local
-					d.disFoldRef = append(d.disFoldRef, local)
-					exceptionValue = local
-				}
-			}
-			runtimeStackSimulation.Push(exceptionValue)
+			runtimeStackSimulation.Push(values.NewCaughtExceptionValue(handlerPC, typ))
 		}
 		if d.traceEnabled("var-table") {
 			d.tracef("var-table", "before offset=%d opcode=%s sources=%d targets=%d stackSize=%d vars=%s",
@@ -2599,7 +2592,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	sort.Slice(ternaryExpMergeNode, func(i, j int) bool {
 		return ternaryExpMergeNode[i].Id > ternaryExpMergeNode[j].Id
 	})
-	d.ifNodeConditionCallback = ifNodeToConditionCallback
+	d.conditionUses = conditionUses
 	// isTernaryArmStore reports whether an opcode writes a local/field/array element. A store on an
 	// arm path means the "merge" is statement dispatch (e.g. a lexer assigning a token in each branch
 	// then converging), not a value ternary, so the principled builder declines it.
@@ -3286,13 +3279,10 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				// dissolved individually into its ternary arm. The &&/|| rendering is recovered purely
 				// at the value level by TernaryExpression.String's short-circuit fold.
 				for ifNode, t := range built {
-					tt := t
 					d.recordTernaryArms(ifNode, code, t)
 					t.ConditionFromOp = ifNode.Id
 					ifNode.TernaryChainArm = true
-					ifNodeToConditionCallback[ifNode] = func(value values.JavaValue) {
-						tt.Condition = value
-					}
+					conditionUses[ifNode] = t
 				}
 				d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], rootTern)
 				if d.valueTernaryMerges == nil {
@@ -3478,9 +3468,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					d.recordTernaryArms(ifNode, code, t)
 					t.ConditionFromOp = ifNode.Id
 					ifNode.TernaryChainArm = true
-					ifNodeToConditionCallback[ifNode] = func(value values.JavaValue) {
-						t.Condition = value
-					}
+					conditionUses[ifNode] = t
 				}
 				d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], rootTern)
 				code.conditionOpId = 0
@@ -3553,9 +3541,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				d.recordTernaryArms(opCode, code, ternaryValue)
 				code.conditionOpId = opCode.Id
 				d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], ternaryValue)
-				ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-					ternaryValue.Condition = value
-				}
+				conditionUses[opCode] = ternaryValue
 				defaultTarnaryValue = ternaryValue
 			}
 			if i != 0 {
@@ -3576,23 +3562,17 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				})
 				if routeToCode {
 					if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
-						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-							defaultTarnaryValue.Condition = value
-						}
+						conditionUses[opCode] = defaultTarnaryValue
 					} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
 						opCode.Negative = !opCode.Negative
-						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-							defaultTarnaryValue.Condition = value
-						}
+						conditionUses[opCode] = defaultTarnaryValue
 					} else {
 						newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), ternaryExpMergeNodeSlot[code].GetValue(), target.StackEntry.value)
 						resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
 						d.recordTernaryArms(opCode, code, newValue)
 						newValue.ConditionFromOp = opCode.Id
 						opCode.TernaryChainArm = true
-						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-							newValue.Condition = value
-						}
+						conditionUses[opCode] = newValue
 						d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], newValue)
 						code.conditionOpId = 0
 					}
@@ -3613,23 +3593,17 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				})
 				if routeToCode {
 					if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
-						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-							defaultTarnaryValue.Condition = value
-						}
+						conditionUses[opCode] = defaultTarnaryValue
 					} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
 						opCode.Negative = !opCode.Negative
-						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-							defaultTarnaryValue.Condition = value
-						}
+						conditionUses[opCode] = defaultTarnaryValue
 					} else {
 						newValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), target.StackEntry.value, ternaryExpMergeNodeSlot[code].GetValue())
 						resetJavaValueTypeSafe(newValue, ternaryExpMergeNodeSlot[code].TmpType)
 						d.recordTernaryArms(opCode, code, newValue)
 						newValue.ConditionFromOp = opCode.Id
 						opCode.TernaryChainArm = true
-						ifNodeToConditionCallback[opCode] = func(value values.JavaValue) {
-							newValue.Condition = value
-						}
+						conditionUses[opCode] = newValue
 						d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], newValue)
 						code.conditionOpId = 0
 					}
@@ -3653,8 +3627,12 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	return nil
 }
 
+func (d *Decompiler) HasDeferredConditions() bool {
+	return len(d.conditionUses) != 0
+}
+
 func (d *Decompiler) ParseStatement() error {
-	err := d.parseStatement(nil)
+	err := d.parseStatement(nil, false)
 	var missing *missingTryBody
 	if !errors.As(err, &missing) || d.ActiveSSA == nil {
 		return err
@@ -3665,31 +3643,35 @@ func (d *Decompiler) ParseStatement() error {
 	// Re-enter from original instruction bytes. Only inputs and the shared
 	// request budget cross attempts. No partially rewritten node is reused.
 	retry := d.newStructuringAttempt()
-	if err = retry.parseStatement(missing); err != nil {
+	if err = retry.parseStatement(missing, true); err != nil {
 		return err
 	}
 	*d = *retry
 	return nil
 }
 
-// PreparePerSiteStructuringAttempt re-enters from pristine instruction bytes
-// under the shared request budget to certify per-site exception dispatch when
-// legacy container structuring leaves multiple normal continuations.
-func (d *Decompiler) PreparePerSiteStructuringAttempt() (*Decompiler, error) {
-	if d == nil || len(d.ExceptionTable) == 0 || d.ActiveSSA == nil {
+// PreparePerSiteStructuringAttempt rebuilds normal and exceptional transfers
+// from the original instruction bytes under the request's remaining budget.
+func (d *Decompiler) PreparePerSiteStructuringAttempt() (attempt *Decompiler, err error) {
+	defer func() {
+		if e := recover(); e != nil {
+			err = utils.ErrorStack(e)
+		}
+	}()
+	if d == nil || d.ActiveSSA == nil {
 		return nil, errors.New("per-site structuring unavailable")
 	}
 	if err := d.Work.Check(); err != nil {
 		return nil, err
 	}
 	retry := d.newStructuringAttempt()
-	if err := retry.parseStatement(&missingTryBody{PC: d.ExceptionTable[0].StartPc}); err != nil {
+	if err := retry.parseStatement(nil, true); err != nil {
 		return nil, err
 	}
 	return retry, nil
 }
 
-func (d *Decompiler) parseStatement(layout *missingTryBody) error {
+func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error {
 	funcCtx := d.FunctionContext
 	err := d.ParseOpcode()
 	if err != nil {
@@ -3722,10 +3704,13 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 	if err != nil {
 		return err
 	}
-	if layout != nil {
+	if perSite {
 		if d.semanticCFG.structuring == nil {
 			d.semanticCFG.structuring = &StructuringEvidence{}
 		}
+		d.semanticCFG.structuring.PerSite = true
+	}
+	if layout != nil {
 		d.semanticCFG.structuring.MissingTryBody = &layout.PC
 		d.semanticCFG.IrreducibleError = layout
 	}
@@ -3765,8 +3750,8 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 	if d.unsupportedStackJoin != "" {
 		return fmt.Errorf("%s", d.unsupportedStackJoin)
 	}
-	if d.semanticCFG != nil && d.semanticCFG.IrreducibleError != nil && !d.irreducibleBoundaryStackSupported() {
-		return fmt.Errorf("%w: unsupported normal boundary stack", d.semanticCFG.IrreducibleError)
+	if in := d.StructuringInput(); in != nil && (in.PerSite || d.semanticCFG.IrreducibleError != nil) && !d.irreducibleBoundaryStackSupported() {
+		return fmt.Errorf("unsupported_irreducible_control_flow: unsupported normal boundary stack")
 	}
 	if input := d.StructuringInput(); input != nil {
 		input.DelegationPC = d.ConstructorDelegationPC()
@@ -3786,14 +3771,10 @@ func (d *Decompiler) parseStatement(layout *missingTryBody) error {
 			conditionSt.Condition = values.NewUnaryExpression(conditionSt.Condition, values.Not, conditionSt.Condition.Type())
 			conditionSt.Neg = !conditionSt.Neg
 		}
-		if d.ifNodeConditionCallback != nil {
-			if cb, ok := d.ifNodeConditionCallback[opcode]; ok {
-				if conditionSt, ok := statement.(*statements.ConditionStatement); ok {
-					conditionSt.Callback = func(value values.JavaValue) {
-						cb(value)
-					}
-					conditionSt.TernaryChainArm = opcode.TernaryChainArm
-				}
+		if use := d.conditionUses[opcode]; use != nil {
+			if conditionSt, ok := statement.(*statements.ConditionStatement); ok {
+				conditionSt.BindTernaryCondition(use)
+				conditionSt.TernaryChainArm = opcode.TernaryChainArm
 			}
 		}
 		node := NewNode(statement)

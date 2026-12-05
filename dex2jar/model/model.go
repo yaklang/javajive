@@ -162,6 +162,7 @@ type EncodedMethod struct {
 	AccessFlags uint32
 	Method      MethodID
 	Code        *Code
+	Signature   string
 }
 
 type Code struct {

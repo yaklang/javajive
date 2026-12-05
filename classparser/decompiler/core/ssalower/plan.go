@@ -101,19 +101,11 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 		if !handlers[b.ID] {
 			continue
 		}
-		// A catch parameter has one reference stack value. Mixed normal entry cannot
-		// be represented by this handler-local emission plan.
+		// Normal predecessors populate the same phi using their normal edge
+		// schedules. Only exceptional predecessors read a pre-throw frame.
 		incoming, err := fn.IncomingWithCounter(b.First, counter)
 		if err != nil {
 			return ExceptionPlan{}, err
-		}
-		for _, e := range incoming {
-			if err := chargeWork(counter, 1); err != nil {
-				return ExceptionPlan{}, err
-			}
-			if _, ok := fn.EdgeStates[e.ID]; ok && e.Kind != core.EdgeException {
-				return fail("handler %d has normal or entry predecessor", b.ID)
-			}
 		}
 		if len(b.In.Stack) != 1 || b.In.Stack[0].Kind != frametransfer.Ref || len(b.InOrig) != len(b.In.Locals)+1 {
 			return fail("handler %d lacks one typed catch stack value", b.ID)
@@ -190,6 +182,9 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 					return ExceptionPlan{}, err
 				}
 				e := byEdge[op.Edge]
+				if e.Kind != core.EdgeException {
+					continue
+				}
 				pc := uint16(e.From)
 				state := fn.EdgeStates[op.Edge]
 				pre, ok := before[pc]

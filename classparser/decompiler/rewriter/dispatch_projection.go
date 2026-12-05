@@ -16,6 +16,28 @@ import (
 const maxDispatchStates = 4096
 const maxDispatchEdges = core.MaxDispatchTransfers
 
+// Evaluate a deferred predicate once at the branch. Both that branch and its
+// later value consumer read the captured boolean. A shared destination needs
+// short-circuit folding or normal-edge stack moves first.
+type projectedPredicates map[*values.TernaryExpression]*values.JavaRef
+
+func (p projectedPredicates) capture(c *statements.ConditionStatement) *values.JavaRef {
+	use := c.DeferredTernaryUse()
+	if use == nil || c.Condition == nil || p[use] != nil {
+		return nil
+	}
+	ref := values.NewJavaRef(coreutils.NewRootVariableId(), nil, types.NewJavaPrimer(types.JavaBoolean))
+	ref.MarkStackMergePhi()
+	p[use] = ref
+	return ref
+}
+
+func (p projectedPredicates) commit() {
+	for use, ref := range p {
+		use.Condition = ref
+	}
+}
+
 func dispatchRef(index int) *values.JavaRef {
 	id := coreutils.NewRootVariableId()
 	id.SetName(fmt.Sprintf("jdecState%d", index))
@@ -57,6 +79,13 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 		}
 		if !found || len(blocks) == 0 {
 			return fmt.Errorf("missing post-delegation suffix")
+		}
+	}
+	declared := map[*values.JavaRef]bool{}
+	for _, local := range in.ArgumentLocals {
+		if !local.IsParam && !declared[local] {
+			declared[local] = true
+			prefix = append(prefix, &statements.AssignStatement{LeftValue: local, IsDeclare: true})
 		}
 	}
 	prefix = append(prefix, in.EntryMoves...)
@@ -145,20 +174,21 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 	state := dispatchRef(m.irreducibleDispatchCounter)
 	// A handler binding is written by adapters in possibly several catches and
 	// read in another state. Establish its single lexical declaration first.
-	declared := map[*values.JavaRef]bool{}
 	for _, b := range blocks {
-		local := in.Bindings[b.PC]
-		if local == nil || declared[local] || local.IsParam {
-			continue
+		for _, local := range []*values.JavaRef{in.Bindings[b.PC], in.CatchWebRefs[b.PC]} {
+			if local == nil || declared[local] || local.IsParam {
+				continue
+			}
+			declared[local] = true
+			init := defaultInitializerForType(local.Type())
+			if init == nil {
+				return fmt.Errorf("unrepresentable catch binding at PC %d", b.PC)
+			}
+			prefix = append(prefix, &statements.AssignStatement{LeftValue: local, JavaValue: init, IsFirst: true})
 		}
-		declared[local] = true
-		init := defaultInitializerForType(local.Type())
-		if init == nil {
-			return fmt.Errorf("unrepresentable catch binding at PC %d", b.PC)
-		}
-		prefix = append(prefix, &statements.AssignStatement{LeftValue: local, JavaValue: init, IsFirst: true})
 	}
 	var cases []*statements.CaseItem
+	predicates := projectedPredicates{}
 	for i, b := range blocks {
 		if err := m.Work.Charge(workbudget.CounterGraphScans, int64(1+len(b.Edges))); err != nil {
 			return err
@@ -174,7 +204,7 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 			case *statements.SourceAnchorStatement, *statements.GOTOStatement:
 				continue
 			case *statements.ConditionStatement:
-				if s.Callback != nil || len(b.Edges) != 2 {
+				if s.Condition == nil || len(b.Edges) != 2 {
 					return fmt.Errorf("unproved conditional at PC %d", b.PC)
 				}
 				paths := map[core.EdgeKind][]statements.Statement{}
@@ -188,7 +218,16 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 				if yes == nil || no == nil {
 					return fmt.Errorf("missing branch at PC %d", b.PC)
 				}
-				st = statements.NewIfStatement(s.Condition, yes, no)
+				condition := s.Condition
+				if s.Callback != nil {
+					ref := predicates.capture(s)
+					if ref == nil {
+						return fmt.Errorf("unresolved ternary predicate at PC %d", b.PC)
+					}
+					body = append(body, &statements.AssignStatement{LeftValue: ref, JavaValue: condition, IsFirst: true})
+					condition = ref
+				}
+				st = statements.NewIfStatement(condition, yes, no)
 				branch = true
 			case *statements.MiddleStatement:
 				data, ok := s.Data.([]any)
@@ -248,8 +287,10 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 					value = &values.CastExpression{Value: ref, TargetType: typ}
 				}
 				var binding []statements.Statement
-				if local := in.Bindings[row.Handler]; local != nil {
-					binding = []statements.Statement{&statements.AssignStatement{LeftValue: local, JavaValue: value}}
+				for _, local := range []*values.JavaRef{in.Bindings[row.Handler], in.CatchWebRefs[row.Handler]} {
+					if local != nil {
+						binding = append(binding, &statements.AssignStatement{LeftValue: local, JavaValue: value})
+					}
 				}
 				route := dispatchRoute(state, label, ids[row.Handler], binding)
 				if site.Dynamic {
@@ -313,5 +354,6 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 	}
 	m.LabelId++
 	m.irreducibleDispatchCounter++
+	predicates.commit()
 	return nil
 }

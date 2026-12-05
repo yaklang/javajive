@@ -163,6 +163,19 @@ func validateProto(proto model.Proto) error {
 	return nil
 }
 
+// BooleanOrByteArrayDescriptor returns the receiver type encoded by the DEX
+// boolean and byte array access opcodes, which share JVM load and store opcodes.
+func BooleanOrByteArrayDescriptor(opcode byte) string {
+	switch opcode {
+	case 0x47, 0x4e:
+		return "[Z"
+	case 0x48, 0x4f:
+		return "[B"
+	default:
+		return ""
+	}
+}
+
 // arrayElementCategory types the value an array element opcode reads or
 // writes. The opcode fixes the access kind; the tracked component only picks
 // int versus float and long versus double. A component that contradicts the
@@ -186,6 +199,8 @@ func arrayElementCategory(opcode byte, component string) Category {
 			return Category{Kind: Reference, Descriptor: component}
 		}
 		return Category{Kind: Reference}
+	case 0x47, 0x48, 0x4e, 0x4f:
+		return Category{Kind: Int, Descriptor: BooleanOrByteArrayDescriptor(opcode)[1:]}
 	default:
 		return Category{Kind: Int, Descriptor: "I"}
 	}

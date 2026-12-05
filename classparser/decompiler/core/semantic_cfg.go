@@ -296,6 +296,9 @@ func (d *Decompiler) irreducibleBoundaryStackMergesSupported() bool {
 			// stackConsumed[0] is the top word the target actually reads; using the
 			// target's post-stack here would inspect a value the instruction just
 			// produced (or an empty stack after a store).
+			if in := d.StructuringInput(); index == 0 && in != nil && in.PerSite && in.stackInputs[target.CurrentOffset] != nil {
+				continue
+			}
 			if index != 0 || len(target.stackConsumed) == 0 || !boundaryStackWordIsPhi(target.stackConsumed[0]) {
 				return false
 			}

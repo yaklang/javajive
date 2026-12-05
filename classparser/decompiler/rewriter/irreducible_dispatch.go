@@ -63,6 +63,7 @@ func (m *RewriteManager) StructureControlFlow(input *core.StructuringEvidence, c
 	plan.Work, plan.currentNodeId, plan.LabelId = m.Work, m.currentNodeId, m.LabelId
 	plan.originalHandlers, plan.originalHandlersKnown = m.originalHandlers, m.originalHandlersKnown
 	plan.Aggressive = m.Aggressive
+	var predicates projectedPredicates
 	if input.PerSite {
 		if err := plan.lowerProjection(input, constructor); err != nil {
 			return err
@@ -92,33 +93,35 @@ func (m *RewriteManager) StructureControlFlow(input *core.StructuringEvidence, c
 			for _, b := range g.blocks {
 				plan.currentNodeId = max(plan.currentNodeId, b.origin.Id)
 			}
-			root, _, err := g.realize(plan.currentNodeId)
+			root, id, err := g.realize(plan.currentNodeId)
 			if err != nil {
 				return err
 			}
-			plan.RootNode = root
+			plan.RootNode, plan.currentNodeId = root, id
 			originalPlan := plan
 			if !plan.lowerDispatchRegions(true, constructor) {
 				if err := plan.Work.Check(); err != nil {
 					return err
 				}
 				plan = originalPlan
-				root, _, err = g.realize(plan.currentNodeId)
+				root, id, err = g.realize(plan.currentNodeId)
 				if err != nil {
 					return err
 				}
-				plan.RootNode = root
+				plan.RootNode, plan.currentNodeId = root, id
 				plan.dominance = nil
 				plan.refreshDominatorsShared()
 				if err := plan.lowerDispatchSuffix(constructor); err != nil {
 					return err
 				}
 			}
+			predicates = g.predicates
 		}
 	}
 	if err := m.Work.Check(); err != nil {
 		return err
 	}
+	predicates.commit()
 	*m = plan
 	return nil
 }
@@ -162,6 +165,7 @@ func (m *RewriteManager) LowerIrreducibleDispatch(admitted, constructor bool) bo
 		m.irreducibleDispatchError = err.Error()
 		return false
 	}
+	g.predicates.commit()
 	*m = plan
 	return true
 }

@@ -140,244 +140,6 @@ func (l *methodLowerer) definitionCategoryAt(index int, register uint16) ir.Cate
 	return l.method.CategoryAt(index, register)
 }
 
-// knownPlatformSuperclass maps common public JDK and Android SDK runtime
-// classes to their public concrete single-inheritance superclass so Java 7+
-// StackMapTable frame merging and subtype checks resolve without a runtime jar.
-var knownPlatformSuperclass = map[string]string{
-	// JDK Throwable hierarchy
-	"java/lang/Exception":                            "java/lang/Throwable",
-	"java/lang/Error":                                "java/lang/Throwable",
-	"java/lang/RuntimeException":                     "java/lang/Exception",
-	"java/lang/ReflectiveOperationException":         "java/lang/Exception",
-	"java/io/IOException":                            "java/lang/Exception",
-	"java/lang/ClassNotFoundException":               "java/lang/ReflectiveOperationException",
-	"java/lang/IllegalAccessException":               "java/lang/ReflectiveOperationException",
-	"java/lang/InstantiationException":               "java/lang/ReflectiveOperationException",
-	"java/lang/NoSuchFieldException":                 "java/lang/ReflectiveOperationException",
-	"java/lang/NoSuchMethodException":                "java/lang/ReflectiveOperationException",
-	"java/lang/reflect/InvocationTargetException":    "java/lang/ReflectiveOperationException",
-	"java/lang/InterruptedException":                 "java/lang/Exception",
-	"java/lang/CloneNotSupportedException":           "java/lang/Exception",
-	"java/security/GeneralSecurityException":         "java/lang/Exception",
-	"java/util/concurrent/TimeoutException":          "java/lang/Exception",
-	"java/util/concurrent/ExecutionException":        "java/lang/Exception",
-	"java/text/ParseException":                       "java/lang/Exception",
-	"java/net/URISyntaxException":                    "java/lang/Exception",
-	"java/sql/SQLException":                          "java/lang/Exception",
-	"java/util/prefs/BackingStoreException":          "java/lang/Exception",
-	"java/io/FileNotFoundException":                  "java/io/IOException",
-	"java/io/EOFException":                           "java/io/IOException",
-	"java/io/UTFDataFormatException":                 "java/io/IOException",
-	"java/io/CharConversionException":                "java/io/IOException",
-	"java/io/UnsupportedEncodingException":           "java/io/IOException",
-	"java/io/InterruptedIOException":                 "java/io/IOException",
-	"java/net/MalformedURLException":                 "java/io/IOException",
-	"java/net/SocketException":                       "java/io/IOException",
-	"java/net/UnknownHostException":                  "java/io/IOException",
-	"javax/net/ssl/SSLException":                     "java/io/IOException",
-	"java/util/zip/ZipException":                     "java/io/IOException",
-	"java/net/SocketTimeoutException":                "java/io/InterruptedIOException",
-	"java/net/BindException":                         "java/net/SocketException",
-	"java/net/ConnectException":                      "java/net/SocketException",
-	"java/net/NoRouteToHostException":                "java/net/SocketException",
-	"java/util/jar/JarException":                     "java/util/zip/ZipException",
-	"javax/net/ssl/SSLHandshakeException":            "javax/net/ssl/SSLException",
-	"javax/net/ssl/SSLKeyException":                  "javax/net/ssl/SSLException",
-	"javax/net/ssl/SSLPeerUnverifiedException":       "javax/net/ssl/SSLException",
-	"javax/net/ssl/SSLProtocolException":             "javax/net/ssl/SSLException",
-	"java/lang/NullPointerException":                 "java/lang/RuntimeException",
-	"java/lang/IllegalArgumentException":             "java/lang/RuntimeException",
-	"java/lang/IllegalStateException":                "java/lang/RuntimeException",
-	"java/lang/IndexOutOfBoundsException":            "java/lang/RuntimeException",
-	"java/lang/UnsupportedOperationException":        "java/lang/RuntimeException",
-	"java/lang/ClassCastException":                   "java/lang/RuntimeException",
-	"java/lang/ArithmeticException":                  "java/lang/RuntimeException",
-	"java/lang/SecurityException":                    "java/lang/RuntimeException",
-	"java/lang/EnumConstantNotPresentException":      "java/lang/RuntimeException",
-	"java/lang/TypeNotPresentException":              "java/lang/RuntimeException",
-	"java/lang/ArrayStoreException":                  "java/lang/RuntimeException",
-	"java/lang/NegativeArraySizeException":           "java/lang/RuntimeException",
-	"java/lang/IllegalMonitorStateException":         "java/lang/RuntimeException",
-	"java/util/NoSuchElementException":               "java/lang/RuntimeException",
-	"java/util/ConcurrentModificationException":      "java/lang/RuntimeException",
-	"java/util/MissingResourceException":             "java/lang/RuntimeException",
-	"java/util/EmptyStackException":                  "java/lang/RuntimeException",
-	"java/util/concurrent/RejectedExecutionException": "java/lang/RuntimeException",
-	"java/util/concurrent/CompletionException":       "java/lang/RuntimeException",
-	"java/nio/BufferOverflowException":               "java/lang/RuntimeException",
-	"java/nio/BufferUnderflowException":              "java/lang/RuntimeException",
-	"java/io/UncheckedIOException":                   "java/lang/RuntimeException",
-	"java/time/DateTimeException":                    "java/lang/RuntimeException",
-	"java/lang/NumberFormatException":                "java/lang/IllegalArgumentException",
-	"java/util/regex/PatternSyntaxException":         "java/lang/IllegalArgumentException",
-	"java/nio/charset/IllegalCharsetNameException":   "java/lang/IllegalArgumentException",
-	"java/nio/charset/UnsupportedCharsetException":   "java/lang/IllegalArgumentException",
-	"java/lang/ArrayIndexOutOfBoundsException":       "java/lang/IndexOutOfBoundsException",
-	"java/lang/StringIndexOutOfBoundsException":      "java/lang/IndexOutOfBoundsException",
-	"java/util/concurrent/CancellationException":     "java/lang/IllegalStateException",
-	"java/lang/AssertionError":                       "java/lang/Error",
-	"java/lang/LinkageError":                         "java/lang/Error",
-	"java/lang/VirtualMachineError":                  "java/lang/Error",
-	"java/lang/ThreadDeath":                          "java/lang/Error",
-	"java/lang/ExceptionInInitializerError":          "java/lang/LinkageError",
-	"java/lang/NoClassDefFoundError":                 "java/lang/LinkageError",
-	"java/lang/ClassFormatError":                     "java/lang/LinkageError",
-	"java/lang/IncompatibleClassChangeError":         "java/lang/LinkageError",
-	"java/lang/UnsatisfiedLinkError":                 "java/lang/LinkageError",
-	"java/lang/VerifyError":                          "java/lang/LinkageError",
-	"java/lang/BootstrapMethodError":                 "java/lang/LinkageError",
-	"java/lang/AbstractMethodError":                  "java/lang/IncompatibleClassChangeError",
-	"java/lang/IllegalAccessError":                   "java/lang/IncompatibleClassChangeError",
-	"java/lang/InstantiationError":                   "java/lang/IncompatibleClassChangeError",
-	"java/lang/NoSuchFieldError":                     "java/lang/IncompatibleClassChangeError",
-	"java/lang/NoSuchMethodError":                    "java/lang/IncompatibleClassChangeError",
-	"java/lang/OutOfMemoryError":                     "java/lang/VirtualMachineError",
-	"java/lang/StackOverflowError":                   "java/lang/VirtualMachineError",
-	"java/lang/InternalError":                        "java/lang/VirtualMachineError",
-	"java/lang/UnknownError":                         "java/lang/VirtualMachineError",
-
-	// JDK Number subclasses (DoubleAccumulator/Adder skip package-private Striped64)
-	"java/lang/Byte":                                 "java/lang/Number",
-	"java/lang/Short":                                "java/lang/Number",
-	"java/lang/Integer":                              "java/lang/Number",
-	"java/lang/Long":                                 "java/lang/Number",
-	"java/lang/Float":                                "java/lang/Number",
-	"java/lang/Double":                               "java/lang/Number",
-	"java/math/BigInteger":                           "java/lang/Number",
-	"java/math/BigDecimal":                           "java/lang/Number",
-	"java/util/concurrent/atomic/AtomicInteger":      "java/lang/Number",
-	"java/util/concurrent/atomic/AtomicLong":         "java/lang/Number",
-	"java/util/concurrent/atomic/DoubleAccumulator":  "java/lang/Number",
-	"java/util/concurrent/atomic/DoubleAdder":        "java/lang/Number",
-	"java/util/concurrent/atomic/LongAccumulator":    "java/lang/Number",
-	"java/util/concurrent/atomic/LongAdder":          "java/lang/Number",
-
-	// JDK I/O, NIO, Net, Collections, References
-	"java/io/FilterInputStream":                      "java/io/InputStream",
-	"java/io/BufferedInputStream":                    "java/io/FilterInputStream",
-	"java/io/DataInputStream":                        "java/io/FilterInputStream",
-	"java/io/ByteArrayInputStream":                   "java/io/InputStream",
-	"java/io/FileInputStream":                        "java/io/InputStream",
-	"java/io/FilterOutputStream":                     "java/io/OutputStream",
-	"java/io/BufferedOutputStream":                   "java/io/FilterOutputStream",
-	"java/io/DataOutputStream":                       "java/io/FilterOutputStream",
-	"java/io/PrintStream":                            "java/io/FilterOutputStream",
-	"java/io/ByteArrayOutputStream":                  "java/io/OutputStream",
-	"java/io/FileOutputStream":                       "java/io/OutputStream",
-	"java/io/BufferedReader":                         "java/io/Reader",
-	"java/io/InputStreamReader":                      "java/io/Reader",
-	"java/io/StringReader":                           "java/io/Reader",
-	"java/io/BufferedWriter":                         "java/io/Writer",
-	"java/io/OutputStreamWriter":                     "java/io/Writer",
-	"java/io/PrintWriter":                            "java/io/Writer",
-	"java/io/StringWriter":                           "java/io/Writer",
-	"java/nio/ByteBuffer":                            "java/nio/Buffer",
-	"java/nio/CharBuffer":                            "java/nio/Buffer",
-	"java/nio/ShortBuffer":                           "java/nio/Buffer",
-	"java/nio/IntBuffer":                             "java/nio/Buffer",
-	"java/nio/LongBuffer":                            "java/nio/Buffer",
-	"java/nio/FloatBuffer":                           "java/nio/Buffer",
-	"java/nio/DoubleBuffer":                          "java/nio/Buffer",
-	"java/nio/MappedByteBuffer":                      "java/nio/ByteBuffer",
-	"java/net/HttpURLConnection":                     "java/net/URLConnection",
-	"javax/net/ssl/HttpsURLConnection":               "java/net/HttpURLConnection",
-	"java/util/AbstractList":                         "java/util/AbstractCollection",
-	"java/util/AbstractSequentialList":               "java/util/AbstractList",
-	"java/util/AbstractSet":                          "java/util/AbstractCollection",
-	"java/util/AbstractQueue":                        "java/util/AbstractCollection",
-	"java/util/ArrayList":                            "java/util/AbstractList",
-	"java/util/Vector":                               "java/util/AbstractList",
-	"java/util/Stack":                                "java/util/Vector",
-	"java/util/LinkedList":                           "java/util/AbstractSequentialList",
-	"java/util/HashSet":                              "java/util/AbstractSet",
-	"java/util/LinkedHashSet":                        "java/util/HashSet",
-	"java/util/TreeSet":                              "java/util/AbstractSet",
-	"java/util/EnumSet":                              "java/util/AbstractSet",
-	"java/util/PriorityQueue":                        "java/util/AbstractQueue",
-	"java/util/ArrayDeque":                           "java/util/AbstractCollection",
-	"java/util/HashMap":                              "java/util/AbstractMap",
-	"java/util/LinkedHashMap":                        "java/util/HashMap",
-	"java/util/TreeMap":                              "java/util/AbstractMap",
-	"java/util/WeakHashMap":                          "java/util/AbstractMap",
-	"java/util/IdentityHashMap":                      "java/util/AbstractMap",
-	"java/util/EnumMap":                              "java/util/AbstractMap",
-	"java/util/concurrent/ConcurrentHashMap":         "java/util/AbstractMap",
-	"java/lang/ref/WeakReference":                    "java/lang/ref/Reference",
-	"java/lang/ref/SoftReference":                    "java/lang/ref/Reference",
-	"java/lang/ref/PhantomReference":                 "java/lang/ref/Reference",
-
-	// Android Context, View, Widget, Drawable, and Exception hierarchies
-	"android/content/ContextWrapper":                 "android/content/Context",
-	"android/view/ContextThemeWrapper":               "android/content/ContextWrapper",
-	"android/app/Activity":                           "android/view/ContextThemeWrapper",
-	"android/app/Service":                            "android/content/ContextWrapper",
-	"android/app/IntentService":                      "android/app/Service",
-	"android/app/Application":                        "android/content/ContextWrapper",
-	"android/app/backup/BackupAgent":                 "android/content/ContextWrapper",
-	"android/view/ViewGroup":                         "android/view/View",
-	"android/view/SurfaceView":                       "android/view/View",
-	"android/view/TextureView":                       "android/view/View",
-	"android/view/ViewStub":                          "android/view/View",
-	"android/widget/TextView":                        "android/view/View",
-	"android/widget/Button":                          "android/widget/TextView",
-	"android/widget/EditText":                        "android/widget/TextView",
-	"android/widget/CompoundButton":                  "android/widget/Button",
-	"android/widget/CheckBox":                        "android/widget/CompoundButton",
-	"android/widget/RadioButton":                     "android/widget/CompoundButton",
-	"android/widget/Switch":                          "android/widget/CompoundButton",
-	"android/widget/ToggleButton":                    "android/widget/CompoundButton",
-	"android/widget/ImageView":                       "android/view/View",
-	"android/widget/ImageButton":                     "android/widget/ImageView",
-	"android/widget/ProgressBar":                     "android/view/View",
-	"android/widget/AbsSeekBar":                      "android/widget/ProgressBar",
-	"android/widget/SeekBar":                         "android/widget/AbsSeekBar",
-	"android/widget/FrameLayout":                     "android/view/ViewGroup",
-	"android/widget/LinearLayout":                    "android/view/ViewGroup",
-	"android/widget/RelativeLayout":                  "android/view/ViewGroup",
-	"android/widget/AdapterView":                     "android/view/ViewGroup",
-	"android/widget/AbsoluteLayout":                  "android/view/ViewGroup",
-	"android/widget/Toolbar":                         "android/view/ViewGroup",
-	"android/widget/ScrollView":                      "android/widget/FrameLayout",
-	"android/widget/HorizontalScrollView":            "android/widget/FrameLayout",
-	"android/widget/AbsListView":                     "android/widget/AdapterView",
-	"android/widget/AbsSpinner":                      "android/widget/AdapterView",
-	"android/widget/ListView":                        "android/widget/AbsListView",
-	"android/widget/GridView":                        "android/widget/AbsListView",
-	"android/widget/Spinner":                         "android/widget/AbsSpinner",
-	"android/webkit/WebView":                         "android/widget/AbsoluteLayout",
-	"android/widget/RadioGroup":                      "android/widget/LinearLayout",
-	"android/widget/TableLayout":                     "android/widget/LinearLayout",
-	"android/widget/TableRow":                        "android/widget/LinearLayout",
-	"android/graphics/drawable/BitmapDrawable":       "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/ColorDrawable":        "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/GradientDrawable":     "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/LayerDrawable":        "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/DrawableContainer":    "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/ShapeDrawable":        "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/VectorDrawable":       "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/DrawableWrapper":      "android/graphics/drawable/Drawable",
-	"android/graphics/drawable/RippleDrawable":       "android/graphics/drawable/LayerDrawable",
-	"android/graphics/drawable/TransitionDrawable":   "android/graphics/drawable/LayerDrawable",
-	"android/graphics/drawable/StateListDrawable":    "android/graphics/drawable/DrawableContainer",
-	"android/graphics/drawable/AnimationDrawable":    "android/graphics/drawable/DrawableContainer",
-	"android/graphics/drawable/LevelListDrawable":    "android/graphics/drawable/DrawableContainer",
-	"android/graphics/drawable/AnimatedStateListDrawable": "android/graphics/drawable/StateListDrawable",
-	"android/util/AndroidException":                        "java/lang/Exception",
-	"android/os/RemoteException":                           "android/util/AndroidException",
-	"android/os/DeadObjectException":                       "android/os/RemoteException",
-	"android/os/TransactionTooLargeException":              "android/os/RemoteException",
-	"android/content/pm/PackageManager$NameNotFoundException": "android/util/AndroidException",
-	"android/content/IntentSender$SendIntentException":     "android/util/AndroidException",
-	"android/content/OperationApplicationException":        "java/lang/Exception",
-	"android/util/AndroidRuntimeException":                 "java/lang/RuntimeException",
-	"android/os/BadParcelableException":                    "android/util/AndroidRuntimeException",
-	"android/content/ActivityNotFoundException":            "java/lang/RuntimeException",
-	"android/database/SQLException":                        "java/lang/RuntimeException",
-	"android/database/sqlite/SQLiteException":              "android/database/SQLException",
-	"android/view/InflateException":                        "java/lang/RuntimeException",
-	"android/content/res/Resources$NotFoundException":      "java/lang/RuntimeException",
-}
-
 func (l *methodLowerer) superclassInternal(internalName string) (string, bool) {
 	if c, ok := l.classIndex()["L"+internalName+";"]; ok {
 		if c.Superclass == "" {
@@ -397,7 +159,7 @@ func (l *methodLowerer) commonVerifyClass(a, b string) string {
 	if a == b {
 		return a
 	}
-	if a == "" || b == "" {
+	if a == "" || b == "" || a == "java/lang/Object" || b == "java/lang/Object" {
 		return "java/lang/Object"
 	}
 	if strings.HasPrefix(a, "[") || strings.HasPrefix(b, "[") {
@@ -434,6 +196,11 @@ func (l *methodLowerer) commonVerifyClass(a, b string) string {
 			break
 		}
 		if ancestorsA[superInternal] {
+			if superInternal == "java/lang/Object" {
+				if common := l.commonVerifyInterface(a, b); common != "" {
+					return common
+				}
+			}
 			return superInternal
 		}
 		cur = superInternal
@@ -441,11 +208,77 @@ func (l *methodLowerer) commonVerifyClass(a, b string) string {
 	return "java/lang/Object"
 }
 
+// commonVerifyInterface picks the unique most specific shared interface when
+// both concrete superclass chains reach Object. Interface frame types retain
+// Object as their concrete supertype, so Object receiver uses remain valid.
+func (l *methodLowerer) commonVerifyInterface(a, b string) string {
+	left, right := "L"+a+";", "L"+b+";"
+	index := l.classIndex()
+	if index[left] == nil || index[right] == nil {
+		return ""
+	}
+	leftInterfaces := l.verifyInterfaces(left)
+	common := make(map[string]bool)
+	for iface := range l.verifyInterfaces(right) {
+		if leftInterfaces[iface] {
+			common[iface] = true
+		}
+	}
+	if len(common) > 1 {
+		shadowed := make(map[string]bool)
+		for iface := range common {
+			for parent := range l.verifyInterfaces(iface) {
+				if parent != iface && common[parent] {
+					shadowed[parent] = true
+				}
+			}
+		}
+		for iface := range shadowed {
+			delete(common, iface)
+		}
+	}
+	if len(common) == 1 {
+		for iface := range common {
+			return iface[1 : len(iface)-1]
+		}
+	}
+	return ""
+}
+
+func (l *methodLowerer) verifyInterfaces(root string) map[string]bool {
+	index := l.classIndex()
+	interfaces, visited := make(map[string]bool), make(map[string]bool)
+	pending := []string{root}
+	for len(pending) != 0 {
+		desc := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		class := index[desc]
+		if class == nil || visited[desc] {
+			continue
+		}
+		visited[desc] = true
+		if class.AccessFlags&dexInterface != 0 {
+			interfaces[desc] = true
+		} else if class.Superclass != "" {
+			pending = append(pending, class.Superclass)
+		}
+		pending = append(pending, class.Interfaces...)
+	}
+	return interfaces
+}
+
 func (l *methodLowerer) isVerifySubtype(sub, sup string) bool {
 	if sub == sup || sup == "java/lang/Object" {
 		return true
 	}
-	if sub == "" || sup == "" || strings.HasPrefix(sub, "[") || strings.HasPrefix(sup, "[") {
+	if sub == "" || sup == "" {
+		return false
+	}
+	desc := "L" + sup + ";"
+	if class := l.classIndex()[desc]; class != nil && class.AccessFlags&dexInterface != 0 {
+		return l.verifyInterfaces("L" + sub + ";")[desc]
+	}
+	if strings.HasPrefix(sub, "[") || strings.HasPrefix(sup, "[") {
 		return false
 	}
 	cur := sub

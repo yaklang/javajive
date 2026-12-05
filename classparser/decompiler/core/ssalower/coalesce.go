@@ -661,6 +661,7 @@ func (a *coalescer) indexCopies() {
 		splits[s.Edge] = s
 	}
 	seenEdges := map[methodir.EdgeID]bool{}
+	catchEntries := map[methodir.BlockID]bool{}
 	a.work(len(a.low.Assigns))
 	for _, ea := range a.low.Assigns {
 		e := a.edges[ea.Edge]
@@ -668,8 +669,11 @@ func (a *coalescer) indexCopies() {
 			invalid("invalid assignment edge %s", ea.Edge)
 		}
 		seenEdges[ea.Edge] = true
-		if (ea.Kind == core.EdgeException) != hasCatch[e.to.id] {
-			invalid("handler entry mismatch for %s", ea.Edge)
+		if ea.Kind == core.EdgeException {
+			if !hasCatch[e.to.id] {
+				invalid("handler entry mismatch for %s", ea.Edge)
+			}
+			catchEntries[e.to.id] = true
 		}
 		rank := 1
 		moves := ea.Moves
@@ -693,6 +697,9 @@ func (a *coalescer) indexCopies() {
 	}
 	if len(splits) != 0 || len(seenEdges) != expectedEdges {
 		invalid("incomplete edge assignments")
+	}
+	if len(catchEntries) != len(hasCatch) {
+		invalid("catch binding without an exceptional predecessor")
 	}
 }
 
