@@ -4,11 +4,11 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>JavaJive — Deterministic Pure-Go JVM &amp; Android Bytecode Decompiler</title>
-<meta name="description" content="JavaJive is a portable, pure-Go Java &amp; Android bytecode decompiler, native DEX-to-JVM lowerer, JImage reader, and ObjectStream codec. Single-core SSA + JLS §18 + CNS engine with 0 text patches: 99.43% unit-clean across 28 pure-Java JARs (94.76% strict pure Precision), 15/15 byte-identical runtime oracle, 200/200 generative differential fuzzers, and 91,386 Android APK classes with 0 JVM VerifyError." />
+<meta name="description" content="JavaJive is a portable, pure-Go Java &amp; Android bytecode decompiler, native DEX-to-JVM lowerer, JImage reader, and ObjectStream codec. Single-core SSA + JLS §18 + CNS engine with 0 text patches: 99.67% unit-clean across 28 pure-Java JARs (98.62% strict pure Precision), 15/15 byte-identical runtime oracle (13/15 rebuilt-only), 200/200 generative differential fuzzers, and 91,386 Android APK classes with 0 JVM VerifyError (1.28 GiB NewPipe peak WS)." />
 <meta name="theme-color" content="#fcfbf8" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)" />
 <meta property="og:title" content="JavaJive — Pure-Go JVM &amp; Android Reverse Engineering Artifact" />
-<meta property="og:description" content="v1.1.0 GA single-core SSA engine (0 sourceRewrite patches, -30,941 net LOC): 99.43% clean across 28 pure-Java JARs, 100.0% on Wave-3 blind holdouts, 15/15 runtime oracle, 200/200 differential fuzzers, and 91,386 APK classes with 0 VerifyError." />
+<meta property="og:description" content="v1.2.0 GA single-core SSA engine (0 sourceRewrite patches): 99.67% clean across 28 pure-Java JARs (98.62% strict Precision), 100.0% on Wave-3 blind holdouts, 15/15 runtime oracle (13/15 rebuilt-only), 200/200 differential fuzzers, and 91,386 APK classes with 0 VerifyError." />
 <meta property="og:type" content="website" />
 <meta property="og:image" content="assets/img/hero.png" />
 <link rel="icon" type="image/svg+xml" href="assets/img/favicon.svg" />
@@ -60,7 +60,7 @@
     <a href="#" class="brand" aria-label="JavaJive home">
       <svg class="brand-seal" width="28" height="28" aria-hidden="true"><use href="#javajive-seal"/></svg>
       <span class="brand-wordmark">JavaJive</span>
-      <span class="brand-ver">v1.1.0</span>
+      <span class="brand-ver">v1.2.0</span>
     </a>
 
     <nav class="nav-links" aria-label="Primary">
@@ -122,9 +122,9 @@
 
     <div class="toc-meta-box">
       <strong data-i18n="rail.title">Verified Snapshot</strong>
-      <div class="toc-meta-row"><span data-i18n="rail.ver">Release</span><span class="toc-meta-val">v1.1.0 GA</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.jars">Pure-Java (28)</span><span class="toc-meta-val">99.43%</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.w3">Wave-3 Blind</span><span class="toc-meta-val">100.0%</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.ver">Release</span><span class="toc-meta-val">v1.2.0 GA</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.jars">Pure-Java (28)</span><span class="toc-meta-val">99.67%</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.w3">Pure Precision</span><span class="toc-meta-val">98.62%</span></div>
       <div class="toc-meta-row"><span data-i18n="rail.oracle">Oracle + Fuzz</span><span class="toc-meta-val">15/15 · 200</span></div>
       <div class="toc-meta-row"><span data-i18n="rail.apk">APK VerifyErr</span><span class="toc-meta-val">0 / 91,386</span></div>
       <div class="toc-meta-row"><span data-i18n="rail.syn">Text Patches</span><span class="toc-meta-val">0</span></div>
@@ -197,29 +197,29 @@
 
             <div class="ga-bars">
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b1">28 Pure-Java JARs (12,807/12,881 · 0 patches)</span>
-                <span class="ga-bar-num" style="color:var(--crimson)">99.43%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:99.43%;background:var(--crimson)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b1">28 Pure-Java JARs (12,845/12,888 · 0 patches)</span>
+                <span class="ga-bar-num" style="color:var(--crimson)">99.67%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:99.67%;background:var(--crimson)"></div></div>
               </div>
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b2">Wave-3 Untouched Blind (773/773 · both modes)</span>
-                <span class="ga-bar-num" style="color:var(--teal)">100.0%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:100%;background:var(--teal)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b2">Strict Pure Precision (13,811/14,004 · 0 retention)</span>
+                <span class="ga-bar-num" style="color:var(--teal)">98.62%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:98.62%;background:var(--teal)"></div></div>
               </div>
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b3">Runtime Oracle (15/15) + 200 Fuzzers</span>
+                <span class="ga-bar-label" data-i18n="ga.b3">Runtime Oracle (15/15 · 13 rebuilt-only) + 200 Fuzzers</span>
                 <span class="ga-bar-num" style="color:var(--cerulean)">100%</span>
                 <div class="ga-bar-track"><div class="ga-bar-fill" style="width:100%;background:var(--cerulean)"></div></div>
               </div>
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b4">11 APKs Phantom-CP Lower Bound (91k cls)</span>
-                <span class="ga-bar-num">≥ 84.5%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:84.5%;background:var(--indigo)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b4">11 APKs Phantom-CP Lower Bound (91k cls · 1.28 GiB)</span>
+                <span class="ga-bar-num">≥ 84.7%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:84.7%;background:var(--indigo)"></div></div>
               </div>
             </div>
           </div>
           <div class="ga-plate-foot">
-            <span data-i18n="ga.footL"><b>-30,941 net LOC</b> · 0 <code>sourceRewrite</code> · 0 SynErr</span>
+            <span data-i18n="ga.footL"><b>COW SSA · 21.4× Dom</b> · 0 <code>sourceRewrite</code> · 0 SynErr</span>
             <span>0 VerifyErr</span>
           </div>
         </aside>
@@ -229,23 +229,23 @@
       <div class="kpi-strip" role="region" aria-label="Headline empirical results">
         <div class="kpi-cell">
           <div class="kpi-tag" data-i18n="kpi.1.t">28 Pure-Java JARs (0 Patches)</div>
-          <div class="kpi-value accent-crimson">99.43%</div>
-          <div class="kpi-sub" data-i18n="kpi.1.s">12,807 / 12,881 clean · 94.76% strict pure <code>Precision</code> · 0 syntax errors</div>
+          <div class="kpi-value accent-crimson">99.67%</div>
+          <div class="kpi-sub" data-i18n="kpi.1.s">12,845 / 12,888 clean · <strong>98.62%</strong> strict pure <code>Precision</code> · 0 syntax errors</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-tag" data-i18n="kpi.2.t">Wave-3 Blind Holdout</div>
           <div class="kpi-value accent-teal">100.0%</div>
-          <div class="kpi-sub" data-i18n="kpi.2.s">773 / 773 untouched units in BOTH <code>Precision</code> &amp; retained modes</div>
+          <div class="kpi-sub" data-i18n="kpi.2.s">780 / 780 untouched units (incl. MR 11–21) in BOTH modes</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-tag" data-i18n="kpi.3.t">15 Libs + 200 Fuzzers</div>
           <div class="kpi-value accent-blue">15 / 15</div>
-          <div class="kpi-sub" data-i18n="kpi.3.s">12/15 <code>rebuilt-only</code> + 3,600/3,600 <code>FuzzFlesh</code>/<code>Hephaestus</code> runs</div>
+          <div class="kpi-sub" data-i18n="kpi.3.s">13/15 <code>rebuilt-only</code> (10/15 Prec) + 3,600/3,600 fuzzer runs</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-tag" data-i18n="kpi.4.t">11 Production APKs</div>
           <div class="kpi-value">91,386</div>
-          <div class="kpi-sub" data-i18n="kpi.4.s">0 <code>VerifyError</code>, 0 syntax errors, &lt;4 GiB heap, ≥84.5% phantom-CP</div>
+          <div class="kpi-sub" data-i18n="kpi.4.s">0 <code>VerifyError</code>, 1.28 GiB NewPipe WS (10.2× lower), ≥84.7% phantom-CP</div>
         </div>
       </div>
 
@@ -253,7 +253,7 @@
       <div class="abstract-box">
         <p class="abstract-label" data-i18n="abs.label">Abstract</p>
         <p class="abstract-text" data-i18n="abs.text">
-          Security auditing, software composition analysis (SCA), and automated binary patching frequently embed bytecode analysis inside pure-Go toolchains where spawning an external JDK or JVM decompiler is operationally prohibitive. <strong>JavaJive v1.1.0 GA</strong> completes a pure architectural streamlining: retiring legacy dual-track local/slot heuristics and <strong>100% of post-hoc source-text patches</strong> (<code>-30,941</code> net LOC deleted; <code>len(RegisteredSourceRewriteOrder()) == 0</code>) in favor of a single-core scientific SSA pipeline (<code>MethodIR &rarr; frametransfer &rarr; ssabuild &rarr; Boissinot ssalower &rarr; Bellamy/JLS §18 typesolve &rarr; Janssen&ndash;Corporaal CNS</code>). Evaluated honestly in <strong>both</strong> retained production mode and strict zero-retention <code>Precision</code> across 29 open-source JARs (13,748 units), 11 production Android APKs (91,386 classes), a 15-library differential runtime oracle, and 200 generated CFG/generics differential fuzzer programs (3,600 JVM executions under <code>-Xverify:all</code>), JavaJive achieves <strong>99.43%</strong> pure-Java unit cleanliness (<strong>94.76%</strong> strict <code>Precision</code>) with <strong>0 syntax errors</strong> and <strong>0 VerifyError</strong>.
+          Security auditing, software composition analysis (SCA), and automated binary patching frequently embed bytecode analysis inside pure-Go toolchains where spawning an external JDK or JVM decompiler is operationally prohibitive. <strong>JavaJive v1.2.0 GA</strong> advances the zero-patch single-core scientific SSA architecture (<code>len(RegisteredSourceRewriteOrder()) == 0</code>) with closed Pure-<code>Precision</code> bytecode soundness certificates, Strategy A+B R8 lambda desugaring, multidex JVMS §4.7 attribute reconciliation, Java 17 <code>sealed</code>/<code>permits</code> &amp; Java 21 <code>enumSwitch</code>/<code>typeSwitch</code>, JLS §15.12/§18.5.2 overload/wildcard/<code>VarHandle</code> polymorphic-signature witnesses, a <strong>21.4&times;</strong> CHK dominator engine, and copy-on-write SSA/Frame + DEX slot-reuse governance (cutting <code>NewPipe</code> peak WorkingSet <strong>13.08 GiB &rarr; 1.28 GiB</strong> and wall time <strong>4.57&times;</strong>). Evaluated across 30 open-source JARs, 11 production Android APKs (91,386 classes), a 15-library differential runtime oracle, and 200 generated differential fuzzer programs (3,600 JVM runs under <code>-Xverify:all</code>), JavaJive achieves <strong>99.67%</strong> pure-Java unit cleanliness (<strong>98.62%</strong> strict zero-retention <code>Precision</code>) with <strong>0 syntax errors</strong> and <strong>0 VerifyError</strong>.
         </p>
       </div>
     </section>
@@ -398,9 +398,9 @@ label_sw:
     <section class="paper-section" id="jar-benchmark">
       <div class="section-header">
         <div class="section-kicker" data-i18n="s2.k">Section 2 · Empirical Evaluation (Dimensions 1 &amp; 2)</div>
-        <h2 data-i18n="s2.h2">Multi-Wave Anti-Overfitting JAR Recompilation (29 JARs, 13,748 Units)</h2>
+        <h2 data-i18n="s2.h2">Multi-Wave Anti-Overfitting JAR Recompilation (29 JARs, 13,755 Units + Blind 30th)</h2>
         <p class="section-lead" data-i18n="s2.p">
-          Every unit across 13 known algorithmic/compiler/crypto JARs, 9 Wave-1 holdout JARs, 3 Wave-2 JARs, and 4 untouched Wave-3 blind-holdout JARs is decompiled by the single final <code>v1.1.0</code> pure-Go binary with <strong>zero</strong> <code>sourceRewrite</code> rules, whole-tree recompiled under OpenJDK 21.0.2 in both <code>precision-retained</code> and strict <code>precision</code> modes with a hard <code>syntax = 0</code> gate, and verified via <code>-Xverify:all</code> with the original JAR excluded.
+          Every unit across 13 known algorithmic/compiler/crypto JARs, 9 Wave-1 holdout JARs, 3 Wave-2 JARs, and 4 untouched Wave-3 blind-holdout JARs (plus 30th blind <code>commons-lang3-3.17.0</code> at 98.73% in both modes) is decompiled by the single final <code>v1.2.0</code> pure-Go binary with <strong>zero</strong> <code>sourceRewrite</code> rules, whole-tree recompiled under OpenJDK 21.0.2 in both <code>precision-retained</code> and strict <code>precision</code> modes with a hard <code>syntax = 0</code> gate, and verified via <code>-Xverify:all</code> with the original JAR excluded.
         </p>
       </div>
 
@@ -420,21 +420,21 @@ label_sw:
         </div>
         <div class="figure-canvas" id="fig-jars"></div>
         <div class="figure-legend">
-          <span class="legend-item"><span class="legend-dot" style="background:var(--crimson)"></span><span data-i18n="leg.known">Known-13 (99.62%)</span></span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--cerulean)"></span><span data-i18n="leg.w1">Wave-1 Holdout Pure-Java (99.37% 🏆)</span></span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--indigo)"></span><span data-i18n="leg.w2">Wave-2 (98.38% / 99.56% Prec)</span></span>
+          <span class="legend-item"><span class="legend-dot" style="background:var(--crimson)"></span><span data-i18n="leg.known">Known-13 (99.69%)</span></span>
+          <span class="legend-item"><span class="legend-dot" style="background:var(--cerulean)"></span><span data-i18n="leg.w1">Wave-1 Holdout Pure-Java (99.40% 🏆)</span></span>
+          <span class="legend-item"><span class="legend-dot" style="background:var(--indigo)"></span><span data-i18n="leg.w2">Wave-2 (99.94% 🏆)</span></span>
           <span class="legend-item"><span class="legend-dot" style="background:var(--teal)"></span><span data-i18n="leg.w3">Wave-3 Untouched Blind (100.0%)</span></span>
-          <span class="legend-item"><span class="legend-dot" style="background:var(--ochre)"></span><span data-i18n="leg.kotlin">Pure-Kotlin Stress (70.2%)</span></span>
+          <span class="legend-item"><span class="legend-dot" style="background:var(--ochre)"></span><span data-i18n="leg.kotlin">Pure-Kotlin Stress (70.1%)</span></span>
           <span class="legend-item"><span class="legend-dot" style="background:var(--paper-card);border:1.6px solid var(--slate)"></span><span>Phase 0 Bare Core</span></span>
         </div>
         <figcaption class="figure-caption" data-i18n="f2.cap">
-          <strong>Figure 2 | Multi-wave JAR recompilation accuracy under the zero-patch v1.1.0 single-core SSA engine.</strong> <strong>a</strong>, Per-JAR unit-clean compilation rate for all 28 pure-Java JARs (zoomed 95–100% axis; toggleable to 0–100%), with pure-Kotlin <code>kotlinx-coroutines-core-jvm-1.8.1</code> separated on an unclipped 0–100% subplot (70.2%, 0 syntax errors). Hover any row for strict <code>Precision</code> rates, <code>-Xverify:all</code> class counts, and stub metrics. <strong>b</strong>, Paired dumbbell gains from the Phase 0 bare zero-patch core (open circle) to v1.1.0 GA (filled circle) achieved purely via single-core SSA, Bellamy/JLS §18 <code>typesolve</code>, Janssen–Corporaal CNS, and ABI-exact lambda proofs. <strong>c</strong>, Cohort-level summary: 18 of 28 pure-Java JARs achieve 100.0% with 0 text patches, Wave-1 blind holdouts reach 99.37% (beating 106-patch v1.0.0's 99.34%), and all 29 / 29 JARs verify with 0 JVM <code>VerifyError</code>.
+          <strong>Figure 2 | Multi-wave JAR recompilation accuracy under the zero-patch v1.2.0 single-core SSA engine.</strong> <strong>a</strong>, Per-JAR unit-clean compilation rate for all 28 pure-Java JARs (zoomed 95–100% axis; toggleable to 0–100%), with pure-Kotlin <code>kotlinx-coroutines-core-jvm-1.8.1</code> separated on an unclipped 0–100% subplot (70.1%, 0 syntax errors). Hover any row for strict <code>Precision</code> rates, <code>-Xverify:all</code> class counts, and stub metrics. <strong>b</strong>, Paired dumbbell gains from the Phase 0 bare zero-patch core (open circle) to v1.2.0 GA (filled circle) achieved purely via single-core SSA, Bellamy/JLS §18 <code>typesolve</code>, Janssen–Corporaal CNS, JLS §15.12/§18.5.2 witnesses, and closed bytecode certificates. <strong>c</strong>, Cohort-level summary: 19 of 28 pure-Java JARs achieve 100.0% with 0 text patches (16 of 28 in strict zero-retention <code>Precision</code> at 98.62%), Wave-2 reaches 99.94%, Wave-1 blind holdouts reach 99.40%, and all 30 / 30 JARs verify with 0 JVM <code>VerifyError</code>.
         </figcaption>
       </figure>
 
       <details class="table-disclosure">
         <summary>
-          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl1.sum">Table 1 · Complete Dual-Mode Per-JAR Raw Benchmark Data (29 JARs, 13,748 Units, OpenJDK 21.0.2)</span></span>
+          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl1.sum">Table 1 · Complete Dual-Mode Per-JAR Raw Benchmark Data (29 JARs, 13,755 Units, OpenJDK 21.0.2)</span></span>
           <span class="summary-badge">booktabs · 29 rows · dual-mode</span>
         </summary>
         <div class="table-disclosure-body">
@@ -446,7 +446,7 @@ label_sw:
                   <th data-i18n="th.target">Target</th>
                   <th class="num-col" data-i18n="th.clean">Clean / Total</th>
                   <th class="num-col">Pure Precision</th>
-                  <th class="num-col">v1.1.0 GA</th>
+                  <th class="num-col">v1.2.0 GA</th>
                   <th class="num-col" data-i18n="th.err">Err Lines</th>
                   <th class="num-col" data-i18n="th.syn">Syntax</th>
                   <th class="num-col" data-i18n="th.stubs">Stubs</th>
@@ -457,7 +457,7 @@ label_sw:
             </table>
           </div>
           <p class="table-note" data-i18n="tbl1.note">
-            All 29 rows are measured with <code>len(RegisteredSourceRewriteOrder()) == 0</code> (zero post-hoc text/regex patches). <strong>Pure Precision</strong> sets <code>RetainUnprovedSource=false</code> (refusing unproved R8/stripped synthetic source certificates fail-closed; Multi-Release JAR directories retain un-underscored <code>META-INF/versions/&lt;N&gt;</code> units, yielding 13,263 / 13,997 = 94.76% across 28 pure-Java JARs with 0 syntax errors). <strong>v1.1.0 GA</strong> retains readable AST bodies where javac ABI proofs are absent while keeping 0 text patches (12,807 / 12,881 = 99.43%).
+            All rows are measured with <code>len(RegisteredSourceRewriteOrder()) == 0</code> (zero post-hoc text/regex patches). <strong>Pure Precision</strong> sets <code>RetainUnprovedSource=false</code> (closed bytecode certificates lift 28 pure-Java JARs to 13,811 / 14,004 = <strong>98.62%</strong> with 0 syntax errors, cutting defects by 73.7% vs v1.1.0). <strong>v1.2.0 GA</strong> retains readable AST bodies where javac ABI proofs are absent while keeping 0 text patches (12,845 / 12,888 = <strong>99.67%</strong>; plus 30th blind <code>commons-lang3-3.17.0</code> at 390 / 395 = 98.73% in both modes).
           </p>
         </div>
       </details>
@@ -523,16 +523,16 @@ label_sw:
 
       <figure class="figure-card">
         <div class="figure-toolbar">
-          <div class="figure-id"><span>Figure 4</span><span data-i18n="f4.title" style="color:inherit;margin:0">Differential Runtime Execution Coverage Across 15 Libraries (1,214 Rebuilt Classes) + 200 Generative Fuzzers</span></div>
+          <div class="figure-id"><span>Figure 4</span><span data-i18n="f4.title" style="color:inherit;margin:0">Differential Runtime Execution Coverage Across 15 Libraries (1,224 Rebuilt Classes) + 200 Generative Fuzzers</span></div>
         </div>
         <div class="figure-canvas" id="fig-oracle"></div>
         <div class="figure-legend">
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.rebuilt">Rebuilt classes executed (12/15 libraries purely rebuilt-only, 1,016 classes / 0 original)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--ochre)"></span><span data-i18n="leg.fallback">Original JAR fallback classes (jgrapht 26, vavr 27, hppc 14)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.rebuilt">Rebuilt classes executed (13/15 libraries purely rebuilt-only, 1,052 classes / 0 original)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--ochre)"></span><span data-i18n="leg.fallback">Original JAR fallback classes (jgrapht 30, vavr 27)</span></span>
           <span class="legend-item"><span class="legend-swatch" style="background:var(--crimson)"></span><span data-i18n="leg.bug">Silent CFG bug caught &amp; fixed by this oracle</span></span>
         </div>
         <figcaption class="figure-caption" data-i18n="f4.cap">
-          <strong>Figure 4 | Differential runtime oracle &amp; generative fuzzer profile.</strong> Horizontal stacked bars report the exact number of classes loaded from JavaJive-rebuilt bytecode (cerulean) versus original JAR fallback (ochre) under <code>-Xverify:all</code>. All 15 / 15 libraries match byte-for-byte with 0/0 exit codes (12 / 15 in strict <code>rebuilt-only</code> mode; 7 / 15 in strict zero-retention <code>Precision</code>). Complementing fixed libraries, <code>FuzzFlesh</code> (100 reducible/irreducible/exception CFG programs) and <code>Hephaestus</code> (100 generic/F-bound/<code>CAP#1</code>/SAM programs) execute 3,600 isolated-classpath runs in pure <code>Precision</code> at 100% identity.
+          <strong>Figure 4 | Differential runtime oracle &amp; generative fuzzer profile.</strong> Horizontal stacked bars report the exact number of classes loaded from JavaJive-rebuilt bytecode (cerulean) versus original JAR fallback (ochre) under <code>-Xverify:all</code>. All 15 / 15 libraries match byte-for-byte with 0/0 exit codes (<strong>13 / 15</strong> in strict <code>rebuilt-only</code> mode, promoting <code>hppc-0.10.0</code> to 36/0; <strong>10 / 15</strong> in strict zero-retention <code>Precision</code>, up from 7 / 15). Complementing fixed libraries, <code>FuzzFlesh</code> (100 reducible/irreducible/exception CFG programs) and <code>Hephaestus</code> (100 generic/F-bound/<code>CAP#1</code>/SAM programs) execute 3,600 isolated-classpath runs in pure <code>Precision</code> at 100% identity.
         </figcaption>
       </figure>
 
@@ -588,9 +588,9 @@ label_sw:
         </div>
         <div class="figure-canvas" id="fig-apks"></div>
         <div class="figure-legend">
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.apkKnown">8 Known production APKs</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--teal)"></span><span data-i18n="leg.apkUnseen">3 Unseen blind-holdout APKs (KeePassDX, NewPipe, florisboard: 88.3% / 85.6% / 83.6%)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--crimson)"></span><span data-i18n="leg.apkMean">Weighted overall lower bound (77,231 / 91,386 = 84.5% · 0 patches)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.apkKnown">8 Known production APKs (Magisk 96.7%, PdfViewer 89.9%)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--teal)"></span><span data-i18n="leg.apkUnseen">3 Unseen blind-holdout APKs (KeePassDX, NewPipe, florisboard: 88.1% / 87.0% / 84.5%)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--crimson)"></span><span data-i18n="leg.apkMean">Weighted overall lower bound (77,384 / 91,386 = 84.7% · 0 patches)</span></span>
         </div>
         <figcaption class="figure-caption" data-i18n="f5.cap">
           <strong>Figure 5 | Large-scale Android DEX-to-JVM lowering and decompilation across 11 production APKs.</strong> <strong>a</strong>, Per-application phantom-classpath <code>javac</code> clean lower bound ranked across 8 known apps (cerulean) and 3 unseen holdout apps (teal), with class counts annotated on the right. <strong>b</strong>, Three-stage pipeline integrity across all 91,386 classes: Stage A produces 0 class shells, 0 DEX method stubs, and 0 JVM <code>VerifyError</code>; Stage B emits all 91,386 <code>.java</code> files with 0 whole-class stubs and 0 <code>javac</code> syntax errors.
@@ -676,28 +676,28 @@ label_sw:
     <section class="paper-section" id="boundaries">
       <div class="section-header">
         <div class="section-kicker" data-i18n="s7.k">Section 7 · Threats to Validity &amp; Scope</div>
-        <h2 data-i18n="s7.h2">v1.1.0 GA Release Verdict &amp; Honest Remaining Boundaries</h2>
+        <h2 data-i18n="s7.h2">v1.2.0 GA Release Verdict &amp; Honest Remaining Boundaries</h2>
         <p class="section-lead" data-i18n="s7.p">
-          Credible systems engineering states exactly where its guarantees stop. Below is the complete dual-mode boundary disclosure for <code>v1.1.0 GA</code>.
+          Credible systems engineering states exactly where its guarantees stop. Below is the complete dual-mode boundary disclosure for <code>v1.2.0 GA</code>.
         </p>
       </div>
 
       <ul class="boundary-list">
         <li>
-          <span class="boundary-key key-pass" data-i18n="b1.k">v1.1.0 GA Gates Met</span>
-          <span data-i18n="b1.v">Single-core SSA + JLS §18 <code>typesolve</code> + Janssen–Corporaal CNS with <strong>0 <code>sourceRewrite</code> patches</strong> (<code>-30,941</code> net LOC deleted): 28 pure-Java JARs at <strong>99.43%</strong> (12,807 / 12,881; Wave-1 blind <strong>99.37%</strong> beating v1.0.0's 99.34%; Wave-3 blind <strong>100.0%</strong> in both modes), strict zero-retention <code>Precision</code> at <strong>94.76%</strong>, <strong>15 / 15</strong> differential runtime oracle byte-identical (12 / 15 <code>rebuilt-only</code>), <strong>200 / 200</strong> (<code>3,600</code> runs) generative differential fuzzers in pure <code>Precision</code>, 0 syntax errors, 0 <code>VerifyError</code>, and 22-package <code>go test -race</code> green.</span>
+          <span class="boundary-key key-pass" data-i18n="b1.k">v1.2.0 GA Gates Met</span>
+          <span data-i18n="b1.v">Single-core COW SSA + JLS §18 <code>typesolve</code> + Janssen–Corporaal CNS + R8 Strategy A+B desugaring with <strong>0 <code>sourceRewrite</code> patches</strong>: 28 pure-Java JARs at <strong>99.67%</strong> (12,845 / 12,888; defects cut 41.9% to 43; Wave-2 <strong>99.94%</strong>; Wave-1 blind <strong>99.40%</strong>; Wave-3 blind <strong>100.0%</strong> [780 / 780] in both modes), strict zero-retention <code>Precision</code> surging to <strong>98.62%</strong> (+3.86pp), <strong>15 / 15</strong> runtime oracle byte-identical (<strong>13 / 15</strong> <code>rebuilt-only</code>; 10 / 15 in pure <code>Precision</code>), <strong>200 / 200</strong> (<code>3,600</code> runs) generative fuzzers green, <code>NewPipe</code> peak WorkingSet cut <strong>10.2&times;</strong> (13.08 GiB &rarr; 1.28 GiB, 4.57&times; faster), 0 syntax errors, and 0 <code>VerifyError</code>.</span>
         </li>
         <li>
-          <span class="boundary-key key-lim" data-i18n="b2.k">Pure-Java 0.57% Tail &amp; Strict Precision</span>
-          <span data-i18n="b2.v">Removing ~18,000 lines of text/shape patches honestly exposes 74 failing units across 28 pure-Java JARs in retained mode (mainly <code>hppc</code> 26 JLS §5.1.10 <code>CAP#1</code> container writes, <code>jgrapht</code> 15 raw-to-<code>V</code> casts, <code>vavr</code> 13, <code>ecj</code> 6, <code>hipparchus</code> 4, <code>javaparser</code> 4, <code>bcprov</code> 3). In strict <code>--mode precision</code> (<code>RetainUnprovedSource=false</code>), stripped synthetic lambda/inner-class metadata fails closed rather than guessing source identities (94.76% pure-Java).</span>
+          <span class="boundary-key key-lim" data-i18n="b2.k">Pure-Java 0.33% Tail &amp; Strict Precision</span>
+          <span data-i18n="b2.v">Across 28 pure-Java JARs (12,888 units), 43 failing units remain in retained mode (<code>vavr</code> 13, <code>jgrapht</code> 11, <code>hipparchus</code> 6, <code>ecj</code> 5, <code>javaparser</code> 4, and 1 each in <code>apfloat</code>, <code>bcprov</code>, <code>janino</code>, <code>hppc</code>). In strict <code>--mode precision</code> (<code>RetainUnprovedSource=false</code>), unproved stripped synthetic metadata fails closed rather than guessing source identities (<strong>98.62%</strong> pure-Java, 193 defects).</span>
         </li>
         <li>
           <span class="boundary-key key-lim" data-i18n="b3.k">Pure-Kotlin Bytecode</span>
-          <span data-i18n="b3.v"><code>kotlinx-coroutines-core-jvm-1.8.1</code> achieves <strong>70.24%</strong> (609 / 867, up from 67.47% in Phase 0 bare core; 0 syntax errors in both modes, 320 / 0 verified), bounded by Kotlin-only JVM bytecode with no legal Java source spelling (hyphenated inline-class members, JLS §3.8; dual raw + generic supertypes, JLS §8.1.5) and 131 coroutine state-machine stubs.</span>
+          <span data-i18n="b3.v"><code>kotlinx-coroutines-core-jvm-1.8.1</code> achieves <strong>70.13%</strong> (608 / 867, method stubs reduced 131 &rarr; 123, error lines reduced 542 &rarr; 530; 0 syntax errors in both modes, 326 / 0 verified), bounded by Kotlin-only JVM bytecode with no legal Java source spelling (hyphenated inline-class members, JLS §3.8; dual raw + generic supertypes, JLS §8.1.5).</span>
         </li>
         <li>
           <span class="boundary-key key-lim" data-i18n="b4.k">APK &amp; Flattening</span>
-          <span data-i18n="b4.v">Whole-APK Java recompilation is bounded by R8 minification, Kotlin erasure, and missing external SDK inheritance edges (zero-patch phantom-classpath lower bound 72.5%–96.1% per app, 84.5% overall; 72.0% in strict <code>Precision</code>; peak memory bounded under 4 GiB with 0 OOMs and 0 syntax errors). Archive export flattens nested classes to <code>Outer$Inner.java</code>.</span>
+          <span data-i18n="b4.v">Whole-APK Java recompilation is bounded by R8 minification, Kotlin erasure, and missing external SDK inheritance edges (zero-patch phantom-classpath lower bound 73.2%–96.7% per app, <strong>84.7%</strong> overall with 0 fallbacks; <strong>73.8%</strong> [+4,758 classes] in strict <code>Precision</code> with <code>__caseN/</code> case-fold directory isolation; <code>NewPipe</code> peak WorkingSet 1.28 GiB, 0 OOMs). Archive export flattens nested classes to <code>Outer$Inner.java</code>.</span>
         </li>
         <li>
           <span class="boundary-key key-lim" data-i18n="b5.k">Oracle &amp; DEX Scope</span>
@@ -862,7 +862,7 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
 
         <div class="code-frame">
           <div class="code-frame-bar">
-            <span>BibTeX · JavaJive v1.1.0 GA</span>
+            <span>BibTeX · JavaJive v1.2.0 GA</span>
             <button class="copy-btn" data-copy-target="#code-bibtex">Copy</button>
           </div>
 <pre id="code-bibtex"><code>@software{yaklang_javajive_2026,
@@ -871,7 +871,7 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
                   {Android} Bytecode Decompilation, Native
                   {DEX} Lowering, and Verification Artifact},
   year         = {2026},
-  version      = {v1.1.0},
+  version      = {v1.2.0},
   license      = {MIT},
   url          = {https://github.com/yaklang/javajive}
 }</code></pre>
@@ -923,7 +923,7 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "toc.3": "vs CFR & Vineflower", "toc.4": "Runtime Oracle", "toc.5": "Android DEX & APKs",
       "toc.6": "Throughput & Archive", "toc.7": "Honest Boundaries", "toc.8": "Install & Go API", "toc.9": "Reproduce & Cite",
       "rail.title": "Verified Snapshot", "rail.ver": "Release", "rail.jars": "Pure-Java (28)",
-      "rail.w3": "Wave-3 Blind", "rail.oracle": "Oracle + Fuzz", "rail.apk": "APK VerifyErr", "rail.syn": "Text Patches",
+      "rail.w3": "Pure Precision", "rail.oracle": "Oracle + Fuzz", "rail.apk": "APK VerifyErr", "rail.syn": "Text Patches",
       "hero.kicker": "SYSTEMS MONOGRAPH · PURE GO (CGO_ENABLED=0) · MIT ARTIFACT",
       "hero.deck": "Single-Core Scientific SSA Bytecode Decompilation, Native DEX Lowering &amp; Zero-Patch Recovery",
       "hero.sub": "Zero-JVM single-binary reverse toolchain for Java 6–21 archives, JDK 9+ JImage modules, Android DEX/APK/AAB containers, and ObjectStream serialization — verified under dual-mode <code>javac</code>, <code>-Xverify:all</code>, a 15-library runtime oracle, and 200 generative differential fuzzers.",
@@ -934,17 +934,17 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "cta.github": "GitHub ↗", "cta.cite": "Cite BibTeX",
       "ga.head": "GRAPHICAL ABSTRACT",
       "ga.in.t": "Bytecode In", "ga.core.t": "Single-Core SSA",
-      "ga.b1": "28 Pure-Java JARs (12,807/12,881 · 0 patches)",
-      "ga.b2": "Wave-3 Untouched Blind (773/773 · both modes)",
-      "ga.b3": "Runtime Oracle (15/15) + 200 Fuzzers",
-      "ga.b4": "11 APKs Phantom-CP Lower Bound (91k cls)",
-      "ga.footL": "<b>-30,941 net LOC</b> · 0 <code>sourceRewrite</code> · 0 SynErr",
+      "ga.b1": "28 Pure-Java JARs (12,845/12,888 · 0 patches)",
+      "ga.b2": "Strict Pure Precision (13,811/14,004 · 0 retention)",
+      "ga.b3": "Runtime Oracle (15/15 · 13 rebuilt-only) + 200 Fuzzers",
+      "ga.b4": "11 APKs Phantom-CP Lower Bound (91k cls · 1.28 GiB)",
+      "ga.footL": "<b>COW SSA · 21.4× Dom</b> · 0 <code>sourceRewrite</code> · 0 SynErr",
       "abs.label": "Abstract",
-      "abs.text": "Security auditing, software composition analysis (SCA), and automated binary patching frequently embed bytecode analysis inside pure-Go toolchains where spawning an external JDK or JVM decompiler is operationally prohibitive. <strong>JavaJive v1.1.0 GA</strong> completes a pure architectural streamlining: retiring legacy dual-track local/slot heuristics and <strong>100% of post-hoc source-text patches</strong> (<code>-30,941</code> net LOC deleted; <code>len(RegisteredSourceRewriteOrder()) == 0</code>) in favor of a single-core scientific SSA pipeline (<code>MethodIR &rarr; frametransfer &rarr; ssabuild &rarr; Boissinot ssalower &rarr; Bellamy/JLS §18 typesolve &rarr; Janssen&ndash;Corporaal CNS</code>). Evaluated honestly in <strong>both</strong> retained production mode and strict zero-retention <code>Precision</code> across 29 open-source JARs (13,748 units), 11 production Android APKs (91,386 classes), a 15-library differential runtime oracle, and 200 generated CFG/generics differential fuzzer programs (3,600 JVM executions under <code>-Xverify:all</code>), JavaJive achieves <strong>99.43%</strong> pure-Java unit cleanliness (<strong>94.76%</strong> strict <code>Precision</code>) with <strong>0 syntax errors</strong> and <strong>0 VerifyError</strong>.",
-      "kpi.1.t": "28 Pure-Java JARs (0 Patches)", "kpi.1.s": "12,807 / 12,881 clean · 94.76% strict pure <code>Precision</code> · 0 syntax errors",
-      "kpi.2.t": "Wave-3 Blind Holdout", "kpi.2.s": "773 / 773 untouched units in BOTH <code>Precision</code> &amp; retained modes",
-      "kpi.3.t": "15 Libs + 200 Fuzzers", "kpi.3.s": "12/15 <code>rebuilt-only</code> + 3,600/3,600 <code>FuzzFlesh</code>/<code>Hephaestus</code> runs",
-      "kpi.4.t": "11 Production APKs", "kpi.4.s": "0 <code>VerifyError</code>, 0 syntax errors, &lt;4 GiB heap, ≥84.5% phantom-CP",
+      "abs.text": "Security auditing, software composition analysis (SCA), and automated binary patching frequently embed bytecode analysis inside pure-Go toolchains where spawning an external JDK or JVM decompiler is operationally prohibitive. <strong>JavaJive v1.2.0 GA</strong> advances the zero-patch single-core scientific SSA architecture (<code>len(RegisteredSourceRewriteOrder()) == 0</code>) with closed Pure-<code>Precision</code> bytecode soundness certificates, Strategy A+B R8 lambda desugaring, multidex JVMS §4.7 attribute reconciliation, Java 17 <code>sealed</code>/<code>permits</code> &amp; Java 21 <code>enumSwitch</code>/<code>typeSwitch</code>, JLS §15.12/§18.5.2 overload/wildcard/<code>VarHandle</code> polymorphic-signature witnesses, a <strong>21.4&times;</strong> CHK dominator engine, and copy-on-write SSA/Frame + DEX slot-reuse governance (cutting <code>NewPipe</code> peak WorkingSet <strong>13.08 GiB &rarr; 1.28 GiB</strong> and wall time <strong>4.57&times;</strong>). Evaluated across 30 open-source JARs, 11 production Android APKs (91,386 classes), a 15-library differential runtime oracle, and 200 generated differential fuzzer programs (3,600 JVM runs under <code>-Xverify:all</code>), JavaJive achieves <strong>99.67%</strong> pure-Java unit cleanliness (<strong>98.62%</strong> strict zero-retention <code>Precision</code>) with <strong>0 syntax errors</strong> and <strong>0 VerifyError</strong>.",
+      "kpi.1.t": "28 Pure-Java JARs (0 Patches)", "kpi.1.s": "12,845 / 12,888 clean · <strong>98.62%</strong> strict pure <code>Precision</code> · 0 syntax errors",
+      "kpi.2.t": "Wave-3 Blind Holdout", "kpi.2.s": "780 / 780 untouched units (incl. MR 11–21) in BOTH modes",
+      "kpi.3.t": "15 Libs + 200 Fuzzers", "kpi.3.s": "13/15 <code>rebuilt-only</code> (10/15 Prec) + 3,600/3,600 fuzzer runs",
+      "kpi.4.t": "11 Production APKs", "kpi.4.s": "0 <code>VerifyError</code>, 1.28 GiB NewPipe WS (10.2× lower), ≥84.7% phantom-CP",
       "s1.k": "Section 1 · Architecture & Design Principles",
       "s1.h2": "End-to-End Pure-Go Pipeline &amp; Verification Harness",
       "s1.p": "JavaJive decouples deterministic bytecode lifting from heuristic recovery through request-scoped <code>DecompileOptions</code> (<code>Precision</code> vs <code>Compatibility</code>), explicit <code>WorkBudget</code> bounds, and fail-closed soundness certificates for irreducible CFGs and constructor delegation.",
@@ -967,15 +967,15 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "feat.6.t": "Sealed CI &amp; Live JDK 21 Oracles",
       "feat.6.d": "PR CI enforces hash-sealed pure-Go corpus, algorithm, race, and DEX coverage inventories; extended harnesses validate outputs against live OpenJDK 21 <code>javac</code>, <code>-Xverify:all</code>, and production APKs.",
       "s2.k": "Section 2 · Empirical Evaluation (Dimensions 1 & 2)",
-      "s2.h2": "Multi-Wave Anti-Overfitting JAR Recompilation (29 JARs, 13,748 Units)",
-      "s2.p": "Every unit across 13 known algorithmic/compiler/crypto JARs, 9 Wave-1 holdout JARs, 3 Wave-2 JARs, and 4 untouched Wave-3 blind-holdout JARs is decompiled by the single final <code>v1.1.0</code> pure-Go binary with <strong>zero</strong> <code>sourceRewrite</code> rules, whole-tree recompiled under OpenJDK 21.0.2 in both <code>precision-retained</code> and strict <code>precision</code> modes with a hard <code>syntax = 0</code> gate, and verified via <code>-Xverify:all</code> with the original JAR excluded.",
+      "s2.h2": "Multi-Wave Anti-Overfitting JAR Recompilation (29 JARs, 13,755 Units + Blind 30th)",
+      "s2.p": "Every unit across 13 known algorithmic/compiler/crypto JARs, 9 Wave-1 holdout JARs, 3 Wave-2 JARs, and 4 untouched Wave-3 blind-holdout JARs (plus 30th blind <code>commons-lang3-3.17.0</code> at 98.73% in both modes) is decompiled by the single final <code>v1.2.0</code> pure-Go binary with <strong>zero</strong> <code>sourceRewrite</code> rules, whole-tree recompiled under OpenJDK 21.0.2 in both <code>precision-retained</code> and strict <code>precision</code> modes with a hard <code>syntax = 0</code> gate, and verified via <code>-Xverify:all</code> with the original JAR excluded.",
       "f2.title": "Multi-Wave JAR Unit-Clean Recompilation & Zero-Patch SSA Convergence",
       "flt.all": "All 29", "flt.known": "Known-13", "flt.w1": "Wave-1", "flt.w2": "Wave-2", "flt.w3": "Wave-3 Blind",
-      "leg.known": "Known-13 (99.62%)", "leg.w1": "Wave-1 Holdout Pure-Java (99.37% 🏆)",
-      "leg.w2": "Wave-2 (98.38% / 99.56% Prec)", "leg.w3": "Wave-3 Untouched Blind (100.0%)", "leg.kotlin": "Pure-Kotlin Stress (70.2%)",
-      "f2.cap": "<strong>Figure 2 | Multi-wave JAR recompilation accuracy under the zero-patch v1.1.0 single-core SSA engine.</strong> <strong>a</strong>, Per-JAR unit-clean compilation rate for all 28 pure-Java JARs (zoomed 95–100% axis; toggleable to 0–100%), with pure-Kotlin <code>kotlinx-coroutines-core-jvm-1.8.1</code> separated on an unclipped 0–100% subplot (70.2%, 0 syntax errors). Hover any row for strict <code>Precision</code> rates, <code>-Xverify:all</code> class counts, and stub metrics. <strong>b</strong>, Paired dumbbell gains from the Phase 0 bare zero-patch core (open circle) to v1.1.0 GA (filled circle) achieved purely via single-core SSA, Bellamy/JLS §18 <code>typesolve</code>, Janssen–Corporaal CNS, and ABI-exact lambda proofs. <strong>c</strong>, Cohort-level summary: 18 of 28 pure-Java JARs achieve 100.0% with 0 text patches, Wave-1 blind holdouts reach 99.37% (beating 106-patch v1.0.0's 99.34%), and all 29 / 29 JARs verify with 0 JVM <code>VerifyError</code>.",
-      "tbl1.sum": "Table 1 · Complete Dual-Mode Per-JAR Raw Benchmark Data (29 JARs, 13,748 Units, OpenJDK 21.0.2)",
-      "tbl1.note": "All 29 rows are measured with <code>len(RegisteredSourceRewriteOrder()) == 0</code> (zero post-hoc text/regex patches). <strong>Pure Precision</strong> sets <code>RetainUnprovedSource=false</code> (refusing unproved R8/stripped synthetic source certificates fail-closed; Multi-Release JAR directories retain un-underscored <code>META-INF/versions/&lt;N&gt;</code> units, yielding 13,263 / 13,997 = 94.76% across 28 pure-Java JARs with 0 syntax errors). <strong>v1.1.0 GA</strong> retains readable AST bodies where javac ABI proofs are absent while keeping 0 text patches (12,807 / 12,881 = 99.43%).",
+      "leg.known": "Known-13 (99.69%)", "leg.w1": "Wave-1 Holdout Pure-Java (99.40% 🏆)",
+      "leg.w2": "Wave-2 (99.94% 🏆)", "leg.w3": "Wave-3 Untouched Blind (100.0%)", "leg.kotlin": "Pure-Kotlin Stress (70.1%)",
+      "f2.cap": "<strong>Figure 2 | Multi-wave JAR recompilation accuracy under the zero-patch v1.2.0 single-core SSA engine.</strong> <strong>a</strong>, Per-JAR unit-clean compilation rate for all 28 pure-Java JARs (zoomed 95–100% axis; toggleable to 0–100%), with pure-Kotlin <code>kotlinx-coroutines-core-jvm-1.8.1</code> separated on an unclipped 0–100% subplot (70.1%, 0 syntax errors). Hover any row for strict <code>Precision</code> rates, <code>-Xverify:all</code> class counts, and stub metrics. <strong>b</strong>, Paired dumbbell gains from the Phase 0 bare zero-patch core (open circle) to v1.2.0 GA (filled circle) achieved purely via single-core SSA, Bellamy/JLS §18 <code>typesolve</code>, Janssen–Corporaal CNS, JLS §15.12/§18.5.2 witnesses, and closed bytecode certificates. <strong>c</strong>, Cohort-level summary: 19 of 28 pure-Java JARs achieve 100.0% with 0 text patches (16 of 28 in strict zero-retention <code>Precision</code> at 98.62%), Wave-2 reaches 99.94%, Wave-1 blind holdouts reach 99.40%, and all 30 / 30 JARs verify with 0 JVM <code>VerifyError</code>.",
+      "tbl1.sum": "Table 1 · Complete Dual-Mode Per-JAR Raw Benchmark Data (29 JARs, 13,755 Units, OpenJDK 21.0.2)",
+      "tbl1.note": "All rows are measured with <code>len(RegisteredSourceRewriteOrder()) == 0</code> (zero post-hoc text/regex patches). <strong>Pure Precision</strong> sets <code>RetainUnprovedSource=false</code> (closed bytecode certificates lift 28 pure-Java JARs to 13,811 / 14,004 = <strong>98.62%</strong> with 0 syntax errors, cutting defects by 73.7% vs v1.1.0). <strong>v1.2.0 GA</strong> retains readable AST bodies where javac ABI proofs are absent while keeping 0 text patches (12,845 / 12,888 = <strong>99.67%</strong>; plus 30th blind <code>commons-lang3-3.17.0</code> at 390 / 395 = 98.73% in both modes).",
       "th.jar": "JAR / Cohort", "th.target": "Target", "th.clean": "Clean / Total", "th.err": "Err Lines",
       "th.syn": "Syntax", "th.stubs": "Stubs", "th.ver": "-Xverify:all", "th.jarcls": "JAR (total classes)",
       "th.lib": "Library", "th.work": "Deterministic Workload & Exception Boundaries", "th.out": "Lines / Bytes",
@@ -991,11 +991,11 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "s4.k": "Section 4 · Semantic Fidelity (Dimension 3)",
       "s4.h2": "15-Library Differential Runtime Equivalence Oracle",
       "s4.p": "Recompilability and JVM bytecode verification alone do not prove semantic preservation. We execute deterministic algorithmic workloads — including exception, corruption, and boundary paths — on both the official upstream JAR and JavaJive's decompiled&rarr;recompiled classes under <code>-Xverify:all</code>, asserting byte-for-byte identity of merged stdout/stderr and exit codes.",
-      "f4.title": "Differential Runtime Execution Coverage Across 15 Libraries (1,214 Rebuilt Classes) + 200 Generative Fuzzers",
-      "leg.rebuilt": "Rebuilt classes executed (12/15 libraries purely rebuilt-only, 1,016 classes / 0 original)",
-      "leg.fallback": "Original JAR fallback classes (jgrapht 26, vavr 27, hppc 14)",
+      "f4.title": "Differential Runtime Execution Coverage Across 15 Libraries (1,224 Rebuilt Classes) + 200 Generative Fuzzers",
+      "leg.rebuilt": "Rebuilt classes executed (13/15 libraries purely rebuilt-only, 1,052 classes / 0 original)",
+      "leg.fallback": "Original JAR fallback classes (jgrapht 30, vavr 27)",
       "leg.bug": "Silent CFG bug caught & fixed by this oracle",
-      "f4.cap": "<strong>Figure 4 | Differential runtime oracle &amp; generative fuzzer profile.</strong> Horizontal stacked bars report the exact number of classes loaded from JavaJive-rebuilt bytecode (cerulean) versus original JAR fallback (ochre) under <code>-Xverify:all</code>. All 15 / 15 libraries match byte-for-byte with 0/0 exit codes (12 / 15 in strict <code>rebuilt-only</code> mode; 7 / 15 in strict zero-retention <code>Precision</code>). Complementing fixed libraries, <code>FuzzFlesh</code> (100 reducible/irreducible/exception CFG programs) and <code>Hephaestus</code> (100 generic/F-bound/<code>CAP#1</code>/SAM programs) execute 3,600 isolated-classpath runs in pure <code>Precision</code> at 100% identity.",
+      "f4.cap": "<strong>Figure 4 | Differential runtime oracle &amp; generative fuzzer profile.</strong> Horizontal stacked bars report the exact number of classes loaded from JavaJive-rebuilt bytecode (cerulean) versus original JAR fallback (ochre) under <code>-Xverify:all</code>. All 15 / 15 libraries match byte-for-byte with 0/0 exit codes (<strong>13 / 15</strong> in strict <code>rebuilt-only</code> mode, promoting <code>hppc-0.10.0</code> to 36/0; <strong>10 / 15</strong> in strict zero-retention <code>Precision</code>, up from 7 / 15). Complementing fixed libraries, <code>FuzzFlesh</code> (100 reducible/irreducible/exception CFG programs) and <code>Hephaestus</code> (100 generic/F-bound/<code>CAP#1</code>/SAM programs) execute 3,600 isolated-classpath runs in pure <code>Precision</code> at 100% identity.",
       "bug1.t": "Case Study A · Silent Bug Caught on RoaringBitmap (v0.14.0)",
       "bug1.p": "<code>RunContainer.xor(RunContainer)</code> recompiled cleanly and passed <code>-Xverify:all</code>, yet threw <code>ArrayIndexOutOfBoundsException</code> at runtime: two sibling inner loops sharing an outer-loop exit lost their <code>break</code>. Fixed generically in CFG exit materialization and locked by <code>TestSiblingInnerLoopsSharingOuterLoopExitKeepBreaks</code>.",
       "bug2.t": "Case Study B · Silent Bug Caught on Blind RE2J (v1.0.0)",
@@ -1005,9 +1005,9 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "s5.h2": "11 Production Android APKs (91,386 Classes, DEX 035–039)",
       "s5.p": "Real R8-minified, Kotlin-heavy Android applications omit third-party SDK dependencies from the APK. To measure whole-APK recompilability without sample-specific hacks, JavaJive synthesizes a <strong>constant-pool phantom classpath</strong> (<code>phantom.jar</code>) strictly from each translated JAR's own constant pools, generic <code>Signature</code> attributes, <code>InnerClasses</code>, annotations, and invoke/field opcodes — yielding a provably conservative lower bound.",
       "f5.title": "Production Android APK Verification & Phantom-Classpath Lower Bound",
-      "leg.apkKnown": "8 Known production APKs",
-      "leg.apkUnseen": "3 Unseen blind-holdout APKs (KeePassDX, NewPipe, florisboard: 88.3% / 85.6% / 83.6%)",
-      "leg.apkMean": "Weighted overall lower bound (77,231 / 91,386 = 84.5% · 0 patches)",
+      "leg.apkKnown": "8 Known production APKs (Magisk 96.7%, PdfViewer 89.9%)",
+      "leg.apkUnseen": "3 Unseen blind-holdout APKs (KeePassDX, NewPipe, florisboard: 88.1% / 87.0% / 84.5%)",
+      "leg.apkMean": "Weighted overall lower bound (77,384 / 91,386 = 84.7% · 0 patches)",
       "f5.cap": "<strong>Figure 5 | Large-scale Android DEX-to-JVM lowering and decompilation across 11 production APKs.</strong> <strong>a</strong>, Per-application phantom-classpath <code>javac</code> clean lower bound ranked across 8 known apps (cerulean) and 3 unseen holdout apps (teal), with class counts annotated on the right. <strong>b</strong>, Three-stage pipeline integrity across all 91,386 classes: Stage A produces 0 class shells, 0 DEX method stubs, and 0 JVM <code>VerifyError</code>; Stage B emits all 91,386 <code>.java</code> files with 0 whole-class stubs and 0 <code>javac</code> syntax errors.",
       "tbl4.sum": "Table 4 · Per-APK Stage A/B/C Verification Ledger (11 Apps, 19 DEX Entries, 91,386 Classes)",
       "s6.k": "Section 6 · Runtime Performance & Historical Baselines",
@@ -1018,16 +1018,16 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "tbl5.sum": "Appendix Table A1 · Historical v0.3.0 34-JAR Baseline (18,759 / 18,759 Units) & v0.4.0 Audit Links",
       "tbl5.lead": "Preserved reference archive from 2026-09-05 (v0.3.0): 18,759 / 18,759 flattened units clean, 0 syntax errors, 34 / 34 libraries full round-trip + <code>-Xverify:all</code>, and 14 / 14 self-hosted cryptographic/algorithmic round trips (MD5, SHA-256, CRC32, QuickSort, Base64, HeapSort, KMP, SwitchFSM, TryFinally, UnionFind, DiamondTryCatch/Finally, ForContinue, ComputeIfAbsent). Also see v0.4.0 <a href='https://github.com/yaklang/javajive/blob/main/docs/historical-jar-audit.md' target='_blank' rel='noopener noreferrer'>38-JAR differential audit</a> and <a href='https://github.com/yaklang/javajive/blob/main/docs/decompiler-semantic-audit.md' target='_blank' rel='noopener noreferrer'>250 isolated semantic round trips</a>.",
       "s7.k": "Section 7 · Threats to Validity & Scope",
-      "s7.h2": "v1.1.0 GA Release Verdict &amp; Honest Remaining Boundaries",
-      "s7.p": "Credible systems engineering states exactly where its guarantees stop. Below is the complete dual-mode boundary disclosure for <code>v1.1.0 GA</code>.",
-      "b1.k": "v1.1.0 GA Gates Met",
-      "b1.v": "Single-core SSA + JLS §18 <code>typesolve</code> + Janssen–Corporaal CNS with <strong>0 <code>sourceRewrite</code> patches</strong> (<code>-30,941</code> net LOC deleted): 28 pure-Java JARs at <strong>99.43%</strong> (12,807 / 12,881; Wave-1 blind <strong>99.37%</strong> beating v1.0.0's 99.34%; Wave-3 blind <strong>100.0%</strong> in both modes), strict zero-retention <code>Precision</code> at <strong>94.76%</strong>, <strong>15 / 15</strong> differential runtime oracle byte-identical (12 / 15 <code>rebuilt-only</code>), <strong>200 / 200</strong> (<code>3,600</code> runs) generative differential fuzzers in pure <code>Precision</code>, 0 syntax errors, 0 <code>VerifyError</code>, and 22-package <code>go test -race</code> green.",
-      "b2.k": "Pure-Java 0.57% Tail & Strict Precision",
-      "b2.v": "Removing ~18,000 lines of text/shape patches honestly exposes 74 failing units across 28 pure-Java JARs in retained mode (mainly <code>hppc</code> 26 JLS §5.1.10 <code>CAP#1</code> container writes, <code>jgrapht</code> 15 raw-to-<code>V</code> casts, <code>vavr</code> 13, <code>ecj</code> 6, <code>hipparchus</code> 4, <code>javaparser</code> 4, <code>bcprov</code> 3). In strict <code>--mode precision</code> (<code>RetainUnprovedSource=false</code>), stripped synthetic lambda/inner-class metadata fails closed rather than guessing source identities (94.76% pure-Java).",
+      "s7.h2": "v1.2.0 GA Release Verdict &amp; Honest Remaining Boundaries",
+      "s7.p": "Credible systems engineering states exactly where its guarantees stop. Below is the complete dual-mode boundary disclosure for <code>v1.2.0 GA</code>.",
+      "b1.k": "v1.2.0 GA Gates Met",
+      "b1.v": "Single-core COW SSA + JLS §18 <code>typesolve</code> + Janssen–Corporaal CNS + R8 Strategy A+B desugaring with <strong>0 <code>sourceRewrite</code> patches</strong>: 28 pure-Java JARs at <strong>99.67%</strong> (12,845 / 12,888; defects cut 41.9% to 43; Wave-2 <strong>99.94%</strong>; Wave-1 blind <strong>99.40%</strong>; Wave-3 blind <strong>100.0%</strong> [780 / 780] in both modes), strict zero-retention <code>Precision</code> surging to <strong>98.62%</strong> (+3.86pp), <strong>15 / 15</strong> runtime oracle byte-identical (<strong>13 / 15</strong> <code>rebuilt-only</code>; 10 / 15 in pure <code>Precision</code>), <strong>200 / 200</strong> (<code>3,600</code> runs) generative fuzzers green, <code>NewPipe</code> peak WorkingSet cut <strong>10.2&times;</strong> (13.08 GiB &rarr; 1.28 GiB, 4.57&times; faster), 0 syntax errors, and 0 <code>VerifyError</code>.",
+      "b2.k": "Pure-Java 0.33% Tail & Strict Precision",
+      "b2.v": "Across 28 pure-Java JARs (12,888 units), 43 failing units remain in retained mode (<code>vavr</code> 13, <code>jgrapht</code> 11, <code>hipparchus</code> 6, <code>ecj</code> 5, <code>javaparser</code> 4, and 1 each in <code>apfloat</code>, <code>bcprov</code>, <code>janino</code>, <code>hppc</code>). In strict <code>--mode precision</code> (<code>RetainUnprovedSource=false</code>), unproved stripped synthetic metadata fails closed rather than guessing source identities (<strong>98.62%</strong> pure-Java, 193 defects).",
       "b3.k": "Pure-Kotlin Bytecode",
-      "b3.v": "<code>kotlinx-coroutines-core-jvm-1.8.1</code> achieves <strong>70.24%</strong> (609 / 867, up from 67.47% in Phase 0 bare core; 0 syntax errors in both modes, 320 / 0 verified), bounded by Kotlin-only JVM bytecode with no legal Java source spelling (hyphenated inline-class members, JLS §3.8; dual raw + generic supertypes, JLS §8.1.5) and 131 coroutine state-machine stubs.",
+      "b3.v": "<code>kotlinx-coroutines-core-jvm-1.8.1</code> achieves <strong>70.13%</strong> (608 / 867, method stubs reduced 131 &rarr; 123, error lines reduced 542 &rarr; 530; 0 syntax errors in both modes, 326 / 0 verified), bounded by Kotlin-only JVM bytecode with no legal Java source spelling (hyphenated inline-class members, JLS §3.8; dual raw + generic supertypes, JLS §8.1.5).",
       "b4.k": "APK & Flattening",
-      "b4.v": "Whole-APK Java recompilation is bounded by R8 minification, Kotlin erasure, and missing external SDK inheritance edges (zero-patch phantom-classpath lower bound 72.5%–96.1% per app, 84.5% overall; 72.0% in strict <code>Precision</code>; peak memory bounded under 4 GiB with 0 OOMs and 0 syntax errors). Archive export flattens nested classes to <code>Outer$Inner.java</code>.",
+      "b4.v": "Whole-APK Java recompilation is bounded by R8 minification, Kotlin erasure, and missing external SDK inheritance edges (zero-patch phantom-classpath lower bound 73.2%–96.7% per app, <strong>84.7%</strong> overall with 0 fallbacks; <strong>73.8%</strong> [+4,758 classes] in strict <code>Precision</code> with <code>__caseN/</code> case-fold directory isolation; <code>NewPipe</code> peak WorkingSet 1.28 GiB, 0 OOMs). Archive export flattens nested classes to <code>Outer$Inner.java</code>.",
       "b5.k": "Oracle & DEX Scope",
       "b5.v": "Deterministic 15-library workloads plus 200 generative CFG/generics differential fuzzer programs (3,600 runs) provide strong empirical evidence rather than a mechanized formal proof over all possible programs. Real measured APKs cover DEX 035–039; DEX 040/041 are exercised via fixed corpus tests.",
       "s8.k": "Section 8 · Getting Started",
@@ -1060,7 +1060,7 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "toc.3": "与 CFR / Vineflower 对比", "toc.4": "运行时差分预言机", "toc.5": "生产 Android APK",
       "toc.6": "吞吐性能与存档", "toc.7": "诚实边界与效度", "toc.8": "安装与 Go API", "toc.9": "复现与引用",
       "rail.title": "实测核心快照", "rail.ver": "版本", "rail.jars": "纯 Java 28 库",
-      "rail.w3": "Wave-3 盲测", "rail.oracle": "差分 + Fuzz", "rail.apk": "APK 校验错", "rail.syn": "源码文本补丁",
+      "rail.w3": "纯 Precision", "rail.oracle": "差分 + Fuzz", "rail.apk": "APK 校验错", "rail.syn": "源码文本补丁",
       "hero.kicker": "系统专著与开源制品 · 纯 GO (CGO_ENABLED=0) · MIT 许可",
       "hero.deck": "单核科学 SSA 字节码反编译、原生 DEX 翻译与零补丁恢复引擎",
       "hero.sub": "零 JVM 单二进制逆向工具链，覆盖 Java 6–21 归档、JDK 9+ JImage、Android DEX/APK/AAB 容器与 ObjectStream 序列化——经双模式 <code>javac</code>、<code>-Xverify:all</code>、15 库运行时预言机与 200 程序生成式差分 Fuzzers 验证。",
@@ -1071,17 +1071,17 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "cta.github": "GitHub ↗", "cta.cite": "BibTeX 引用",
       "ga.head": "图形摘要 · GRAPHICAL ABSTRACT",
       "ga.in.t": "字节码输入", "ga.core.t": "单核科学 SSA",
-      "ga.b1": "28 个纯 Java JAR（12,807/12,881 · 0 补丁）",
-      "ga.b2": "Wave-3 全新盲测（773/773 · 双模式满分）",
-      "ga.b3": "15 库差分预言机 + 200 生成式 Fuzzers",
-      "ga.b4": "11 个 APK 幻影下界（91,386 类 · <4 GiB）",
-      "ga.footL": "<b>净删 30,941 行</b> · 0 <code>sourceRewrite</code> · 0 语法错",
+      "ga.b1": "28 个纯 Java JAR（12,845/12,888 · 0 补丁）",
+      "ga.b2": "零保留纯 Precision（13,811/14,004 · +3.86pp）",
+      "ga.b3": "15 库差分（13 rebuilt-only）+ 200 Fuzzers",
+      "ga.b4": "11 个 APK 幻影下界（91k 类 · NewPipe 1.28 GiB）",
+      "ga.footL": "<b>COW SSA · 21.4× 支配树</b> · 0 <code>sourceRewrite</code> · 0 语法错",
       "abs.label": "摘要（Abstract）",
-      "abs.text": "在现代安全审计、软件成分分析（SCA）与自动化漏洞修补场景中，分析引擎通常以 Go 编写，在生产容器内拉起外部 JDK 或第三方 Java 反编译器代价高昂。<strong>JavaJive v1.1.0 GA</strong> 完成了彻底的单核科学整流重构：退役双轨旧局部变量启发式并<strong>清零 100% 源码文本/正则补丁</strong>（全仓净删 <code>30,941</code> 行；<code>len(RegisteredSourceRewriteOrder()) == 0</code>），统一收敛至单核科学 SSA 主干（<code>MethodIR &rarr; frametransfer &rarr; ssabuild &rarr; Boissinot ssalower &rarr; Bellamy/JLS §18 typesolve &rarr; Janssen&ndash;Corporaal CNS</code>）。在保留生产模式与零未证明保留纯 <code>Precision</code> 双模式下，跨 29 个开源 JAR（13,748 单元）、11 个真实生产 Android APK（91,386 类）、15 库运行时差分预言机及 200 个生成式 CFG/泛型差分程序（<code>-Xverify:all</code> 下 3,600 次隔离运行）实测：28 个纯 Java JAR 达 <strong>99.43%</strong>（纯 <code>Precision</code> 达 <strong>94.76%</strong>），全集 <strong>0 语法错</strong>、<strong>0 VerifyError</strong>。",
-      "kpi.1.t": "28 纯 Java JAR（0 补丁）", "kpi.1.s": "12,807 / 12,881 干净 · 纯 <code>Precision</code> 达 94.76% · 0 语法错",
-      "kpi.2.t": "Wave-3 全新盲测", "kpi.2.s": "773 / 773 在纯 <code>Precision</code> 与保留双模式下均 100.0%",
-      "kpi.3.t": "15 库 + 200 Fuzzers", "kpi.3.s": "12/15 <code>rebuilt-only</code> + 3,600/3,600 生成式差分全绿",
-      "kpi.4.t": "11 个生产 APK", "kpi.4.s": "91,386 类 0 <code>VerifyError</code>、0 语法错、&lt;4 GiB 内存、≥84.5% 幻影下界",
+      "abs.text": "在现代安全审计、软件成分分析（SCA）与自动化漏洞修补场景中，分析引擎通常以 Go 编写，在生产容器内拉起外部 JDK 或第三方 Java 反编译器代价高昂。<strong>JavaJive v1.2.0 GA</strong> 在零源码文本补丁单核科学 SSA 主干（<code>len(RegisteredSourceRewriteOrder()) == 0</code>）之上，全面补齐纯 <code>Precision</code> 五类字节码完备性证书、Strategy A+B 双端 R8 Lambda 脱糖、Multidex JVMS §4.7 属性对齐、Java 17 <code>sealed</code>/<code>permits</code> 与 Java 21 <code>enumSwitch</code>/<code>typeSwitch</code>、JLS §15.12/§18.5.2 重载/通配符/<code>VarHandle</code> 多态签名见证、<strong>21.4&times;</strong> CHK 支配树引擎以及写时复制（COW）SSA/Frame 与 DEX 槽位复用治理（<code>NewPipe</code> 峰值 WorkingSet 由 <strong>13.08 GiB 压降至 1.28 GiB</strong>，提速 <strong>4.57&times;</strong>）。跨 30 个开源 JAR、11 个生产 Android APK（91,386 类）、15 库运行时差分预言机及 200 个生成式差分程序（<code>-Xverify:all</code> 下 3,600 次隔离运行）实测：28 个纯 Java JAR 达 <strong>99.67%</strong>（零保留纯 <code>Precision</code> 跃升至 <strong>98.62%</strong>），全集 <strong>0 语法错</strong>、<strong>0 VerifyError</strong>。",
+      "kpi.1.t": "28 纯 Java JAR（0 补丁）", "kpi.1.s": "12,845 / 12,888 干净 · 纯 <code>Precision</code> 达 <strong>98.62%</strong> · 0 语法错",
+      "kpi.2.t": "Wave-3 全新盲测", "kpi.2.s": "780 / 780（含 Java 11–21 MR 单元）双模式均 100.0%",
+      "kpi.3.t": "15 库 + 200 Fuzzers", "kpi.3.s": "13/15 <code>rebuilt-only</code>（纯 Prec 10/15）+ 3,600 次差分全绿",
+      "kpi.4.t": "11 个生产 APK", "kpi.4.s": "0 <code>VerifyError</code>、NewPipe 1.28 GiB（降 10.2×）、≥84.7% 幻影下界",
       "s1.k": "第 1 节 · 系统架构与设计原则",
       "s1.h2": "端到端纯 Go 处理管线与四维验证体系",
       "s1.p": "JavaJive 通过请求级类型化 <code>DecompileOptions</code>（<code>Precision</code> 与 <code>Compatibility</code> 双策略）、显式 <code>WorkBudget</code> 资源上限以及面向不可约控制流与构造器委托的 Fail-Closed 健全性证书，将确定性字节码提升与启发式恢复清晰隔离。",
@@ -1104,15 +1104,15 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "feat.6.t": "密封纯 Go CI 与 JDK 21 预言机",
       "feat.6.d": "PR CI 强制校验 SHA-256 固定的纯 Go 语料、算法、race 与 DEX 覆盖率清单；扩展评测使用实机 OpenJDK 21 <code>javac</code>、<code>-Xverify:all</code> 与真实 APK 验收。",
       "s2.k": "第 2 节 · 实证评测（维度 1 与 2）",
-      "s2.h2": "多波次防过拟合开源 JAR 重编译评测（29 库，13,748 单元）",
-      "s2.p": "所有数据均来自同一份最终 <code>v1.1.0</code> 纯 Go 二进制（<strong>0</strong> 条 <code>sourceRewrite</code> 文本规则），覆盖 13 个已知 JAR、9 个 Wave-1 盲测 JAR、3 个 Wave-2 JAR 与 4 个全新未触及的 Wave-3 盲测 JAR。每个库均在 OpenJDK 21.0.2 下执行保留模式与纯 <code>Precision</code> 双模式整树重编译（硬断言 <code>syntax = 0</code>），并通过隔离类路径 <code>-Xverify:all</code> 校验。",
+      "s2.h2": "多波次防过拟合开源 JAR 重编译评测（29 库，13,755 单元 + 第 30 盲测库）",
+      "s2.p": "所有数据均来自同一份最终 <code>v1.2.0</code> 纯 Go 二进制（<strong>0</strong> 条 <code>sourceRewrite</code> 文本规则），覆盖 13 个已知 JAR、9 个 Wave-1 盲测 JAR、3 个 Wave-2 JAR 与 4 个全新未触及的 Wave-3 盲测 JAR（以及第 30 个盲测库 <code>commons-lang3-3.17.0</code> 双模式均 98.73%）。每个库均在 OpenJDK 21.0.2 下执行保留模式与纯 <code>Precision</code> 双模式整树重编译（硬断言 <code>syntax = 0</code>），并通过隔离类路径 <code>-Xverify:all</code> 校验。",
       "f2.title": "多波次 JAR 单元级重编译率及零补丁单核 SSA 收敛跃升",
       "flt.all": "全部 29 库", "flt.known": "已知 13 库", "flt.w1": "Wave-1 盲测", "flt.w2": "Wave-2", "flt.w3": "Wave-3 全新盲测",
-      "leg.known": "已知 13 库 (99.62%)", "leg.w1": "Wave-1 纯 Java 盲测 (99.37% 🏆)",
-      "leg.w2": "Wave-2 (98.38% / 纯 Prec 99.56%)", "leg.w3": "Wave-3 全新盲测 (100.0%)", "leg.kotlin": "纯 Kotlin 压力库 (70.2%)",
-      "f2.cap": "<strong>图 2 | 零文本补丁 v1.1.0 单核 SSA 引擎的多波次 JAR 重编译评测。</strong> <strong>a</strong>，28 个纯 Java JAR 的逐库单元级干净率（默认放大 95–100% 轴，可切换 0–100% 全量轴），纯 Kotlin 压力库 <code>kotlinx-coroutines-core-jvm-1.8.1</code> 独立绘制于 0–100% 子图（70.2%，0 语法错）。悬停任意行可查看纯 <code>Precision</code> 通过率、<code>-Xverify:all</code> 校验类数与桩数。<strong>b</strong>，从 Phase 0 零补丁裸核（空心圆）至 v1.1.0 GA（实心圆）的纯算法跃升——完全依靠单核 SSA、Bellamy/JLS §18 <code>typesolve</code>、Janssen–Corporaal CNS 与 ABI 精确 Lambda 证明达成。<strong>c</strong>，分波次汇总：28 个纯 Java JAR 中 18 个在零补丁下达成 100.0%，Wave-1 盲测集达 99.37%（反超 106 补丁版 v1.0.0 的 99.34%），全部 29 / 29 库 0 JVM <code>VerifyError</code>。",
-      "tbl1.sum": "表 1 · 29 个开源 JAR 双模式完整原始评测数据（13,748 单元，OpenJDK 21.0.2）",
-      "tbl1.note": "全部 29 行均在 <code>len(RegisteredSourceRewriteOrder()) == 0</code>（零事后源码文本/正则补丁）下实测。<strong>Pure Precision</strong> 列设置 <code>RetainUnprovedSource=false</code>（对缺失证明的 R8/合成元数据严格 Fail-Closed；Multi-Release 目录保留原始 <code>META-INF/versions/&lt;N&gt;</code> 单元，28 个纯 Java 库合计 13,263 / 13,997 = 94.76%，0 语法错）；<strong>v1.1.0 GA</strong> 列在零文本补丁下保留可读 AST 方法体（12,807 / 12,881 = 99.43%）。",
+      "leg.known": "已知 13 库 (99.69%)", "leg.w1": "Wave-1 纯 Java 盲测 (99.40% 🏆)",
+      "leg.w2": "Wave-2 (99.94% 🏆)", "leg.w3": "Wave-3 全新盲测 (100.0%)", "leg.kotlin": "纯 Kotlin 压力库 (70.1%)",
+      "f2.cap": "<strong>图 2 | 零文本补丁 v1.2.0 单核 SSA 引擎的多波次 JAR 重编译评测。</strong> <strong>a</strong>，28 个纯 Java JAR 的逐库单元级干净率（默认放大 95–100% 轴，可切换 0–100% 全量轴），纯 Kotlin 压力库 <code>kotlinx-coroutines-core-jvm-1.8.1</code> 独立绘制于 0–100% 子图（70.1%，0 语法错）。悬停任意行可查看纯 <code>Precision</code> 通过率、<code>-Xverify:all</code> 校验类数与桩数。<strong>b</strong>，从 Phase 0 零补丁裸核（空心圆）至 v1.2.0 GA（实心圆）的纯算法跃升——完全依靠单核 SSA、Bellamy/JLS §18 <code>typesolve</code>、Janssen–Corporaal CNS、JLS §15.12/§18.5.2 类型见证与完备性证书达成。<strong>c</strong>，分波次汇总：28 个纯 Java JAR 中 19 个在零补丁下达成 100.0%（纯 <code>Precision</code> 下 16 个达成 100.0%，整体 98.62%），Wave-2 达 99.94%，Wave-1 盲测达 99.40%，全部 30 / 30 库 0 JVM <code>VerifyError</code>。",
+      "tbl1.sum": "表 1 · 29 个开源 JAR 双模式完整原始评测数据（13,755 单元，OpenJDK 21.0.2）",
+      "tbl1.note": "全部行均在 <code>len(RegisteredSourceRewriteOrder()) == 0</code>（零事后源码文本/正则补丁）下实测。<strong>Pure Precision</strong> 列设置 <code>RetainUnprovedSource=false</code>（字节码完备性证书将 28 个纯 Java 库提升至 13,811 / 14,004 = <strong>98.62%</strong>，0 语法错，缺陷较 v1.1.0 削减 73.7%）；<strong>v1.2.0 GA</strong> 列在零文本补丁下保留可读 AST 方法体（12,845 / 12,888 = <strong>99.67%</strong>；另加第 30 个盲测库 <code>commons-lang3-3.17.0</code> 双模式均 390 / 395 = 98.73%）。",
       "th.jar": "JAR / 分组", "th.target": "字节码目标", "th.clean": "干净 / 总数", "th.err": "错误行",
       "th.syn": "语法错", "th.stubs": "方法桩", "th.ver": "-Xverify:all", "th.jarcls": "JAR（总类数）",
       "th.lib": "库", "th.work": "确定性负载与异常边界", "th.out": "行数 / 字节",
@@ -1128,11 +1128,11 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "s4.k": "第 4 节 · 语义保真验证（维度 3）",
       "s4.h2": "15 库运行时差分等价预言机",
       "s4.p": "能通过 <code>javac</code> 与 <code>-Xverify:all</code> 并不等价于语义无损。我们在原始官方 JAR 与 JavaJive“反编译→重编译”产物上并行执行同一套确定性算法负载（含异常、损坏流与边界条件），在 <code>-Xverify:all</code> 下强制断言合并 stdout/stderr 字节流与退出码逐字节完全一致。",
-      "f4.title": "15 库运行时差分执行类覆盖率（累计执行 1,214 个重编译类）+ 200 生成式 Fuzzers",
-      "leg.rebuilt": "实际执行的重编译类数（12/15 库完全剔除原 JAR，仅跑重编译 1,016 类 / 0 原类）",
-      "leg.fallback": "原 JAR 回退类数（jgrapht 26、vavr 27、hppc 14）",
+      "f4.title": "15 库运行时差分执行类覆盖率（累计执行 1,224 个重编译类）+ 200 生成式 Fuzzers",
+      "leg.rebuilt": "实际执行的重编译类数（13/15 库完全剔除原 JAR，仅跑重编译 1,052 类 / 0 原类）",
+      "leg.fallback": "原 JAR 回退类数（jgrapht 30、vavr 27）",
       "leg.bug": "由本预言机捕获并根治的静默控制流缺陷",
-      "f4.cap": "<strong>图 4 | 15 库运行时差分预言机与生成式 Fuzzers 执行画像。</strong> 水平堆叠条展示在 <code>-Xverify:all</code> 下从 JavaJive 重编译字节码加载执行的类数（深蓝）与原 JAR 回退类数（赭黄）。全部 15 / 15 个库逐字节一致且退出码全为 0/0（其中 12 / 15 完全剔除原 JAR；纯 <code>Precision</code> 下 7 / 15 完全剔除原 JAR）。此外，<code>FuzzFlesh</code>（100 个可约/不可约/异常 CFG 程序）与 <code>Hephaestus</code>（100 个泛型/F-bound/<code>CAP#1</code>/SAM 程序）在纯 <code>Precision</code> 隔离类路径下完成 3,600 次执行且 100% 一致。",
+      "f4.cap": "<strong>图 4 | 15 库运行时差分预言机与生成式 Fuzzers 执行画像。</strong> 水平堆叠条展示在 <code>-Xverify:all</code> 下从 JavaJive 重编译字节码加载执行的类数（深蓝）与原 JAR 回退类数（赭黄）。全部 15 / 15 个库逐字节一致且退出码全为 0/0（其中 <strong>13 / 15</strong> 完全剔除原 JAR，<code>hppc-0.10.0</code> 升级为 36/0 纯重编译；纯 <code>Precision</code> 下由 7 / 15 跃升至 <strong>10 / 15</strong> 纯重编译）。此外，<code>FuzzFlesh</code>（100 个可约/不可约/异常 CFG 程序）与 <code>Hephaestus</code>（100 个泛型/F-bound/<code>CAP#1</code>/SAM 程序）在纯 <code>Precision</code> 隔离类路径下完成 3,600 次执行且 100% 一致。",
       "bug1.t": "真实缺陷案例 A · RoaringBitmap 静默异常（v0.14.0）",
       "bug1.p": "<code>RunContainer.xor(RunContainer)</code> 能够干净重编译并通过 <code>-Xverify:all</code>，运行时却抛 <code>ArrayIndexOutOfBoundsException</code>：共享同一外层循环出口的两个并列内层循环丢失了 <code>break</code>。已在 CFG 出口物化层通用修复，并由 <code>TestSiblingInnerLoopsSharingOuterLoopExitKeepBreaks</code> 永久锁定。",
       "bug2.t": "真实缺陷案例 B · 盲测 RE2J 死循环（v1.0.0）",
@@ -1142,9 +1142,9 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "s5.h2": "11 个真实生产 Android APK 实测（91,386 类，DEX 035–039）",
       "s5.p": "经过 R8 混淆与裁剪的真实 Kotlin/Android 应用通常不包含可选第三方 SDK 依赖。为在不硬编码任何样本的前提下客观度量整包反编译质量，JavaJive 严格仅从翻译后 JAR 自身的常量池、泛型 <code>Signature</code>、<code>InnerClasses</code>、注解与调用/字段操作码自动合成<strong>幻影类路径（<code>phantom.jar</code>）</strong>，给出可复现的保守下界。",
       "f5.title": "生产 Android APK 三阶段验证与幻影类路径保守下界",
-      "leg.apkKnown": "8 个已知生产 APK",
-      "leg.apkUnseen": "3 个盲测生产 APK（KeePassDX、NewPipe、florisboard：88.3% / 85.6% / 83.6%）",
-      "leg.apkMean": "全集加权保守下界（77,231 / 91,386 = 84.5% · 0 补丁）",
+      "leg.apkKnown": "8 个已知生产 APK（Magisk 96.7%，PdfViewer 89.9%）",
+      "leg.apkUnseen": "3 个盲测生产 APK（KeePassDX、NewPipe、florisboard：88.1% / 87.0% / 84.5%）",
+      "leg.apkMean": "全集加权保守下界（77,384 / 91,386 = 84.7% · 0 补丁）",
       "f5.cap": "<strong>图 5 | 11 个真实生产 Android APK 的大规模 DEX 翻译与反编译评测。</strong> <strong>a</strong>，按幻影类路径 <code>javac</code> 保守下界排序的 8 个已知应用（深蓝）与 3 个盲测应用（青绿），右侧标注各自总类数。<strong>b</strong>，91,386 个类的三阶段完整性漏斗：Stage A 产出 0 类壳、0 DEX 方法桩、0 JVM <code>VerifyError</code>；Stage B 输出全部 91,386 个 <code>.java</code> 文件，0 整类桩、0 <code>javac</code> 语法错。",
       "tbl4.sum": "表 4 · 11 个生产 APK 逐应用 Stage A/B/C 验证明细（19 DEX，91,386 类）",
       "s6.k": "第 6 节 · 运行性能与历史基线存档",
@@ -1155,16 +1155,16 @@ JAVAJIVE_COMPLEX_JAR_EVAL=1 go test -v ./test/complexjar/</code></pre>
       "tbl5.sum": "附录表 A1 · 历史 v0.3.0 34-JAR 基准存档（18,759 / 18,759 单元）与 v0.4.0 审计索引",
       "tbl5.lead": "保留自 2026-09-05（v0.3.0）的历史参考基线：18,759 / 18,759 摊平单元 100% 干净、0 语法错、34 / 34 库完整往返并通过 <code>-Xverify:all</code>，以及 14 / 14 自托管密码学与控制流算法往返逐字节一致（MD5、SHA-256、CRC32、QuickSort、Base64、HeapSort、KMP、SwitchFSM、TryFinally、UnionFind、DiamondTryCatch/Finally、ForContinue、ComputeIfAbsent）。另见 v0.4.0 <a href='https://github.com/yaklang/javajive/blob/main/docs/historical-jar-audit.md' target='_blank' rel='noopener noreferrer'>38 个历史 JAR 差分审计</a> 与 <a href='https://github.com/yaklang/javajive/blob/main/docs/decompiler-semantic-audit.md' target='_blank' rel='noopener noreferrer'>250 项隔离语义往返</a>。",
       "s7.k": "第 7 节 · 效度威胁与诚实边界",
-      "s7.h2": "v1.1.0 GA 门禁结论与双模式透明边界",
-      "s7.p": "可信的系统工程必须明确声明其能力止步于何处。以下为 <code>v1.1.0 GA</code> 的双模式完整边界披露。",
-      "b1.k": "v1.1.0 GA 门槛达成",
-      "b1.v": "单核 SSA + JLS §18 <code>typesolve</code> + Janssen–Corporaal CNS 且 <strong>0 <code>sourceRewrite</code> 文本补丁</strong>（全仓净删 <code>30,941</code> 行）：28 个纯 Java JAR 达 <strong>99.43%</strong>（12,807 / 12,881；Wave-1 盲测 <strong>99.37%</strong> 反超 v1.0.0 的 99.34%；Wave-3 盲测双模式均 <strong>100.0%</strong>），零保留纯 <code>Precision</code> 达 <strong>94.76%</strong>，<strong>15 / 15</strong> 运行时差分逐字节一致（12 / 15 <code>rebuilt-only</code>），纯 <code>Precision</code> 下 <strong>200 / 200</strong>（<code>3,600</code> 次执行）生成式差分 Fuzzers 全绿，0 语法错、0 <code>VerifyError</code>，22 包 <code>go test -race</code> 零竞态。",
-      "b2.k": "纯 Java 0.57% 尾项与纯 Precision",
-      "b2.v": "移除约 1.8 万行源码/AST 形状补丁后，保留模式下诚实暴露 74 个纯 Java 失败单元（主要为 <code>hppc</code> 26 个 JLS §5.1.10 <code>CAP#1</code> 容器写入、<code>jgrapht</code> 15 个原始至 <code>V</code> 转换、<code>vavr</code> 13、<code>ecj</code> 6、<code>hipparchus</code> 4、<code>javaparser</code> 4、<code>bcprov</code> 3）。在严格 <code>--mode precision</code>（<code>RetainUnprovedSource=false</code>）下，缺失证明的合成 Lambda/内嵌类元数据严格 Fail-Closed 而非猜测源码身份（纯 Java 94.76%）。",
+      "s7.h2": "v1.2.0 GA 门禁结论与双模式透明边界",
+      "s7.p": "可信的系统工程必须明确声明其能力止步于何处。以下为 <code>v1.2.0 GA</code> 的双模式完整边界披露。",
+      "b1.k": "v1.2.0 GA 门槛达成",
+      "b1.v": "单核 COW SSA + JLS §18 <code>typesolve</code> + Janssen–Corporaal CNS + R8 Strategy A+B 脱糖且 <strong>0 <code>sourceRewrite</code> 文本补丁</strong>：28 个纯 Java JAR 达 <strong>99.67%</strong>（12,845 / 12,888；缺陷削减 41.9% 至 43；Wave-2 <strong>99.94%</strong>；Wave-1 盲测 <strong>99.40%</strong>；Wave-3 盲测双模式均 <strong>100.0%</strong> [780 / 780]），零保留纯 <code>Precision</code> 跃升至 <strong>98.62%</strong>（+3.86pp），<strong>15 / 15</strong> 运行时差分逐字节一致（<strong>13 / 15</strong> <code>rebuilt-only</code>；纯 <code>Precision</code> 达 10 / 15），<strong>200 / 200</strong>（<code>3,600</code> 次执行）生成式差分全绿，<code>NewPipe</code> 峰值 WorkingSet 压降 <strong>10.2&times;</strong>（13.08 GiB &rarr; 1.28 GiB，提速 4.57&times;），0 语法错、0 <code>VerifyError</code>。",
+      "b2.k": "纯 Java 0.33% 尾项与纯 Precision",
+      "b2.v": "跨 28 个纯 Java JAR（12,888 单元），保留模式下残余 43 个失败单元（<code>vavr</code> 13、<code>jgrapht</code> 11、<code>hipparchus</code> 6、<code>ecj</code> 5、<code>javaparser</code> 4，以及 <code>apfloat</code>、<code>bcprov</code>、<code>janino</code>、<code>hppc</code> 各 1）。在严格 <code>--mode precision</code>（<code>RetainUnprovedSource=false</code>）下，缺失证明的合成元数据严格 Fail-Closed 而非猜测源码身份（纯 Java <strong>98.62%</strong>，193 缺陷）。",
       "b3.k": "纯 Kotlin 字节码",
-      "b3.v": "<code>kotlinx-coroutines-core-jvm-1.8.1</code> 为 <strong>70.24%</strong>（609 / 867，较 Phase 0 裸核的 67.47% 稳步提升；双模式均 0 语法错，320 / 0 校验通过），受限于没有合法 Java 拼写的 Kotlin 字节码（带连字符的内联类成员 JLS §3.8、原始+泛型双重父类型 JLS §8.1.5）及 131 个协程状态机桩。",
+      "b3.v": "<code>kotlinx-coroutines-core-jvm-1.8.1</code> 为 <strong>70.13%</strong>（608 / 867，方法桩由 131 降至 123，错误行由 542 降至 530；双模式均 0 语法错，326 / 0 校验通过），受限于没有合法 Java 拼写的 Kotlin 字节码（带连字符的内联类成员 JLS §3.8、原始+泛型双重父类型 JLS §8.1.5）。",
       "b4.k": "APK 与类摊平口径",
-      "b4.v": "整包 APK 重编译受 R8 混淆、Kotlin 擦除及缺失外部 SDK 继承边限制（零补丁幻影类路径下界 72.5%–96.1%，整体 84.5%；纯 <code>Precision</code> 为 72.0%；峰值内存稳定控制在 4 GiB 以内，0 OOM、0 语法错）。归档导出默认将嵌套类摊平为 <code>Outer$Inner.java</code>。",
+      "b4.v": "整包 APK 重编译受 R8 混淆、Kotlin 擦除及缺失外部 SDK 继承边限制（零补丁幻影类路径下界 73.2%–96.7%，整体 <strong>84.7%</strong> 且 0 回退文件；纯 <code>Precision</code> 借助 <code>__caseN/</code> 大小写碰撞目录隔离跃升 +4,758 类至 <strong>73.8%</strong>；<code>NewPipe</code> 峰值 WorkingSet 仅 1.28 GiB，0 OOM）。归档导出默认将嵌套类摊平为 <code>Outer$Inner.java</code>。",
       "b5.k": "预言机与 DEX 范围",
       "b5.v": "15 库确定性负载加上 200 个生成式 CFG/泛型差分程序（3,600 次运行）提供了强实证语义证据，但不构成任意程序的形式化全量等价证明；实测生产 APK 覆盖 DEX 035–039，DEX 040/041 由固定语料测试覆盖。",
       "s8.k": "第 8 节 · 快速上手",

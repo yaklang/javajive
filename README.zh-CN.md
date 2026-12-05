@@ -34,6 +34,25 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.2.0 GA 验证（纯算法深水区精度跃升、原生 R8/DEX 脱糖与 COW 内存治理版）
+
+使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.2.0`，OpenJDK 21.0.2 +
+`android-34.jar`），同时在**保留生产模式（`precision-retained`）**与**零未证明保留纯
+`Precision` 模式（`RetainUnprovedSource=false`）**下完成全量实测，严格保持**零事后源码文本补丁**
+（`len(RegisteredSourceRewriteOrder()) == 0`、0 `JDEC_*` 开关、非测试 `.go` 代码 0 第三方库/应用名特判）。
+`v1.2.0 GA` 落地了纯 `Precision` 五类字节码完备性证书、`__caseN/` 大小写碰撞目录隔离、
+Multidex JVMS §4.7 属性对齐、Strategy A+B 双端 R8 Lambda 脱糖、Java 17 `sealed`/`permits`
+与 Java 21 `enumSwitch`/语句级 `typeSwitch`、JLS §15.12.2/§15.12.3/§18.5.2 重载/通配符/`VarHandle`
+多态签名与返回目标类型推导、**21.4×** CHK 支配树加速，以及写时复制（COW）SSA/Frame 与 DEX 槽位复用治理。
+完整双模式终验账本见 [docs/convergence/v1.2-final-verification.md](docs/convergence/v1.2-final-verification.md)。
+
+| 维度 | 结果（`javajive 1.2.0` —— 0 条 `sourceRewrite` 文本补丁） |
+|---|---|
+| 1 · 多波次 JAR（保留模式 / 纯 `Precision` 双模式） | **28 个纯 Java JAR（12,888 单元含 MR）**：保留模式下 **99.67% 干净（`12,845 / 12,888`，缺陷 `-41.9%` `74 → 43`，错误行 `-69.1%` `188 → 58`，19 / 28 达 100.0%）**；零保留纯 `Precision` 下跃升至 **98.62% 干净（`13,811 / 14,004`，`+3.86pp`，缺陷 `-73.7%` `734 → 193`，错误行 `-93.1%` `11,966 → 824`，16 / 28 达 100.0%；`javaparser` `52.55% → 95.35%`、`ecj` `69.10% → 97.48%`、`ejml` `84.46% → 97.97%`、`aircompressor` `90.40% → 99.20%`）** —— **双模式全集 0 `javac` 语法错、0 `VerifyError`**。**Wave-3 全新盲测集**（含 `fastdoubleparser` Java 11–21 `VarHandle` MR 单元，780 单元 / 773 基线）：**双模式均 100.0%（`780 / 780`）**。**Wave-2**：**99.94%（`1,607 / 1,608`，`hppc` `97.50% → 99.90%`）**。**Wave-1 纯 Java 盲测集**：**99.40%（`3,155 / 3,174`）**。**已知 13 库**：**99.69%（`7,303 / 7,326`，`bcprov` `99.98%`）**。**第 30 个盲测库**（`commons-lang3-3.17.0`）：**双模式均 98.73%（`390 / 395`）**。纯 Kotlin `kotlinx-coroutines-1.8.1`：**70.13%（`608 / 867`）**，0 语法错。 |
+| 2 · `javac` + `java -Xverify:all` 与 11 个生产 APK | **30 / 30 个 JAR 通过 `java -Xverify:all` 且 0 `VerifyError` / `ClassFormatError` / `IncompatibleClassChangeError`**。**11 个生产级 Android APK（91,386 类，DEX 035–039）**：双模式均 **0 DEX 桩、0 `VerifyError`、0 `javac` 语法错、0 OOM**；零补丁幻影类路径下界提升至 **84.7%（`77,384 / 91,386`，0 回退文件）**（`Magisk` **96.7%**、`PdfViewer` **89.9%**，3 个盲测应用 **88.1% / 87.0% / 84.5%**；纯 `Precision` 跃升 **`+4,758` 类至 73.8% [`67,422 / 91,386`]**，`aegis` `0.0% → 73.4%`）。 |
+| 3 · 15 库运行时预言机 + 200 生成式 Fuzzers | **15 / 15 个库逐字节完全一致（`ALL IDENTICAL: true`）**，其中 **13 / 15 为 `rebuilt-only`**（`hppc-0.10.0` 升级为 `36/0` 纯重编译；纯 `Precision` 下跃升至 **10 / 15 `rebuilt-only`**，`ejml`、`aircompressor`、`commonmark` 全部晋级纯重编译）。**生成式差分 Fuzzers（`FuzzFlesh` + `Hephaestus`）**：纯 `Precision` 下 **200 / 200 程序（`3,600` 次执行）100% 逐字节一致**。 |
+| 4 · 内存峰值治理、性能跃升与密封门禁 | 在 `NewPipe_v0.29.3.apk`（11,501 类）上，COW `Frame.Locals`、共享 `[]Origin`、引用计数 `WorkBudget.CheckAlloc`（单方法 `256 MiB` 硬上限）与 DEX 槽位复用将 CLI 峰值 WorkingSet 由 **13.08 GiB 压降至 1.28 GiB（降低 10.2×）**，总耗时由 **332.56s 降至 72.74s（提速 4.57×）**；CHK 支配树提速 **21.4×**。`CGO_ENABLED=0 go build ./...`、`-tags javajive_full_jdk`、`go vet ./...`、`requiredci -check` 与 4 组门禁（`9,595 / 11,455` DEX 语句）、22 包 `go test -race`（0 竞态）**全部通过**。 |
+
 ## v1.1.0 GA 验证（单核科学 SSA 架构与零文本补丁整流版）
 
 使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.1.0`，OpenJDK 21.0.2 +
