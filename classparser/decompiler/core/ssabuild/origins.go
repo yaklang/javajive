@@ -2,6 +2,8 @@ package ssabuild
 
 import (
 	"fmt"
+	"slices"
+
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/frametransfer"
 	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
@@ -58,6 +60,7 @@ func originGroup(v []originValue, slots int) (int, error) {
 }
 
 // TransferOrigins propagates operand identities through a verified instruction.
+// The returned origins can share an immutable prefix with before.
 func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr) ([]Origin, InstructionValues, error) {
 	record := InstructionValues{PC: ins.PC}
 	fail := func(err error) ([]Origin, InstructionValues, error) { return nil, record, err }
@@ -68,14 +71,7 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	if err != nil {
 		return fail(err)
 	}
-	out := originsFromFrame(afterF, Origin{Kind: OriginTop})
-	// Only explicit local writes change identity. Constructor initialization changes
-	// verifier types of aliases, not their identities. TOP kills invalidate origins.
-	for i, t := range afterF.Locals {
-		if t.Kind != frametransfer.Top && i < len(beforeF.Locals) {
-			out[i] = before[i]
-		}
-	}
+	var write originValue
 	op := ins.Opcode
 	acc := core.LocalAccessOf(op)
 	loc := effectiveLocal(ins)
@@ -93,7 +89,7 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 		record.Uses = []Origin{before[loc]}
 		def.Slot = loc
 		record.Results = []Origin{def}
-		out[loc] = def
+		write = originValue{def, 1}
 	case acc.Read && !acc.Write:
 		if loc < 0 || loc >= len(beforeF.Locals) || before[loc].Kind == OriginTop {
 			return fail(fmt.Errorf("invalid_input: load origin local"))
@@ -108,13 +104,10 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 		v := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		record.Uses = []Origin{v.origin}
-		out[loc] = v.origin
-		if v.width == 2 {
-			if loc+1 >= len(out) {
-				return fail(fmt.Errorf("invalid_input: wide store origin"))
-			}
-			out[loc+1] = v.origin
+		if loc+v.width > len(afterF.Locals) {
+			return fail(fmt.Errorf("invalid_input: wide store origin"))
 		}
+		write = v
 	case op >= core.OP_POP && op <= core.OP_SWAP:
 		top, under := 1, 0
 		switch op {
@@ -191,8 +184,46 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	if _, err := decodeOrigins(afterF.Stack, encoded); err != nil {
 		return fail(err)
 	}
-	copy(out[len(afterF.Locals):], encoded)
+	n := len(afterF.Locals)
+	unchanged := sameLocalOrigins(beforeF.Locals, afterF.Locals)
+	// A pop can share a shorter immutable view of exactly the same array.
+	// Keep its backing capacity so the retained-byte counter accounts for it.
+	if unchanged && write.width == 0 && len(encoded) <= len(beforeF.Stack) && slices.Equal(encoded, before[n:n+len(encoded)]) {
+		return before[:n+len(encoded)], record, nil
+	}
+	out := make([]Origin, n+len(encoded))
+	copy(out, before[:len(beforeF.Locals)])
+	if !unchanged {
+		for i, t := range afterF.Locals {
+			if t.Kind == frametransfer.Top {
+				out[i] = Origin{Kind: OriginTop, Slot: i}
+			} else if i >= len(beforeF.Locals) {
+				out[i] = Origin{Kind: OriginParam, Slot: i}
+			}
+		}
+	}
+	for j := 0; j < write.width; j++ {
+		out[loc+j] = write.origin
+	}
+	copy(out[n:], encoded)
 	return out, record, nil
+}
+
+// Constructor initialization preserves identities. Only newly unavailable
+// local slots require normalization on a previously normalized prefix.
+func sameLocalOrigins(before, after []frametransfer.Type) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	if len(after) == 0 || &before[0] == &after[0] {
+		return true
+	}
+	for i, t := range after {
+		if t.Kind == frametransfer.Top && before[i].Kind != frametransfer.Top {
+			return false
+		}
+	}
+	return true
 }
 
 // Explicit computational-value effects for every non-alias opcode accepted by

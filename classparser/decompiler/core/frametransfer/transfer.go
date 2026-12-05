@@ -56,6 +56,19 @@ func CatchEntryType(classes []string, superclass func(string) (string, bool)) Ty
 }
 
 func Transfer(in Frame, instr Instr) (out Frame, exceptionFrame *Frame, err error) {
+	out, exceptionFrame, err = TransferStepped(&in, instr, true, false)
+	// The value API returns independently writable frames, including when
+	// callers retain the input and write its public Locals slice directly.
+	out.unshareLocals()
+	if exceptionFrame != nil {
+		exceptionFrame.unshareLocals()
+	}
+	return
+}
+
+// TransferStepped snapshots in and computes a handler candidate on demand.
+// Set trustedIn only for a validated entry or a verified predecessor state.
+func TransferStepped(in *Frame, instr Instr, wantException, trustedIn bool) (out Frame, exceptionFrame *Frame, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = invalidf("panic: %v", r)
@@ -63,10 +76,12 @@ func Transfer(in Frame, instr Instr) (out Frame, exceptionFrame *Frame, err erro
 			exceptionFrame = nil
 		}
 	}()
-	if err := in.Validate(); err != nil {
-		return Frame{}, nil, err
+	if !trustedIn {
+		if err := in.Validate(); err != nil {
+			return Frame{}, nil, err
+		}
 	}
-	out = in.Clone()
+	out = in.ShareClone()
 	op := instr.Op
 	if op == core.OP_JSR || op == core.OP_JSR_W || op == core.OP_RET {
 		return Frame{}, nil, unsupportedf("jsr/ret not inlined")
@@ -75,12 +90,13 @@ func Transfer(in Frame, instr Instr) (out Frame, exceptionFrame *Frame, err erro
 	mayThrow := core.MayThrowOpcode(op)
 	var constructorSite *Type
 	mkEx := func() *Frame {
-		ef := in.Clone()
+		ef := in.ShareClone()
 		// JVMS 4.9.2: a throwing constructor makes every local copy of
 		// its target unusable. Preserve the incoming initialization flag.
 		if constructorSite != nil {
 			for i, t := range ef.Locals {
 				if sameUninitialized(t, *constructorSite) {
+					ef.unshareLocals()
 					ef.Locals[i] = T(Top)
 				}
 			}
@@ -420,7 +436,7 @@ func Transfer(in Frame, instr Instr) (out Frame, exceptionFrame *Frame, err erro
 		}
 		return Frame{}, nil, terr
 	}
-	if mayThrow {
+	if wantException && mayThrow {
 		return out, mkEx(), nil
 	}
 	return out, nil, nil
@@ -646,7 +662,8 @@ func invoke(f *Frame, instr Instr) (*Type, error) {
 		if recv.Kind == UninitThis {
 			f.ThisUninitialized = false
 		}
-		return &recv, nil
+		site := recv
+		return &site, nil
 	}
 	if hasRet {
 		return nil, f.push(ret)

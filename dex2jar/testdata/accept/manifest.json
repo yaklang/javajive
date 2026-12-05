@@ -6,7 +6,7 @@
       "sha256": "f41fd0a34b807d8d02f8e1f6316bc17bd2302bf23c47123a2cc74732c6243805",
       "size": 832,
       "input_inventory": ["<raw-dex>"],
-      "jar_sha256": "047efe8134f2877a8c178ef497b699cfdc1eb614c41bc4979397b58b6e404631",
+      "jar_sha256": "1a019cde4dc8678d65275b7762dbf71c634ef670580152bdc1d13f0fcc130e81",
       "jar_inventory": ["META-INF/MANIFEST.MF", "accept/Arithmetic.class"],
       "report": {"dex_files": 1, "classes": 1, "methods": 5, "translated_methods": 5, "warnings": 0},
       "classes": ["accept.Arithmetic"],

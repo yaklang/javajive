@@ -44,9 +44,9 @@ var requiredSuites = []suite{
 	{Group: "algorithm", Package: "./classparser/decompiler/core/callbinding", Tests: 17, TestHash: "e7eafd33ec36c2219f362b5c45872f126dde5a81dab84d931023fd1abc1836cc"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/class_context", Tests: 30, TestHash: "0a5e703c623a77bc141f9bd79464d1847ef65a0244c0b6ce805945016e051e49"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/fieldbinding", Tests: 1, TestHash: "6ec3bd03aab62727a5d86c38f16a3e99142866db2c91b5d2872616162fc2b06e"},
-	{Group: "algorithm", Package: "./classparser/decompiler/core/frametransfer", Tests: 25, TestHash: "ef0ad8ea25f858f0f01e89bf99311df1e857a4a9981e59e4553a5a302a92dff2"},
+	{Group: "algorithm", Package: "./classparser/decompiler/core/frametransfer", Tests: 30, TestHash: "fab0cb9f93f718d2a70b4058ca73142f9f910f18bbef2b924c247d5e64e618aa"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/methodir", Tests: 13, TestHash: "95c6ac735fb6ab912cbc0bfeff4fdbb9a2611afda63de0360fb146cfda552655"},
-	{Group: "algorithm", Package: "./classparser/decompiler/core/ssabuild", Tests: 29, TestHash: "ea3b73bdf4252370e93bbb6b07d64ed5a954cd11cfbfd49c2a2a55692c7b27ba"},
+	{Group: "algorithm", Package: "./classparser/decompiler/core/ssabuild", Tests: 35, TestHash: "81b299233ac2b8994786c9209a1a122f31a4ff6e688ce9a91bee123c8ddb3ef2"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/ssalower", Tests: 33, TestHash: "a76d24d09eb648ac13202848aa2d73529d92cf8884d78955ae2f282467e4fdf4"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/statements", Tests: 52, TestHash: "af0baafa193d47d29d73a42c2fa267abb60e476f8548fac98650c08004d6ba8e"},
 	{Group: "algorithm", Package: "./classparser/decompiler/core/typesolve", Tests: 23, TestHash: "e30b0aeafec205b3ec970b2bf5e36e51cc5588c7df81edc8a6fabf3cc1361f71"},
@@ -59,7 +59,7 @@ var requiredSuites = []suite{
 	{Group: "dex", Package: "./dex2jar", Tests: 68, TestHash: "806f1604d26fd16b21b7a08b1073f888ff2d8f31ea3f8c5d1eb12823f0e44150", Exclude: []string{"TestAcceptedCorpusJVMOracle", "TestCoverageBaselineContract", "TestStrictAcceptedDEXRoundtripGate"}},
 	{Group: "dex", Package: "./dex2jar/input", Tests: 26, TestHash: "b974a1539b8c46470a6d35d2fda2cb0043e3ad9839891e5d9386932dd8fed700"},
 	{Group: "dex", Package: "./dex2jar/ir", Tests: 48, TestHash: "603a3423c348babba58c3e946d8413bae3d8ac32cb1662e73aeef6372cfe28bf"},
-	{Group: "dex", Package: "./dex2jar/lower", Tests: 87, TestHash: "6535a2b2b8cb050906fe475f945288223af58d52c74f98248073ac1711128fe9", Exclude: []string{
+	{Group: "dex", Package: "./dex2jar/lower", Tests: 89, TestHash: "329f6e155e87d859c2359913af8fc10b2d9995ed26a623d8181f0d6629aa1381", Exclude: []string{
 		"TestClassParsesVerifiesAndExecutes", "TestIntArrayPathVerifiesAndExecutes", "TestUnsupportedStubsVerifyAndThrow", "TestThisDelegationVerifiesAndExecutes",
 		"TestLowerEmitsMetadataAttributes", "TestLowerFilledNewArrayAndNarrowArrayElements", "TestLowerEmitsAnnotationDefaultForReflection", "TestLowerEmitsClassMetadataAndArrayOwnerInvoke", "TestLowerMovesPreDelegationFieldStoreAfterSuper", "TestLowerInterleavedAllocationKeepsArgumentOrder", "TestLowerCapturesDeferredStoreValueBeforeReassignment",
 		"TestRecoverFailsClosedForUnsupportedStaticInitializer", "TestRecoverClassVerifiesWithoutInitialization", "TestRecoverChildFirstInterfaceShellsVerifyOnJVM",

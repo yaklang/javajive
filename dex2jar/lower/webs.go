@@ -54,6 +54,43 @@ type defKindInfo struct {
 	instruction int
 }
 
+type webSlotTraits struct {
+	sameReg       bool
+	hasAllocation bool
+	refConflict   bool
+	commonDefKind ir.CategoryKind
+	commonRefDesc string
+}
+
+type webShareKey struct {
+	reg  uint16
+	kind classfilebuilder.LocalKind
+	desc string
+}
+
+func (w webSlotTraits) reusableKey(reg uint16, width int, hasWide bool, mask uint8) (webShareKey, bool) {
+	if !w.sameReg || w.hasAllocation {
+		return webShareKey{}, false
+	}
+	if width == 1 && !hasWide {
+		switch mask {
+		case ir.PolyZeroRef:
+			if w.refConflict || w.commonRefDesc == "" {
+				return webShareKey{}, false
+			}
+			return webShareKey{reg: reg, kind: classfilebuilder.RefLocal, desc: w.commonRefDesc}, true
+		case ir.PolyZeroInt:
+			return webShareKey{reg: reg, kind: classfilebuilder.IntLocal}, true
+		case ir.PolyZeroFloat:
+			return webShareKey{reg: reg, kind: classfilebuilder.FloatLocal}, true
+		}
+	}
+	if width == 2 && hasWide && mask == 0 && (w.commonDefKind == ir.Long || w.commonDefKind == ir.Double) {
+		return webShareKey{reg: reg, kind: localKind(w.commonDefKind)}, true
+	}
+	return webShareKey{}, false
+}
+
 // Each immutable bitset stores only the span from its first to last word.
 // Thus a singleton definition costs one word regardless of its ID.
 type defSet struct {
@@ -492,10 +529,24 @@ func (l *methodLowerer) assignWebs() bool {
 	ufParent := make([]int, len(defs))
 	webWidth := make([]int, len(defs))
 	webHasInstDef := make([]bool, len(defs))
+	webTraits := make([]webSlotTraits, len(defs))
 	for i, d := range defs {
 		ufParent[i] = i
 		webWidth[i] = d.width
 		webHasInstDef[i] = !d.isEntry
+		webTraits[i].sameReg = true
+		if !d.isEntry {
+			cat := l.definitionCategoryAt(d.instruction, d.reg)
+			webTraits[i].commonDefKind = cat.Kind
+			webTraits[i].hasAllocation = cat.Kind == ir.Uninitialized
+			if cat.Kind == ir.Reference {
+				if cat.Descriptor == "" {
+					webTraits[i].refConflict = true
+				} else {
+					webTraits[i].commonRefDesc = cat.Descriptor
+				}
+			}
+		}
 	}
 	var ufFind func(int) int
 	ufFind = func(x int) int {
@@ -519,6 +570,20 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 		if webHasInstDef[rb] {
 			webHasInstDef[ra] = true
+		}
+		aTraits, bTraits := &webTraits[ra], webTraits[rb]
+		aTraits.sameReg = aTraits.sameReg && bTraits.sameReg && defs[ra].reg == defs[rb].reg
+		aTraits.hasAllocation = aTraits.hasAllocation || bTraits.hasAllocation
+		aTraits.refConflict = aTraits.refConflict || bTraits.refConflict
+		if aTraits.commonDefKind != bTraits.commonDefKind {
+			aTraits.commonDefKind = ir.Unknown
+		}
+		if bTraits.commonRefDesc != "" {
+			if aTraits.commonRefDesc == "" {
+				aTraits.commonRefDesc = bTraits.commonRefDesc
+			} else if aTraits.commonRefDesc != bTraits.commonRefDesc {
+				aTraits.refConflict = true
+			}
 		}
 		return ra
 	}
@@ -723,19 +788,31 @@ func (l *methodLowerer) assignWebs() bool {
 		if root != i || pinned[defs[i].reg] || webAssigned[root] {
 			continue
 		}
-		if !defs[i].isEntry && l.definitionCategoryAt(defs[i].instruction, defs[i].reg).Kind == ir.Uninitialized {
+		if webTraits[root].hasAllocation {
 			allocations = append(allocations, root)
 		} else {
 			ordinary = append(ordinary, root)
 		}
 	}
+	// A use joins all reaching definitions of its register. Distinct ordinary
+	// webs of the same register can therefore reuse a home of the same JVM kind.
+	// Each new home reserves its entire width, including a wide local's upper word.
+	shared := make(map[webShareKey]uint16)
 	for _, root := range append(ordinary, allocations...) {
-		if int(l.homeBase)+next+webWidth[root] > math.MaxUint16 {
-			return false
+		key, reusable := webTraits[root].reusableKey(defs[root].reg, webWidth[root], webHasWide[root], webKindMask[root])
+		slot, found := shared[key]
+		if !reusable || !found {
+			if int(l.homeBase)+next+webWidth[root] > math.MaxUint16 {
+				return false
+			}
+			slot = l.homeBase + uint16(next)
+			next += webWidth[root]
+			if reusable {
+				shared[key] = slot
+			}
 		}
-		webSlots[root] = l.homeBase + uint16(next)
+		webSlots[root] = slot
 		webAssigned[root] = true
-		next += webWidth[root]
 	}
 
 	// Allocate companion 1-word slots for webs that mix multiple narrow LocalKinds

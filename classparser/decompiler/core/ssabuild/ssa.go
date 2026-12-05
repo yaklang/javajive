@@ -72,6 +72,8 @@ type ValueDefinition struct {
 	Origin Origin
 }
 
+// Function holds converged SSA snapshots. Their local type and origin arrays
+// may be shared. Clone a frame or origin slice before editing it by index.
 type Function struct {
 	Values       []ValueDefinition
 	EdgeStates   map[methodir.EdgeID]EdgeState

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,12 +14,13 @@ import (
 )
 
 type Options struct {
-	Superclass  func(string) (string, bool)
-	MaxUpdates  int
-	Counter     WorkCounter
-	LIFO        bool
-	Shuffle     bool
-	ShuffleSeed int64
+	Superclass       func(string) (string, bool)
+	MaxUpdates       int
+	MaxRetainedBytes int64
+	Counter          WorkCounter
+	LIFO             bool
+	Shuffle          bool
+	ShuffleSeed      int64
 }
 
 func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
@@ -36,12 +38,13 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	if ctr == nil {
 		ctr = &LimitCounter{Max: uint64(maxUp)}
 	}
-	fn := &Function{IR: ir, Blocks: make([]BlockFrame, len(ir.Blocks)), EdgeStates: map[methodir.EdgeID]EdgeState{}}
+	mem := newRetainedMemory(opt.MaxRetainedBytes, ctr)
+	fn := &Function{IR: ir, Blocks: make([]BlockFrame, len(ir.Blocks)), EdgeStates: make(map[methodir.EdgeID]EdgeState, len(ir.Edges)+1)}
 	if len(ir.Blocks) == 0 {
 		return fn, nil
 	}
-	index := map[methodir.BlockID]int{}
-	blockOf := map[uint16]methodir.BlockID{}
+	index := make(map[methodir.BlockID]int, len(ir.Blocks))
+	blockOf := make(map[uint16]methodir.BlockID, len(ir.Blocks))
 	for i, b := range ir.Blocks {
 		fn.Blocks[i] = BlockFrame{ID: b.ID, First: b.FirstPC}
 		index[b.ID] = i
@@ -55,31 +58,47 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := entry.Validate(); err != nil {
+		return nil, err
+	}
 	// A distinct edge kind retains method entry independently of all backedges.
 	entryEdge := methodir.Edge{ID: methodir.EdgeID{From: methodir.InstrID(ir.EntryPC), To: methodir.InstrID(ir.EntryPC), Kind: EntryEdgeKind}, From: methodir.InstrID(ir.EntryPC), To: methodir.InstrID(ir.EntryPC), Kind: EntryEdgeKind}
 	fn.entryEdge = &entryEdge
-	incoming := map[methodir.BlockID][]methodir.Edge{entryID: {entryEdge}}
-	outgoing := map[methodir.InstrID][]methodir.Edge{}
+	incoming := make(map[uint16][]methodir.Edge, len(ir.Blocks))
+	incoming[ir.EntryPC] = []methodir.Edge{entryEdge}
+	fn.incoming = incoming
+	outgoing := make(map[methodir.InstrID][]methodir.Edge, len(ir.Blocks))
+	hasExEdge := map[methodir.InstrID]bool{}
 	for _, e := range ir.Edges {
-		tb, ok := blockOf[uint16(e.To)]
-		if !ok {
+		pc := uint16(e.To)
+		if _, ok := blockOf[pc]; !ok {
 			return nil, fmt.Errorf("invalid_input: edge target is not a block entry")
 		}
-		incoming[tb] = append(incoming[tb], e)
+		incoming[pc] = append(incoming[pc], e)
 		outgoing[e.From] = append(outgoing[e.From], e)
+		if e.Kind == core.EdgeException {
+			hasExEdge[e.From] = true
+		}
 	}
-	for id := range incoming {
-		sort.Slice(incoming[id], func(i, j int) bool { return incoming[id][i].ID.String() < incoming[id][j].ID.String() })
+	for _, edges := range incoming {
+		if len(edges) > 1 {
+			sort.Slice(edges, func(i, j int) bool { return edges[i].ID.String() < edges[j].ID.String() })
+		}
 	}
-	fn.incoming = map[uint16][]methodir.Edge{}
-	for bid, edges := range incoming {
-		fn.incoming[ir.Blocks[index[bid]].FirstPC] = edges
+	entryState := EdgeState{Frame: entry.ShareClone(), Origins: ParameterOrigins(entry)}
+	if err := mem.replaceState(frametransfer.Frame{}, entryState.Frame, nil, entryState.Origins); err != nil {
+		return nil, err
 	}
-	ef := edgeFrames{normal: map[methodir.EdgeID]frametransfer.Frame{entryEdge.ID: entry}, orig: map[methodir.EdgeID][]Origin{entryEdge.ID: ParameterOrigins(entry)}}
+	fn.EdgeStates[entryEdge.ID] = entryState
 	pending := []methodir.BlockID{entryID}
 	inQ := map[methodir.BlockID]bool{entryID: true}
 	rng := rand.New(rand.NewSource(opt.ShuffleSeed))
-	records := map[uint16]InstructionValues{}
+	records := make([]InstructionValues, len(ir.Instrs))
+	recordIndex := make(map[uint16]int, len(ir.Instrs))
+	recorded := make([]bool, len(records))
+	for i, ins := range ir.Instrs {
+		recordIndex[ins.PC] = i
+	}
 	catchTypes := map[uint16]frametransfer.Type{}
 	for pc, classes := range ir.CaughtClasses() {
 		catchTypes[pc] = frametransfer.CatchEntryType(classes, opt.Superclass)
@@ -100,35 +119,34 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		inQ[bid] = false
 		bi := index[bid]
 		b := ir.Blocks[bi]
-		var joined *frametransfer.Frame
+		var joined frametransfer.Frame
 		var origins []Origin
 		contributors := 0
-		for _, e := range incoming[bid] {
-			fr, available := ef.normal[e.ID]
+		for _, e := range incoming[b.FirstPC] {
+			state, available := fn.EdgeStates[e.ID]
 			if !available {
 				continue
 			} // absence is unreachable, never TOP
-			og := ef.orig[e.ID]
+			fr, og := state.Frame, state.Origins
 			contributors++
 			if err := charge(ctr, uint64(1+len(og))); err != nil {
 				return nil, err
 			}
-			if joined == nil {
-				cp := fr.Clone()
-				joined = &cp
-				origins = append([]Origin(nil), og...)
+			if contributors == 1 {
+				joined = fr.ShareClone()
+				origins = og
 				continue
 			}
-			j, err := frametransfer.JoinFrames(*joined, fr)
+			j, err := frametransfer.JoinFramesTrusted(&joined, &fr)
 			if err != nil {
 				return nil, err
 			}
 			if len(origins) != len(og) {
 				return nil, fmt.Errorf("invalid_input: origin join shape mismatch")
 			}
-			*joined = j
+			joined = j
 		}
-		if joined == nil {
+		if contributors == 0 {
 			continue
 		}
 		// A join is a stable equation while its predecessor equations are
@@ -136,22 +154,24 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		// cycles alternate between an upstream phi and this join forever.
 		// Reachable predecessors only accumulate. Allocate one structural
 		// identity per joined word; simplify redundant equations afterward.
-		if contributors > 1 {
-			for i := range origins {
-				origins[i] = Origin{Kind: OriginPhi, PC: b.FirstPC, Slot: i, Aux: int(bid)}
-			}
-		}
-		// TOP is a reachable unavailable local, and a wide pair is one SSA value.
-		normalizeOrigins(*joined, origins)
 		bf := &fn.Blocks[bi]
-		if bf.Reachable && bf.In.Equal(*joined) && originsEqual(bf.InOrig, origins) {
+		if contributors > 1 {
+			if bf.Reachable && len(bf.InOrig) == len(origins) {
+				origins = bf.InOrig
+			}
+			origins = joinOrigins(joined, b, origins)
+		}
+		if bf.Reachable && bf.In.Equal(joined) && originsEqual(bf.InOrig, origins) {
 			continue
 		}
+		cur := joined.ShareClone()
+		if err := mem.replaceState(bf.In, joined, bf.InOrig, origins); err != nil {
+			return nil, err
+		}
 		bf.Reachable = true
-		bf.In = *joined
+		bf.In = joined
 		bf.InOrig = origins
-		cur := joined.Clone()
-		curOrig := append([]Origin(nil), origins...)
+		curOrig := origins
 		for _, iid := range b.InstrIDs {
 			if err := charge(ctr, uint64(1+len(curOrig))); err != nil {
 				return nil, err
@@ -160,57 +180,60 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if !ok {
 				return nil, fmt.Errorf("invalid_input: missing instr %d", iid)
 			}
-			before := cur
 			beforeOrig := curOrig
 			ft := frametransfer.FromIR(ins)
 			if loc := effectiveLocal(ins); loc >= 0 {
 				ft.Local = loc
 			}
-			after, ex, err := frametransfer.Transfer(cur, ft)
+			after, ex, err := frametransfer.TransferStepped(&cur, ft, hasExEdge[iid], true)
 			if err != nil {
 				return nil, err
 			}
-			afterOrig, record, err := TransferOrigins(beforeOrig, before, after, ins)
+			afterOrig, record, err := TransferOrigins(beforeOrig, cur, after, ins)
 			if err != nil {
 				return nil, err
 			}
-			record.Before = before
+			record.Before = cur
 			record.BeforeOrigins = beforeOrig
-			records[ins.PC] = record
+			ri := recordIndex[ins.PC]
+			if err := mem.replaceRecord(records[ri], record); err != nil {
+				return nil, err
+			}
+			records[ri], recorded[ri] = record, true
 			for _, e := range outgoing[iid] {
 				if err := charge(ctr, 1); err != nil {
 					return nil, err
 				}
 				var fr frametransfer.Frame
 				var og []Origin
+				old, exists := fn.EdgeStates[e.ID]
 				if e.Kind == core.EdgeException {
 					if ex == nil {
 						return nil, fmt.Errorf("invalid_input: exception edge from nonthrowing pc %d", ins.PC)
 					}
-					fr = ex.Clone()
+					fr = ex.ShareClone()
 					if caught, ok := catchTypes[uint16(e.To)]; ok {
 						fr.Stack[0] = caught
 					}
-					if err := fr.Validate(); err != nil {
+					if err := fr.ValidateStack(); err != nil {
 						return nil, err
 					}
-					og = originsFromFrame(fr, Origin{Kind: OriginInstr, PC: ins.PC, Slot: -1, Aux: int(e.To)})
-					copy(og[:len(fr.Locals)], beforeOrig[:len(before.Locals)])
-					normalizeOrigins(fr, og) // constructor exceptions may invalidate aliases
-					old, exists := ef.normal[e.ID]
-					if exists && old.Equal(fr) && originsEqual(ef.orig[e.ID], og) {
+					caught := Origin{Kind: OriginInstr, PC: ins.PC, Slot: -1, Aux: int(e.To)}
+					og = exceptionOrigins(cur, fr, beforeOrig, caught, old.Origins)
+					if exists && old.Frame.Equal(fr) && originsEqual(old.Origins, og) {
 						continue
 					}
 				} else {
-					old, exists := ef.normal[e.ID]
-					if exists && old.Equal(after) && originsEqual(ef.orig[e.ID], afterOrig) {
+					if exists && old.Frame.Equal(after) && originsEqual(old.Origins, afterOrig) {
 						continue
 					}
-					fr = after.Clone()
-					og = append([]Origin(nil), afterOrig...)
+					fr = after.ShareClone()
+					og = afterOrig
 				}
-				ef.normal[e.ID] = fr
-				ef.orig[e.ID] = og
+				if err := mem.replaceState(old.Frame, fr, old.Origins, og); err != nil {
+					return nil, err
+				}
+				fn.EdgeStates[e.ID] = EdgeState{Frame: fr, Origins: og}
 				tb := blockOf[uint16(e.To)]
 				if !inQ[tb] {
 					inQ[tb] = true
@@ -220,43 +243,66 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			cur = after
 			curOrig = afterOrig
 		}
-		bf.Out = cur
-		bf.OutOrig = append([]Origin(nil), curOrig...)
+		if err := mem.replaceState(bf.Out, cur, bf.OutOrig, curOrig); err != nil {
+			return nil, err
+		}
+		bf.Out, bf.OutOrig = cur, curOrig
 	}
-	for _, ins := range ir.Instrs {
-		if r, ok := records[ins.PC]; ok {
-			fn.Instructions = append(fn.Instructions, r)
+	fn.Instructions = records[:0]
+	for i, live := range recorded {
+		if live {
+			fn.Instructions = append(fn.Instructions, records[i])
 		}
 	}
-	for id, fr := range ef.normal {
-		fn.EdgeStates[id] = EdgeState{Frame: fr.Clone(), Origins: append([]Origin(nil), ef.orig[id]...)}
-	}
-	if err := assignPhis(fn, ef, ctr); err != nil {
+	clear(records[len(fn.Instructions):])
+	if err := assignPhis(fn, ctr); err != nil {
 		return nil, err
 	}
-	if err := simplifyPhiCopies(fn, ctr); err != nil {
+	if err := simplifyPhiCopiesWithMemory(fn, ctr, mem); err != nil {
 		return nil, err
 	}
 	if err := bindValues(fn, ctr); err != nil {
 		return nil, err
 	}
+	for i := range fn.Instructions {
+		fn.Instructions[i].Before.Seal()
+	}
+	for i := range fn.Blocks {
+		fn.Blocks[i].In.Seal()
+		fn.Blocks[i].Out.Seal()
+	}
+	for id, state := range fn.EdgeStates {
+		state.Frame.Seal()
+		fn.EdgeStates[id] = state
+	}
 	return fn, nil
 }
 
-func normalizeOrigins(f frametransfer.Frame, origins []Origin) {
+func joinOrigins(f frametransfer.Frame, block methodir.Block, origins []Origin) []Origin {
+	out := origins
+	copied := false
 	for _, part := range []struct {
 		types  []frametransfer.Type
 		offset int
 	}{{f.Locals, 0}, {f.Stack, len(f.Locals)}} {
 		for i, t := range part.types {
 			at := part.offset + i
+			want := Origin{Kind: OriginPhi, PC: block.FirstPC, Slot: at, Aux: int(block.ID)}
 			if t.Kind == frametransfer.Top {
-				origins[at] = Origin{Kind: OriginTop, Slot: at}
+				want = Origin{Kind: OriginTop, Slot: at}
 			} else if t.Kind.IsTail() && i > 0 {
-				origins[at] = origins[at-1]
+				want = out[at-1]
+			}
+			if want != out[at] {
+				if !copied {
+					out = slices.Clone(origins)
+					copied = true
+				}
+				out[at] = want
 			}
 		}
 	}
+	return out
 }
 
 func effectiveLocal(ins methodir.Instr) int {
@@ -309,7 +355,7 @@ func initialFrame(ir *methodir.MethodIR) (frametransfer.Frame, error) {
 	if max > 65535 {
 		return frametransfer.Frame{}, fmt.Errorf("invalid_input: method locals exceed JVM limit")
 	}
-	f := frametransfer.NewFrame(max)
+	var f frametransfer.Frame
 	if ir.Limits.Present {
 		if max > ir.Limits.MaxLocals {
 			return frametransfer.Frame{}, fmt.Errorf("invalid_input: local access/parameters exceed declared max_locals")
@@ -318,6 +364,8 @@ func initialFrame(ir *methodir.MethodIR) (frametransfer.Frame, error) {
 		if err != nil {
 			return frametransfer.Frame{}, err
 		}
+	} else {
+		f = frametransfer.NewFrame(max)
 	}
 	f.DirectSuperClass = strings.ReplaceAll(ir.Limits.DirectSuperClass, ".", "/")
 	f.ThisClass = strings.ReplaceAll(ir.ClassName, ".", "/")
@@ -364,43 +412,29 @@ func ParameterOrigins(f frametransfer.Frame) []Origin {
 }
 
 func originsEqual(a, b []Origin) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Key() != b[i].Key() {
-			return false
-		}
-	}
-	return true
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0] || slices.Equal(a, b))
 }
 
-func originsFromFrame(f frametransfer.Frame, def Origin) []Origin {
-	n := len(f.Locals) + len(f.Stack)
-	out := make([]Origin, n)
-	for i := 0; i < n; i++ {
-		out[i] = def
-		var t frametransfer.Type
-		if i < len(f.Locals) {
-			t = f.Locals[i]
-		} else {
-			t = f.Stack[i-len(f.Locals)]
-		}
-		if t.Kind == frametransfer.Top {
-			out[i] = Origin{Kind: OriginTop, Slot: i}
-		} else if def.Kind == OriginTop && i < len(f.Locals) && t.Kind != frametransfer.Top {
-			out[i] = Origin{Kind: OriginParam, Slot: i}
+func exceptionOrigins(before, handler frametransfer.Frame, origins []Origin, caught Origin, old []Origin) []Origin {
+	n := len(handler.Locals)
+	unchanged := sameLocalOrigins(before.Locals, handler.Locals)
+	if unchanged && len(old) == n+1 && old[n] == caught && originsEqual(origins[:n], old[:n]) {
+		return old
+	}
+	out := make([]Origin, n+1)
+	copy(out[:n], origins)
+	if !unchanged {
+		for i, t := range handler.Locals {
+			if t.Kind == frametransfer.Top {
+				out[i] = Origin{Kind: OriginTop, Slot: i}
+			}
 		}
 	}
+	out[n] = caught
 	return out
 }
 
-type edgeFrames struct {
-	normal map[methodir.EdgeID]frametransfer.Frame
-	orig   map[methodir.EdgeID][]Origin
-}
-
-func assignPhis(fn *Function, ef edgeFrames, ctr WorkCounter) error {
+func assignPhis(fn *Function, ctr WorkCounter) error {
 	type key struct {
 		b methodir.BlockID
 		s SlotKey
@@ -411,7 +445,7 @@ func assignPhis(fn *Function, ef edgeFrames, ctr WorkCounter) error {
 		if err := charge(ctr, uint64(1+len(b.InOrig))); err != nil {
 			return err
 		}
-		preds := fn.Incoming(b.First)
+		preds := fn.incoming[b.First]
 		if !b.Reachable || len(preds) < 2 {
 			continue
 		}
@@ -436,11 +470,11 @@ func assignPhis(fn *Function, ef edgeFrames, ctr WorkCounter) error {
 				if err := charge(ctr, 1); err != nil {
 					return err
 				}
-				og, available := ef.orig[e.ID]
+				state, available := fn.EdgeStates[e.ID]
 				if !available {
 					continue
 				}
-				fr := ef.normal[e.ID]
+				fr, og := state.Frame, state.Origins
 				idx := sk.Index
 				if !sk.Local {
 					idx = len(fr.Locals) + sk.Index

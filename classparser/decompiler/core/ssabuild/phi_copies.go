@@ -1,6 +1,9 @@
 package ssabuild
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // simplifyPhiCopies solves copying SCCs after the frame/origin fixed point.
 // A component whose only external input is one value denotes that same value,
@@ -8,14 +11,19 @@ import "fmt"
 // even when their types or runtime values happen to be equal. No predecessor
 // edge or computational instruction is removed.
 func simplifyPhiCopies(fn *Function, ctr WorkCounter) error {
+	return simplifyPhiCopiesWithMemory(fn, ctr, nil)
+}
+
+func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMemory) error {
 	if len(fn.Phis) == 0 {
 		return nil
 	}
-	blocks := map[int]BlockFrame{}
-	for _, b := range fn.Blocks {
+	blocks := make(map[int]*BlockFrame, len(fn.Blocks))
+	for i := range fn.Blocks {
 		if err := charge(ctr, 1); err != nil {
 			return err
 		}
+		b := &fn.Blocks[i]
 		blocks[int(b.ID)] = b
 	}
 	origins := make([]Origin, len(fn.Phis))
@@ -154,34 +162,71 @@ func simplifyPhiCopies(fn *Function, ctr WorkCounter) error {
 			}
 		}
 	}
-	rewrite := func(list []Origin) error {
-		for i, o := range list {
-			if err := charge(ctr, 1); err != nil {
+	// A snapshot can be a shorter prefix of another snapshot. Cache the
+	// longest rewritten view while its original backing is still in use.
+	rewritten := make(map[*Origin][]Origin)
+	rewrite := func(field *[]Origin) error {
+		list := *field
+		if len(list) == 0 {
+			return nil
+		}
+		if err := charge(ctr, uint64(len(list))); err != nil {
+			return err
+		}
+		if len(aliases) == 0 {
+			return nil
+		}
+		first := &list[0]
+		out := rewritten[first]
+		if len(out) < len(list) {
+			out = nil
+			for i, o := range list {
+				if replacement, ok := aliases[o]; ok {
+					if out == nil {
+						out = slices.Clone(list)
+					}
+					out[i] = replacement
+				}
+			}
+			if out == nil {
+				return nil
+			}
+			if mem == nil || mem.origins[first] > 1 {
+				rewritten[first] = out
+			}
+		}
+		*field = out[:len(list)]
+		if mem != nil {
+			if err := mem.check(replaceSlice(mem.origins, list, *field, 32)); err != nil {
 				return err
 			}
-			list[i] = resolve(o)
+			if mem.origins[first] == 0 {
+				delete(rewritten, first)
+			}
 		}
 		return nil
 	}
 	for i := range fn.Blocks {
-		if err := rewrite(fn.Blocks[i].InOrig); err != nil {
+		if err := rewrite(&fn.Blocks[i].InOrig); err != nil {
 			return err
 		}
-		if err := rewrite(fn.Blocks[i].OutOrig); err != nil {
+		if err := rewrite(&fn.Blocks[i].OutOrig); err != nil {
 			return err
 		}
 	}
 	for i := range fn.Instructions {
-		for _, list := range [][]Origin{fn.Instructions[i].BeforeOrigins, fn.Instructions[i].Uses, fn.Instructions[i].Results} {
+		r := &fn.Instructions[i]
+		for _, list := range []*[]Origin{&r.BeforeOrigins, &r.Uses, &r.Results} {
 			if err := rewrite(list); err != nil {
 				return err
 			}
 		}
 	}
-	for _, state := range fn.EdgeStates {
-		if err := rewrite(state.Origins); err != nil {
+	for id, state := range fn.EdgeStates {
+		if err := rewrite(&state.Origins); err != nil {
 			return err
 		}
+		fn.EdgeStates[id] = state
 	}
 	retained := fn.Phis[:0]
 	for i, p := range fn.Phis {

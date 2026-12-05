@@ -23,6 +23,13 @@ type activeCounter struct {
 	used, limit int64
 }
 
+func (c *activeCounter) CheckAlloc(bytes int64) error {
+	if c == nil || c.budget == nil {
+		return nil
+	}
+	return c.budget.CheckAlloc(bytes)
+}
+
 func (c *activeCounter) Charge(n uint64) error {
 	if c == nil || n == 0 {
 		return nil
@@ -61,6 +68,9 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	counter := &activeCounter{budget: req.D.Work, limit: int64(explicitLimit)}
 	hierarchy := newDecompilerHierarchyOracle(req.D)
 	options := ssabuild.Options{MaxUpdates: ssaLimit, Counter: counter}
+	if explicitLimit > 1_000_000 {
+		options.MaxRetainedBytes = ssabuild.DefaultMaxRetainedBytes * int64(min(explicitLimit, 2_000_000)) / 1_000_000
+	}
 	if hierarchy != nil {
 		options.Superclass = hierarchy.Superclass
 	}

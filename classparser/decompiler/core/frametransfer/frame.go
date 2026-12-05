@@ -195,19 +195,18 @@ type Frame struct {
 	// stack bound; NewFrameWithLimits also represents max_stack == 0.
 	maxStack          int
 	hasLimits         bool
+	localsShared      bool
+	sealed            bool
 	ThisUninitialized bool
 	ThisClass         string
 	DirectSuperClass  string
 }
 
 func NewFrame(nLocals int) Frame {
-	if nLocals < 0 {
-		nLocals = 0
+	if nLocals <= 0 {
+		return Frame{Locals: []Type{}}
 	}
 	locals := make([]Type, nLocals)
-	for i := range locals {
-		locals[i] = T(Top)
-	}
 	return Frame{Locals: locals, Stack: nil}
 }
 
@@ -229,18 +228,63 @@ func (f Frame) stackLimit() int {
 }
 
 func (f Frame) Clone() Frame {
-	f.Locals = append([]Type(nil), f.Locals...)
+	if f.sealed && len(f.Locals) > 0 {
+		// Keep snapshot metadata structurally equal. A spare slot identifies
+		// this eager copy as writable even when it came from a sealed frame.
+		owned := make([]Type, len(f.Locals), len(f.Locals)+1)
+		copy(owned, f.Locals)
+		f.Locals = owned
+	} else {
+		f.Locals = append([]Type(nil), f.Locals...)
+	}
+	f.localsShared = false
 	f.Stack = append([]Type(nil), f.Stack...)
 	return f
+}
+
+// ShareClone snapshots a frame. Both frames may use StoreLocal or transfer
+// operations. Use Clone before editing shared Locals directly by index.
+func (f *Frame) ShareClone() Frame {
+	f.localsShared = true
+	out := *f
+	out.Stack = append([]Type(nil), f.Stack...)
+	return out
+}
+
+// Seal publishes a solver-owned frame as an immutable snapshot. The capped
+// locals view carries write protection without exposing transient solver
+// state in the value. A snapshot and its eager Clone compare structurally
+// equal. Ownership of the existing stack passes to the snapshot.
+func (f *Frame) Seal() {
+	if len(f.Locals) == 0 {
+		f.Locals = nil
+	} else {
+		f.Locals = f.Locals[:len(f.Locals):len(f.Locals)]
+	}
+	if len(f.Stack) == 0 {
+		f.Stack = nil
+	}
+	f.localsShared = false
+	f.sealed = true
+}
+
+func (f *Frame) unshareLocals() {
+	if f.localsShared || f.sealed && cap(f.Locals) == len(f.Locals) {
+		f.Locals = append([]Type(nil), f.Locals...)
+		f.localsShared = false
+	}
+	f.sealed = false
 }
 
 func (f Frame) Equal(o Frame) bool {
 	if len(f.Locals) != len(o.Locals) || len(f.Stack) != len(o.Stack) || f.stackLimit() != o.stackLimit() || f.ThisUninitialized != o.ThisUninitialized || f.ThisClass != o.ThisClass || f.DirectSuperClass != o.DirectSuperClass {
 		return false
 	}
-	for i := range f.Locals {
-		if !f.Locals[i].Equal(o.Locals[i]) {
-			return false
+	if len(f.Locals) > 0 && &f.Locals[0] != &o.Locals[0] {
+		for i := range f.Locals {
+			if !f.Locals[i].Equal(o.Locals[i]) {
+				return false
+			}
 		}
 	}
 	for i := range f.Stack {
@@ -284,15 +328,18 @@ func (f *Frame) invalidatePairAt(idx int) {
 	}
 	if idx < len(f.Locals) {
 		if f.Locals[idx].Kind.IsCat2Head() && idx+1 < len(f.Locals) {
+			f.unshareLocals()
 			f.Locals[idx] = T(Top)
 			f.Locals[idx+1] = T(Top)
 		}
 		if f.Locals[idx].Kind.IsTail() && idx-1 >= 0 {
+			f.unshareLocals()
 			f.Locals[idx-1] = T(Top)
 			f.Locals[idx] = T(Top)
 		}
 	}
 	if idx-1 >= 0 && idx-1 < len(f.Locals) && f.Locals[idx-1].Kind.IsCat2Head() {
+		f.unshareLocals()
 		f.Locals[idx-1] = T(Top)
 		if idx < len(f.Locals) {
 			f.Locals[idx] = T(Top)
@@ -316,6 +363,7 @@ func (f *Frame) storeLocal(idx int, t Type) error {
 	if err := f.ensureLocal(idx + width - 1); err != nil {
 		return err
 	}
+	f.unshareLocals()
 	f.invalidatePairAt(idx)
 	if width == 2 {
 		f.invalidatePairAt(idx + 1)
@@ -379,24 +427,34 @@ func (f Frame) Validate() error {
 	if len(f.Locals) > maxSlots || len(f.Stack) > f.stackLimit() {
 		return invalidf("frame bounds exceeded")
 	}
-	for _, part := range []struct {
-		values []Type
-		locals bool
-	}{{f.Locals, true}, {f.Stack, false}} {
-		for i := 0; i < len(part.values); i++ {
-			t := part.values[i]
-			if part.locals && t.Kind == Top {
-				continue
+	if err := validateSlots(f.Locals, true); err != nil {
+		return err
+	}
+	return validateSlots(f.Stack, false)
+}
+
+// ValidateStack checks the stack after replacing it on a verified frame.
+func (f Frame) ValidateStack() error {
+	if len(f.Stack) > f.stackLimit() {
+		return invalidf("frame bounds exceeded")
+	}
+	return validateSlots(f.Stack, false)
+}
+
+func validateSlots(slots []Type, locals bool) error {
+	for i := 0; i < len(slots); i++ {
+		t := slots[i]
+		if locals && t.Kind == Top {
+			continue
+		}
+		if !t.Computational() {
+			return invalidf("non-computational slot %d: %s", i, t)
+		}
+		if t.Kind.IsCat2Head() {
+			if i+1 >= len(slots) || !slots[i+1].Equal(TailOf(t)) {
+				return invalidf("mismatched category-2 slot %d", i)
 			}
-			if !t.Computational() {
-				return invalidf("non-computational slot %d: %s", i, t)
-			}
-			if t.Kind.IsCat2Head() {
-				if i+1 >= len(part.values) || !part.values[i+1].Equal(TailOf(t)) {
-					return invalidf("mismatched category-2 slot %d", i)
-				}
-				i++
-			}
+			i++
 		}
 	}
 	return nil
@@ -457,6 +515,7 @@ func sameUninitialized(t, site Type) bool {
 func (f *Frame) initialize(site Type, to Type) {
 	for i, t := range f.Locals {
 		if sameUninitialized(t, site) {
+			f.unshareLocals()
 			f.Locals[i] = to
 		}
 	}
@@ -523,34 +582,53 @@ func JoinTypes(a, b Type) (Type, bool) {
 // JoinFrames forgets incompatible locals but never turns a computational
 // stack value into TOP. Unknown predecessors must be omitted by the solver.
 func JoinFrames(a, b Frame) (Frame, error) {
+	out, err := joinFrames(&a, &b, false)
+	// The caller passed a by value and may still edit its locals directly.
+	out.unshareLocals()
+	return out, err
+}
+
+// JoinFramesTrusted joins verified inputs and shares unchanged locals with a.
+func JoinFramesTrusted(a, b *Frame) (Frame, error) {
+	return joinFrames(a, b, true)
+}
+
+func joinFrames(a, b *Frame, trusted bool) (Frame, error) {
 	if len(a.Stack) != len(b.Stack) {
 		return Frame{}, invalidf("stack height mismatch %d vs %d", len(a.Stack), len(b.Stack))
 	}
 	if len(a.Locals) != len(b.Locals) || a.stackLimit() != b.stackLimit() || a.ThisClass != b.ThisClass || a.DirectSuperClass != b.DirectSuperClass {
 		return Frame{}, invalidf("frame shape/context mismatch")
 	}
-	if err := a.Validate(); err != nil {
-		return Frame{}, err
+	if !trusted {
+		if err := a.Validate(); err != nil {
+			return Frame{}, err
+		}
+		if err := b.Validate(); err != nil {
+			return Frame{}, err
+		}
 	}
-	if err := b.Validate(); err != nil {
-		return Frame{}, err
-	}
-	out := a.Clone()
+	out := a.ShareClone()
 	out.ThisUninitialized = a.ThisUninitialized || b.ThisUninitialized
-	for i := range out.Locals {
-		j, ok := JoinTypes(a.Locals[i], b.Locals[i])
+	for i, t := range a.Locals {
+		j, ok := JoinTypes(t, b.Locals[i])
 		if !ok {
 			j = T(Top)
 		}
-		out.Locals[i] = j
+		if j != t {
+			out.unshareLocals()
+			out.Locals[i] = j
+		}
 	}
 	// A merge may kill one half of a pair; its other half is also unusable.
-	for i, t := range out.Locals {
-		if t.Kind.IsCat2Head() && (i+1 >= len(out.Locals) || !out.Locals[i+1].Equal(TailOf(t))) {
-			out.Locals[i] = T(Top)
-		}
-		if t.Kind.IsTail() && (i == 0 || !t.Equal(TailOf(out.Locals[i-1]))) {
-			out.Locals[i] = T(Top)
+	if !out.localsShared {
+		for i, t := range out.Locals {
+			if t.Kind.IsCat2Head() && (i+1 >= len(out.Locals) || !out.Locals[i+1].Equal(TailOf(t))) {
+				out.Locals[i] = T(Top)
+			}
+			if t.Kind.IsTail() && (i == 0 || !t.Equal(TailOf(out.Locals[i-1]))) {
+				out.Locals[i] = T(Top)
+			}
 		}
 	}
 	for i := 0; i < len(a.Stack); i++ {
