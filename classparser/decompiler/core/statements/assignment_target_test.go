@@ -145,4 +145,39 @@ func TestGenericLocalReturnAndReassignmentTargets(t *testing.T) {
 			}
 		})
 	}
+	t.Run("varhandle_polymorphic_signature_jls_15_12_3", func(t *testing.T) {
+		vhCtx := &class_context.ClassContext{}
+		vhRef := values.NewJavaRef(id.Next(), nil, types.NewJavaClass("java.lang.invoke.VarHandle"))
+		vhRef.Id.SetName("vh")
+		arrRef := values.NewJavaRef(id.Next(), nil, types.ParseSignature("[B"))
+		arrRef.Id.SetName("buf")
+		idxVal := values.NewJavaLiteral(0, types.NewJavaPrimer(types.JavaInteger))
+
+		getInt := &values.FunctionCallExpression{
+			Object:       vhRef,
+			ClassName:    "java.lang.invoke.VarHandle",
+			FunctionName: "get",
+			Descriptor:   "([BI)I",
+			FuncType:     types.NewJavaFuncType("([BI)I", []types.JavaType{types.ParseSignature("[B"), types.NewJavaPrimer(types.JavaInteger)}, types.NewJavaPrimer(types.JavaInteger)),
+			Arguments:    []values.JavaValue{arrRef, idxVal},
+		}
+		vhCtx.FunctionType = types.NewJavaFuncType("()I", nil, types.NewJavaPrimer(types.JavaInteger))
+		if got := NewReturnStatement(getInt).String(vhCtx); !strings.Contains(got, "((int)(") || !strings.Contains(got, ".get(buf,0)))") {
+			t.Fatalf("VarHandle.get return expression = %q, want self-parenthesized (int) cast", got)
+		}
+		if stmt := NewExpressionStatement(getInt).String(vhCtx); strings.HasPrefix(stmt, "((") {
+			t.Fatalf("ExpressionStatement kept non-statement cast: %q", stmt)
+		}
+		casBool := &values.FunctionCallExpression{
+			Object:       vhRef,
+			ClassName:    "java.lang.invoke.VarHandle",
+			FunctionName: "compareAndSet",
+			Descriptor:   "([BII)Z",
+			FuncType:     types.NewJavaFuncType("([BII)Z", []types.JavaType{types.ParseSignature("[B"), types.NewJavaPrimer(types.JavaInteger), types.NewJavaPrimer(types.JavaInteger)}, types.NewJavaPrimer(types.JavaBoolean)),
+			Arguments:    []values.JavaValue{arrRef, idxVal, idxVal},
+		}
+		if got := casBool.String(vhCtx); strings.Contains(got, "((boolean)(") {
+			t.Fatalf("VarHandle.compareAndSet unexpectedly wrapped in boolean cast: %q", got)
+		}
+	})
 }

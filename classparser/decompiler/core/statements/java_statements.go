@@ -3548,11 +3548,12 @@ func (a *ExpressionStatement) String(funcCtx *class_context.ClassContext) string
 			return source
 		}
 		if planned, ok := call.PlanErasedClassResultUse(funcCtx); ok {
-			return planned.String(funcCtx)
+			return planned.StatementString(funcCtx)
 		}
 		if planned, ok := call.PlanErasedDiscardedMethodInput(funcCtx); ok {
-			return planned.String(funcCtx)
+			return planned.StatementString(funcCtx)
 		}
+		return call.StatementString(funcCtx)
 	}
 	return a.Expression.String(funcCtx)
 }

@@ -5053,14 +5053,33 @@ func (f *FunctionCallExpression) varargsSpreadHasOneSourceDeclaration(ctx *class
 	return true
 }
 
-// polymorphicSignatureCastType recovers the return cast needed to reproduce a
-// signature-polymorphic call's original descriptor under JLS 15.12.3.
-func (f *FunctionCallExpression) polymorphicSignatureCastType(funcCtx *class_context.ClassContext) (string, bool) {
-
-	if f.FunctionName != "invoke" && f.FunctionName != "invokeExact" {
-		return "", false
+func isObjectReturningPolymorphicSignatureMethod(className, methodName string) bool {
+	switch className {
+	case "java.lang.invoke.MethodHandle":
+		switch methodName {
+		case "invoke", "invokeExact", "invokeBasic",
+			"linkToVirtual", "linkToStatic", "linkToSpecial", "linkToInterface", "linkToNative":
+			return true
+		}
+	case "java.lang.invoke.VarHandle":
+		switch methodName {
+		case "get", "getVolatile", "getOpaque", "getAcquire",
+			"compareAndExchange", "compareAndExchangeAcquire", "compareAndExchangeRelease",
+			"getAndSet", "getAndSetAcquire", "getAndSetRelease",
+			"getAndAdd", "getAndAddAcquire", "getAndAddRelease",
+			"getAndBitwiseOr", "getAndBitwiseOrAcquire", "getAndBitwiseOrRelease",
+			"getAndBitwiseAnd", "getAndBitwiseAndAcquire", "getAndBitwiseAndRelease",
+			"getAndBitwiseXor", "getAndBitwiseXorAcquire", "getAndBitwiseXorRelease":
+			return true
+		}
 	}
-	if f.ClassName != "java.lang.invoke.MethodHandle" {
+	return false
+}
+
+// polymorphicSignatureCastType recovers the return cast needed to reproduce a
+// signature-polymorphic call's original descriptor under JVMS 2.9.3 / JLS 15.12.3.
+func (f *FunctionCallExpression) polymorphicSignatureCastType(funcCtx *class_context.ClassContext) (string, bool) {
+	if !isObjectReturningPolymorphicSignatureMethod(f.ClassName, f.FunctionName) {
 		return "", false
 	}
 	if f.FuncType == nil || f.FuncType.ReturnType == nil {
@@ -5072,6 +5091,32 @@ func (f *FunctionCallExpression) polymorphicSignatureCastType(funcCtx *class_con
 		return "", false
 	}
 	return rt, true
+}
+
+// StatementString renders the invocation as a JLS 14.8 StatementExpression,
+// omitting any outer JLS 15.12.3 return-type cast that would make the
+// expression an invalid standalone statement.
+func (f *FunctionCallExpression) StatementString(funcCtx *class_context.ClassContext) (source string) {
+	if funcCtx != nil && funcCtx.SourceGenericInvocation != nil {
+		observe := funcCtx.SourceGenericInvocation
+		observe(f, "", false)
+		defer func() { source = observe(f, source, true) }()
+	}
+	if source, known := f.ProvedPrivateFieldAccess(funcCtx, true); known {
+		return source
+	}
+	if f != nil && funcCtx != nil && funcCtx.SourceMemberDelegation != nil && f.HasOriginPC && f.FunctionName == "<init>" {
+		if ref, ok := UnpackSoltValue(f.Object).(*JavaRef); ok && ref != nil && ref.IsThis {
+			args := make([]any, len(f.Arguments))
+			for i, v := range f.Arguments {
+				args[i] = v
+			}
+			if src, known := funcCtx.SourceMemberDelegation(f.ClassName, f.Descriptor, f.OriginPC, args); known {
+				return src
+			}
+		}
+	}
+	return f.renderCall(funcCtx)
 }
 
 // ProvedPrivateFieldAccess applies only the original invocation/ownership proof.
