@@ -44,11 +44,7 @@ func TestExpandedLooseClassDecompiles(t *testing.T) {
 	}
 	fsys := NewExpandedLocalFileSystem()
 	name := filepath.Join(dir, "sample", "Loose.class")
-	beforeScratch := classDumpScratchCount()
 	raw, err := fsys.ReadFile(name)
-	if got := classDumpScratchCount(); got != beforeScratch {
-		t.Fatalf("DumpClass retained reconstruction scratch: before=%d after=%d", beforeScratch, got)
-	}
 	if err != nil {
 		t.Fatal(err)
 	}

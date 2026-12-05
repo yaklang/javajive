@@ -241,3 +241,48 @@ func nativeLambdaBodyNestUsesClosed(object *ClassObject, method *MemberInfo, obj
 	}
 	return true
 }
+
+// A stub emits no lambda factory. A Java 8 interface can omit its private
+// serialization members when every original factory that needs them was
+// stubbed, and the only remaining use is the verified compiler deserializer.
+func (c *ClassObjectDumper) stubbedInterfaceLambdaMembers(source string, methods []*dumpedMethods) map[*MemberInfo]bool {
+	if c.obj.MajorVersion != 52 || c.obj.AccessFlags&0x0200 == 0 || core.EffectiveTargetSource(c.options.TargetSourceVersion, c.obj.MajorVersion) != 8 {
+		return nil
+	}
+	parents := map[*MemberInfo]bool{}
+	for _, method := range methods {
+		if method == nil || method.member == nil || !method.isStub || method.bodyCode != "stub" || method.code == "" {
+			continue
+		}
+		name, named := sourceBridgeUTF8(c.obj, method.member.NameIndex)
+		desc, typed := sourceBridgeUTF8(c.obj, method.member.DescriptorIndex)
+		if !named || !typed || c.dumpedMethodsSet["name:"+name+",desc:"+desc] != method ||
+			!nativeProofWork(c.Work, int64(len(source))+1) || serializableJavaPacketCount(source, method.code, true) != 1 {
+			return nil
+		}
+		parents[method.member] = true
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	plan := buildSerializableLambdaProtocol(c.obj, c.Work, true)
+	if plan == nil || !c.omitLegacyInterfaceDeserializer(plan.helper) {
+		return nil
+	}
+	omitted := map[*MemberInfo]bool{plan.helper: true}
+	for _, site := range plan.sites {
+		if !parents[site.method] {
+			return nil
+		}
+		method := site.tuple.arrow
+		if method == nil || omitted[method] {
+			continue
+		}
+		if !c.lambdaOriginalNestUsesClosed(method, c.Work) ||
+			!nativeLambdaBodyUseProjectionForFactories(c.obj, method, c.Work, nil, nil, true, true, true, parents) {
+			return nil
+		}
+		omitted[method] = true
+	}
+	return omitted
+}

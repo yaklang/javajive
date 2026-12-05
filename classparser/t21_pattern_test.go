@@ -34,7 +34,7 @@ func t21Read(t *testing.T, name string) string {
 	return string(b)
 }
 
-func t21CompileRun(t *testing.T, release, main string, sources map[string]string) (stdout string, classes map[string][]byte) {
+func t21CompileRun(t *testing.T, release, main string, sources map[string]string, flags ...string) (stdout string, classes map[string][]byte) {
 	t.Helper()
 	javac, java := t21Tools(t)
 	srcDir := t.TempDir()
@@ -51,7 +51,7 @@ func t21CompileRun(t *testing.T, release, main string, sources map[string]string
 		files = append(files, p)
 	}
 	args := append([]string{"-proc:none", "-encoding", "UTF-8", "--release", release, "-d", outDir}, files...)
-	cmd := exec.Command(javac, args...)
+	cmd := exec.Command(javac, append(flags, args...)...)
 	cmd.Env = append(os.Environ(), "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("javac --release %s: %v\n%s", release, err, out)
@@ -71,13 +71,13 @@ func t21CompileRun(t *testing.T, release, main string, sources map[string]string
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := exec.Command(java, "-cp", outDir, main)
+	run := exec.Command(java, "-Xverify:all", "-cp", outDir, main)
 	run.Env = append(os.Environ(), "LANG=en_US.UTF-8", "LC_ALL=en_US.UTF-8")
 	out, err := run.CombinedOutput()
 	if err != nil {
 		t.Fatalf("java %s: %v\n%s", main, err, out)
 	}
-	return string(out), classes
+	return strings.ReplaceAll(string(out), "\r\n", "\n"), classes
 }
 
 func t21Decompile(t *testing.T, raw []byte, target int) DecompileResult {

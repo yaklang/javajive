@@ -197,6 +197,14 @@ func writeAttributes(writer *JavaBufferWriter, info []AttributeInfo, classObj *C
 			n := classObj.findUtf8IndexFromPool("Deprecated") + 1
 			writer.Write2Byte(n)
 			writer.Write4Byte(info[j].(*DeprecatedAttribute).AttrLen)
+		case *PermittedSubclassesAttribute:
+			classes := info[j].(*PermittedSubclassesAttribute).Classes
+			writer.Write2Byte(classObj.findUtf8IndexFromPool("PermittedSubclasses") + 1)
+			writer.Write4Byte(2 + 2*len(classes))
+			writer.Write2Byte(len(classes))
+			for _, index := range classes {
+				writer.Write2Byte(index)
+			}
 		case *ExceptionsAttribute:
 			n := classObj.findUtf8IndexFromPool("Exceptions") + 1
 			writer.Write2Byte(n)
@@ -380,6 +388,8 @@ func AddVerboseAndType(classObj *ClassObject, obj interface{}) {
 		ret.ConstantValueIndexVerbose, _ = classObj.getUtf8(ret.ConstantValueIndex)
 	case *DeprecatedAttribute:
 		ret.Type = DeprecatedAttributeType
+	case *PermittedSubclassesAttribute:
+		ret.Type = PermittedSubclassesAttributeType
 	case *ExceptionsAttribute:
 		ret.Type = ExceptionsAttributeType
 	case *LineNumberTableAttribute:
@@ -546,8 +556,11 @@ func mapToClassObject(objData map[string]interface{}) (_ *ClassObject, err error
 			if err != nil {
 				return err
 			}
-		case ExceptionsAttributeType:
-			d := &ExceptionsAttribute{}
+		case ExceptionsAttributeType, PermittedSubclassesAttributeType:
+			var d AttributeInfo = &ExceptionsAttribute{}
+			if objData["Type"] == PermittedSubclassesAttributeType {
+				d = &PermittedSubclassesAttribute{}
+			}
 			Attributes = append(Attributes, d)
 			err := mapstructure.Decode(objData, d)
 			if err != nil {

@@ -1804,7 +1804,7 @@ func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *c
 	if f.FunctionName != "add" && f.FunctionName != "offer" {
 		return ""
 	}
-	if len(f.Arguments) != 1 {
+	if len(f.Arguments) != 1 || IsNullLiteral(valueUnwrapSlot(f.Arguments[0])) {
 		return ""
 	}
 	if cv, ok := UnpackSoltValue(f.Object).(*CustomValue); ok && cv.Flag == "lambda" {
@@ -1815,6 +1815,9 @@ func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *c
 		return ""
 	}
 	if !types.IsWildcardType(typeArgs[0]) {
+		return ""
+	}
+	if _, known := lowerCaptureArgument(funcCtx, typeArgs[0], f.Arguments[0]); known {
 		return ""
 	}
 	return raw
@@ -3624,6 +3627,9 @@ func (f *FunctionCallExpression) resolvedFunctionalFormalType(i int, funcCtx *cl
 	}
 	query := newReceiverTypeQuery()
 	params, _, formals, declaration := f.genericMethodSignatureQuery(funcCtx, query)
+	if len(formals) == 0 && i < len(params) {
+		return params[i]
+	}
 	if len(formals) > 0 && len(params) == len(f.Arguments) && i < len(params) {
 		bindings := map[string]types.JavaType{}
 		if !f.bindOtherMethodArguments(funcCtx, params, formals, i, bindings, query, declaration) {
@@ -3757,7 +3763,23 @@ func sourceDenotableJavaType(typ types.JavaType, funcCtx *class_context.ClassCon
 	}
 	switch raw := typ.RawType().(type) {
 	case *types.JavaClass:
-		return raw != nil && (strings.Contains(raw.Name, ".") || funcCtx.IsTypeParam(raw.Name))
+		if raw == nil || raw.Name == "" {
+			return false
+		}
+		if strings.Contains(raw.Name, ".") || funcCtx.IsTypeParam(raw.Name) {
+			return true
+		}
+		if _, variable := types.TypeVariableName(typ); variable || funcCtx.PackageName != "" {
+			return false
+		}
+		if raw.Name == funcCtx.ClassName {
+			return true
+		}
+		if funcCtx.InvocationMetadata != nil {
+			decl, known := funcCtx.InvocationMetadata(raw.Name)
+			return known && decl.Name == raw.Name && decl.Public
+		}
+		return false
 	case *types.JavaParameterizedType:
 		// A parameterized Signature node always names a class (L...), including
 		// one in the default package. Bare foreign type variables are rejected
@@ -3865,31 +3887,8 @@ func sameErasureClassName(a, b string) bool {
 // A captured upper bound cannot consume an arbitrary non-null operand. Let the
 // erased-result planner independently prove the invocation on a raw receiver.
 func (f *FunctionCallExpression) hasCaptureInputConflict(ctx *class_context.ClassContext) bool {
-	if ctx == nil || f == nil || f.IsStatic || f.bindingPlanned || f.Object == nil || len(f.Arguments) == 0 || len(f.Arguments) > 255 || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil {
-		return false
-	}
-	raw, args := f.receiverParamTypeArgs(ctx)
-	captured := false
-	for _, arg := range args {
-		if w, ok := arg.(*types.JavaWildcardType); ok && w != nil && (w.Variant == "extends" || w.Variant == "") {
-			captured = true
-			break
-		}
-	}
-	if !captured {
-		return false
-	}
-	params, _, formals := f.InstantiatedReceiverSignature(ctx, raw, args)
-	if len(formals) != 0 || len(params) != len(f.Arguments) {
-		return false
-	}
-	for k, param := range params {
-		w, ok := param.(*types.JavaWildcardType)
-		if ok && sourceDenotableWildcard(w, ctx) && w.Variant != "super" && !isNilJavaValue(f.Arguments[k]) && !IsNullLiteral(valueUnwrapSlot(f.Arguments[k])) {
-			return true
-		}
-	}
-	return false
+	_, params := f.captureInputFormals(ctx)
+	return f.captureInputConflict(params)
 }
 
 func (f *FunctionCallExpression) externalLowerBoundInput(ctx *class_context.ClassContext, params []string, result string, i int) types.JavaType {
@@ -3971,6 +3970,22 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	// its descriptor head would lose the source applicability proof.
 	if cast, ok := arg.(*CastExpression); ok && cast.Binding && len(cast.bindingIntersection) > 1 {
 		return cast.String(funcCtx)
+	}
+	if !isWitnessLambdaArg(arg) {
+		if cast, known := f.argumentOverloadView(i, funcCtx); known {
+			if cast == nil {
+				return arg.String(funcCtx)
+			}
+			return f.renderProvenArgumentCast(i, cast.String(funcCtx), arg, funcCtx)
+		}
+	}
+	if _, params := f.captureInputFormals(funcCtx); i < len(params) {
+		if bound, known := lowerCaptureArgument(funcCtx, params[i], arg); known {
+			if bound == nil {
+				return renderPlainArg(arg, funcCtx)
+			}
+			return f.renderProvenArgumentCast(i, bound.String(funcCtx), arg, funcCtx)
+		}
 	}
 	// The invocation descriptor fixes the computational category even when
 	// its source operand is a proven boolean. Synthetic accessors may have
@@ -4076,6 +4091,11 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	if cast := f.doPrivilegedFunctionalCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
 	}
+	if isWitnessLambdaArg(arg) {
+		if cast, _ := f.argumentOverloadView(i, funcCtx); cast != nil {
+			return f.renderProvenArgumentCast(i, cast.String(funcCtx), arg, funcCtx)
+		}
+	}
 	// Restore the wildcard conversion erased from a same-class constructor delegation argument.
 	if cast := f.ctorWildcardArgCast(i, funcCtx); cast != "" {
 		return fmt.Sprintf("(%s)(%s)", cast, arg.String(funcCtx))
@@ -4141,6 +4161,15 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 	resolvedGeneric := false
 	lowerBoundedParam := false
 	if inst, lowerBound := f.instantiatedParamTypeInfo(i, funcCtx); inst != nil {
+		if lowerBound {
+			wildcard := &types.JavaWildcardType{Variant: "super", Bound: inst}
+			if bound, known := lowerCaptureArgument(funcCtx, wildcard, arg); known {
+				if bound == nil {
+					return renderPlainArg(arg, funcCtx)
+				}
+				return f.renderProvenArgumentCast(i, bound.String(funcCtx), arg, funcCtx)
+			}
+		}
 		argType = inst
 		resolvedGeneric = true
 		lowerBoundedParam = lowerBound
@@ -5120,6 +5149,9 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		genericReceiver, _ = funcCtx.SourceGenericReceiver(f)
 	}
 	if !f.bindingPlanned && genericReceiver == "" {
+		if planned, ok := f.planWildcardReceiverWrite(funcCtx); ok {
+			return planned.renderCall(funcCtx)
+		}
 		if planned, ok := f.planErasedMethodInput(funcCtx); ok {
 			return planned.renderCall(funcCtx)
 		}

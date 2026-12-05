@@ -290,7 +290,7 @@ func (f *FunctionCallExpression) planErasedInvocationProof(ctx *class_context.Cl
 		// payload checks and effects. Keep the exact descriptor input instead.
 		callerFormal := erasedInvocationCallerFormal(inst[i], params[i], ctx) && actual == bindingType(inst[i])
 		if types.IsWildcardType(inst[i]) {
-			conflict = true
+			conflict = conflict || actual != "null" && upperCapture(inst[i])
 		} else if source := bindingType(inst[i]); source != params[i] && !callerFormal &&
 			(!callbinding.Assignable(actual, source, ctx.InvocationMetadata) || family.Proof == callbinding.Compete) {
 			conflict = true

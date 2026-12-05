@@ -14,5 +14,4 @@ func (e *ExpandedZipFS) ReleasePreparationCaches() {
 	e.declarationsMu.Lock()
 	e.declarations = nil
 	e.declarationsMu.Unlock()
-	releaseAllClassDumpScratch()
 }

@@ -79,7 +79,7 @@ func t20CompileRun(t *testing.T, release, main string, sources map[string]string
 	if err != nil {
 		t.Fatalf("java %s: %v\n%s", main, err, out)
 	}
-	return string(out), classes
+	return strings.ReplaceAll(string(out), "\r\n", "\n"), classes
 }
 
 func t20Decompile(t *testing.T, raw []byte, target int) DecompileResult {

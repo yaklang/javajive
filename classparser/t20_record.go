@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -14,7 +13,6 @@ import (
 
 func init() {
 	TryRecordLayout = tryRecordLayout
-	RecordReconstructionComplete = recordReconstructionComplete
 	AfterMembersDumped = afterRecordMembersDumped
 }
 
@@ -22,25 +20,16 @@ func afterRecordMembersDumped(c *ClassObjectDumper) {
 	if c == nil || c.obj == nil {
 		return
 	}
-	stashDumper(c)
-	if v, ok := recordWorkByObj.Load(c.obj); ok {
-		w := v.(*recordWork)
-		if w.layout != nil {
-			applyRecordSkips(c, w.layout, w.components)
-		}
+	if w := c.recordWork; w != nil {
+		applyRecordSkips(c, w.layout, w.components)
+		c.recordWork = nil
 	}
-	applyPatternSwitchRewrites(c)
 }
 
-var dumpersByObj sync.Map // *ClassObject -> *ClassObjectDumper
-
 type recordWork struct {
-	complete   bool
 	layout     *RecordLayout
 	components []recordComponent
 }
-
-var recordWorkByObj sync.Map // *ClassObject -> *recordWork
 
 type recordComponent struct {
 	Name       string
@@ -49,61 +38,7 @@ type recordComponent struct {
 	Annos      []*AnnotationAttribute
 }
 
-func stashDumper(c *ClassObjectDumper) {
-	if c != nil && c.obj != nil {
-		dumpersByObj.Store(c.obj, c)
-	}
-}
-
-// releaseClassDumpScratch drops the per-class reconstruction scratch once
-// DumpClass has returned its source. The maps are only a lookup for the dump
-// that is still on the stack; leaving every dumper there retains its
-// invocation-metadata cache for the rest of the process.
-func releaseClassDumpScratch(obj *ClassObject) {
-	if obj == nil {
-		return
-	}
-	dumpersByObj.Delete(obj)
-	recordWorkByObj.Delete(obj)
-	patternWorkByObj.Delete(obj)
-}
-
-func releaseAllClassDumpScratch() {
-	dumpersByObj.Range(func(key, _ any) bool {
-		dumpersByObj.Delete(key)
-		return true
-	})
-	recordWorkByObj.Range(func(key, _ any) bool {
-		recordWorkByObj.Delete(key)
-		return true
-	})
-	patternWorkByObj.Range(func(key, _ any) bool {
-		patternWorkByObj.Delete(key)
-		return true
-	})
-}
-
-func classDumpScratchCount() int {
-	n := 0
-	dumpersByObj.Range(func(_, _ any) bool { n++; return true })
-	recordWorkByObj.Range(func(_, _ any) bool { n++; return true })
-	patternWorkByObj.Range(func(_, _ any) bool { n++; return true })
-	return n
-}
-
-func dumperFor(obj *ClassObject) *ClassObjectDumper {
-	if obj == nil {
-		return nil
-	}
-	if v, ok := dumpersByObj.Load(obj); ok {
-		return v.(*ClassObjectDumper)
-	}
-	return nil
-}
-
 func tryRecordLayout(c *ClassObjectDumper) *RecordLayout {
-	stashDumper(c)
-	applyPatternSwitchRewrites(c)
 	if c == nil || c.obj == nil {
 		return nil
 	}
@@ -112,37 +47,20 @@ func tryRecordLayout(c *ClassObjectDumper) *RecordLayout {
 		target = core.ClassMajorToSourceVersion(c.obj.MajorVersion)
 	}
 	if target < 16 {
-		recordWorkByObj.Store(c.obj, &recordWork{complete: false})
 		return nil
 	}
 	comps, ok := parseRecordComponents(c.obj)
 	if !ok {
-		recordWorkByObj.Store(c.obj, &recordWork{complete: false})
 		return nil
 	}
 	layout := buildRecordLayout(c, comps)
 	if layout == nil {
-		recordWorkByObj.Store(c.obj, &recordWork{complete: false})
 		return nil
 	}
 	applyRecordSkips(c, layout, comps)
-	recordWorkByObj.Store(c.obj, &recordWork{complete: true, layout: layout, components: comps})
+	c.recordWork = &recordWork{layout: layout, components: comps}
+	c.recordReconstructionOK = true
 	return layout
-}
-
-func recordReconstructionComplete(obj *ClassObject) bool {
-	if obj == nil {
-		return false
-	}
-	v, ok := recordWorkByObj.Load(obj)
-	if !ok {
-		return false
-	}
-	w := v.(*recordWork)
-	if d := dumperFor(obj); d != nil && d.report != nil && d.report.Source != "" && w.layout != nil {
-		d.report.Source = sanitizeRecordSource(d.report.Source, w)
-	}
-	return w.complete
 }
 
 func parseRecordComponents(obj *ClassObject) ([]recordComponent, bool) {
@@ -150,29 +68,36 @@ func parseRecordComponents(obj *ClassObject) ([]recordComponent, bool) {
 	if info == nil {
 		return nil, false
 	}
-	defer func() { _ = recover() }()
-	p := &ClassParser{reader: NewClassReader(append([]byte(nil), info...)), classObj: obj}
+	p := &ClassParser{reader: NewClassReader(info), classObj: obj, attrCtx: attrCtxRecordComponent}
 	n := int(p.reader.readUint16())
+	if !p.reader.reserve(int64(n), 6) {
+		return nil, false
+	}
 	out := make([]recordComponent, 0, n)
 	for i := 0; i < n; i++ {
 		nameIdx := p.reader.readUint16()
 		descIdx := p.reader.readUint16()
-		name, err := obj.getUtf8(nameIdx)
-		if err != nil {
+		name, named := sourceBridgeUTF8(obj, nameIdx)
+		if !named {
 			return nil, false
 		}
-		desc, err := obj.getUtf8(descIdx)
-		if err != nil {
+		desc, typed := sourceBridgeUTF8(obj, descIdx)
+		if !typed {
 			return nil, false
 		}
 		rc := recordComponent{Name: name, Descriptor: desc}
 		attrs := p.readAttributes()
+		if p.reader.Err() != nil {
+			return nil, false
+		}
 		for _, a := range attrs {
 			switch t := a.(type) {
 			case *SignatureAttribute:
-				if s, err := obj.getUtf8(t.SignatureIndex); err == nil {
-					rc.Signature = s
+				signature, valid := sourceBridgeUTF8(obj, t.SignatureIndex)
+				if !valid {
+					return nil, false
 				}
+				rc.Signature = signature
 			case *RuntimeVisibleAnnotationsAttribute:
 				if t != nil && !t.IsInvisible {
 					rc.Annos = append(rc.Annos, t.Annotations...)
@@ -181,7 +106,7 @@ func parseRecordComponents(obj *ClassObject) ([]recordComponent, bool) {
 		}
 		out = append(out, rc)
 	}
-	return out, true
+	return out, p.reader.Remaining() == 0
 }
 
 func recordAttributeBytes(obj *ClassObject) []byte {
@@ -215,7 +140,6 @@ func buildRecordLayout(c *ClassObjectDumper, comps []recordComponent) *RecordLay
 	descBuf.WriteByte('(')
 	for _, rc := range comps {
 		skipFields[rc.Name] = true
-		skipMethods[rc.Name+"()"+rc.Descriptor] = true
 		annos := ""
 		for _, an := range rc.Annos {
 			if c != nil {
@@ -338,12 +262,17 @@ func isDefaultRecordAccessor(obj *ClassObject, m *MemberInfo, name, desc string,
 		return false
 	}
 	code := methodCodeBytes(m)
-	if len(code) < 5 || code[0] != 0x2a || code[1] != 0xb4 { // aload_0; getfield
+	if len(code) != 5 || code[0] != core.OP_ALOAD_0 || code[1] != core.OP_GETFIELD || code[4] < core.OP_IRETURN || code[4] > core.OP_ARETURN {
 		return false
 	}
-	switch code[len(code)-1] {
-	case 0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1: // *return
-		return len(code) <= 6
+	ops, err := core.DecodeOpcodesReadOnly(code)
+	if err != nil {
+		return false
+	}
+	for _, op := range ops {
+		if member := constructorMotionMember(obj, op, core.OP_GETFIELD); member != nil {
+			return member.Name == obj.GetClassName() && member.Member == name && desc == "()"+member.Description
+		}
 	}
 	return false
 }
@@ -594,22 +523,4 @@ func attachBootstrap(d *core.Decompiler, obj *ClassObject) {
 		}
 		d.BootstrapMethods = append(d.BootstrapMethods, &core.BootstrapMethod{Ref: val, Arguments: arguments})
 	}
-}
-
-func sanitizeRecordSource(src string, w *recordWork) string {
-	if w == nil || w.layout == nil {
-		return src
-	}
-	for name := range w.layout.SkipFieldNames {
-		re := regexp.MustCompile(`(?m)^[ \t]*(public |private |protected )?(static )?(final )?[\w.$<>,\[\] ]+ \b` + regexp.QuoteMeta(name) + `\s*;\s*\n`)
-		src = re.ReplaceAllString(src, "")
-	}
-	src = strings.ReplaceAll(src, "\n\t// Fields\n", "\n")
-	src = strings.ReplaceAll(src, "\n// Fields\n", "\n")
-	if !strings.Contains(src, "record ") && strings.Contains(src, " class ") {
-		src = strings.Replace(src, " class ", " record ", 1)
-	}
-	src = strings.ReplaceAll(src, " extends Record", "")
-	src = strings.ReplaceAll(src, " extends java.lang.Record", "")
-	return src
 }

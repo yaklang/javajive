@@ -3,8 +3,10 @@ package core
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"strings"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	coreutils "github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
@@ -18,8 +20,10 @@ func init() {
 }
 
 type TypeSwitchLabel struct {
-	IsNull   bool
-	TypeName string
+	Constant  string
+	EnumOwner string
+	IsNull    bool
+	TypeName  string
 }
 
 func typeSwitchAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, resultType types.JavaType) DispatchResult {
@@ -39,7 +43,15 @@ func typeSwitchAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, 
 }
 
 func enumSwitchAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, resultType types.JavaType) DispatchResult {
-	return unsupportedDispatch(req, FamilyEnumSwitch, DiagBootstrapUnknown, "enumSwitch reconstruction is not claimed lossless in T21", resultType)
+	if req.CallSiteName != "enumSwitch" {
+		return unsupportedDispatch(req, FamilyEnumSwitch, DiagBootstrapArgMismatch, "enumSwitch call site name mismatch", resultType)
+	}
+	labels, ok := parseEnumSwitchLabels(req.CallSiteDescriptor, req.StaticArgs)
+	if !ok {
+		return invalidDispatch(req, FamilyEnumSwitch, DiagBootstrapArgMismatch, "invalid enumSwitch selector or label", resultType)
+	}
+	selector, restart := typeSwitchOperands(req)
+	return okDispatch(req, FamilyEnumSwitch, renderTypeSwitchIndex(selector, restart, labels, resultType), values.EffectCall|values.EffectReadMemory)
 }
 
 func ParseTypeSwitchLabels(staticArgs []values.JavaValue) ([]TypeSwitchLabel, error) {
@@ -90,6 +102,14 @@ func renderTypeSwitchIndex(selector, restart values.JavaValue, labels []TypeSwit
 				parts = append(parts, fmt.Sprintf("((%s) <= %d && (%s) == null) ? %d", rst, i, sel, i))
 				continue
 			}
+			if lab.Constant != "" {
+				owner := lab.EnumOwner
+				if funcCtx != nil {
+					owner = funcCtx.ShortTypeName(owner)
+				}
+				parts = append(parts, fmt.Sprintf("((%s) <= %d && (%s) == %s.%s) ? %d", rst, i, sel, owner, lab.Constant, i))
+				continue
+			}
 			tn := lab.TypeName
 			if funcCtx != nil {
 				tn = funcCtx.ShortTypeName(strings.ReplaceAll(tn, "/", "."))
@@ -136,8 +156,8 @@ type patternCase struct {
 	body     string
 }
 
-// TryReconstructPatternSwitch recognizes the javac 21 typeSwitch restart loop and
-// emits a Java 21 pattern switch. Complex/record-deconstruction shapes return ok=false.
+// TryReconstructPatternSwitch reconstructs sequential javac pattern-switch regions,
+// including the statements before dispatch and after the common break target.
 func TryReconstructPatternSwitch(d *Decompiler) (PatternSwitchRewrite, bool) {
 	out := PatternSwitchRewrite{}
 	if d == nil {
@@ -158,31 +178,55 @@ func TryReconstructPatternSwitch(d *Decompiler) (PatternSwitchRewrite, bool) {
 		ops = append(ops, op)
 		byOff[int(op.CurrentOffset)] = op
 	}
-	indyIdx := -1
-	var labels []TypeSwitchLabel
+	type site struct {
+		index  int
+		labels []TypeSwitchLabel
+	}
+	var sites []site
 	for i, op := range ops {
 		if op.Instr.OpCode != OP_INVOKEDYNAMIC {
 			continue
 		}
-		labs, isType := typeSwitchLabelsFromOp(d, op)
-		if !isType {
-			continue
+		if labs, known := typeSwitchLabelsFromOp(d, op); known {
+			sites = append(sites, site{i, labs})
 		}
-		if indyIdx >= 0 {
-			out.Reason = "multiple typeSwitch sites"
+	}
+	if len(sites) == 0 {
+		return PatternSwitchRewrite{Reason: "no pattern switch"}, false
+	}
+	start := 0
+	var body []string
+	declared := map[int]string{}
+	referenceTypes := patternReferenceLocals(d, ops)
+	for i, site := range sites {
+		end := len(ops)
+		more := i+1 < len(sites)
+		if more {
+			end = sites[i+1].index
+		}
+		if start >= site.index || site.index >= end {
 			return out, false
 		}
-		indyIdx = i
-		labels = labs
+		var merge int
+		region, ok := recoverPatternRegion(d, ops[start:end], byOff, site.index-start, site.labels, declared, referenceTypes, more, &merge)
+		if !ok {
+			return region, false
+		}
+		body = append(body, region.Body)
+		if more {
+			for start < end && int(ops[start].CurrentOffset) < merge {
+				start++
+			}
+			if start >= end || int(ops[start].CurrentOffset) != merge {
+				return out, false
+			}
+		}
 	}
-	if indyIdx < 0 {
-		out.Reason = "no typeSwitch"
-		return out, false
-	}
-	if anyMatchExceptionType(d) && !hasCompilerDeconstructionHandler(d, byOff) {
-		out.Reason = "MatchException shape is not a javac deconstruction handler"
-		return out, false
-	}
+	return PatternSwitchRewrite{Body: strings.Join(body, "\n\t"), Complete: true}, true
+}
+
+func recoverPatternRegion(d *Decompiler, ops []*OpCode, byOff map[int]*OpCode, indyIdx int, labels []TypeSwitchLabel, declared, referenceTypes map[int]string, more bool, endPC *int) (PatternSwitchRewrite, bool) {
+	var out PatternSwitchRewrite
 	if indyIdx+1 >= len(ops) {
 		return out, false
 	}
@@ -207,34 +251,36 @@ func TryReconstructPatternSwitch(d *Decompiler) (PatternSwitchRewrite, bool) {
 			hasNullCase = true
 		}
 	}
-	mergePC := inferMergePC(sw, byOff)
+	if len(d.ExceptionTable) > 0 && !hasCompilerDeconstructionHandler(d, byOff) {
+		return out, false
+	}
+	mergePC := patternMerge(ops, sw)
 	if mergePC < 0 {
 		out.Reason = "cannot find switch merge"
 		return out, false
 	}
-	// This reconstruction replaces the whole method body with
-	// `return switch (...)`. It is only valid when the pattern switch result is
-	// the method's return value. A pattern switch nested in a loop or assigned
-	// to a local has a store/continuation merge; declining here lets the core
-	// dispatcher preserve the surrounding statements.
-	if mergeOp := byOff[mergePC]; mergeOp == nil || mergeOp.Instr == nil || !isReturnOp(mergeOp.Instr.OpCode) {
-		out.Reason = "pattern switch result is not a method return"
+	state, selectorExpr, ok := patternPrefix(d, ops[:indyIdx-2], selectorSlot, restartSlot, declared, referenceTypes)
+	if !ok {
 		return out, false
 	}
-
-	selectorExpr, requireNonNull := recoverSelectorExpr(d, ops, selectorSlot, loopPC)
-	if selectorExpr == "" {
-		selectorExpr = localName(d, selectorSlot)
+	merge := byOff[mergePC]
+	if merge == nil {
+		return out, false
 	}
-	if requireNonNull && hasNullCase {
-		// unusual; keep both
+	expression := isReturnOp(merge.Instr.OpCode) && merge.Instr.OpCode != OP_RETURN
+	// An expression merge consumes exactly the yielded value. A statement merge starts with an empty stack.
+	arm := func(d *Decompiler, byOff map[int]*OpCode, start, merge, selector int, env map[int]string) (string, bool) {
+		if expression {
+			return evalExprToGoto(d, byOff, start, merge, selector, env)
+		}
+		return state.block(d, byOff, start, merge, env, false)
 	}
 
 	var cases []patternCase
 	bindSeq := map[string]int{}
 	if hasNullCase {
 		target, _ := sw.SwitchJmpCase.Get(-1)
-		body, ok := evalExprToGoto(d, byOff, int(target), mergePC, selectorSlot, nil)
+		body, ok := arm(d, byOff, int(target), mergePC, selectorSlot, nil)
 		if !ok {
 			out.Reason = "cannot recover null case body"
 			return out, false
@@ -247,13 +293,26 @@ func TryReconstructPatternSwitch(d *Decompiler) (PatternSwitchRewrite, bool) {
 			return out, false
 		}
 		target, ok := sw.SwitchJmpCase.Get(i)
+		// An unconditional final type pattern uses the switch default edge.
+		unconditional := !ok && i == len(labels)-1 && lab.TypeName != ""
+		if unconditional {
+			target, ok = sw.SwitchDefaultOffset, true
+		}
 		if !ok {
 			out.Reason = fmt.Sprintf("missing switch case %d", i)
 			return out, false
 		}
+		if lab.Constant != "" {
+			body, known := arm(d, byOff, int(target), mergePC, selectorSlot, nil)
+			if !known {
+				return out, false
+			}
+			cases = append(cases, patternCase{typeName: lab.Constant, body: body})
+			continue
+		}
 		pc := patternCase{typeName: shortType(d, lab.TypeName)}
 		pc.bind = nextBindName(pc.typeName, bindSeq)
-		body, guard, pattern, decon, ok := recoverTypeCase(d, byOff, int(target), mergePC, loopPC, restartSlot, selectorSlot, lab.TypeName, pc.bind, i)
+		body, guard, pattern, decon, ok := recoverTypeCase(d, byOff, int(target), mergePC, loopPC, restartSlot, selectorSlot, lab.TypeName, pc.bind, i, arm)
 		if decon {
 			out.Reason = "record deconstruction / nested pattern"
 			return out, false
@@ -268,59 +327,75 @@ func TryReconstructPatternSwitch(d *Decompiler) (PatternSwitchRewrite, bool) {
 		cases = append(cases, pc)
 	}
 	defOff := int(sw.SwitchDefaultOffset)
-	if defBody, ok := evalExprToGoto(d, byOff, defOff, mergePC, selectorSlot, nil); ok {
+	_, lastMapped := sw.SwitchJmpCase.Get(len(labels) - 1)
+	if len(labels) > 0 && !lastMapped && labels[len(labels)-1].TypeName != "" {
+		// The unconditional type pattern already consumes the default edge.
+	} else if defBody, ok := arm(d, byOff, defOff, mergePC, selectorSlot, nil); ok {
 		cases = append(cases, patternCase{isDef: true, body: defBody})
 	} else if isCompilerMatchDefault(d, byOff, defOff) {
 		// The compiler default throws MatchException(null, null). Emit it
 		// explicitly so the reconstructed switch is exhaustive even when the
 		// original sealed/permits metadata is not part of the flat source units.
-		cases = append(cases, patternCase{isDef: true, body: "throw new MatchException(null, null)"})
+		body := "throw new MatchException(null, null)"
+		if !expression {
+			body += ";"
+		}
+		cases = append(cases, patternCase{isDef: true, body: body})
 	} else {
 		out.Reason = "cannot recover default body"
 		return out, false
 	}
 
-	if !hasNullCase && !requireNonNull {
-		// Null without case null still NPEs from javac's requireNonNull; if the
-		// bytecode omitted it, keep original null semantics by not inventing case null.
-	}
-
 	var b strings.Builder
-	b.WriteString("return switch (")
+	for _, line := range state.prefix {
+		b.WriteString(line + "\n\t")
+	}
+	if expression {
+		b.WriteString("return ")
+	}
+	b.WriteString("switch (")
 	b.WriteString(selectorExpr)
 	b.WriteString(") {\n")
 	for _, c := range cases {
 		b.WriteString("\t\t")
 		switch {
 		case c.isNull:
-			b.WriteString("case null -> ")
-			b.WriteString(c.body)
-			b.WriteString(";\n")
+			b.WriteString("case null")
 		case c.isDef:
-			b.WriteString("default -> ")
-			b.WriteString(c.body)
-			b.WriteString(";\n")
+			b.WriteString("default")
 		default:
-			b.WriteString("case ")
-			b.WriteString(c.typeName)
+			b.WriteString("case " + c.typeName)
 			if c.pattern != "" {
-				b.WriteString("(")
-				b.WriteString(c.pattern)
-				b.WriteString(")")
-			} else {
-				b.WriteString(" ")
-				b.WriteString(c.bind)
+				b.WriteString("(" + c.pattern + ")")
+			} else if c.bind != "" {
+				b.WriteString(" " + c.bind)
 			}
 			if c.guard != "" {
-				b.WriteString(" when ")
-				b.WriteString(c.guard)
+				b.WriteString(" when " + c.guard)
 			}
-			b.WriteString(" -> ")
-			b.WriteString(c.body)
-			b.WriteString(";\n")
+		}
+		if expression {
+			b.WriteString(" -> " + c.body + ";\n")
+		} else {
+			b.WriteString(" -> { " + c.body + " }\n")
 		}
 	}
-	b.WriteString("\t};")
+	b.WriteString("\t}")
+	*endPC = mergePC
+	if expression {
+		if more {
+			return out, false
+		}
+		b.WriteString(";")
+	} else if !more {
+		tail, ok := state.block(d, byOff, mergePC, -1, nil, true)
+		if !ok {
+			return out, false
+		}
+		if tail != "" {
+			b.WriteString("\n\t" + tail)
+		}
+	}
 	out.Body = b.String()
 	out.Complete = true
 	return out, true
@@ -330,8 +405,8 @@ func typeSwitchLabelsFromOp(d *Decompiler, op *OpCode) ([]TypeSwitchLabel, bool)
 	if d.ConstantPoolInvokeDynamicInfo == nil || len(op.Data) < 2 {
 		return nil, false
 	}
-	index, name, _ := d.ConstantPoolInvokeDynamicInfo(int(Convert2bytesToInt(op.Data)))
-	if name != "typeSwitch" {
+	index, name, desc := d.ConstantPoolInvokeDynamicInfo(int(Convert2bytesToInt(op.Data)))
+	if name != "typeSwitch" && name != "enumSwitch" {
 		return nil, false
 	}
 	if int(index) < 0 || int(index) >= len(d.BootstrapMethods) {
@@ -341,11 +416,22 @@ func typeSwitchLabelsFromOp(d *Decompiler, op *OpCode) ([]TypeSwitchLabel, bool)
 	if bsm == nil {
 		return nil, false
 	}
-	if m, ok := bsm.Ref.(*values.JavaClassMember); ok && m != nil {
-		id, err := IdentityFromMember(m)
-		if err != nil || !id.Equal(IdentityTypeSwitch) {
+	m, ok := bsm.Ref.(*values.JavaClassMember)
+	if !ok || m == nil {
+		return nil, false
+	}
+	id, err := IdentityFromMember(m)
+	if err != nil {
+		return nil, false
+	}
+	if name == "enumSwitch" {
+		if !id.Equal(IdentityEnumSwitch) {
 			return nil, false
 		}
+		return parseEnumSwitchLabels(desc, bsm.Arguments)
+	}
+	if !id.Equal(IdentityTypeSwitch) {
+		return nil, false
 	}
 	labs, err := ParseTypeSwitchLabels(bsm.Arguments)
 	if err != nil {
@@ -354,85 +440,23 @@ func typeSwitchLabelsFromOp(d *Decompiler, op *OpCode) ([]TypeSwitchLabel, bool)
 	return labs, true
 }
 
-func inferMergePC(sw *OpCode, byOff map[int]*OpCode) int {
-	if sw.SwitchJmpCase == nil {
-		return -1
+func parseEnumSwitchLabels(desc string, args []values.JavaValue) ([]TypeSwitchLabel, bool) {
+	params, result, err := callbinding.Descriptor(desc)
+	if err != nil || len(params) != 2 || !strings.HasPrefix(params[0], "L") || params[1] != "I" || result != "I" {
+		return nil, false
 	}
-	counts := map[int]int{}
-	sw.SwitchJmpCase.ForEach(func(k int, off int32) bool {
-		if op := byOff[int(off)]; op != nil {
-			if t, ok := trailingGoto(op, byOff, 512); ok {
-				counts[t]++
-			}
-		}
-		return true
-	})
-	if op := byOff[int(sw.SwitchDefaultOffset)]; op != nil {
-		if t, ok := trailingGoto(op, byOff, 512); ok {
-			counts[t]++
+	owner := strings.ReplaceAll(callbinding.Name(params[0]), "/", ".")
+	var labels []TypeSwitchLabel
+	for _, arg := range args {
+		if name, ok := LiteralStringData(arg); ok && class_context.PreservesJava8Identifier(name) {
+			labels = append(labels, TypeSwitchLabel{EnumOwner: owner, Constant: name})
+		} else if _, ok := arg.(*values.JavaClassValue); ok && classNameFromValue(arg) == owner {
+			labels = append(labels, TypeSwitchLabel{TypeName: owner})
+		} else {
+			return nil, false
 		}
 	}
-	best, bestN := -1, 0
-	for pc, n := range counts {
-		if n > bestN {
-			best, bestN = pc, n
-		}
-	}
-	return best
-}
-
-func trailingGoto(start *OpCode, byOff map[int]*OpCode, maxHops int) (int, bool) {
-	op := start
-	seen := map[*OpCode]bool{}
-	for i := 0; i < maxHops && op != nil; i++ {
-		if seen[op] {
-			break
-		}
-		seen[op] = true
-		if op.Instr.OpCode == OP_GOTO || op.Instr.OpCode == OP_GOTO_W {
-			target := byOff[ifBranchPC(op)]
-			// A switch-expression arm reaches its merge through forward gotos.
-			// A backward edge is a loop and cannot be the value merge.
-			if target == nil || target.CurrentOffset <= op.CurrentOffset {
-				break
-			}
-			op = target
-			continue
-		}
-		if isReturnOp(op.Instr.OpCode) {
-			return int(op.CurrentOffset), true
-		}
-		next := nextOp(op, byOff)
-		if next == nil {
-			break
-		}
-		op = next
-	}
-	return 0, false
-}
-
-func recoverSelectorExpr(d *Decompiler, ops []*OpCode, selectorSlot, loopPC int) (string, bool) {
-	requireNonNull := false
-	var lastStore *OpCode
-	for _, op := range ops {
-		if int(op.CurrentOffset) >= loopPC {
-			break
-		}
-		if isRequireNonNull(d, op) {
-			requireNonNull = true
-		}
-		if GetStoreIdx(op) == selectorSlot {
-			lastStore = op
-		}
-	}
-	if lastStore == nil {
-		return "", requireNonNull
-	}
-	expr, ok := evalStackAtStore(d, ops, lastStore, selectorSlot)
-	if !ok {
-		return "", requireNonNull
-	}
-	return expr, requireNonNull
+	return labels, true
 }
 
 func isRequireNonNull(d *Decompiler, op *OpCode) bool {
@@ -444,27 +468,7 @@ func isRequireNonNull(d *Decompiler, op *OpCode) bool {
 	return ok && m != nil && strings.ReplaceAll(m.Name, "/", ".") == "java.util.Objects" && m.Member == "requireNonNull"
 }
 
-func evalStackAtStore(d *Decompiler, ops []*OpCode, store *OpCode, selectorSlot int) (string, bool) {
-	// Walk a short prefix and simulate a stack of expression strings.
-	stack := []string{}
-	for _, op := range ops {
-		if op == store {
-			if len(stack) == 0 {
-				return "", false
-			}
-			return stack[len(stack)-1], true
-		}
-		if int(op.CurrentOffset) >= int(store.CurrentOffset) {
-			break
-		}
-		if !simExprOp(d, op, &stack, nil) {
-			stack = nil
-		}
-	}
-	return "", false
-}
-
-func recoverTypeCase(d *Decompiler, byOff map[int]*OpCode, start, mergePC, loopPC, restartSlot, selectorSlot int, recordType, bind string, caseIndex int) (body, guard, pattern string, decon, ok bool) {
+func recoverTypeCase(d *Decompiler, byOff map[int]*OpCode, start, mergePC, loopPC, restartSlot, selectorSlot int, recordType, bind string, caseIndex int, arm func(*Decompiler, map[int]*OpCode, int, int, int, map[int]string) (string, bool)) (body, guard, pattern string, decon, ok bool) {
 	op := byOff[start]
 	if op == nil {
 		return "", "", "", false, false
@@ -498,25 +502,25 @@ func recoverTypeCase(d *Decompiler, byOff map[int]*OpCode, start, mergePC, loopP
 	componentNames := map[string]int{}
 	seedPatternBindNames(env, componentNames)
 	if recordPattern, bodyStart, bodyEnv, recovered := d.recoverRecordPattern(cur, byOff, bindSlot, recordType, mergePC, loopPC, restartSlot, caseIndex, env, componentNames); recovered {
-		b, ok := evalExprToGoto(d, byOff, int(bodyStart.CurrentOffset), mergePC, selectorSlot, bodyEnv)
+		b, ok := arm(d, byOff, int(bodyStart.CurrentOffset), mergePC, selectorSlot, bodyEnv)
 		if !ok {
 			return "", "", "", true, false
 		}
 		return b, "", recordPattern, false, true
 	}
-	if patternDeconstructionPrefix(cur, byOff, bindSlot, mergePC, loopPC) {
+	if len(d.ExceptionTable) != 0 && patternDeconstructionPrefix(cur, byOff, bindSlot, mergePC, loopPC) {
 		return "", "", "", true, false
 	}
 
 	// Guard: compute boolean/int then if* to success, fail path stores restart and goto loop.
-	if g, success, hasGuard := recoverGuard(d, cur, byOff, mergePC, loopPC, restartSlot, env, caseIndex); hasGuard {
-		b, ok := evalExprToGoto(d, byOff, success, mergePC, selectorSlot, env)
+	if g, success, hasGuard := recoverGuard(d, cur, byOff, mergePC, loopPC, restartSlot, maps.Clone(env), caseIndex); hasGuard {
+		b, ok := arm(d, byOff, success, mergePC, selectorSlot, env)
 		if !ok {
 			return "", "", "", false, false
 		}
 		return b, g, "", false, true
 	}
-	b, ok := evalExprToGoto(d, byOff, int(cur.CurrentOffset), mergePC, selectorSlot, env)
+	b, ok := arm(d, byOff, int(cur.CurrentOffset), mergePC, selectorSlot, env)
 	return b, "", "", false, ok
 }
 
@@ -623,14 +627,14 @@ func evalExprToGoto(d *Decompiler, byOff map[int]*OpCode, start, mergePC, select
 	for i := 0; i < 32 && op != nil; i++ {
 		pc := int(op.CurrentOffset)
 		if pc == mergePC {
-			if len(stack) == 0 {
+			if len(stack) != 1 {
 				return "", false
 			}
 			return stack[len(stack)-1], true
 		}
 		if op.Instr.OpCode == OP_GOTO || op.Instr.OpCode == OP_GOTO_W {
 			if ifBranchPC(op) == mergePC {
-				if len(stack) == 0 {
+				if len(stack) != 1 {
 					return "", false
 				}
 				return stack[len(stack)-1], true
@@ -656,9 +660,6 @@ func simExprOp(d *Decompiler, op *OpCode, stack *[]string, env map[int]string) b
 	code := op.Instr.OpCode
 	push := func(s string) { *stack = append(*stack, s) }
 	pop := func() string {
-		if len(*stack) == 0 {
-			return "/*empty*/"
-		}
 		s := (*stack)[len(*stack)-1]
 		*stack = (*stack)[:len(*stack)-1]
 		return s
@@ -735,6 +736,9 @@ func simExprOp(d *Decompiler, op *OpCode, stack *[]string, env map[int]string) b
 	case OP_CHECKCAST:
 		return true
 	case OP_GETFIELD:
+		if len(*stack) < 1 {
+			return false
+		}
 		obj := pop()
 		push(obj + "." + memberName(d, op))
 		return true
@@ -746,21 +750,54 @@ func simExprOp(d *Decompiler, op *OpCode, stack *[]string, env map[int]string) b
 	case OP_INVOKEDYNAMIC:
 		return simIndyConcat(d, op, stack)
 	case OP_IADD, OP_LADD, OP_FADD, OP_DADD:
+		if len(*stack) < 2 {
+			return false
+		}
 		b, a := pop(), pop()
 		push("(" + a + " + " + b + ")")
 		return true
 	case OP_ISUB, OP_LSUB, OP_FSUB, OP_DSUB:
+		if len(*stack) < 2 {
+			return false
+		}
 		b, a := pop(), pop()
 		push("(" + a + " - " + b + ")")
 		return true
 	case OP_IMUL, OP_LMUL, OP_FMUL, OP_DMUL:
+		if len(*stack) < 2 {
+			return false
+		}
 		b, a := pop(), pop()
 		push("(" + a + " * " + b + ")")
 		return true
 	case OP_ARRAYLENGTH:
+		if len(*stack) < 1 {
+			return false
+		}
 		push(pop() + ".length")
 		return true
-	case OP_I2L, OP_I2F, OP_I2D, OP_L2I, OP_L2F, OP_L2D, OP_F2I, OP_F2L, OP_F2D, OP_D2I, OP_D2L, OP_D2F, OP_I2B, OP_I2C, OP_I2S:
+	case OP_I2L, OP_F2L, OP_D2L, OP_I2F, OP_L2F, OP_D2F, OP_I2D, OP_L2D, OP_F2D, OP_L2I, OP_F2I, OP_D2I, OP_I2B, OP_I2C, OP_I2S:
+		if len(*stack) == 0 {
+			return false
+		}
+		var target string
+		switch code {
+		case OP_I2L, OP_F2L, OP_D2L:
+			target = "long"
+		case OP_I2F, OP_L2F, OP_D2F:
+			target = "float"
+		case OP_I2D, OP_L2D, OP_F2D:
+			target = "double"
+		case OP_L2I, OP_F2I, OP_D2I:
+			target = "int"
+		case OP_I2B:
+			target = "byte"
+		case OP_I2C:
+			target = "char"
+		case OP_I2S:
+			target = "short"
+		}
+		push("((" + target + ")(" + pop() + "))")
 		return true
 	default:
 		return false
@@ -833,7 +870,7 @@ func simIndyConcat(d *Decompiler, op *OpCode, stack *[]string) bool {
 		*stack = append(*stack, strings.Join(args, " + "))
 		return true
 	}
-	if int(index) < 0 || int(index) >= len(d.BootstrapMethods) || d.BootstrapMethods[index] == nil {
+	if int(index) >= len(d.BootstrapMethods) || d.BootstrapMethods[index] == nil || len(d.BootstrapMethods[index].Arguments) != 1 {
 		return false
 	}
 	recipe, ok := LiteralStringData(d.BootstrapMethods[index].Arguments[0])
@@ -926,6 +963,9 @@ func localName(d *Decompiler, slot int) string {
 	if d != nil && d.FunctionContext != nil && !d.FunctionContext.IsStatic && slot == 0 {
 		return "this"
 	}
+	if i, ok := patternParameter(d, slot); ok {
+		return fmt.Sprintf("var%d", i)
+	}
 	return fmt.Sprintf("var%d", slot)
 }
 
@@ -976,6 +1016,11 @@ func nextOp(op *OpCode, byOff map[int]*OpCode) *OpCode {
 	best := -1
 	var found *OpCode
 	cur := int(op.CurrentOffset)
+	if !op.IsWide && op.Instr != nil && op.Instr.OpCode != OP_LOOKUPSWITCH && op.Instr.OpCode != OP_TABLESWITCH {
+		if next := byOff[cur+1+len(op.Data)]; next != nil {
+			return next
+		}
+	}
 	for pc, n := range byOff {
 		if pc > cur && (best < 0 || pc < best) {
 			best = pc

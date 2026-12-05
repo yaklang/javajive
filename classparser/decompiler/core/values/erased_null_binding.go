@@ -31,6 +31,11 @@ func (f *FunctionCallExpression) planErasedNullBinding(ctx *class_context.ClassC
 	if raw == "" || len(args) == 0 || !sameErasureClassName(raw, f.ClassName) {
 		return nil, false
 	}
+	if _, captured := f.captureInputFormals(ctx); len(captured) == 1 && types.IsWildcardType(captured[0]) {
+		if _, known := f.argumentOverloadView(0, ctx); known {
+			return nil, false
+		}
+	}
 	// Keep a recovered, denotable formal when the complete method family has
 	// no competing overload. In that case the existing typed null rendering is
 	// already valid and preserves the selected descriptor without erasing the

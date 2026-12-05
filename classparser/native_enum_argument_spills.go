@@ -10,6 +10,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/ssabuild"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -42,7 +43,7 @@ func (c *ClassObjectDumper) projectNativeEnumArgumentSpills(ctx *class_context.C
 		}
 		args := slices.Clone(call.Arguments)
 		var locals []*values.JavaRef
-		first, nextArgument := i, len(args)
+		first := i
 		for first > 0 {
 			def, _ := body[first-1].(*statements.AssignStatement)
 			if def == nil || def.ArrayMember != nil || (!def.IsDeclare && !def.IsFirst) ||
@@ -53,26 +54,16 @@ func (c *ClassObjectDumper) projectNativeEnumArgumentSpills(ctx *class_context.C
 			if local == nil || local.Id == nil || local.IsParam || local.IsThis || local.StackVar != nil || local.CustomValue != nil {
 				break
 			}
-			index := -1
-			for j, arg := range call.Arguments {
-				ref, _ := values.UnpackSoltValue(arg).(*values.JavaRef)
-				if values.SameLocal(ref, local) {
-					if index >= 0 {
-						index = -1
-						break
-					}
-					index = j
-				}
-			}
-			if index < 2 || index >= nextArgument {
-				break
-			}
 			declared, dk := values.SourceTypeErasure(local.Type(), ctx)
 			actual, ak := values.SourceTypeErasure(def.JavaValue.Type(), ctx)
 			if !dk || !ak || declared != actual {
 				break
 			}
-			args[index], nextArgument = def.JavaValue, index
+			updated, ok := enumInlineSpill(args, local, def.JavaValue)
+			if !ok {
+				break
+			}
+			args = updated
 			locals = append(locals, local)
 			first--
 		}
@@ -141,11 +132,20 @@ func enumArgumentSpillOrder(ir *methodir.MethodIR, records map[uint16]ssabuild.I
 			if effect != 0 {
 				return false
 			}
+		case *values.JavaClassValue:
+			name, known := types.ClassFQNOf(expr.JavaType)
+			decoded, ok := ir.InstrByID(methodir.InstrID(origin.PC))
+			if !known || !ok || decoded.Const.Kind != methodir.ConstClass || decoded.Const.Class != strings.ReplaceAll(name, ".", "/") || !expr.HasOriginPC || expr.OriginPC != end {
+				return false
+			}
 		case *values.JavaClassMember:
 			if !expr.OriginalStaticFieldRead(end, expr.Name, expr.Member, expr.Description) {
 				return false
 			}
 		case *values.FunctionCallExpression:
+			if !enumCallSpillOperands(expr, records, plan.newPC, starts, work) {
+				return false
+			}
 			decoded, ok := ir.InstrByID(methodir.InstrID(origin.PC))
 			if !ok || !expr.HasOriginPC || expr.OriginPC != end || decoded.Member != expr.FunctionName ||
 				decoded.Class != strings.ReplaceAll(expr.ClassName, ".", "/") || decoded.Desc != expr.Descriptor {
@@ -225,4 +225,73 @@ func enumSpillLocalsArePrivate(body []statements.Statement, locals []*values.Jav
 		}
 	}
 	return true
+}
+
+// Clone each affected invocation before publishing the replacement. The final
+// origin check rejects unconsumed local reads anywhere in the constructor.
+func enumInlineSpill(args []values.JavaValue, local *values.JavaRef, initializer values.JavaValue) ([]values.JavaValue, bool) {
+	out := slices.Clone(args)
+	uses := 0
+	for i, arg := range args[2:] {
+		if ref, _ := values.UnpackSoltValue(arg).(*values.JavaRef); values.SameLocal(ref, local) {
+			uses++
+			out[i+2] = initializer
+			continue
+		}
+		call, ok := values.UnpackSoltValue(arg).(*values.FunctionCallExpression)
+		array, allocated := values.UnpackSoltValue(initializer).(*values.NewExpression)
+		if !ok || !allocated || !array.IsArray() || !call.IsStatic {
+			continue
+		}
+		var copy *values.FunctionCallExpression
+		for j, operand := range call.Arguments {
+			ref, _ := values.UnpackSoltValue(operand).(*values.JavaRef)
+			if !values.SameLocal(ref, local) {
+				continue
+			}
+			if copy == nil {
+				copy = call.Clone()
+			}
+			copy.Arguments[j] = initializer
+			uses++
+		}
+		if copy != nil {
+			out[i+2] = copy
+		}
+	}
+	return out, uses == 1
+}
+
+// Match each folded array to its actual invoke operand. Its evaluation ends
+// at the last array store, before the next argument can start evaluating.
+func enumCallSpillOperands(call *values.FunctionCallExpression, records map[uint16]ssabuild.InstructionValues, newPC int, starts map[ssabuild.Origin]int, work *workbudget.Budget) bool {
+	invoke := records[uint16(call.OriginPC)]
+	offset := 0
+	if !call.IsStatic {
+		offset = 1
+	}
+	if len(invoke.Uses) != len(call.Arguments)+offset {
+		return false
+	}
+	prev := newPC
+	for i, arg := range call.Arguments {
+		origin := invoke.Uses[i+offset]
+		first, ok := enumArgumentSpillStart(origin, newPC, records, starts, 0, work)
+		if !ok || first <= prev {
+			return false
+		}
+		prev = int(origin.PC)
+		if array, ok := values.UnpackSoltValue(arg).(*values.NewExpression); ok && array.IsArray() {
+			if !array.HasOriginPC || array.OriginPC != prev {
+				return false
+			}
+			if len(array.Initializer) > 0 {
+				if !array.HasEvaluationEndPC || array.EvaluationEndPC <= prev {
+					return false
+				}
+				prev = array.EvaluationEndPC
+			}
+		}
+	}
+	return prev < call.OriginPC
 }

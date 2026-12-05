@@ -115,11 +115,10 @@ type ClassObjectDumper struct {
 	nativeCaptureTypes                    map[string]types.JavaType
 	nativeOuterContext                    *class_context.ClassContext
 
-	options DecompileOptions
-	report  *DecompileResult
-	// Survives releaseClassDumpScratch. Completion hooks run after DumpClass
-	// returns, when the scratch maps are already gone.
+	options                 DecompileOptions
+	report                  *DecompileResult
 	recordReconstructionOK  bool
+	recordWork              *recordWork
 	patternReconstructionOK bool
 	Work                    *workbudget.Budget
 	diagTruncated           bool
@@ -705,22 +704,6 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// The omitted profile is the public modern-javac alias. Legacy Dump and
 	// archive callers must enter the same proof/emission path as options APIs.
 	c.options.SourceCompiler = c.options.SourceCompiler.effective()
-	if c != nil && c.obj != nil {
-		obj := c.obj
-		defer func() {
-			if v, ok := recordWorkByObj.Load(obj); ok {
-				w := v.(*recordWork)
-				c.recordReconstructionOK = w.complete
-				if dumpError == nil && rendered != "" && w.layout != nil {
-					rendered = sanitizeRecordSource(rendered, w)
-				}
-			}
-			if v, ok := patternWorkByObj.Load(obj); ok {
-				c.patternReconstructionOK = v.(*patternWork).complete
-			}
-			releaseClassDumpScratch(obj)
-		}()
-	}
 	if source, committed, err := c.standaloneEnumSwitchSource(); committed || err != nil {
 		return source, err
 	}
@@ -1833,6 +1816,15 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if memberErr != nil && c.nativeMemberRoot != nil {
 		c.nativeMemberRoot.failed = true
 	}
+	if modifier, permits := c.sealedDeclaration(); modifier != "" {
+		if isInterface {
+			flags := slices.DeleteFunc(strings.Fields(accessFlags), func(s string) bool { return s == "abstract" || s == "interface" })
+			accessFlags = strings.Join(append(flags, modifier, "interface"), " ")
+		} else {
+			accessFlags = strings.TrimSpace(accessFlags + " " + modifier)
+		}
+		superStr += permits
+	}
 	var classKeyword string
 	if c.recordKeyword != "" {
 		classKeyword = " " + c.recordKeyword
@@ -2130,6 +2122,15 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	}
 	if c.serializableReferencePlan != nil && !c.closeSerializableReferenceSource(full, methods) {
 		return "", fmt.Errorf("final serializable reference source changed after compiler layout")
+	}
+	if p := c.serializableReferencePlan; p != nil && c.serializableReferenceSourceClosed && c.report != nil {
+		for i := range c.report.Members {
+			row := &c.report.Members[i]
+			if row.Owner == p.owner && row.Kind == "method" && row.Name == "$deserializeLambda$" && row.Descriptor == serializedLambdaDescriptor {
+				row.State = "regenerated"
+				row.Evidence = "serialized lambda factories regenerate the verified deserializer"
+			}
+		}
 	}
 	c.recordEnumRegeneratedMembers(full, methods)
 	if !c.publishPrivateNestCompletion(full, methods) {
@@ -2700,6 +2701,19 @@ func (c *ClassObjectDumper) buildGenericDeclarationSignatures(platform bool) fun
 		}
 		if !ok && len(data) == 0 && platform {
 			data, ok = jdkConstructorClassBytes(internal, target)
+			if !ok {
+				// The slim build carries exact platform signatures in the invocation catalog.
+				if cl, known := jdkInvocationMetadata(internal, target); known && cl.MembersComplete && cl.ParentsComplete &&
+					nativeProofWork(c.Work, int64(len(cl.Methods))+1) {
+					e.classSig, e.methodSigs, e.ok = cl.Signature, map[string]string{}, true
+					for _, method := range cl.Methods {
+						if method.Name != "<clinit>" {
+							e.methodSigs[class_context.MethodDescKey(method.Name, method.Desc)] = method.Signature
+						}
+					}
+					return e.classSig, e.methodSigs, true
+				}
+			}
 		}
 		if !ok || len(data) == 0 {
 			return "", nil, false
@@ -6461,43 +6475,14 @@ func (c *ClassObjectDumper) aggressiveRedumpMethod(name, descriptor string) *dum
 	return res
 }
 
-// reconstructedPatternMethod builds a declaration shell for a method whose body
-// is supplied by T21. It reuses the stub signature builder, but removes the stub
-// ledger/diagnostic entries because the emitted body is complete source.
+// reconstructedPatternMethod reuses the fallback declaration formatter for a verified switch body.
 func (c *ClassObjectDumper) reconstructedPatternMethod(method *MemberInfo, name, descriptor, body string) *dumpedMethods {
-	stub := c.dumpStubMethod(method, name, descriptor, "pattern switch reconstructed")
-	if stub == nil {
+	header := c.renderStubMethod(method, name, descriptor, "")
+	if header == nil {
 		return nil
 	}
-	methodKey := name + descriptor
-	if c.report != nil {
-		keptStubs := c.report.StubMethods[:0]
-		for _, entry := range c.report.StubMethods {
-			if entry != methodKey {
-				keptStubs = append(keptStubs, entry)
-			}
-		}
-		c.report.StubMethods = keptStubs
-		keptDiagnostics := c.report.Diagnostics[:0]
-		for _, diagnostic := range c.report.Diagnostics {
-			if diagnostic.Code == "method_stub" && diagnostic.Method == methodKey {
-				continue
-			}
-			keptDiagnostics = append(keptDiagnostics, diagnostic)
-		}
-		c.report.Diagnostics = keptDiagnostics
-		if len(c.report.StubMethods) == 0 {
-			c.sourceDegraded = false
-		}
-	}
-	stub.code = replaceMethodBody(stub.code, body)
-	stub.bodyCode = body
-	stub.isStub = false
-	stub.incompleteValue = false
-	stub.malformedTry = false
-	stub.member = method
-	stub.descriptor = descriptor
-	return stub
+	return &dumpedMethods{methodName: name, member: method, descriptor: descriptor,
+		code: replaceMethodBody(header.code, body), bodyCode: body}
 }
 
 // dumpStubMethod builds a syntactically-valid placeholder for a method whose body could
@@ -6511,6 +6496,10 @@ func (c *ClassObjectDumper) dumpStubMethod(method *MemberInfo, name, descriptor,
 		c.report.StubMethods = append(c.report.StubMethods, name+descriptor)
 		c.appendDiagnostic(DecompileDiagnostic{Code: "method_stub", Method: name + descriptor, Message: reason})
 	}
+	return c.renderStubMethod(method, name, descriptor, reason)
+}
+
+func (c *ClassObjectDumper) renderStubMethod(method *MemberInfo, name, descriptor, reason string) (stub *dumpedMethods) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			stub = nil
@@ -6842,6 +6831,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 	genuineEnum := c.isGenuineEnum()
 	enumConstructors := c.syntheticEnumConstructorBridges()
 	var result []*dumpedMethods
+	patternCount, patternEmitted := 0, 0
 	// JLS 8.4.2: two methods of one class may not share a name and erased parameter
 	// types. The JVM allows them to differ by return type alone, so compilers emit
 	// ACC_SYNTHETIC binary-compatibility overloads next to the source method. Source
@@ -6883,7 +6873,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 				// retained graph and emitted source before regeneration is accepted.
 				continue
 			}
-			if c.allowRetainedSerializableLambda(c.Work) && isSyntheticDeserializeLambdaMethod(c.obj, method) {
+			if c.omitLegacyInterfaceDeserializer(method) || (!c.isInterfaceLike() || core.EffectiveTargetSource(c.options.TargetSourceVersion, c.obj.MajorVersion) > 8) && c.allowRetainedSerializableLambda(c.Work) && isSyntheticDeserializeLambdaMethod(c.obj, method) {
 				continue
 			}
 		}
@@ -7000,9 +6990,13 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 		// structurer runs. The deconstruction handler otherwise trips the
 		// caught-exception sentinel and may exhaust the request output budget
 		// before T21 gets a chance to replace the whole body.
-		if methodHasTypeSwitch(c.obj, method) {
+		if methodHasPatternSwitch(c.obj, method) {
+			patternCount++
 			if body, ok, _ := reconstructPatternMethod(c, method, name, descriptor); ok {
 				res = c.reconstructedPatternMethod(method, name, descriptor, body)
+				if res != nil {
+					patternEmitted++
+				}
 			}
 		}
 		if res == nil {
@@ -7167,6 +7161,7 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 	if !known {
 		return nil, fmt.Errorf("original anonymous method registration order unproved")
 	}
+	c.patternReconstructionOK = patternCount != 0 && patternEmitted == patternCount
 	return ordered, nil
 }
 

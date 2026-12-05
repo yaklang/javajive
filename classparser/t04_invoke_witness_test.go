@@ -530,7 +530,7 @@ func t04RunJava(t *testing.T, java, classpath, mainClass string) string {
 	if err != nil {
 		t.Fatalf("java %s: %v\n%s", mainClass, err, out)
 	}
-	return string(out)
+	return strings.ReplaceAll(string(out), "\r\n", "\n")
 }
 
 // A consumer cache belongs to one immutable original classpath, compiler and

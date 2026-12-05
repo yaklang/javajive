@@ -92,6 +92,10 @@ func (c *ClassObjectDumper) lambdaSourceIdentityEvents(source string, members []
 			}
 		}
 	}
+	var stubbed map[*MemberInfo]bool
+	if !exactNames {
+		stubbed = c.stubbedInterfaceLambdaMembers(source, methods)
+	}
 	for _, method := range c.obj.Methods {
 		if method == nil || !nativeProofWork(c.Work, 1) {
 			return nil, false
@@ -100,7 +104,7 @@ func (c *ClassObjectDumper) lambdaSourceIdentityEvents(source string, members []
 		// ordinal apparently correct. Private synthetic declarations
 		// still need actual consumed body receipts, not just a matching prefix.
 		if (method.AccessFlags == 0x100a || method.AccessFlags == 0x1002) && c.lambdaMethodSourceBodies[method] == nil && !(c.serializableReferenceSourceClosed && c.serializableReferencePlan != nil && c.serializableReferencePlan.helper == method) && !(c.allowRetainedSerializableLambda(c.Work) && isSyntheticDeserializeLambdaMethod(c.obj, method)) {
-			if !exactNames && declared[method] {
+			if !exactNames && (declared[method] || stubbed[method]) {
 				continue
 			}
 			// Enum regeneration separately owns its original backing-array

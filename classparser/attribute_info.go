@@ -457,6 +457,8 @@ func newAttributeInfo(attrName string, attrLen uint32) AttributeInfo {
 		return &ConstantValueAttribute{AttrLen: attrLen}
 	case "Deprecated":
 		return &DeprecatedAttribute{AttrLen: attrLen}
+	case "PermittedSubclasses":
+		return &PermittedSubclassesAttribute{}
 	case "Exceptions":
 		return &ExceptionsAttribute{AttrLen: attrLen}
 	case "LineNumberTable":

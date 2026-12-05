@@ -49,7 +49,9 @@ func init() {
 			// Expose the factory to the original unchanged-parameter proof.
 			// Its intersection is restored on the completed return value.
 			arrow.RequireLambdaParameterNames()
-			out.Value = arrow
+			if !strings.HasPrefix(req.CallSiteDescriptor, "()") {
+				out.Value = arrow
+			}
 			return out
 		}
 		return core.DispatchResult{Status: "unsupported", Family: core.FamilyLambda, Identity: req.Identity, Reason: "serialized factory did not produce a proved lambda body", DiagnosticCode: core.DiagBootstrapUnknown}
@@ -162,6 +164,7 @@ func (c *ClassObjectDumper) serializableLambdaTargetsClosed(plan *serializableRe
 		return false
 	}
 	provider := c.buildInvocationMetadata()
+	ordinals := map[string]int{}
 	checked := map[*MemberInfo]bool{}
 	for _, site := range plan.sites {
 		tuple := site.tuple
@@ -174,7 +177,7 @@ func (c *ClassObjectDumper) serializableLambdaTargetsClosed(plan *serializableRe
 		if _, complete := core.LambdaInterfaceSerializable(provider, tuple.functional, c.Work); !complete {
 			return false
 		}
-		if checked[tuple.arrow] || !c.serializableArrowIdentityClosed(site, provider) {
+		if checked[tuple.arrow] || !c.serializableArrowIdentityClosed(site, provider, ordinals) {
 			return false
 		}
 		if !c.lambdaOriginalNestUsesClosed(tuple.arrow, c.Work) || !c.lambdaOriginalNestUsesClosed(plan.helper, c.Work) ||
@@ -194,18 +197,25 @@ func (c *ClassObjectDumper) serializableLambdaTargetsClosed(plan *serializableRe
 // depend on captured local names, even when those names are absent from the
 // class file. Close direct-return factories with denotable method types and
 // named entry-parameter captures before replacing their deserializer routes.
-func (c *ClassObjectDumper) serializableArrowIdentityClosed(site serializableReferenceSite, provider callbinding.Provider) bool {
+func (c *ClassObjectDumper) serializableArrowIdentityClosed(site serializableReferenceSite, provider callbinding.Provider, ordinals map[string]int) bool {
 	name, named := sourceBridgeUTF8(c.obj, site.method.NameIndex)
 	descriptor, typed := sourceBridgeUTF8(c.obj, site.method.DescriptorIndex)
 	params, result, err := callbinding.Descriptor(descriptor)
 	captures, functional, captureErr := callbinding.Descriptor(site.tuple.descriptor)
 	if !named || !typed || !class_context.PreservesJava8Identifier(name) || site.method.AccessFlags&0x1040 != 0 ||
-		err != nil || captureErr != nil || result != functional {
+		err != nil || captureErr != nil || len(captures) != 0 && result != functional {
 		return false
 	}
+	hashDescriptor := descriptor
+	hashParams := params
 	for _, a := range site.method.Attributes {
-		if _, generic := a.(*SignatureAttribute); generic {
-			return false
+		if attr, ok := a.(*SignatureAttribute); ok {
+			sig, ok := sourceBridgeUTF8(c.obj, attr.SignatureIndex)
+			generic, _, valid := desugaredMethodTypes(sig)
+			if !ok || !valid || len(generic) != len(params) {
+				return false
+			}
+			hashDescriptor, hashParams = sig, generic
 		}
 	}
 	samOwner, known := serializableArrowSAMOwner(provider, site.tuple, c.Work)
@@ -213,17 +223,21 @@ func (c *ClassObjectDumper) serializableArrowIdentityClosed(site serializableRef
 		return false
 	}
 	origin, ops, known := serializableOriginalCode(c.obj, site.method, c.Work)
-	if !known || origin != site.code || len(ops) < len(captures)+2 || len(origin.ExceptionTable) != 0 ||
-		!nativeEnumOpcode(ops[len(captures)], core.OP_INVOKEDYNAMIC) || int(ops[len(captures)].CurrentOffset) != site.pc ||
-		!nativeEnumOpcode(ops[len(ops)-1], core.OP_ARETURN) {
+	if !known || origin != site.code {
 		return false
 	}
-	for _, op := range ops[len(captures)+1 : len(ops)-1] {
-		if !nativeEnumOpcode(op, core.OP_CHECKCAST) {
+	if len(captures) != 0 {
+		if len(ops) < len(captures)+2 || len(origin.ExceptionTable) != 0 || !nativeEnumOpcode(ops[len(captures)], core.OP_INVOKEDYNAMIC) ||
+			int(ops[len(captures)].CurrentOffset) != site.pc || !nativeEnumOpcode(ops[len(ops)-1], core.OP_ARETURN) {
 			return false
 		}
+		for _, op := range ops[len(captures)+1 : len(ops)-1] {
+			if !nativeEnumOpcode(op, core.OP_CHECKCAST) {
+				return false
+			}
+		}
 	}
-	key := descriptor + ":" + strings.ReplaceAll(samOwner, "/", ".") + " "
+	key := hashDescriptor + ":" + strings.ReplaceAll(samOwner, "/", ".") + " "
 	first, slot := 0, 0
 	if site.method.AccessFlags&8 == 0 {
 		slot = 1
@@ -249,11 +263,12 @@ func (c *ClassObjectDumper) serializableArrowIdentityClosed(site serializableRef
 			if !known || params[parameter] != captures[i] || !constructorMotionLoad(ops[i], captures[i]) {
 				return false
 			}
-			key += captures[i] + " " + names[parameter] + ","
+			key += hashParams[parameter] + " " + names[parameter] + ","
 		}
 	}
-	expected := "lambda$" + name + "$" + strconv.FormatUint(uint64(serializableStringHash(key)), 16) + "$1"
-	return site.tuple.implementation.name == expected
+	expected := "lambda$" + name + "$" + strconv.FormatUint(uint64(serializableStringHash(key)), 16)
+	ordinals[expected]++
+	return site.tuple.implementation.name == expected+"$"+strconv.Itoa(ordinals[expected])
 }
 
 func serializableArrowSAMOwner(provider callbinding.Provider, tuple serializableReferenceTuple, work *workbudget.Budget) (string, bool) {
@@ -316,7 +331,7 @@ func (c *ClassObjectDumper) projectSerializableArrowReturn(method *MemberInfo, c
 	var site *serializableReferenceSite
 	for i := range plan.sites {
 		candidate := &plan.sites[i]
-		if candidate.method == method && candidate.tuple.arrow != nil {
+		if candidate.method == method && candidate.tuple.arrow != nil && (!strings.HasPrefix(candidate.tuple.descriptor, "()") || candidate.pc == 0 && candidate.directReturn) {
 			if site != nil || candidate.code != code {
 				return nil, false
 			}
@@ -324,7 +339,7 @@ func (c *ClassObjectDumper) projectSerializableArrowReturn(method *MemberInfo, c
 		}
 	}
 	if site == nil {
-		return body, true
+		return c.projectSerializableArrowLocals(method, body)
 	}
 	if !nativeProofWork(c.Work, int64(len(body))+1) {
 		return nil, false
@@ -426,6 +441,11 @@ func composeSerializableArrowReturn(value, prior values.JavaValue, local *values
 		return nil, false
 	}
 	switch v := values.UnpackSoltValue(value).(type) {
+	case *values.LambdaIntersection:
+		if v == nil || v.OriginPC != pc {
+			return nil, false
+		}
+		return composeSerializableArrowReturn(v.Value, prior, local, markers, pc, depth+1, work)
 	case *values.JavaRef:
 		return prior, values.SameLocal(v, local)
 	case *values.CastExpression:
@@ -661,11 +681,16 @@ func (c *ClassObjectDumper) closeSerializableReferenceSource(source string, bodi
 			}
 		}
 	}
+	lastPosition := map[string]int{}
 	for index, site := range plan.sites {
 		if site.tuple.arrow != nil {
-			if !c.serializableArrowSourceClosed(source, arrowParents[site.method], site, charge) {
+			pos, ok := c.serializableArrowSourcePosition(source, arrowParents[site.method], site, charge)
+			name := site.tuple.implementation.name
+			sep := strings.LastIndexByte(name, '$')
+			if !ok || sep < 0 || pos <= lastPosition[name[:sep]] {
 				return false
 			}
+			lastPosition[name[:sep]] = pos
 			continue
 		}
 		if parents[site.method] == nil || c.serializableReferencePackets[index] == nil {
@@ -676,14 +701,14 @@ func (c *ClassObjectDumper) closeSerializableReferenceSource(source string, bodi
 	return true
 }
 
-func (c *ClassObjectDumper) serializableArrowSourceClosed(source string, parent *dumpedMethods, site serializableReferenceSite, charge func(int64) bool) bool {
+func (c *ClassObjectDumper) serializableArrowSourcePosition(source string, parent *dumpedMethods, site serializableReferenceSite, charge func(int64) bool) (int, bool) {
 	if parent == nil || parent.sourceReconstructionFailed() || !parent.lambdaEmission.closed() || !c.methodParameterNameCacheClosed(parent.parameterNameStamp) ||
 		!charge(int64(len(source))+int64(len(parent.code))) || serializableJavaPacketCount(source, parent.code, true) != 1 {
-		return false
+		return 0, false
 	}
-	declaration, _, known := c.lambdaParentDeclaration(source, parent)
+	declaration, start, known := c.lambdaParentDeclaration(source, parent)
 	if !known {
-		return false
+		return 0, false
 	}
 	var body *dumpedMethods
 	for _, event := range parent.lambdaEmission.children {
@@ -693,12 +718,12 @@ func (c *ClassObjectDumper) serializableArrowSourceClosed(source string, parent 
 		}
 		if body != nil || event.body == nil || event.body.member != site.tuple.arrow ||
 			!c.lambdaMethodSourcePacketClosed(event.body.member, event.body, c.Work) {
-			return false
+			return 0, false
 		}
 		body = event.body
 	}
-	_, located := c.lambdaEmissionPosition(parent, body, declaration, charge)
-	return body != nil && located
+	pos, located := c.lambdaEmissionPosition(parent, body, declaration, charge)
+	return start + pos, body != nil && located
 }
 
 func (c *ClassObjectDumper) serializableReferenceGraphCounts(graph *serializableReferenceMethodGraph, body []statements.Statement) (map[*serializableReferencePacket]int, bool) {
@@ -816,4 +841,53 @@ func serializableJavaPacketCount(source, packet string, ownMethod bool) int {
 		}
 	}
 	return count
+}
+
+func serializableReturnSuffix(ops []*core.OpCode) bool {
+	if len(ops) == 0 || !nativeEnumOpcode(ops[len(ops)-1], core.OP_ARETURN) {
+		return false
+	}
+	for _, op := range ops[:len(ops)-1] {
+		if !nativeEnumOpcode(op, core.OP_CHECKCAST) {
+			return false
+		}
+	}
+	return true
+}
+
+// A synthetic stack local is absent from the compiler's serialized-name hash.
+// Separate its declaration from the factory evaluation so the compiler does
+// not register the temporary's name as a variable initializer.
+func (c *ClassObjectDumper) projectSerializableArrowLocals(method *MemberInfo, body []statements.Statement) ([]statements.Statement, bool) {
+	sites := map[int]bool{}
+	for _, site := range c.serializableReferencePlan.sites {
+		if site.method == method && site.tuple.arrow != nil && strings.HasPrefix(site.tuple.descriptor, "()") {
+			sites[site.pc] = true
+		}
+	}
+	if len(sites) == 0 {
+		return body, true
+	}
+	var result []statements.Statement
+	for _, st := range body {
+		a, ok := st.(*statements.AssignStatement)
+		if ok && a.IsFirst && !a.IsDeclare && a.ArrayMember == nil {
+			v := values.UnpackSoltValue(a.JavaValue)
+			if intersection, ok := v.(*values.LambdaIntersection); ok {
+				v = values.UnpackSoltValue(intersection.Value)
+			}
+			if value, ok := v.(*values.CustomValue); ok {
+				pc, _, known := value.OriginalLambdaFactoryEvaluation()
+				if known && sites[pc] {
+					decl := &statements.AssignStatement{LeftValue: a.LeftValue, IsDeclare: true}
+					assign := *a
+					assign.IsFirst = false
+					result = append(result, decl, &assign)
+					continue
+				}
+			}
+		}
+		result = append(result, st)
+	}
+	return result, true
 }

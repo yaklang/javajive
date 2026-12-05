@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
@@ -15,6 +16,9 @@ import (
 func genericTargetCast(ctx *class_context.ClassContext, target types.JavaType, value values.JavaValue) (string, string) {
 	if ctx == nil || target == nil || value == nil || values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return "", ""
+	}
+	if bound := values.LowerBoundedTargetCast(ctx, target, value); bound != nil {
+		return bound.String(ctx), ""
 	}
 	base := target
 	for base.IsArray() {
@@ -28,7 +32,11 @@ func genericTargetCast(ctx *class_context.ClassContext, target types.JavaType, v
 		w, ok := arg.RawType().(*types.JavaWildcardType)
 		return ok && w.Variant == "extends" && w.Bound != nil
 	})
-	if !bounded && !target.IsArray() {
+	lowerBounded := slices.ContainsFunc(to.TypeArgs, func(arg types.JavaType) bool {
+		w, ok := arg.RawType().(*types.JavaWildcardType)
+		return ok && w.Variant == "super" && w.Bound != nil
+	})
+	if !bounded && !lowerBounded && !target.IsArray() {
 		return "", ""
 	}
 	source := value.Type()
@@ -44,6 +52,15 @@ func genericTargetCast(ctx *class_context.ClassContext, target types.JavaType, v
 	case *values.RefMember:
 		if recovered := values.SourceFieldType(ctx, v); recovered != nil {
 			source = recovered
+		}
+	}
+	if lowerBounded && source != nil {
+		from, fromKnown := values.SourceTypeErasure(source, ctx)
+		to, toKnown := values.SourceTypeErasure(target, ctx)
+		if fromKnown && toKnown && from != to && callbinding.Assignable(to, from, ctx.InvocationMetadata) {
+			// Assignment to the parameterized container uses its full source
+			// type as the target. Only a bare capture uses the lower bound.
+			return target.String(ctx), ""
 		}
 	}
 	if source == nil || source.ArrayDim() != target.ArrayDim() {
@@ -77,7 +94,7 @@ func genericTargetCast(ctx *class_context.ClassContext, target types.JavaType, v
 		}
 		return target.String(ctx), ""
 	}
-	if !parameterized || !slices.ContainsFunc(from.TypeArgs, types.IsWildcardType) ||
+	if !bounded || !parameterized || !slices.ContainsFunc(from.TypeArgs, types.IsWildcardType) ||
 		!types.IsReferenceSubtypeBridged(raw, to.RawClassName, ctx.SiblingSuperTypes) {
 		return "", ""
 	}

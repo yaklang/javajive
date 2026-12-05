@@ -29,10 +29,11 @@ type serializableReferenceTuple struct {
 }
 
 type serializableReferenceSite struct {
-	method *MemberInfo
-	code   *CodeAttribute
-	pc     int
-	tuple  serializableReferenceTuple
+	directReturn bool
+	method       *MemberInfo
+	code         *CodeAttribute
+	pc           int
+	tuple        serializableReferenceTuple
 }
 
 type serializableReferenceProtocol struct {
@@ -221,6 +222,7 @@ func buildSerializableLambdaProtocol(object *ClassObject, work *workbudget.Budge
 	names := map[string]serializableReferenceTuple{}
 	occurrences := map[string]int{}
 	physicalNames := map[string]bool{}
+	checkHookUses := allowArrows || object.AccessFlags&0x0200 != 0
 	bytes := 0
 	for _, method := range object.Methods {
 		if method == nil || !nativeProofWork(work, 1) {
@@ -264,8 +266,8 @@ func buildSerializableLambdaProtocol(object *ClassObject, work *workbudget.Budge
 			plan.helper, helperOps, helperCode = method, ops, code
 			continue
 		}
-		for _, op := range ops {
-			if !nativeProofWork(work, 1) || (allowArrows && !nativeLambdaExclusiveOpcodeUse(object, owner, "$deserializeLambda$", serializedLambdaDescriptor, nil, op)) {
+		for opIndex, op := range ops {
+			if !nativeProofWork(work, 1) || checkHookUses && !nativeLambdaExclusiveOpcodeUse(object, owner, "$deserializeLambda$", serializedLambdaDescriptor, nil, op) {
 				return nil
 			}
 			if !nativeEnumOpcode(op, core.OP_INVOKEDYNAMIC) {
@@ -288,7 +290,7 @@ func buildSerializableLambdaProtocol(object *ClassObject, work *workbudget.Budge
 			}
 			names[impl] = tuple
 			occurrences[impl]++
-			plan.sites = append(plan.sites, serializableReferenceSite{method: method, code: code, pc: int(op.CurrentOffset), tuple: tuple})
+			plan.sites = append(plan.sites, serializableReferenceSite{directReturn: serializableReturnSuffix(ops[opIndex+1:]), method: method, code: code, pc: int(op.CurrentOffset), tuple: tuple})
 		}
 	}
 	if plan.helper == nil || len(names) == 0 || len(names) > 32 || !serializableDeserializerProtocol(object, helperCode, helperOps, names, occurrences, bootstrap, work, arrows) {
@@ -560,4 +562,27 @@ func (c *serializableProtocolCursor) switchAt(p *int) (map[int]int, int, bool) {
 		return true
 	})
 	return result, failure, valid
+}
+
+func (c *ClassObjectDumper) omitLegacyInterfaceDeserializer(method *MemberInfo) bool {
+	if c.obj.AccessFlags&0x0200 == 0 || core.EffectiveTargetSource(c.options.TargetSourceVersion, c.obj.MajorVersion) > 8 ||
+		method.AccessFlags != 0x100a || !isSyntheticDeserializeLambdaMethod(c.obj, method) {
+		return false
+	}
+	for _, m := range c.obj.Methods {
+		_, ops, ok := serializableOriginalCode(c.obj, m, c.Work)
+		if !ok {
+			return false
+		}
+		for _, op := range ops {
+			if !nativeEnumOpcode(op, core.OP_INVOKESTATIC) {
+				continue
+			}
+			ref := constructorMotionMember(c.obj, op, core.OP_INVOKESTATIC)
+			if ref == nil || ref.Name == c.obj.GetClassName() && ref.Member == "$deserializeLambda$" && ref.Description == serializedLambdaDescriptor {
+				return false
+			}
+		}
+	}
+	return true
 }

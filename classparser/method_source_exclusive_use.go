@@ -53,6 +53,10 @@ func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementatio
 }
 
 func nativeLambdaBodyUseProjectionWithPolicy(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly, allowSerializable, allowUnprojectedParameters bool) bool {
+	return nativeLambdaBodyUseProjectionForFactories(object, implementation, work, parameters, selected, declarationOnly, allowSerializable, allowUnprojectedParameters, nil)
+}
+
+func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly, allowSerializable, allowUnprojectedParameters bool, parents map[*MemberInfo]bool) bool {
 	if declarationOnly && selected != nil {
 		return false
 	}
@@ -297,7 +301,7 @@ func nativeLambdaBodyUseProjectionWithPolicy(object *ClassObject, implementation
 				if !allowed[row] {
 					continue
 				}
-				if sites >= 64 {
+				if sites >= 64 || parents != nil && !parents[method] {
 					return false
 				}
 				if parameters != nil {

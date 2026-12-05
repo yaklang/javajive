@@ -92,7 +92,14 @@ func (f *FunctionCallExpression) planCallBinding(ctx *class_context.ClassContext
 		}
 		poly := false
 		if cv, ok := UnpackSoltValue(a).(*CustomValue); ok {
-			poly = cv.Flag == "lambda"
+			poly = cv.Flag == "lambda" || cv.IsMethodRef
+		}
+		if at == "null" || boxedInvocationType(at) != "" && callbinding.Reference(ps[i]) {
+			if _, known := f.argumentOverloadView(i, ctx); known {
+				// The source view owns this operand's binding and keeps any
+				// required null or boxing conversion at the use site.
+				at = ps[i]
+			}
 		}
 		args[i] = callbinding.Argument{Type: at, Poly: poly}
 		if at != ps[i] && callbinding.Reference(ps[i]) {

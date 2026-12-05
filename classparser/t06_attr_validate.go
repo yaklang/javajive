@@ -11,6 +11,7 @@ const (
 	attrCtxField
 	attrCtxMethod
 	attrCtxCode
+	attrCtxRecordComponent
 )
 
 func (c attrContext) String() string {
@@ -21,6 +22,8 @@ func (c attrContext) String() string {
 		return "field"
 	case attrCtxMethod:
 		return "method"
+	case attrCtxRecordComponent:
+		return "record component"
 	case attrCtxCode:
 		return "code"
 	default:
@@ -65,11 +68,13 @@ func attrAllowedIn(name string, ctx attrContext) bool {
 		return ctx == attrCtxClass
 	case "StackMapTable", "LocalVariableTable", "LocalVariableTypeTable":
 		return ctx == attrCtxCode
-	case "Signature", "Synthetic", "Deprecated",
-		"RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations":
+	case "Synthetic", "Deprecated":
 		return ctx == attrCtxClass || ctx == attrCtxField || ctx == attrCtxMethod
+	case "Signature",
+		"RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations":
+		return ctx == attrCtxRecordComponent || ctx == attrCtxClass || ctx == attrCtxField || ctx == attrCtxMethod
 	case "RuntimeVisibleTypeAnnotations", "RuntimeInvisibleTypeAnnotations":
-		return ctx == attrCtxClass || ctx == attrCtxField || ctx == attrCtxMethod || ctx == attrCtxCode
+		return ctx == attrCtxRecordComponent || ctx == attrCtxClass || ctx == attrCtxField || ctx == attrCtxMethod || ctx == attrCtxCode
 	default:
 		return true
 	}

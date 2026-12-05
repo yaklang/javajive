@@ -40,46 +40,47 @@ func matchExceptionConstructor(d *Decompiler, op *OpCode) bool {
 		member.Description == "(Ljava/lang/String;Ljava/lang/Throwable;)V"
 }
 
-func anyMatchExceptionType(d *Decompiler) bool {
-	if d == nil {
-		return false
-	}
-	for _, op := range d.opCodes {
-		if matchExceptionNew(d, op) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasCompilerDeconstructionHandler proves the javac record-pattern wrapper:
-// a Throwable handler whose first instruction stores the caught value and then
-// constructs MatchException. The reconstructed pattern switch lets javac
-// regenerate this wrapper, so the original handler is not lowered separately.
+// Each protected record accessor invokes one component getter. javac wraps
+// exceptions from these calls in MatchException using a shared handler.
 func hasCompilerDeconstructionHandler(d *Decompiler, byOff map[int]*OpCode) bool {
-	if d == nil {
+	if d == nil || d.constantPoolGetter == nil || len(d.ExceptionTable) == 0 {
 		return false
 	}
 	for _, entry := range d.ExceptionTable {
-		if entry == nil || entry.CatchType == 0 {
-			continue
+		if entry == nil || entry.CatchType == 0 || classNameFromValue(d.constantPoolGetter(int(entry.CatchType))) != "java.lang.Throwable" {
+			return false
 		}
-		op := byOff[int(entry.HandlerPc)]
-		if op == nil || GetStoreIdx(op) < 0 {
-			continue
+		if entry.HandlerPc != d.ExceptionTable[0].HandlerPc {
+			return false
 		}
-		cur := nextOp(op, byOff)
-		for i := 0; i < 4 && cur != nil; i++ {
-			if matchExceptionNew(d, cur) {
-				return true
-			}
-			if GetStoreIdx(cur) >= 0 {
-				break
-			}
-			cur = nextOp(cur, byOff)
+		getter := byOff[int(entry.StartPc)]
+		next := nextOp(getter, byOff)
+		if getter == nil || getter.Instr == nil || (getter.Instr.OpCode != OP_INVOKEVIRTUAL && getter.Instr.OpCode != OP_INVOKEINTERFACE) ||
+			next == nil || next.CurrentOffset != entry.EndPc {
+			return false
 		}
 	}
-	return false
+	store := byOff[int(d.ExceptionTable[0].HandlerPc)]
+	if store == nil || GetStoreIdx(store) < 0 {
+		return false
+	}
+	allocate := nextOp(store, byOff)
+	dup := nextOp(allocate, byOff)
+	messageReceiver := nextOp(dup, byOff)
+	message := nextOp(messageReceiver, byOff)
+	cause := nextOp(message, byOff)
+	ctor := nextOp(cause, byOff)
+	throw := nextOp(ctor, byOff)
+	if !matchExceptionNew(d, allocate) || dup == nil || dup.Instr.OpCode != OP_DUP ||
+		messageReceiver == nil || GetRetrieveIdx(messageReceiver) != GetStoreIdx(store) ||
+		message == nil || message.Instr.OpCode != OP_INVOKEVIRTUAL || len(message.Data) < 2 ||
+		cause == nil || GetRetrieveIdx(cause) != GetStoreIdx(store) || !matchExceptionConstructor(d, ctor) ||
+		throw == nil || throw.Instr.OpCode != OP_ATHROW {
+		return false
+	}
+	m, ok := d.constantPoolGetter(int(Convert2bytesToInt(message.Data))).(*values.JavaClassMember)
+	return ok && m != nil && strings.ReplaceAll(m.Name, "/", ".") == "java.lang.Throwable" &&
+		m.Member == "toString" && m.Description == "()Ljava/lang/String;"
 }
 
 // isCompilerMatchDefault recognizes the compiler-generated default arm of a
