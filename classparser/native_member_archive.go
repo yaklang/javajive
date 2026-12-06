@@ -70,6 +70,7 @@ func (z *JarFS) nativeMemberReader(obj *ClassObject) *ClassObjectDumper {
 		d.nativeCheckedEscapeRecorder = z.sourceConstructorLowering
 	}
 	d.foldSiblingResolver = z.enumSiblingResolver()
+	d.parsedJar = z
 	d.declarationResolver = z.declarationResolver
 	if z.archive != nil && z.archive.budget != nil {
 		d.Work = z.archive.budget.Work()
@@ -145,6 +146,11 @@ func (z *JarFS) originalMemberIndex() *nativeMemberIndex {
 				return fmt.Errorf("member index identity")
 			}
 			referencer := obj.GetClassName()
+			var cachedRaw []byte
+			if !policy.hasArchiveByteLimit() {
+				cachedRaw = raw
+			}
+			z.storeCachedArchiveClass(referencer, obj, cachedRaw, len(raw))
 			record := func(table map[string]map[string]bool, owner string) bool {
 				if table[owner][referencer] {
 					return true
@@ -425,13 +431,9 @@ func (z *JarFS) admitNativeMemberLocal(entry *nativeMemberCacheEntry, obj *Class
 func (z *JarFS) nativeMemberLocalPlan(obj *ClassObject, owner string) *nativeMemberPrepared {
 	root := obj
 	if root == nil || root.GetClassName() != owner {
-		raw, known := z.enumSiblingResolver()(owner)
-		if !known {
-			return nil
-		}
-		var err error
-		root, err = z.nativeMemberReader(obj).parseResolved(raw)
-		if err != nil || root.GetClassName() != owner {
+		var valid bool
+		root, _, _, valid = z.loadCachedArchiveClass(owner, z.nativeMemberReader(obj).Work)
+		if !valid || root == nil || root.GetClassName() != owner {
 			return nil
 		}
 	}
@@ -494,13 +496,8 @@ func (z *JarFS) nativeMemberLookupMode(name string, independent bool) *nativeMem
 	if !strings.Contains(name, "$") {
 		return nil
 	}
-	raw, known := z.enumSiblingResolver()(name)
-	if !known {
-		return nil
-	}
-	reader := z.nativeMemberReader(nil)
-	obj, e := reader.parseResolved(raw)
-	if e != nil || obj.GetClassName() != name {
+	obj, _, _, valid := z.loadCachedArchiveClass(name, z.nativeMemberReader(nil).Work)
+	if !valid || obj == nil || obj.GetClassName() != name {
 		return nil
 	}
 	if _, _, _, known := originalMemberOwner(obj); !known {

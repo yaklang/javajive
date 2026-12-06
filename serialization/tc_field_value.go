@@ -19,10 +19,15 @@ type JavaFieldValue struct {
 }
 
 func (v *JavaFieldValue) Marshal(cfg *MarshalContext) []byte {
+	if v == nil {
+		return nil
+	}
 	var raw []byte
-	//raw = append(raw, v.FieldType)
 	if v.FieldType == JT_OBJECT || v.FieldType == JT_ARRAY {
-		return append(raw, v.Object.Marshal(cfg)...)
+		if v.Object != nil {
+			return append(raw, v.Object.Marshal(cfg)...)
+		}
+		return append(raw, TC_NULL)
 	}
 	raw = append(raw, v.Bytes...)
 	return raw

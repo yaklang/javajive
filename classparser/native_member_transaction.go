@@ -127,16 +127,15 @@ func (z *JarFS) buildNativeMemberTransaction(participants []string) map[string]*
 		if !nativeProofWork(work, 1) {
 			return nil
 		}
-		raw, found := z.enumSiblingResolver()(name)
-		if !found || len(raw) > 2<<20 || int64(len(raw)) > (128<<20)-inputBytes {
+		root, rawLen, found, valid := z.loadCachedArchiveClass(name, work)
+		if !found || !valid || root == nil || rawLen > 2<<20 || int64(rawLen) > (128<<20)-inputBytes {
 			return nil
 		}
-		inputBytes += int64(len(raw))
+		inputBytes += int64(rawLen)
 		if work != nil && work.CheckAlloc(inputBytes) != nil {
 			return nil
 		}
-		root, err := z.nativeMemberReader(nil).parseResolved(raw)
-		if err != nil || root.GetClassName() != name || !nativeMemberTopLevelEvidence(root, work) {
+		if root.GetClassName() != name || !nativeMemberTopLevelEvidence(root, work) {
 			return nil
 		}
 		// Every participant shares the same immutable local admission used by

@@ -1,8 +1,10 @@
 package core
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 
 	"os"
 	"reflect"
@@ -417,6 +419,108 @@ func DecodeOpcodesReadOnly(bytecodes []byte) ([]*OpCode, error) {
 	return opcodes, err
 }
 
+// ScanBytecodeMotion validates and streams every non-NOP JVM instruction in
+// bytecodes without allocating OpCode descriptors or operand copies. The data
+// slice passed to fn aliases bytecodes and must not be mutated or retained.
+func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc uint16, isWide bool, data []byte)) (int, error) {
+	if len(bytecodes) == 0 || len(bytecodes) > 65535 {
+		return 0, fmt.Errorf("invalid Code length %d", len(bytecodes))
+	}
+	pos := 0
+	motionCount := 0
+	isWide := false
+	var wideOffset uint16
+	for pos < len(bytecodes) {
+		current := pos
+		b := bytecodes[pos]
+		pos++
+		instr := instrInfoByByte[b]
+		if instr == nil {
+			return 0, fmt.Errorf("unknow op: %x", b)
+		}
+		if isWide && !LocalAccessOf(instr.OpCode).Wide {
+			return 0, fmt.Errorf("invalid wide opcode %#x at PC %d", instr.OpCode, wideOffset)
+		}
+		if instr.OpCode == OP_WIDE {
+			isWide = true
+			wideOffset = uint16(current)
+			continue
+		}
+		pc := uint16(current)
+		wasWide := false
+		if isWide {
+			wasWide = true
+			pc = wideOffset
+			isWide = false
+		}
+		var data []byte
+		switch instr.HandleName {
+		case "OperationFactoryTableSwitch":
+			pad := 0
+			if overflow := (pc + 1) % 4; overflow != 0 {
+				pad = int(4 - overflow)
+			}
+			if pos+pad+12 > len(bytecodes) {
+				return 0, io.ErrUnexpectedEOF
+			}
+			pos += pad
+			startVal := int32(binary.BigEndian.Uint32(bytecodes[pos+4 : pos+8]))
+			highVal := int32(binary.BigEndian.Uint32(bytecodes[pos+8 : pos+12]))
+			pos += 12
+			targetN := int64(highVal) - int64(startVal) + 1
+			if targetN <= 0 || targetN*4 > int64(len(bytecodes)-pos) {
+				return 0, fmt.Errorf("invalid tableswitch range %d..%d at PC %d", startVal, highVal, pc)
+			}
+			pos += int(targetN * 4)
+		case "OperationFactoryLookupSwitch":
+			pad := 0
+			if overflow := (pc + 1) % 4; overflow != 0 {
+				pad = int(4 - overflow)
+			}
+			if pos+pad+8 > len(bytecodes) {
+				return 0, io.ErrUnexpectedEOF
+			}
+			pos += pad
+			pairN := int32(binary.BigEndian.Uint32(bytecodes[pos+4 : pos+8]))
+			pos += 8
+			if pairN < 0 || int64(pairN)*8 > int64(len(bytecodes)-pos) {
+				return 0, fmt.Errorf("invalid lookupswitch pair count %d at PC %d", pairN, pc)
+			}
+			var previous int32
+			for i := 0; i < int(pairN); i++ {
+				key := int32(binary.BigEndian.Uint32(bytecodes[pos : pos+4]))
+				if i > 0 && key <= previous {
+					return 0, fmt.Errorf("unsorted lookupswitch keys at PC %d", pc)
+				}
+				previous = key
+				pos += 8
+			}
+		default:
+			length := instr.Length
+			if wasWide {
+				length *= 2
+			}
+			if length > 0 {
+				if pos+length > len(bytecodes) {
+					return 0, io.ErrUnexpectedEOF
+				}
+				data = bytecodes[pos : pos+length]
+				pos += length
+			}
+		}
+		if instr.OpCode != OP_NOP {
+			if fn != nil {
+				fn(motionCount, instr.OpCode, pc, wasWide, data)
+			}
+			motionCount++
+		}
+	}
+	if isWide {
+		return 0, fmt.Errorf("truncated wide at PC %d", wideOffset)
+	}
+	return motionCount, nil
+}
+
 func (d *Decompiler) ParseOpcode() (err error) {
 	defer func() {
 		if len(d.opCodes) > 0 {
@@ -473,8 +577,8 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 			break
 		}
 		current := reader.CurrentPos - 1
-		instr, ok := InstrInfos[int(b)]
-		if !ok {
+		instr := instrInfoByByte[b]
+		if instr == nil {
 			return nil, nil, 0, fmt.Errorf("unknow op: %x", b)
 		}
 		if isWide && !LocalAccessOf(instr.OpCode).Wide {
@@ -4759,8 +4863,11 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			}
 			nodeId := getStatementNextIdByOpcodeId(pairs[0].CurrentOpcode.Id)
 			currentNode := idToNode[nodeId]
+			if currentNode == nil {
+				return
+			}
 			v, ok := currentNode.Statement.(*statements.AssignStatement)
-			if !ok {
+			if !ok || v == nil || v.LeftValue == nil {
 				return
 			}
 			dupRef, ok := v.LeftValue.(*values.JavaRef)
@@ -4768,12 +4875,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 				return
 			}
 
-			if len(currentNode.Next) != 1 {
+			if len(currentNode.Next) != 1 || currentNode.Next[0] == nil {
 				return
 			}
 			nextNode := currentNode.Next[0]
 			nextAssign, ok := nextNode.Statement.(*statements.AssignStatement)
-			if !ok {
+			if !ok || nextAssign == nil || nextAssign.LeftValue == nil {
 				return
 			}
 			rightRef, ok := UnpackSoltValue(nextAssign.JavaValue).(*values.JavaRef)
@@ -4786,8 +4893,15 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			// Statement lookup can skip intervening expressions. A reference
 			// store followed by an integer/boolean consumer is not `a = b = v`.
 			// Do not redirect that consumer's assignment to the reference slot.
-			_, sourcePrimitive := val.Type().RawType().(*types.JavaPrimer)
-			_, targetPrimitive := nextAssign.LeftValue.Type().RawType().(*types.JavaPrimer)
+			if val == nil {
+				return
+			}
+			sourceType, leftType, targetType := val.Type(), v.LeftValue.Type(), nextAssign.LeftValue.Type()
+			if sourceType == nil || leftType == nil || targetType == nil {
+				return
+			}
+			_, sourcePrimitive := sourceType.RawType().(*types.JavaPrimer)
+			_, targetPrimitive := targetType.RawType().(*types.JavaPrimer)
 			if sourcePrimitive != targetPrimitive {
 				return
 			}
@@ -4795,7 +4909,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			// converted source type. Collapsing Sub a=v; Base b=v into
 			// a=(b=v) changes the RHS to Base and loses the shared Sub value.
 			// Preserve the separate stores when their declaration views differ.
-			if !reflect.DeepEqual(v.LeftValue.Type().RawType(), nextAssign.LeftValue.Type().RawType()) {
+			if !reflect.DeepEqual(leftType.RawType(), targetType.RawType()) {
 				return
 			}
 			if len(nextNode.Next) != 1 {

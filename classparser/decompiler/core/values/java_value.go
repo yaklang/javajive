@@ -264,6 +264,41 @@ type JavaLiteral struct {
 	JavaType     types.JavaType
 	Data         any
 	Units        []uint16 // lossless; when non-nil, String() uses Units for String/char
+	isString     bool
+}
+
+func isCharLiteralType(t types.JavaType) bool {
+	if t == nil {
+		return false
+	}
+	p, ok := t.RawType().(*types.JavaPrimer)
+	return ok && p != nil && p.Name == types.JavaChar
+}
+
+func isStringLiteralType(t types.JavaType) bool {
+	if t == nil {
+		return false
+	}
+	switch r := t.RawType().(type) {
+	case *types.JavaPrimer:
+		return r != nil && r.Name == types.JavaString
+	case *types.JavaClass:
+		return r != nil && (r.Name == "java.lang.String" || r.Name == "String")
+	}
+	return false
+}
+
+func (j *JavaLiteral) isStringLiteral() bool {
+	if j == nil {
+		return false
+	}
+	if j.isString {
+		return true
+	}
+	if j.Units != nil && !isCharLiteralType(j.JavaType) {
+		return true
+	}
+	return isStringLiteralType(j.JavaType)
 }
 
 // ReplaceVar implements JavaValue.
@@ -303,12 +338,9 @@ func (j *JavaLiteral) String(funcCtx *class_context.ClassContext) string {
 		}
 		defer endValueRender(funcCtx)
 		n := literalExactOutputBytes(j, funcCtx)
-		if j.JavaType != nil {
-			ts := j.JavaType.String(funcCtx)
-			if ts == "java.lang.String" || ts == "String" {
-				if err := funcCtx.CheckAlloc(int64(JavaUnitsStringLiteralCap(literalUnitCount(j.Data, j.Units)))); err != nil {
-					return ""
-				}
+		if j.isStringLiteral() {
+			if err := funcCtx.CheckAlloc(int64(JavaUnitsStringLiteralCap(literalUnitCount(j.Data, j.Units)))); err != nil {
+				return ""
 			}
 		}
 		if err := funcCtx.PreflightOutput(n); err != nil {
@@ -339,7 +371,7 @@ func (j *JavaLiteral) String(funcCtx *class_context.ClassContext) string {
 			return JavaUnitToCharLiteral(u)
 		}
 	}
-	if typeStr == "java.lang.String" || typeStr == "String" {
+	if j.isStringLiteral() || typeStr == "java.lang.String" || typeStr == "String" {
 		if j.Units != nil {
 			return JavaUnitsToStringLiteral(j.Units)
 		}
@@ -399,6 +431,7 @@ func NewJavaLiteral(data any, typ types.JavaType) *JavaLiteral {
 	return &JavaLiteral{
 		JavaType: typ,
 		Data:     data,
+		isString: isStringLiteralType(typ),
 	}
 }
 

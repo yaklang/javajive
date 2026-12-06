@@ -78,7 +78,7 @@ func (r *ClassReader) chargeRead(n int) bool {
 	if !r.failWork(r.work.CheckContext(r.context)) {
 		return false
 	}
-	return r.failWork(r.work.ChargeMany(map[workbudget.Counter]int64{workbudget.CounterReadBytes: int64(n), workbudget.CounterReadOps: 1}))
+	return r.failWork(r.work.ChargeRead(int64(n), 1))
 }
 
 // reserve checks the minimum encoded bytes and bills logical parser objects

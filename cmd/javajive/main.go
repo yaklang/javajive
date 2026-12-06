@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	jj "github.com/yaklang/javajive"
+	"github.com/yaklang/javajive/internal/utils"
 )
 
 const version = jj.Version
@@ -28,6 +29,13 @@ func main() {
 	}
 	cmd := os.Args[1]
 	args := os.Args[2:]
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
+			fmt.Fprintf(os.Stderr, "error: javajive %s (%s): internal panic: %v [%s]\n", version, cmd, recovered, loc)
+			os.Exit(1)
+		}
+	}()
 
 	var err error
 	switch cmd {
@@ -86,10 +94,10 @@ Run "javajive <command> -h" for command-specific options.
 func cmdDecompile(args []string) error {
 	fs := newFlagSet("decompile")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: javajive decompile [-o out] [-q|--quiet] [--log-level level] [-analysis-budget N] [--mode compatibility|precision] [--structured] [--retain-unproved] [--best-effort | --stub-methods-only] <file|dir>")
+		fmt.Fprintln(fs.Output(), "usage: javajive decompile [-o out] [-q|--quiet] [--log-level level] [-analysis-budget N] [--mode compatibility|precision] [--structured] [--retain-unproved] [--strict | --best-effort | --stub-methods-only] <file|dir>")
 		fmt.Fprintln(fs.Output(), "Decompile .class, Java archives (.jar/.war/.ear/.aar/.par/.jmod/.zip), JDK runtime images (.jimage / lib/modules), DEX/APK/APKS/XAPK/APKM/AAB, or a directory of .class files.")
-		fmt.Fprintln(fs.Output(), "Android containers and DEX default to <input>.src; --structured applies to Java archives and JImage.")
-		fmt.Fprintln(fs.Output(), "--best-effort applies full DEX/Android recovery and retains unproved R8 source in compatibility mode. In precision mode, use --retain-unproved to opt in. --stub-methods-only keeps the narrower recognized-method policy.")
+		fmt.Fprintln(fs.Output(), "Android containers and DEX default to <input>.src with resilient recovery; --structured applies to Java archives and JImage.")
+		fmt.Fprintln(fs.Output(), "Archives default to precision mode with retained readable fallback. Pass --strict to fail fast on DEX/Android errors and disable unproved-source retention.")
 		fs.PrintDefaults()
 	}
 	out := fs.String("o", "", "output file (for a .class) or directory (for archives/DEX/APK/dirs); default: stdout / <input>.src")
@@ -97,7 +105,8 @@ func cmdDecompile(args []string) error {
 	modeFlag := fs.String("mode", "", "class decompilation mode: compatibility or precision")
 	structured := fs.Bool("structured", false, "for archives: emit sources/, resources/, and preserved nested archives/ views")
 	retainUnproved := fs.Bool("retain-unproved", false, "retain readable source when R8/obfuscation strips javac proof metadata")
-	bestEffort := fs.Bool("best-effort", false, "for DEX/Android: recover method/class failures and emit a traceable partial result")
+	strict := fs.Bool("strict", false, "fail fast on DEX/Android errors and disable unproved-source retention")
+	bestEffort := fs.Bool("best-effort", false, "for DEX/Android: recover method/class failures and emit a traceable partial result (default for CLI)")
 	stubMethodsOnly := fs.Bool("stub-methods-only", false, "for DEX/Android: only stub recognized unsupported methods")
 	logOpts := bindLogFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -122,7 +131,7 @@ func cmdDecompile(args []string) error {
 		return fmt.Errorf("invalid --mode %q: expected %q or %q", *modeFlag, jj.Compatibility, jj.Precision)
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("decompile requires exactly one input path\nusage: javajive decompile [-o out] [--best-effort | --stub-methods-only] <file|dir>")
+		return fmt.Errorf("decompile requires exactly one input path\nusage: javajive decompile [-o out] [--strict | --best-effort | --stub-methods-only] <file|dir>")
 	}
 	input := fs.Arg(0)
 
@@ -132,7 +141,13 @@ func cmdDecompile(args []string) error {
 	}
 
 	if info.IsDir() {
-		return decompileDir(input, *out, *budget, *retainUnproved, mode)
+		effectiveMode := mode
+		effectiveRetain := *retainUnproved
+		if effectiveMode == "" && !*strict {
+			effectiveMode = jj.Precision
+			effectiveRetain = true
+		}
+		return decompileDir(input, *out, *budget, effectiveRetain, effectiveMode)
 	}
 
 	kind, err := jj.ClassifyInputFile(input)
@@ -148,19 +163,22 @@ func cmdDecompile(args []string) error {
 		if dst == "" {
 			dst = input + ".src"
 		}
+		if *strict && (*bestEffort || *stubMethodsOnly) {
+			return fmt.Errorf("--strict cannot be combined with --best-effort or --stub-methods-only")
+		}
 		if *bestEffort && *stubMethodsOnly {
 			return fmt.Errorf("--best-effort and --stub-methods-only are mutually exclusive")
 		}
-		policy := jj.DexFailureStrict
-		if *bestEffort {
-			policy = jj.DexFailureRecover
+		policy := jj.DexFailureRecover
+		if *strict {
+			policy = jj.DexFailureStrict
 		} else if *stubMethodsOnly {
 			policy = jj.DexFailureStubUnsupportedMethods
 		}
 		detailed, err := jj.DecompileDEXFileWithArchiveOptions(input, dst, jj.DexConvertOptions{Policy: policy}, jj.ArchiveOptions{
 			Mode:                 mode,
 			MaxAnalysisUpdates:   *budget,
-			RetainUnprovedSource: *retainUnproved || (policy == jj.DexFailureRecover && mode != jj.Precision),
+			RetainUnprovedSource: *retainUnproved || (!*strict && policy == jj.DexFailureRecover && mode != jj.Precision),
 		})
 		if err != nil {
 			return err
@@ -181,31 +199,32 @@ func cmdDecompile(args []string) error {
 		if dst == "" {
 			dst = input + ".src"
 		}
-		if *structured || *retainUnproved || mode != "" {
-			report, err := jj.DecompileArchiveWithOptions(input, dst, jj.ArchiveOptions{
-				Structured:           *structured,
-				Mode:                 mode,
-				MaxAnalysisUpdates:   *budget,
-				RetainUnprovedSource: *retainUnproved,
-			})
-			if err != nil {
-				return err
+		effectiveMode := mode
+		effectiveRetain := *retainUnproved
+		if effectiveMode == "" {
+			effectiveMode = jj.Precision
+			if !*strict {
+				effectiveRetain = true
 			}
-			if !suppressSummary {
-				if *structured {
-					fmt.Fprintf(os.Stderr, "decompiled %s archive %q -> %q (%d entries, %d nested archives)\n",
-						kind, input, dst, len(report.Entries), len(report.Archives))
-				} else {
-					fmt.Fprintf(os.Stderr, "decompiled %s archive %q -> %q\n", kind, input, dst)
-				}
-			}
-			return nil
+		} else if *strict {
+			effectiveRetain = false
 		}
-		if err := jj.DecompileArchiveWithAnalysisBudget(input, dst, *budget); err != nil {
+		report, err := jj.DecompileArchiveWithOptions(input, dst, jj.ArchiveOptions{
+			Structured:           *structured,
+			Mode:                 effectiveMode,
+			MaxAnalysisUpdates:   *budget,
+			RetainUnprovedSource: effectiveRetain,
+		})
+		if err != nil {
 			return err
 		}
 		if !suppressSummary {
-			fmt.Fprintf(os.Stderr, "decompiled %s archive %q -> %q\n", kind, input, dst)
+			if *structured {
+				fmt.Fprintf(os.Stderr, "decompiled %s archive %q -> %q (%d entries, %d nested archives)\n",
+					kind, input, dst, len(report.Entries), len(report.Archives))
+			} else {
+				fmt.Fprintf(os.Stderr, "decompiled %s archive %q -> %q\n", kind, input, dst)
+			}
 		}
 		return nil
 	}
@@ -214,7 +233,15 @@ func cmdDecompile(args []string) error {
 	if err != nil {
 		return err
 	}
-	src, err := decompileClassBytes(data, *budget, *retainUnproved, mode)
+	effectiveMode := mode
+	effectiveRetain := *retainUnproved
+	if effectiveMode == "" && !*strict {
+		effectiveMode = jj.Precision
+		effectiveRetain = true
+	} else if *strict {
+		effectiveRetain = false
+	}
+	src, err := decompileClassBytes(data, *budget, effectiveRetain, effectiveMode)
 	if err != nil {
 		return err
 	}
@@ -287,13 +314,14 @@ func decompileDir(dir, out string, budget int, retainUnproved bool, mode jj.Deco
 func cmdDexToJar(args []string) error {
 	fs := newFlagSet("dex2jar")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: javajive dex2jar -o output.jar [-q|--quiet] [--log-level level] [--best-effort | --stub-methods-only] input.dex|input.apk|input.apks|input.xapk|input.apkm|input.aab")
+		fmt.Fprintln(fs.Output(), "usage: javajive dex2jar -o output.jar [-q|--quiet] [--log-level level] [--strict | --best-effort | --stub-methods-only] input.dex|input.apk|input.apks|input.xapk|input.apkm|input.aab")
 		fmt.Fprintln(fs.Output(), "Convert the supported DEX subset in a DEX/APK/APKS/XAPK/APKM/AAB input to a deterministic JAR.")
-		fmt.Fprintln(fs.Output(), "--best-effort adds class-shell recovery; --stub-methods-only only stubs recognized unsupported methods. Input and resource failures still abort.")
+		fmt.Fprintln(fs.Output(), "Defaults to resilient recovery (--best-effort); pass --strict to fail fast on any unsupported method/class, or --stub-methods-only for the narrower recognized-method policy. Container/header and resource failures still abort.")
 		fs.PrintDefaults()
 	}
 	out := fs.String("o", "", "output JAR path (required)")
-	bestEffort := fs.Bool("best-effort", false, "recover method/class failures and emit a traceable partial JAR")
+	strict := fs.Bool("strict", false, "fail fast on any unsupported or unrecoverable DEX method/class")
+	bestEffort := fs.Bool("best-effort", false, "recover method/class failures and emit a traceable partial JAR (default for CLI)")
 	stubMethodsOnly := fs.Bool("stub-methods-only", false, "only stub recognized unsupported methods")
 	logOpts := bindLogFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -305,18 +333,21 @@ func cmdDexToJar(args []string) error {
 	}
 	defer restoreLog()
 	if fs.NArg() != 1 || *out == "" {
-		return fmt.Errorf("dex2jar requires -o <output.jar> and one input path\nusage: javajive dex2jar -o output.jar [--best-effort | --stub-methods-only] input.dex|input.apk|input.apks|input.xapk|input.apkm|input.aab")
+		return fmt.Errorf("dex2jar requires -o <output.jar> and one input path\nusage: javajive dex2jar -o output.jar [--strict | --best-effort | --stub-methods-only] input.dex|input.apk|input.apks|input.xapk|input.apkm|input.aab")
 	}
 	kind, _ := jj.ClassifyInputFile(fs.Arg(0))
 	if kind == "" {
 		kind = jj.ContainerUnknown
 	}
+	if *strict && (*bestEffort || *stubMethodsOnly) {
+		return fmt.Errorf("--strict cannot be combined with --best-effort or --stub-methods-only")
+	}
 	if *bestEffort && *stubMethodsOnly {
 		return fmt.Errorf("--best-effort and --stub-methods-only are mutually exclusive")
 	}
-	policy := jj.DexFailureStrict
-	if *bestEffort {
-		policy = jj.DexFailureRecover
+	policy := jj.DexFailureRecover
+	if *strict {
+		policy = jj.DexFailureStrict
 	} else if *stubMethodsOnly {
 		policy = jj.DexFailureStubUnsupportedMethods
 	}

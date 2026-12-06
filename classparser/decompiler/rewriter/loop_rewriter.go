@@ -1062,6 +1062,12 @@ func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, pr
 			}
 			continue
 		}
+		if monitorPath := protectedMonitorLoopExitNodes(tr, circleNode, finalSet); len(monitorPath) > 0 {
+			for _, node := range monitorPath {
+				finalSet.Add(node)
+			}
+			continue
+		}
 
 		end := tr.ProtectedEnd
 		if end == nil {
@@ -1519,6 +1525,18 @@ func searchCircleEndNodeInBody(circleNode *core.Node, loopStart *core.Node, elem
 		// the loop imposes that effect on the other successful exit too.
 		if shared := ownedSharedLoopExit(outNodes, circleNode, domTree); shared != nil {
 			return shared
+		}
+		var nonTerminalOut []*core.Node
+		for _, out := range outNodes {
+			if IsEndNode(out) || exclusiveTerminalLoopBranchWithLive(out, circleNode, domTree, live) {
+				continue
+			}
+			nonTerminalOut = append(nonTerminalOut, out)
+		}
+		if len(nonTerminalOut) >= 2 && len(nonTerminalOut) < len(outNodes) {
+			if shared := ownedSharedLoopExitWithOptions(nonTerminalOut, circleNode, domTree, true); shared != nil {
+				return shared
+			}
 		}
 		var headerOut []*core.Node
 		for _, n := range loopStart.Next {

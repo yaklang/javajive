@@ -51,6 +51,10 @@ type JarFS struct {
 	nativeAnonymousMu         sync.Mutex
 	nativeAnonymousCache      map[string]*nativeAnonymousCacheEntry
 	nativeAnonymousBytes      int64
+	parsedClassMu             sync.RWMutex
+	parsedClasses             map[string]*jarParsedClassEntry
+	parsedByHash              map[[32]byte]*ClassObject
+	parsedClassBytes          int64
 	*filesys.ZipFS
 	jarCache               *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
 	recursiveParse         bool // 是否递归解析嵌套的jar文件，默认为true
@@ -324,6 +328,7 @@ func (z *JarFS) dumpParsedArchiveClass(name string, data []byte, cf *ClassObject
 		d.nativeMemberLookup = z.nativeMemberLookup
 	}
 	d.foldSiblingResolver = z.enumSiblingResolver()
+	d.parsedJar = z
 	if root, known := desugaredArchiveRoot(name, cf.GetClassName()); known && root != "" {
 		d.archiveDeclarationResolver = z.desugaredRootResolver(root)
 	}
@@ -449,11 +454,7 @@ func isClassResourceError(err error) bool {
 // "pkg/Outer$1") from the underlying zip, feeding enum constant-body folding.
 func (z *JarFS) enumSiblingResolver() func(internalName string) ([]byte, bool) {
 	return func(internalName string) ([]byte, bool) {
-		raw, err := z.readJarEntry(internalName + ".class")
-		if err != nil || len(raw) == 0 {
-			return nil, false
-		}
-		return raw, true
+		return z.readCachedSiblingRaw(internalName)
 	}
 }
 
@@ -702,10 +703,46 @@ func (z *JarFS) GetNestedJarFS(jarPath string) (*JarFS, error) {
 	return nested, nil
 }
 
-// Close releases the outer archive handle. Nested archives are memory-backed
-// views owned by this JarFS and do not hold independent file descriptors.
+// Close releases the outer archive handle and drops in-memory per-archive caches
+// so long-running hosts do not retain megabytes of parsed classes if a closed
+// JarFS reference outlives the decompilation call.
 func (z *JarFS) Close() error {
-	if z == nil || z.ZipFS == nil {
+	if z == nil {
+		return nil
+	}
+	z.parsedClassMu.Lock()
+	z.parsedClasses = nil
+	z.parsedByHash = nil
+	z.parsedClassBytes = 0
+	z.parsedClassMu.Unlock()
+
+	z.nativeMembersMu.Lock()
+	z.nativeMembersCache = nil
+	z.nativeMemberTransactions = nil
+	z.nativeMembersBytes = 0
+	z.nativeMembersMu.Unlock()
+
+	z.nativeAnonymousMu.Lock()
+	z.nativeAnonymousCache = nil
+	z.nativeAnonymousBytes = 0
+	z.nativeAnonymousMu.Unlock()
+
+	z.releaseViewsMu.Lock()
+	views := z.releaseViews
+	z.releaseViews = nil
+	z.releaseViewsMu.Unlock()
+	for _, v := range views {
+		if v != nil && v != z {
+			v.parsedClassMu.Lock()
+			v.parsedClasses = nil
+			v.parsedByHash = nil
+			v.parsedClassBytes = 0
+			v.parsedClassMu.Unlock()
+		}
+	}
+	z.desugaredSources.Store(nil)
+
+	if z.ZipFS == nil {
 		return nil
 	}
 	return z.ZipFS.Close()

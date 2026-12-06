@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	javaclassparser "github.com/yaklang/javajive/classparser"
 	"github.com/yaklang/javajive/internal/filesys"
 	"github.com/yaklang/javajive/internal/inputkind"
+	"github.com/yaklang/javajive/internal/log"
+	"github.com/yaklang/javajive/internal/utils"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 const (
@@ -50,7 +54,14 @@ func decompileArchiveStructured(from, to string, options ArchiveOptions) (Archiv
 
 	var report ArchiveReport
 	usedFold := &caseFoldPaths{}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = decompilerOwner.Close()
+		}
+	}()
 	exportErr := exportStructuredArchive(to, decompiler, "", 0, options.MaxAnalysisUpdates, options.RetainUnprovedSource, usedFold, &report)
+	closed = true
 	closeErr := decompilerOwner.Close()
 	if exportErr != nil {
 		return ArchiveReport{}, exportErr
@@ -160,23 +171,91 @@ func exportNestedArchive(root string, parent *javaclassparser.JarFS, entryPath, 
 	payload := inputkind.StripJMODHeader(raw)
 	nestedZip, err := filesys.NewZipFSRawWithOptions(bytes.NewReader(payload), int64(len(payload)), parentZip.NestedArchiveOptions(depth)...)
 	if err != nil {
+		if retainUnproved && !workbudget.Is(err) {
+			log.Warnf("open nested archive %q failed: %v", provenance, err)
+			report.Entries = append(report.Entries, ArchiveEntryReport{
+				Kind:       "failed",
+				SourcePath: provenance,
+				Archive:    parentArchive,
+				Size:       int64(len(raw)),
+				Status:     javaclassparser.ClassDecompileFallback,
+				Diagnostics: []javaclassparser.DecompileDiagnostic{{
+					Code:    "corrupt_nested_archive",
+					Message: err.Error(),
+				}},
+			})
+			return nil
+		}
 		return fmt.Errorf("open nested archive %q: %w", provenance, err)
 	}
 	nestedDecompiler := javaclassparser.NewJarFS(nestedZip)
+	defer nestedDecompiler.Close()
 	nestedDecompiler.SetAnalysisBudget(maxAnalysisUpdates)
 	nestedDecompiler.SetRetainUnprovedSource(retainUnproved)
 	nestedDecompiler.SetDecompileMode(parent.DecompileMode())
 	nestedDecompiler.SetEnableRecoveryEvidence(parent.RecoveryEvidenceEnabled())
 	if err := exportStructuredArchive(root, nestedDecompiler, provenance, depth, maxAnalysisUpdates, retainUnproved, usedFold, report); err != nil {
+		if retainUnproved && !workbudget.Is(err) {
+			log.Warnf("walk nested archive %q failed: %v", provenance, err)
+			report.Entries = append(report.Entries, ArchiveEntryReport{
+				Kind:       "failed",
+				SourcePath: provenance,
+				Archive:    parentArchive,
+				Size:       int64(len(raw)),
+				Status:     javaclassparser.ClassDecompileFallback,
+				Diagnostics: []javaclassparser.DecompileDiagnostic{{
+					Code:    "nested_archive_walk_failed",
+					Message: err.Error(),
+				}},
+			})
+			return nil
+		}
 		return err
 	}
 	return nil
 }
 
-func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryPath, archivePath string, retainUnproved bool, usedFold *caseFoldPaths, report *ArchiveReport) error {
+func exportStructuredFile(root string, decompiler *javaclassparser.JarFS, entryPath, archivePath string, retainUnproved bool, usedFold *caseFoldPaths, report *ArchiveReport) (retErr error) {
+	prov := provenancePath(archivePath, entryPath)
+	defer func() {
+		if r := recover(); r != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
+			msg := fmt.Sprintf("panic exporting archive entry %q: %v [%s]", prov, r, loc)
+			if retainUnproved {
+				log.Warnf("%s", msg)
+				report.Entries = append(report.Entries, ArchiveEntryReport{
+					Kind:       "failed",
+					SourcePath: prov,
+					Archive:    archivePath,
+					Status:     javaclassparser.ClassDecompileFallback,
+					Diagnostics: []javaclassparser.DecompileDiagnostic{{
+						Code:    "internal_panic",
+						Message: msg,
+					}},
+				})
+				retErr = nil
+				return
+			}
+			retErr = fmt.Errorf("%s", msg)
+		}
+	}()
 	outcome, err := decompiler.ReadClassOutcome(entryPath)
 	if err != nil {
-		return fmt.Errorf("read archive entry %q: %w", provenancePath(archivePath, entryPath), err)
+		if retainUnproved && !workbudget.Is(err) {
+			log.Warnf("read archive entry %q failed: %v", prov, err)
+			report.Entries = append(report.Entries, ArchiveEntryReport{
+				Kind:       "failed",
+				SourcePath: prov,
+				Archive:    archivePath,
+				Status:     javaclassparser.ClassDecompileFallback,
+				Diagnostics: []javaclassparser.DecompileDiagnostic{{
+					Code:    "entry_failed",
+					Message: err.Error(),
+				}},
+			})
+			return nil
+		}
+		return fmt.Errorf("read archive entry %q: %w", prov, err)
 	}
 	data := outcome.Source
 	if outcome.Folded {
@@ -229,10 +308,7 @@ func writeStructuredFile(root, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	parent, err := SafeJoin(root, path.Dir(name))
-	if err != nil {
-		return err
-	}
+	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}

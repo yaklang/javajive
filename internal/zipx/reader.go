@@ -12,6 +12,7 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 )
 
@@ -140,13 +141,20 @@ func (f *File) Open() (rc io.ReadCloser, err error) {
 	}
 	// If f is encrypted, CompressedSize64 includes salt, pwvv, encrypted data,
 	// and auth code lengths
+	if f.CompressedSize64 > math.MaxInt64 {
+		err = ErrFormat
+		return
+	}
 	size := int64(f.CompressedSize64)
 	var r io.Reader
 	rr := io.NewSectionReader(f.zipr, f.headerOffset+bodyOffset, size)
 	// check for encryption
 	if f.IsEncrypted() {
-
 		if f.ae == 0 {
+			if f.password == nil {
+				err = ErrPassword
+				return
+			}
 			if r, err = ZipCryptoDecryptor(rr, f.password()); err != nil {
 				return
 			}

@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
-	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -158,12 +157,11 @@ func nativeMemberPrivatePermissionClosed(p *nativeMemberFamily, resolve func(str
 					return false
 				}
 				seen = true
-				decoder := core.NewDecompiler(code.Code, func(index int) values.JavaValue { return GetValueFromCP(caller.ConstantPool, index) })
-				decoder.Work = work
-				if decoder.ParseOpcode() != nil {
+				opcodes, _, decoded := decodeReadOnlyOpcodesCached(code.Code)
+				if !decoded {
 					return false
 				}
-				for _, op := range decoder.Opcodes() {
+				for _, op := range opcodes {
 					if op == nil || op.Instr == nil || !nativeProofWork(work, 1) {
 						return false
 					}

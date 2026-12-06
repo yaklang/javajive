@@ -170,3 +170,167 @@ func protectedRetryClosedRegion(region, header *core.Node, cyclic *utils2.Set[*c
 	}
 	return &protectedRetryRegion{path: path, continuation: continuation}
 }
+
+// protectedMonitorLoopExitNodes keeps a synchronized break-exit arm inside its
+// enclosing loop body up through the matching monitor_exit. Without this,
+// natural-loop reverse reachability treats the break arm as post-loop code,
+// splits the synchronized block across the loop boundary, and strands a raw
+// monitor_exit statement outside the loop.
+func protectedMonitorLoopExitNodes(region, header *core.Node, cyclic *utils2.Set[*core.Node]) []*core.Node {
+	if region == nil || header == nil || cyclic == nil || !cyclic.Has(region) {
+		return nil
+	}
+	middle, ok := region.Statement.(*statements.MiddleStatement)
+	if !ok || middle == nil || middle.Flag != statements.MiddleTryStart || len(region.Next) != 2 {
+		return nil
+	}
+	var start, handler *core.Node
+	for _, next := range region.Next {
+		if next == nil {
+			return nil
+		}
+		if next.IsCatchStart {
+			handler = next
+		} else {
+			start = next
+		}
+	}
+	if start == nil || handler == nil || handler.CatchHandler == nil || !handler.CatchHandler.CatchAll {
+		return nil
+	}
+	owner := -1
+	for _, src := range region.Source {
+		if src == nil || !cyclic.Has(src) {
+			continue
+		}
+		if ms, ok := src.Statement.(*statements.MiddleStatement); ok && ms != nil && ms.Flag == "monitor_enter" {
+			if _, o, known := ms.OriginalMonitor(); known {
+				owner = o
+				break
+			}
+		}
+	}
+	if owner < 0 {
+		return nil
+	}
+	ranges, ok := canonicalHandlerRanges(handler.CatchHandler.ProtectedRanges)
+	if !ok || len(ranges) == 0 {
+		return nil
+	}
+	covered := func(pc int) bool { return finallyContains(ranges, pc) }
+	isMatchingExit := func(n *core.Node) bool {
+		if n == nil {
+			return false
+		}
+		ms, ok := n.Statement.(*statements.MiddleStatement)
+		if !ok || ms == nil || ms.Flag != "monitor_exit" {
+			return false
+		}
+		_, paired, known := ms.OriginalMonitor()
+		return known && paired == owner
+	}
+
+	// Collect non-cyclic exit arms reachable from monitor-held cyclic nodes.
+	visitedCyclic := map[*core.Node]bool{}
+	queue := []*core.Node{start}
+	var extra []*core.Node
+	added := map[*core.Node]bool{}
+
+	collectArm := func(seed *core.Node) ([]*core.Node, bool) {
+		armState := map[*core.Node]uint8{}
+		var armNodes []*core.Node
+		exits := 0
+		var walk func(*core.Node) bool
+		walk = func(n *core.Node) bool {
+			if n == nil || n == header || n == region || n.IsCatchStart {
+				return false
+			}
+			if cyclic.Has(n) {
+				return true
+			}
+			switch armState[n] {
+			case 1:
+				return false // cycle outside cyclic body
+			case 2:
+				return true
+			}
+			if len(armState) >= 64 {
+				return false
+			}
+			armState[n] = 1
+			if isMatchingExit(n) {
+				exits++
+				armNodes = append(armNodes, n)
+				armState[n] = 2
+				return true
+			}
+			if ms, ok := n.Statement.(*statements.MiddleStatement); ok && ms != nil && ms.Flag == "monitor_enter" {
+				return false
+			}
+			if _, isGoto := n.Statement.(*statements.GOTOStatement); isGoto && len(n.Next) == 1 {
+				if !walk(n.Next[0]) {
+					return false
+				}
+				armNodes = append(armNodes, n)
+				armState[n] = 2
+				return true
+			}
+			if !n.HasOriginPC || !covered(n.OriginPC) || len(n.Next) == 0 {
+				return false
+			}
+			for _, nxt := range loopAnalysisSuccessors(n) {
+				if !walk(nxt) {
+					return false
+				}
+			}
+			armNodes = append(armNodes, n)
+			armState[n] = 2
+			return true
+		}
+		if !walk(seed) || exits == 0 {
+			return nil, false
+		}
+		return armNodes, true
+	}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == nil || cur == header || cur.IsCatchStart || visitedCyclic[cur] {
+			continue
+		}
+		if len(visitedCyclic) >= 256 {
+			break
+		}
+		visitedCyclic[cur] = true
+		if isMatchingExit(cur) {
+			continue
+		}
+		if !cyclic.Has(cur) {
+			continue
+		}
+		for _, nxt := range loopAnalysisSuccessors(cur) {
+			if nxt == nil || nxt == header || nxt.IsCatchStart {
+				continue
+			}
+			if cyclic.Has(nxt) {
+				if !visitedCyclic[nxt] {
+					queue = append(queue, nxt)
+				}
+				continue
+			}
+			if added[nxt] {
+				continue
+			}
+			if armNodes, valid := collectArm(nxt); valid {
+				for _, an := range armNodes {
+					if !added[an] {
+						added[an] = true
+						extra = append(extra, an)
+					}
+				}
+			}
+		}
+	}
+	return extra
+}

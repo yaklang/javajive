@@ -21,6 +21,9 @@ func (j *JavaReference) GetHandle() uint64 {
 }
 
 func (j *JavaReference) Marshal(cfg *MarshalContext) []byte {
+	if j == nil {
+		return nil
+	}
 	return append([]byte{TC_REFERENCE}, j.Value...)
 }
 

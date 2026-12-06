@@ -16,9 +16,12 @@ type ParseWarning struct {
 
 // File is one DEX file, either standalone or embedded in an archive.
 type File struct {
-	Entry         string
-	Header        Header
-	Strings       []string
+	Entry   string
+	Header  Header
+	Strings []string
+	// StringUnits stores lossless UTF-16 code units for DEX strings containing
+	// unpaired surrogates that cannot be represented losslessly as Go UTF-8 strings.
+	StringUnits   map[uint32][]uint16
 	Types         []Type
 	Protos        []Proto
 	Fields        []FieldID
@@ -31,7 +34,8 @@ type File struct {
 
 // Application is an ordered collection of DEX files.
 type Application struct {
-	Files []*File
+	Files         []*File
+	ParseWarnings []ParseWarning
 }
 
 type Header struct {

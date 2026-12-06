@@ -2,6 +2,7 @@ package javaclassparser
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -220,8 +221,39 @@ func (c *ClassObjectDumper) consultResolverForCancel() error {
 // reads. Parsing failure remains sticky even when a best-effort lookup returns
 // "not found" to its caller.
 func (c *ClassObjectDumper) parseResolved(data []byte) (*ClassObject, error) {
+	return c.parseResolvedNamed("", data)
+}
+
+func (c *ClassObjectDumper) parseResolvedNamed(internalName string, data []byte) (*ClassObject, error) {
 	if err := c.checkWork(); err != nil {
 		return nil, err
+	}
+	if c.parsedJar != nil && !c.Work.HasReadLimits() && len(data) > 0 && len(data) <= jarParsedClassMaxEntryBytes {
+		if internalName != "" {
+			if cached := c.parsedJar.lookupParsedByNameRaw(internalName, data); cached != nil {
+				return cached, nil
+			}
+		}
+		sum := sha256.Sum256(data)
+		if cached := c.parsedJar.lookupParsedByHash(sum); cached != nil {
+			if internalName != "" && cached.GetClassName() == internalName {
+				c.parsedJar.attachParsedByNameRaw(internalName, data, cached)
+			}
+			return cached, nil
+		}
+		reader, err := NewClassReaderWithBudget(data, c.Work)
+		if err != nil {
+			return nil, err
+		}
+		reader.context = c.options.Context
+		obj, err := parseWithReader(reader)
+		if err == nil && obj != nil {
+			c.parsedJar.storeParsedByHash(sum, obj, len(data))
+			if internalName != "" && obj.GetClassName() == internalName {
+				c.parsedJar.attachParsedByNameRaw(internalName, data, obj)
+			}
+		}
+		return obj, err
 	}
 	reader, err := NewClassReaderWithBudget(data, c.Work)
 	if err != nil {

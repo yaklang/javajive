@@ -82,6 +82,28 @@ func localSlot(code *OpCode, read bool) int {
 }
 func GetRetrieveIdx(code *OpCode) int { return localSlot(code, true) }
 func GetStoreIdx(code *OpCode) int    { return localSlot(code, false) }
+
+// StoreSlotFromRaw returns the local variable slot written by a raw decoded
+// store instruction, matching GetStoreIdx without requiring an *OpCode.
+func StoreSlotFromRaw(opcode int, isWide bool, data []byte) int {
+	access := LocalAccessOf(opcode)
+	if !access.Write {
+		return -1
+	}
+	if isWide {
+		if !access.Wide || len(data) < 2 {
+			return -1
+		}
+		return int(binary.BigEndian.Uint16(data))
+	}
+	if access.Slot >= 0 {
+		return access.Slot
+	}
+	if len(data) == 0 {
+		return -1
+	}
+	return int(data[0])
+}
 func GetReverseOp(op string) string {
 	switch op {
 	case values.EQ:

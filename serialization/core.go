@@ -153,6 +153,13 @@ func jtToVerbose(r byte) string {
 	}
 }
 
+func clearTypedNil(v JavaSerializable, err error) (JavaSerializable, error) {
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 /*******************
  * Read a classDesc from the data stream.
  *
@@ -163,6 +170,10 @@ func jtToVerbose(r byte) string {
  *	TC_REFERENCE		(0x71)
  ******************/
 func (p *JavaSerializationParser) readClassDesc(r io.Reader) (JavaSerializable, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	raw, err := ReadByte(r)
 	if err != nil {
 		if err == io.EOF {
@@ -174,31 +185,13 @@ func (p *JavaSerializationParser) readClassDesc(r io.Reader) (JavaSerializable, 
 	}
 	switch raw[0] {
 	case TC_CLASSDESC:
-		return p.readTC_CLASSDESC(r)
+		return clearTypedNil(p.readTC_CLASSDESC(r))
 	case TC_PROXYCLASSDESC:
-		return p.readTC_PROXYCLASSDESC(r)
+		return clearTypedNil(p.readTC_PROXYCLASSDESC(r))
 	case TC_NULL:
-		return p.readTC_NULL(r)
+		return clearTypedNil(p.readTC_NULL(r))
 	case TC_REFERENCE:
-		refHandler, err := p.readPrevObject(r)
-		return refHandler, err
-		//if err != nil {
-		//	return nil, err
-		//}
-		//refHandleValue := refHandler.GetHandle()
-		//for _, desc := range p.ClassDescriptions {
-		//	for index, details := range desc.Items {
-		//		if details.Handle == refHandleValue {
-		//			descGroup, err := desc.GetDescByIndex(index)
-		//			if err != nil {
-		//				return nil, err
-		//			}
-		//			descGroup.FromJavaReference = true
-		//			return descGroup, nil
-		//		}
-		//	}
-		//}
-		//return nil, utils.Errorf("cannot found handler[0x%v] from existed class details", codec.EncodeToHex(refHandler.Value))
+		return clearTypedNil(p.readPrevObject(r))
 	default:
 		return nil, utils.Errorf("unsupported classDesc: %v", codec.EncodeToHex(raw))
 	}
@@ -262,11 +255,14 @@ func (p *JavaSerializationParser) readProxyClassDescInfo(r io.Reader, c *JavaCla
 	if err != nil {
 		return err
 	}
+	if ifCount < 0 || ifCount > maxSerialCollectionLen {
+		return utils.Errorf("TC_PROXYCLASSDESC invalid interface count %d", ifCount)
+	}
 
 	p.debug("Interface count - %v - 0x%v", ifCount, IntTo4Bytes(ifCount))
 	p.increaseIndent()
 	var interfaceNames []string
-	for keyIndex := range make([]byte, ifCount) {
+	for keyIndex := 0; keyIndex < ifCount; keyIndex++ {
 		p.debug("%v", keyIndex)
 		p.increaseIndent()
 		str, err := p.readStringUTF(r)
@@ -335,6 +331,10 @@ func (p *JavaSerializationParser) readSuperClassDesc(r io.Reader) (JavaSerializa
 }
 
 func (p *JavaSerializationParser) readClassAnnotation(r io.Reader, c *JavaClassDesc) error {
+	if err := p.enterDepth(); err != nil {
+		return err
+	}
+	defer p.leaveDepth()
 
 	p.debug("classAnnotations")
 	p.increaseIndent()
@@ -442,7 +442,7 @@ func (p *JavaSerializationParser) readClassDescInfo(r io.Reader, c *JavaClassDes
 
 	err = p.readClassAnnotation(r, c)
 	if err != nil {
-		return nil
+		return err
 	}
 	result, err := p.readSuperClassDesc(r)
 	if err != nil {
@@ -485,6 +485,9 @@ func (p *JavaSerializationParser) readFields(r io.Reader, c *JavaClassDesc) erro
 	if err != nil {
 		return err
 	}
+	if i < 0 || i > maxSerialCollectionLen {
+		return utils.Errorf("TC_CLASSDESC invalid field count %d", i)
+	}
 	p.debug("fieldCount: %v", i)
 
 	c.Detail.Fields.FieldCount = i
@@ -493,7 +496,7 @@ func (p *JavaSerializationParser) readFields(r io.Reader, c *JavaClassDesc) erro
 		p.increaseIndent()
 		defer p.decreaseIndent()
 
-		for index := range make([]int, i) {
+		for index := 0; index < i; index++ {
 			p.debug("%v: ", index)
 			p.increaseIndent()
 			err := p.readFieldDesc(r, c)
@@ -595,6 +598,10 @@ func (p *JavaSerializationParser) readFieldDesc(r io.Reader, c *JavaClassDesc) e
  * TC_ARRAY		classDesc	newHandle	(int)size	values[size]
  ******************/
 func (p *JavaSerializationParser) readTC_ARRAY(r io.Reader) (*JavaArray, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	p.debug("TC_ARRAY - 0x%02x", TC_ARRAY)
 	p.increaseIndent()
 	defer p.decreaseIndent()
@@ -612,60 +619,61 @@ func (p *JavaSerializationParser) readTC_ARRAY(r io.Reader) (*JavaArray, error) 
 	}
 	arr.ClassDesc = c
 
-	// newHandle
-	// this.newHandle();
-
 	size, err := Read4ByteToInt(r)
 	if err != nil {
 		return nil, err
 	}
+	if size < 0 || size > maxSerialCollectionLen {
+		return nil, utils.Errorf("TC_ARRAY invalid size %d", size)
+	}
 
 	p.debug("Array size - %v - 0x%v", size, codec.EncodeToHex(IntTo4Bytes(size)))
 	arr.Size = size
-	defer arr.fixBytescode()
 
-RETRY:
-	switch ret := c.(type) {
-	case *JavaClassDetails:
-		desc := &JavaClassDesc{}
-		desc.SetDetails(ret)
-		c = desc
-		goto RETRY
-	case *JavaClassDesc:
-		p.debug("Values")
-		p.increaseIndent()
-		defer p.decreaseIndent()
-
-		for i := 0; i < size; i++ {
-			p.debug("Index %v:", i)
+	visitedHandles := map[uint64]bool{}
+	for steps := 0; steps < maxSerialDepth; steps++ {
+		switch ret := c.(type) {
+		case *JavaClassDetails:
+			desc := &JavaClassDesc{}
+			desc.SetDetails(ret)
+			c = desc
+		case *JavaClassDesc:
+			if ret == nil || ret.Detail == nil || len(ret.Detail.ClassName) < 2 {
+				return nil, utils.Error("TC_ARRAY className invalid or too short")
+			}
+			elemType := ret.Detail.ClassName[1]
+			p.debug("Values")
 			p.increaseIndent()
-			if len(ret.Detail.ClassName) <= 0 {
-				return nil, utils.Error("className empty...")
-			}
-			value, err := p.readFieldValue(r, ret.Detail.ClassName[1])
-			p.decreaseIndent()
+			defer p.decreaseIndent()
 
-			if err != nil {
-				return nil, err
+			for i := 0; i < size; i++ {
+				p.debug("Index %v:", i)
+				p.increaseIndent()
+				value, err := p.readFieldValue(r, elemType)
+				p.decreaseIndent()
+
+				if err != nil {
+					return nil, err
+				}
+				arr.Values = append(arr.Values, value)
 			}
-			arr.Values = append(arr.Values, value)
+			arr.fixBytescode()
+			return arr, nil
+		case *JavaReference:
+			if visitedHandles[ret.Handle] {
+				return nil, utils.Errorf("TC_ARRAY cyclic TC_REFERENCE handle 0x%x", ret.Handle)
+			}
+			visitedHandles[ret.Handle] = true
+			next, ok := p.ClassDetails[ret.Handle]
+			if !ok || next == nil {
+				return nil, utils.Errorf("TC_ARRAY unresolved TC_REFERENCE handle 0x%x", ret.Handle)
+			}
+			c = next
+		default:
+			return nil, utils.Errorf("TC_ARRAY cannot support classDesc type: %v", reflect.TypeOf(c))
 		}
-		return arr, nil
-	case *JavaReference:
-		c, _ = p.ClassDetails[ret.Handle]
-		goto RETRY
-	default:
-		panic(fmt.Sprintf("TC_ARRAY cannot support: %v", reflect.TypeOf(c)))
-		//for i := 0; i < size; i++ {
-		//	value, err := p.readFieldValue(r, c.LastDetails.ClassName[1])
-		//	if err != nil {
-		//		return nil, err
-		//	}
-		//	arr.Values = append(arr.Values, value)
-		//}
-		//return arr, nil
 	}
-
+	return nil, utils.Errorf("TC_ARRAY reference resolution exceeded depth limit %d", maxSerialDepth)
 }
 
 /*******************
@@ -763,11 +771,11 @@ func (p *JavaSerializationParser) readStringObject(r io.Reader) (JavaSerializabl
 	}
 	switch raw[0] {
 	case TC_STRING:
-		return p.readTC_STRING(r)
+		return clearTypedNil(p.readTC_STRING(r))
 	case TC_LONGSTRING:
-		return p.readTC_LONGSTRING(r)
+		return clearTypedNil(p.readTC_LONGSTRING(r))
 	case TC_REFERENCE:
-		return p.readPrevObject(r)
+		return clearTypedNil(p.readPrevObject(r))
 	default:
 		return nil, utils.Errorf("String object should be TC_STRING/LONGSTRING/REFERENCE, but got: %v", tcToVerbose(raw[0]))
 	}
@@ -841,7 +849,7 @@ func (p *JavaSerializationParser) readTC_STRING(r io.Reader) (*JavaString, error
 func (p *JavaSerializationParser) readTC_LONGSTRING(r io.Reader) (*JavaString, error) {
 	p.debug("TC_LONGSTRING - 0x%v", codec.EncodeToHex(TC_LONGSTRING))
 	p.increaseIndent()
-	p.decreaseIndent()
+	defer p.decreaseIndent()
 
 	handler := p.newHandler()
 	raw, err := p.readLongStringUTF(r)
@@ -849,7 +857,7 @@ func (p *JavaSerializationParser) readTC_LONGSTRING(r io.Reader) (*JavaString, e
 		return nil, err
 	}
 	obj := &JavaString{
-		IsLong: false,
+		IsLong: true,
 		Size:   uint64(len(raw)),
 		Raw:    []byte(raw),
 		Value:  raw,
@@ -917,6 +925,10 @@ func (p *JavaSerializationParser) readLongStringUTF(r io.Reader) (string, error)
  *	TC_BLOCKDATALONG	(0x7a)
  ******************/
 func (p *JavaSerializationParser) readContentElement(r io.Reader) (JavaSerializable, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	raw, err := ReadByte(r)
 	if err != nil {
 		return nil, err
@@ -925,29 +937,29 @@ func (p *JavaSerializationParser) readContentElement(r io.Reader) (JavaSerializa
 	//log.Infof("start to handle: %v", tcToVerbose(raw[0]))
 	switch raw[0] {
 	case TC_STRING:
-		return p.readTC_STRING(r)
+		return clearTypedNil(p.readTC_STRING(r))
 	case TC_LONGSTRING:
-		return p.readTC_LONGSTRING(r)
+		return clearTypedNil(p.readTC_LONGSTRING(r))
 	case TC_NULL: // done
-		return p.readTC_NULL(r)
+		return clearTypedNil(p.readTC_NULL(r))
 	case TC_OBJECT:
-		return p.readNewObject(r)
+		return clearTypedNil(p.readNewObject(r))
 	case TC_CLASS:
-		return p.readNewClass(r)
+		return clearTypedNil(p.readNewClass(r))
 	case TC_ARRAY:
-		return p.readTC_ARRAY(r)
+		return clearTypedNil(p.readTC_ARRAY(r))
 	case TC_ENUM:
-		return p.readTC_ENUM(r)
+		return clearTypedNil(p.readTC_ENUM(r))
 	case TC_CLASSDESC:
-		return p.readTC_CLASSDESC(r)
+		return clearTypedNil(p.readTC_CLASSDESC(r))
 	case TC_PROXYCLASSDESC:
-		return p.readTC_PROXYCLASSDESC(r)
+		return clearTypedNil(p.readTC_PROXYCLASSDESC(r))
 	case TC_REFERENCE: // done
-		return p.readPrevObject(r)
+		return clearTypedNil(p.readPrevObject(r))
 	case TC_BLOCKDATA:
-		return p.readBlockData(r)
+		return clearTypedNil(p.readBlockData(r))
 	case TC_BLOCKDATALONG:
-		return p.readLongBlockData(r)
+		return clearTypedNil(p.readLongBlockData(r))
 	case TC_ENDBLOCKDATA:
 		return &JavaEndBlockData{}, nil
 	}
@@ -982,6 +994,10 @@ func (p *JavaSerializationParser) readTC_ENUM(r io.Reader) (*JavaEnumDesc, error
  * TC_OBJECT	classDesc	newHandle	classdata[]
  ******************/
 func (p *JavaSerializationParser) readNewObject(r io.Reader) (*JavaObject, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	p.debug("TC_OBJECT - 0x%02x", TC_OBJECT)
 	p.increaseIndent()
 	defer p.decreaseIndent()
@@ -996,33 +1012,35 @@ func (p *JavaSerializationParser) readNewObject(r io.Reader) (*JavaObject, error
 	p.ClassDetails[obj.Handle] = obj
 	obj.Class = c
 
-RETRY:
-	switch ret := c.(type) {
-	case *JavaClassDesc:
-		values, err := p.readClassData(r, ret)
-		if err != nil {
-			return nil, err
+	visitedHandles := map[uint64]bool{}
+	for steps := 0; steps < maxSerialDepth; steps++ {
+		switch ret := c.(type) {
+		case *JavaClassDesc:
+			values, err := p.readClassData(r, ret)
+			if err != nil {
+				return nil, err
+			}
+			obj.ClassData = values
+			return obj, nil
+		case *JavaReference:
+			if visitedHandles[ret.Handle] {
+				return nil, utils.Errorf("TC_OBJECT cyclic TC_REFERENCE handle 0x%x", ret.Handle)
+			}
+			visitedHandles[ret.Handle] = true
+			next, ok := p.ClassDetails[ret.Handle]
+			if !ok || next == nil {
+				return nil, utils.Errorf("TC_OBJECT unresolved TC_REFERENCE handle 0x%x", ret.Handle)
+			}
+			c = next
+		case *JavaClassDetails:
+			desc := &JavaClassDesc{}
+			desc.SetDetails(ret)
+			c = desc
+		default:
+			return nil, utils.Errorf("object classDesc type: %v is not supported", reflect.TypeOf(ret))
 		}
-		obj.ClassData = values
-		return obj, nil
-	case *JavaReference:
-		c, _ = p.ClassDetails[ret.Handle]
-		goto RETRY
-	case *JavaClassDetails:
-		desc := &JavaClassDesc{}
-		desc.SetDetails(ret)
-		c = desc
-		goto RETRY
-		//values, haveBlockData, err := p.readClassData(r, desc)
-		//if err != nil {
-		//	return nil, err
-		//}
-		//obj.ClassData = values
-		//obj.HaveBlockData = haveBlockData
-		//return obj, nil
-	default:
-		return nil, utils.Errorf("object classDesc type: %v is not supported", reflect.TypeOf(ret))
 	}
+	return nil, utils.Errorf("TC_OBJECT reference resolution exceeded depth limit %d", maxSerialDepth)
 }
 
 /*******************
@@ -1033,62 +1051,82 @@ RETRY:
  * classDescFlags and field descriptions.
  ******************/
 func (p *JavaSerializationParser) readClassData(r io.Reader, c *JavaClassDesc) ([]JavaSerializable, error) {
+	if c == nil || c.Detail == nil {
+		return nil, utils.Error("classdata requires non-nil classDesc detail")
+	}
 	p.debug("classdata")
 	p.increaseIndent()
 	defer p.decreaseIndent()
 
-	//if c.Detail.Is_SC_EXTERNALIZABLE() {
-	//	p.debug("externalContents")
-	//	p.increaseIndent()
-	//	p.debug("Unable to parse externalContents as the format is specific to the implementation class.")
-	//	p.decreaseIndent()
-	//	panic("ERROR: unable to parse external content element")
-	//}
-
 	// 从 super class 开始
 	var classDataArray []JavaSerializable
 	targets := []*JavaClassDetails{c.Detail}
+	visitedDetails := map[*JavaClassDetails]bool{c.Detail: true}
 	var temp = c.Detail
 	for {
-		if temp == nil {
+		if temp == nil || temp.SuperClass == nil {
 			break
 		}
-		if temp.SuperClass != nil {
-			var tempSuperClass = temp.SuperClass
-		RETRY:
+		if len(targets) >= maxSerialSuperChain {
+			return nil, utils.Errorf("superClass chain exceeds limit %d", maxSerialSuperChain)
+		}
+		var tempSuperClass = temp.SuperClass
+		visitedRef := map[uint64]bool{}
+		var nextDetail *JavaClassDetails
+		resolved := false
+		for steps := 0; steps < maxSerialDepth; steps++ {
 			switch ret := tempSuperClass.(type) {
 			case *JavaReference:
+				if visitedRef[ret.Handle] {
+					return nil, utils.Errorf("cyclic superClass TC_REFERENCE handle 0x%x", ret.Handle)
+				}
+				visitedRef[ret.Handle] = true
 				newGroup, ok := p.ClassDetails[ret.Handle]
-				if !ok {
+				if !ok || newGroup == nil {
 					return nil, utils.Errorf("cannot found classDetails by TC_REFERENCE")
 				}
-				var superClass *JavaClassDetails
-				superClass, ok = newGroup.(*JavaClassDetails)
-				if !ok {
+				if superClass, ok := newGroup.(*JavaClassDetails); ok {
+					nextDetail = superClass
+					resolved = true
+				} else {
 					tempSuperClass = newGroup
-					goto RETRY
 				}
-				temp = superClass
-				targets = append(targets, superClass)
 			case *JavaClassDesc:
-				temp = ret.Detail
-				targets = append(targets, ret.Detail)
+				nextDetail = ret.Detail
+				resolved = true
 			case *JavaClassDetails:
-				temp = ret
-				targets = append(targets, ret)
+				nextDetail = ret
+				resolved = true
 			case *JavaNull:
-				temp = &JavaClassDetails{IsNull: true}
-				targets = append(targets, &JavaClassDetails{IsNull: true})
+				nextDetail = &JavaClassDetails{IsNull: true}
+				resolved = true
 			default:
 				return nil, utils.Errorf("cannot handle superClass type: %v", reflect.TypeOf(ret))
 			}
-		} else {
+			if resolved {
+				break
+			}
+		}
+		if !resolved {
+			return nil, utils.Errorf("superClass TC_REFERENCE resolution exceeded depth limit %d", maxSerialDepth)
+		}
+		if nextDetail == nil {
 			break
 		}
+		if !nextDetail.IsNull {
+			if visitedDetails[nextDetail] {
+				return nil, utils.Errorf("cyclic superClass hierarchy detected at %q", nextDetail.ClassName)
+			}
+			visitedDetails[nextDetail] = true
+		}
+		temp = nextDetail
+		targets = append(targets, nextDetail)
 	}
-	//targets = append(targets, c.superClasses...)
 	for i := len(targets) - 1; i >= 0; i-- {
 		details := targets[i]
+		if details == nil {
+			continue
+		}
 		arr := &JavaClassData{}
 		classDataArray = append(classDataArray, arr)
 
@@ -1101,16 +1139,17 @@ func (p *JavaSerializationParser) readClassData(r io.Reader, c *JavaClassDesc) (
 		}
 		p.increaseIndent()
 
-		//if details.Is_SC_SERIALIZABLE() && !details.Is_SC_WRITE_METHOD() {
-		if details.Is_SC_SERIALIZABLE() {
+		if details.Is_SC_SERIALIZABLE() && details.Fields != nil {
 			p.debug("values")
 			p.increaseIndent()
 			for _, f := range details.Fields.Fields {
+				if f == nil {
+					continue
+				}
 				value, err := p.readClassDataField(r, f)
 				if err != nil {
 					return nil, err
 				}
-				_ = value
 				arr.Fields = append(arr.Fields, value)
 			}
 			p.decreaseIndent()
@@ -1222,6 +1261,10 @@ func (p *JavaSerializationParser) readLongBlockData(r io.Reader) (*JavaBlockData
  * Read an array field.
  ******************/
 func (p *JavaSerializationParser) readArrayField(r io.Reader) (JavaSerializable, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	raw, err := ReadByte(r)
 	if err != nil {
 		return nil, err
@@ -1233,11 +1276,11 @@ func (p *JavaSerializationParser) readArrayField(r io.Reader) (JavaSerializable,
 
 	switch raw[0] {
 	case TC_NULL:
-		return p.readTC_NULL(r)
+		return clearTypedNil(p.readTC_NULL(r))
 	case TC_ARRAY:
-		return p.readTC_ARRAY(r)
+		return clearTypedNil(p.readTC_ARRAY(r))
 	case TC_REFERENCE:
-		return p.readPrevObject(r)
+		return clearTypedNil(p.readPrevObject(r))
 	}
 	return nil, utils.Errorf("unexpected array fieldtype: %v", codec.EncodeToHex(raw))
 }
@@ -1246,6 +1289,10 @@ func (p *JavaSerializationParser) readArrayField(r io.Reader) (JavaSerializable,
  * Read an object field.
  ******************/
 func (p *JavaSerializationParser) readObjectField(r io.Reader) (JavaSerializable, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	p.debug("(object)")
 	p.increaseIndent()
 	defer p.decreaseIndent()
@@ -1257,23 +1304,21 @@ func (p *JavaSerializationParser) readObjectField(r io.Reader) (JavaSerializable
 
 	switch raw[0] {
 	case TC_OBJECT:
-		return p.readNewObject(r)
+		return clearTypedNil(p.readNewObject(r))
 	case TC_REFERENCE:
-		return p.readPrevObject(r)
+		return clearTypedNil(p.readPrevObject(r))
 	case TC_NULL:
-		return p.readTC_NULL(r)
+		return clearTypedNil(p.readTC_NULL(r))
 	case TC_STRING:
-		return p.readTC_STRING(r)
+		return clearTypedNil(p.readTC_STRING(r))
+	case TC_LONGSTRING:
+		return clearTypedNil(p.readTC_LONGSTRING(r))
 	case TC_CLASS:
-		return p.readNewClass(r)
+		return clearTypedNil(p.readNewClass(r))
 	case TC_ARRAY:
-		return p.readTC_ARRAY(r)
+		return clearTypedNil(p.readTC_ARRAY(r))
 	case TC_ENUM:
-		return p.readTC_ENUM(r)
-	//case TC_BLOCKDATALONG:
-	//	return p.readLongBlockData(r)
-	//case TC_BLOCKDATA:
-	//	return p.readBlockData(r)
+		return clearTypedNil(p.readTC_ENUM(r))
 	default:
 		return nil, utils.Errorf("unexpected object field value: 0x%v", codec.EncodeToHex(raw))
 	}

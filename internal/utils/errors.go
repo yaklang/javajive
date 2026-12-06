@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"runtime"
 	"strings"
 	"syscall"
@@ -226,6 +227,47 @@ func ErrorStack(origin any) (err error) {
 	}
 	err = Wrapf(originErr, "%s", sb.String())
 	return
+}
+
+// ConcisePanicLocation captures up to maxFrames non-runtime stack frames from a
+// recovered panic as "pkg.Func(file.go:line) <- ..." so production diagnostics
+// pinpoint the exact failure site without flooding logs.
+func ConcisePanicLocation(skip, maxFrames int) string {
+	if maxFrames <= 0 {
+		maxFrames = 4
+	}
+	var pcs [32]uintptr
+	n := runtime.Callers(skip, pcs[:])
+	if n == 0 {
+		return "unknown"
+	}
+	frames := runtime.CallersFrames(pcs[:n])
+	parts := make([]string, 0, maxFrames)
+	for len(parts) < maxFrames {
+		frame, more := frames.Next()
+		fn := frame.Function
+		if strings.HasPrefix(fn, "runtime.") ||
+			strings.HasPrefix(fn, "testing.") ||
+			strings.HasSuffix(fn, ".ConcisePanicLocation") {
+			if !more {
+				break
+			}
+			continue
+		}
+		shortFn := fn
+		if idx := strings.LastIndex(shortFn, "/"); idx >= 0 {
+			shortFn = shortFn[idx+1:]
+		}
+		file := path.Base(strings.ReplaceAll(frame.File, "\\", "/"))
+		parts = append(parts, fmt.Sprintf("%s(%s:%d)", shortFn, file, frame.Line))
+		if !more {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return "unknown"
+	}
+	return strings.Join(parts, " <- ")
 }
 
 func IsConnectResetError(err error) bool { // check net error like "an existing connection was forcibly closed by the remote host"

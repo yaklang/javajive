@@ -160,40 +160,6 @@ func (s defSet) withoutWide(wide []uint64) defSet {
 	return s
 }
 
-type defState map[uint16]defSet
-
-func copyDefState(src defState) defState {
-	out := make(defState, len(src))
-	for r, s := range src {
-		out[r] = s
-	}
-	return out
-}
-
-func mergeDefState(dst, src defState) bool {
-	changed := false
-	for r, s := range src {
-		u := unionDefSets(dst[r], s)
-		if !defSetsEqual(dst[r], u) {
-			dst[r] = u
-			changed = true
-		}
-	}
-	return changed
-}
-
-func defStatesEqual(left, right defState) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for r, s := range left {
-		if !defSetsEqual(s, right[r]) {
-			return false
-		}
-	}
-	return true
-}
-
 func (l *methodLowerer) instructionDefWidth(idx int, reg uint16, defs []uint16) int {
 	if len(defs) == 2 && defs[0] == reg && defs[1] == reg+1 {
 		return 2
@@ -352,120 +318,227 @@ func (l *methodLowerer) assignWebs() bool {
 	if len(defs) > math.MaxUint16 || int64(len(l.method.Instructions))*int64(words) > 200000 {
 		return false
 	}
-	singletons := make([]defSet, len(defs))
-	wideDefs := make([]uint64, words)
-	for i, def := range defs {
-		singletons[i] = singleDef(i)
+	// Group definitions by register so each register's reaching-def set occupies
+	// a tiny contiguous slice of a single flat uint64 slab (typically 1 word per
+	// register). This eliminates map-of-bitset allocations and GC scan pressure.
+	regDefCounts := make([]int, registerCount)
+	for _, def := range defs {
+		regDefCounts[def.reg]++
+	}
+	regDefs := make([][]int, registerCount)
+	regDefBacking := make([]int, len(defs))
+	regOffset := make([]int, registerCount+1)
+	regCursor := 0
+	for r := 0; r < registerCount; r++ {
+		c := regDefCounts[r]
+		regDefs[r] = regDefBacking[regCursor : regCursor : regCursor+c]
+		regCursor += c
+		regOffset[r+1] = regOffset[r] + (c+63)/64
+	}
+	totalWords := regOffset[registerCount]
+	localBit := make([]int, len(defs))
+	regWideMask := make([]uint64, totalWords)
+	for id, def := range defs {
+		r := def.reg
+		bit := len(regDefs[r])
+		regDefs[r] = append(regDefs[r], id)
+		localBit[id] = bit
 		if def.width == 2 {
-			wideDefs[i/64] |= 1 << (uint(i) % 64)
+			regWideMask[regOffset[r]+bit/64] |= 1 << (uint(bit) % 64)
 		}
 	}
 
-	transferDefs := func(idx int, state defState) {
+	const (
+		passAll        uint8 = 0
+		passNarrowOnly uint8 = 1
+		passKill       uint8 = 2
+	)
+	setSingleDef := func(buf []uint64, r uint16, d int) {
+		start, end := regOffset[r], regOffset[r+1]
+		for w := start; w < end; w++ {
+			buf[w] = 0
+		}
+		bit := localBit[d]
+		buf[start+bit/64] = 1 << (uint(bit) % 64)
+	}
+	clearRegBits := func(buf []uint64, r uint16) {
+		start, end := regOffset[r], regOffset[r+1]
+		for w := start; w < end; w++ {
+			buf[w] = 0
+		}
+	}
+	clearWideBits := func(buf []uint64, r uint16) {
+		start, end := regOffset[r], regOffset[r+1]
+		for w := start; w < end; w++ {
+			buf[w] &^= regWideMask[w]
+		}
+	}
+	transferBits := func(idx int, state []uint64) {
 		d, ok := defByInsn[idx]
 		if !ok {
 			return
 		}
 		base := defs[d].reg
-		// Writing base kills any active wide def that starts at base-1.
 		if base > 0 {
-			if prev, ok := state[base-1]; ok {
-				filtered := prev.withoutWide(wideDefs)
-				if len(filtered.words) == 0 {
-					delete(state, base-1)
-				} else {
-					state[base-1] = filtered
-				}
-			}
+			clearWideBits(state, base-1)
 		}
 		if defs[d].width == 2 && int(base)+1 < registerCount {
-			delete(state, base+1)
+			clearRegBits(state, base+1)
 		}
-		state[base] = singletons[d]
+		setSingleDef(state, base, d)
 	}
 
 	numBlocks := len(l.method.Blocks)
-	reachIn := make([]defState, numBlocks)
-	reachOut := make([]defState, numBlocks)
-	for i := range reachIn {
-		reachIn[i] = make(defState)
-		reachOut[i] = make(defState)
-	}
-	entryState := make(defState)
-	for _, p := range params {
-		if id := entryDefByReg[p.reg]; id >= 0 {
-			entryState[p.reg] = singletons[id]
+	// Precompute exact per-block GEN/PASS transfer functions once before the
+	// worklist: out[b][r] = blockGen[b][r] | (in[b][r] & passMask(blockPass[b][r])).
+	blockPassSlab := make([]uint8, numBlocks*registerCount)
+	blockGenSlab := make([]uint64, numBlocks*totalWords)
+	for b, block := range l.method.Blocks {
+		if !block.Reachable {
+			continue
 		}
-	}
-	reachIn[0] = copyDefState(entryState)
-
-	handlerEntryDefs := func(blockIdx int) defState {
-		merged := make(defState)
-		protected := l.method.Blocks[blockIdx].Protected
-		if len(protected) == 0 {
-			for _, pred := range l.method.Blocks[blockIdx].Predecessors {
-				if l.method.Blocks[pred].Reachable {
-					mergeDefState(merged, reachOut[pred])
-				}
-			}
-			return merged
-		}
-		byBlock := make(map[int]map[int]bool)
-		for _, insnIdx := range protected {
-			b := l.blockOfInstruction(insnIdx)
-			if b < 0 || !l.method.Blocks[b].Reachable {
+		pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
+		gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
+		for _, idx := range block.Instructions {
+			d, ok := defByInsn[idx]
+			if !ok {
 				continue
 			}
-			if byBlock[b] == nil {
-				byBlock[b] = make(map[int]bool)
-			}
-			byBlock[b][insnIdx] = true
-		}
-		for _, pred := range l.method.Blocks[blockIdx].Predecessors {
-			if !l.method.Blocks[pred].Reachable {
-				continue
-			}
-			if byBlock[pred] == nil || l.blockHasNormalEdgeTo(pred, blockIdx) {
-				mergeDefState(merged, reachOut[pred])
-			}
-		}
-		for b, wanted := range byBlock {
-			st := copyDefState(reachIn[b])
-			for _, insnIdx := range l.method.Blocks[b].Instructions {
-				if wanted[insnIdx] {
-					mergeDefState(merged, st)
+			base := defs[d].reg
+			if base > 0 {
+				if pass[base-1] == passAll {
+					pass[base-1] = passNarrowOnly
 				}
-				transferDefs(insnIdx, st)
+				clearWideBits(gen, base-1)
 			}
+			if defs[d].width == 2 && int(base)+1 < registerCount {
+				pass[base+1] = passKill
+				clearRegBits(gen, base+1)
+			}
+			pass[base] = passKill
+			setSingleDef(gen, base, d)
 		}
-		return merged
 	}
 
+	// Precompute exact per-handler entry sources (normal predecessors, static
+	// local-def GEN from protected blocks, and per-block IN-state PASS masks).
+	type handlerProtSource struct {
+		block int
+		pass  []uint8
+	}
+	handlerStaticGen := make([][]uint64, numBlocks)
+	handlerNormalPreds := make([][]int, numBlocks)
+	handlerProtSources := make([][]handlerProtSource, numBlocks)
 	protectedHandlersByBlock := make([][]int, numBlocks)
 	protectedSeen := make([]map[int]bool, numBlocks)
+	addHandlerTarget := func(b, h int) {
+		if b < 0 || b >= numBlocks || !l.method.Blocks[b].Reachable {
+			return
+		}
+		if protectedSeen[b] == nil {
+			protectedSeen[b] = make(map[int]bool)
+		}
+		if !protectedSeen[b][h] {
+			protectedSeen[b][h] = true
+			protectedHandlersByBlock[b] = append(protectedHandlersByBlock[b], h)
+		}
+	}
+	tmpPass := make([]uint8, registerCount)
+	tmpGen := make([]uint64, totalWords)
 	for blockIdx, block := range l.method.Blocks {
 		if !block.Handler || !block.Reachable {
 			continue
 		}
-		addHandlerTarget := func(b int) {
-			if b < 0 || b >= numBlocks || !l.method.Blocks[b].Reachable {
-				return
+		for _, pred := range block.Predecessors {
+			addHandlerTarget(pred, blockIdx)
+		}
+		if len(block.Protected) == 0 {
+			for _, pred := range block.Predecessors {
+				if l.method.Blocks[pred].Reachable {
+					handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
+				}
 			}
-			if protectedSeen[b] == nil {
-				protectedSeen[b] = make(map[int]bool)
+			continue
+		}
+		byBlock := make(map[int]map[int]bool)
+		var protBlockOrder []int
+		for _, insnIdx := range block.Protected {
+			b := l.blockOfInstruction(insnIdx)
+			if b < 0 || !l.method.Blocks[b].Reachable {
+				continue
 			}
-			if !protectedSeen[b][blockIdx] {
-				protectedSeen[b][blockIdx] = true
-				protectedHandlersByBlock[b] = append(protectedHandlersByBlock[b], blockIdx)
+			addHandlerTarget(b, blockIdx)
+			if byBlock[b] == nil {
+				byBlock[b] = make(map[int]bool)
+				protBlockOrder = append(protBlockOrder, b)
 			}
+			byBlock[b][insnIdx] = true
 		}
 		for _, pred := range block.Predecessors {
-			addHandlerTarget(pred)
+			if !l.method.Blocks[pred].Reachable {
+				continue
+			}
+			if byBlock[pred] == nil || l.blockHasNormalEdgeTo(pred, blockIdx) {
+				handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
+			}
 		}
-		for _, insnIdx := range block.Protected {
-			addHandlerTarget(l.blockOfInstruction(insnIdx))
+		staticGen := make([]uint64, totalWords)
+		for _, b := range protBlockOrder {
+			wanted := byBlock[b]
+			clear(tmpPass)
+			clear(tmpGen)
+			accumPass := make([]uint8, registerCount)
+			for r := range accumPass {
+				accumPass[r] = passKill
+			}
+			hasInContrib := false
+			for _, insnIdx := range l.method.Blocks[b].Instructions {
+				if wanted[insnIdx] {
+					for w := 0; w < totalWords; w++ {
+						staticGen[w] |= tmpGen[w]
+					}
+					for r := 0; r < registerCount; r++ {
+						if tmpPass[r] < accumPass[r] {
+							accumPass[r] = tmpPass[r]
+							hasInContrib = true
+						}
+					}
+				}
+				if d, ok := defByInsn[insnIdx]; ok {
+					base := defs[d].reg
+					if base > 0 {
+						if tmpPass[base-1] == passAll {
+							tmpPass[base-1] = passNarrowOnly
+						}
+						clearWideBits(tmpGen, base-1)
+					}
+					if defs[d].width == 2 && int(base)+1 < registerCount {
+						tmpPass[base+1] = passKill
+						clearRegBits(tmpGen, base+1)
+					}
+					tmpPass[base] = passKill
+					setSingleDef(tmpGen, base, d)
+				}
+			}
+			if hasInContrib {
+				handlerProtSources[blockIdx] = append(handlerProtSources[blockIdx], handlerProtSource{
+					block: b,
+					pass:  accumPass,
+				})
+			}
+		}
+		handlerStaticGen[blockIdx] = staticGen
+	}
+
+	reachInSlab := make([]uint64, numBlocks*totalWords)
+	reachOutSlab := make([]uint64, numBlocks*totalWords)
+	entryState := make([]uint64, totalWords)
+	for _, p := range params {
+		if id := entryDefByReg[p.reg]; id >= 0 {
+			setSingleDef(entryState, p.reg, id)
 		}
 	}
+	copy(reachInSlab[:totalWords], entryState)
 
 	inQueue := make([]bool, numBlocks)
 	worklist := make([]int, 0, numBlocks)
@@ -475,6 +548,8 @@ func (l *methodLowerer) assignWebs() bool {
 			worklist = append(worklist, i)
 		}
 	}
+	merged := make([]uint64, totalWords)
+	outBuf := make([]uint64, totalWords)
 	maxSteps := numBlocks*32 + 512
 	steps := 0
 	for len(worklist) > 0 {
@@ -485,29 +560,89 @@ func (l *methodLowerer) assignWebs() bool {
 		b := worklist[0]
 		worklist = worklist[1:]
 		inQueue[b] = false
-		var merged defState
 		if l.method.Blocks[b].Handler {
-			merged = handlerEntryDefs(b)
+			if sg := handlerStaticGen[b]; sg != nil {
+				copy(merged, sg)
+			} else {
+				clear(merged)
+			}
+			for _, pred := range handlerNormalPreds[b] {
+				predOut := reachOutSlab[pred*totalWords : (pred+1)*totalWords]
+				for w := 0; w < totalWords; w++ {
+					merged[w] |= predOut[w]
+				}
+			}
+			for _, ps := range handlerProtSources[b] {
+				srcIn := reachInSlab[ps.block*totalWords : (ps.block+1)*totalWords]
+				for r := 0; r < registerCount; r++ {
+					p := ps.pass[r]
+					if p == passKill {
+						continue
+					}
+					start, end := regOffset[r], regOffset[r+1]
+					if p == passAll {
+						for w := start; w < end; w++ {
+							merged[w] |= srcIn[w]
+						}
+					} else {
+						for w := start; w < end; w++ {
+							merged[w] |= srcIn[w] &^ regWideMask[w]
+						}
+					}
+				}
+			}
 		} else {
-			merged = make(defState)
+			clear(merged)
 			for _, pred := range l.method.Blocks[b].Predecessors {
 				if l.method.Blocks[pred].Reachable {
-					mergeDefState(merged, reachOut[pred])
+					predOut := reachOutSlab[pred*totalWords : (pred+1)*totalWords]
+					for w := 0; w < totalWords; w++ {
+						merged[w] |= predOut[w]
+					}
 				}
 			}
 		}
 		if b == 0 {
-			mergeDefState(merged, entryState)
+			for w := 0; w < totalWords; w++ {
+				merged[w] |= entryState[w]
+			}
 		}
-		inChanged := !defStatesEqual(reachIn[b], merged)
-		reachIn[b] = merged
-		st := copyDefState(reachIn[b])
-		for _, insnIdx := range l.method.Blocks[b].Instructions {
-			transferDefs(insnIdx, st)
+		inSlice := reachInSlab[b*totalWords : (b+1)*totalWords]
+		inChanged := false
+		for w := 0; w < totalWords; w++ {
+			if inSlice[w] != merged[w] {
+				inSlice[w] = merged[w]
+				inChanged = true
+			}
 		}
-		outChanged := !defStatesEqual(reachOut[b], st)
+		pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
+		gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
+		for r := 0; r < registerCount; r++ {
+			start, end := regOffset[r], regOffset[r+1]
+			switch pass[r] {
+			case passAll:
+				for w := start; w < end; w++ {
+					outBuf[w] = inSlice[w]
+				}
+			case passNarrowOnly:
+				for w := start; w < end; w++ {
+					outBuf[w] = inSlice[w] &^ regWideMask[w]
+				}
+			default:
+				for w := start; w < end; w++ {
+					outBuf[w] = gen[w]
+				}
+			}
+		}
+		outSlice := reachOutSlab[b*totalWords : (b+1)*totalWords]
+		outChanged := false
+		for w := 0; w < totalWords; w++ {
+			if outSlice[w] != outBuf[w] {
+				outSlice[w] = outBuf[w]
+				outChanged = true
+			}
+		}
 		if outChanged {
-			reachOut[b] = st
 			for _, succ := range l.method.Blocks[b].Successors {
 				if l.method.Blocks[succ].Reachable && !inQueue[succ] {
 					inQueue[succ] = true
@@ -589,11 +724,12 @@ func (l *methodLowerer) assignWebs() bool {
 	}
 
 	useWebDef := make(map[regUseKey]int)
+	st := make([]uint64, totalWords)
 	for blockIdx, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
 		}
-		st := copyDefState(reachIn[blockIdx])
+		copy(st, reachInSlab[blockIdx*totalWords:(blockIdx+1)*totalWords])
 		for _, idx := range block.Instructions {
 			uses, _ := l.method.EffectsAt(idx)
 			if alloc, ok := constructors[idx]; ok && alloc.Fused {
@@ -616,22 +752,36 @@ func (l *methodLowerer) assignWebs() bool {
 				if int(u) >= registerCount || pinned[u] {
 					continue
 				}
-				reaching := st[u]
-				if len(reaching.words) == 0 {
+				start, end := regOffset[u], regOffset[u+1]
+				root := -1
+				uDefs := regDefs[u]
+				for w := start; w < end; w++ {
+					word := st[w]
+					if word == 0 {
+						continue
+					}
+					wordBase := (w - start) * 64
+					for word != 0 {
+						d := uDefs[wordBase+bits.TrailingZeros64(word)]
+						if root < 0 {
+							root = d
+						} else {
+							root = ufUnion(root, d)
+						}
+						word &= word - 1
+					}
+				}
+				if root < 0 {
 					pinned[u] = true
 					continue
 				}
-				root := 64*reaching.base + bits.TrailingZeros64(reaching.words[0])
-				reaching.each(func(d int) {
-					root = ufUnion(root, d)
-				})
 				root = ufFind(root)
 				if w := cat.Kind.Words(); w > webWidth[root] {
 					webWidth[root] = w
 				}
 				useWebDef[regUseKey{index: idx, reg: u}] = root
 			}
-			transferDefs(idx, st)
+			transferBits(idx, st)
 		}
 	}
 
@@ -648,8 +798,10 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 	webHasWide := make([]bool, len(defs))
+	webHasBits32 := make([]bool, len(defs))
 	pinnedNarrowMask := make([]uint8, registerCount)
 	pinnedHasWide := make([]bool, registerCount)
+	pinnedHasBits32 := make([]bool, registerCount)
 	for _, p := range params {
 		d := entryDefByReg[p.reg]
 		if d < 0 {
@@ -668,6 +820,14 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 	recordCat := func(pinnedReg int, defIdx int, hasWeb bool, cat ir.Category) {
+		if cat.Kind == ir.Bits32 {
+			if hasWeb {
+				webHasBits32[ufFind(defIdx)] = true
+			} else if pinnedReg >= 0 && pinnedReg < registerCount && pinned[pinnedReg] {
+				pinnedHasBits32[pinnedReg] = true
+			}
+			return
+		}
 		bit, wide := categoryMaskBit(cat.Kind, cat.Allocation, cat.Descriptor)
 		if bit == 0 && !wide {
 			return
@@ -726,6 +886,22 @@ func (l *methodLowerer) assignWebs() bool {
 					recordCat(int(u), 0, false, cat)
 				}
 			}
+		}
+	}
+	// A non-zero 32-bit constant (ir.Bits32) defaults to IntLocal when neither
+	// Int nor Float was proven anywhere in its web. Ensure the web carries
+	// PolyZeroInt so any untyped zero (ir.Null) in the same web materializes as
+	// iconst_0/istore rather than aconst_null/astore, and any Ref-mixed web gets
+	// companion slots.
+	for i := range defs {
+		root := ufFind(i)
+		if root == i && webHasBits32[root] && webKindMask[root]&(ir.PolyZeroInt|ir.PolyZeroFloat) == 0 {
+			webKindMask[root] |= ir.PolyZeroInt
+		}
+	}
+	for r := 0; r < registerCount; r++ {
+		if pinned[r] && pinnedHasBits32[r] && pinnedNarrowMask[r]&(ir.PolyZeroInt|ir.PolyZeroFloat) == 0 {
+			pinnedNarrowMask[r] |= ir.PolyZeroInt
 		}
 	}
 
@@ -1068,7 +1244,6 @@ func (l *methodLowerer) assignWebs() bool {
 	l.instDefID = instDefID
 	l.useWebDef = useWebDef
 	l.entryDefByReg = entryDefByReg
-	l.webReachIn = reachIn
 	l.homeLimit = uint16(next)
 	return true
 }

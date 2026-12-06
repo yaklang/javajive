@@ -136,6 +136,17 @@ func constructorMotionMember(obj *ClassObject, op *core.OpCode, opcode int) *val
 	} else if len(op.Data) != 2 {
 		return nil
 	}
+	className, memberName, desc, ok := constructorMotionMemberStrings(obj, opcode, core.Convert2bytesToInt(op.Data[:2]))
+	if !ok {
+		return nil
+	}
+	return &values.JavaClassMember{Name: className, Member: memberName, Description: desc}
+}
+
+func constructorMotionMemberStrings(obj *ClassObject, opcode int, cpIndex uint16) (string, string, string, bool) {
+	if obj == nil {
+		return "", "", "", false
+	}
 	// This proof must reject incomplete/wrong-kind symbolic references rather
 	// than allowing the general expression decoder to panic or coerce them.
 	constant := func(index uint16) ConstantInfo {
@@ -146,7 +157,7 @@ func constructorMotionMember(obj *ClassObject, op *core.OpCode, opcode int) *val
 	}
 	var ref *ConstantMemberrefInfo
 	interfaceRef := false
-	switch item := constant(core.Convert2bytesToInt(op.Data[:2])).(type) {
+	switch item := constant(cpIndex).(type) {
 	case *ConstantFieldrefInfo:
 		if item != nil && (opcode == core.OP_PUTFIELD || opcode == core.OP_GETFIELD || opcode == core.OP_GETSTATIC || opcode == core.OP_PUTSTATIC) {
 			ref = &item.ConstantMemberrefInfo
@@ -162,23 +173,23 @@ func constructorMotionMember(obj *ClassObject, op *core.OpCode, opcode int) *val
 		}
 	}
 	if ref == nil {
-		return nil
+		return "", "", "", false
 	}
 	owner, ok := constant(ref.ClassIndex).(*ConstantClassInfo)
 	nameType, ok2 := constant(ref.NameAndTypeIndex).(*ConstantNameAndTypeInfo)
 	if !ok || !ok2 || owner == nil || nameType == nil {
-		return nil
+		return "", "", "", false
 	}
 	className, ok := constant(owner.NameIndex).(*ConstantUtf8Info)
 	name, ok2 := constant(nameType.NameIndex).(*ConstantUtf8Info)
 	desc, ok3 := constant(nameType.DescriptorIndex).(*ConstantUtf8Info)
 	if !ok || !ok2 || !ok3 || className == nil || name == nil || desc == nil {
-		return nil
+		return "", "", "", false
 	}
 	if interfaceRef && name.Value == "<init>" {
-		return nil
+		return "", "", "", false
 	}
-	return &values.JavaClassMember{Name: className.Value, Member: name.Value, Description: desc.Value}
+	return className.Value, name.Value, desc.Value, true
 }
 
 func constructorMotionLoad(op *core.OpCode, descriptor string) bool {

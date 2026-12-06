@@ -36,7 +36,12 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statement, err error) {
 	defer func() {
 		if e := recover(); e != nil {
-			err = utils.ErrorStack(e)
+			loc := utils.ConcisePanicLocation(3, 4)
+			if loc != "" {
+				err = fmt.Errorf("panic: %v at %s", e, loc)
+			} else {
+				err = utils.ErrorStack(e)
+			}
 		}
 	}()
 	if in := decompiler.StructuringInput(); in == nil || !in.PerSite {

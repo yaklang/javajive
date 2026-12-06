@@ -343,3 +343,32 @@ func TestCmdDecompileBestEffortPrecisionRetainUnproved(t *testing.T) {
 		})
 	}
 }
+
+func TestCmdDecompileStrictFlagsAndEmptyJar(t *testing.T) {
+	dir := t.TempDir()
+	emptyJar := filepath.Join(dir, "empty.jar")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(emptyJar, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(dir, "out_empty")
+	if err := cmdDecompile([]string{"--quiet", "-o", outDir, emptyJar}); err != nil {
+		t.Fatalf("cmdDecompile on empty.jar failed: %v", err)
+	}
+
+	// --strict is mutually exclusive with --best-effort and --stub-methods-only.
+	if err := cmdDecompile([]string{"--strict", "--best-effort", "-o", outDir, emptyJar}); err == nil {
+		t.Fatal("expected error when combining --strict and --best-effort on decompile")
+	}
+	if err := cmdDecompile([]string{"--strict", "--stub-methods-only", "-o", outDir, emptyJar}); err == nil {
+		t.Fatal("expected error when combining --strict and --stub-methods-only on decompile")
+	}
+	if err := cmdDexToJar([]string{"--strict", "--best-effort", emptyJar}); err == nil {
+		t.Fatal("expected error when combining --strict and --best-effort on dex2jar")
+	}
+}

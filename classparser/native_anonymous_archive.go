@@ -191,12 +191,8 @@ func (z *JarFS) nativeAnonymousOutermostOwner(owner string, reader *ClassObjectD
 			return "", false
 		}
 		seen[owner] = true
-		raw, known := z.enumSiblingResolver()(owner)
-		if !known {
-			return "", false
-		}
-		object, err := reader.parseResolved(raw)
-		if err != nil || object.GetClassName() != owner {
+		object, _, _, valid := z.loadCachedArchiveClass(owner, reader.Work)
+		if !valid || object == nil || object.GetClassName() != owner {
 			return "", false
 		}
 		next, _, anonymous := originalAnonymousOwner(object)

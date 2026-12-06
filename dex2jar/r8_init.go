@@ -43,6 +43,7 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 
 	var diags []ConversionDiagnostic
 	synthesized := make(map[string]bool)
+	fileIndexes := make(map[*model.File]*r8FileIndex, len(app.Files))
 
 	for pass := 0; pass < 4; pass++ {
 		changedInPass := false
@@ -53,12 +54,12 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 			for ci := range f.Classes {
 				c := &f.Classes[ci]
 				for mi := range c.DirectMethods {
-					if r8PatchMethod(f, c, &c.DirectMethods[mi], fileByClass, hierarchy, fileEntry, synthesized, &diags) {
+					if r8PatchMethod(f, c, &c.DirectMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags) {
 						changedInPass = true
 					}
 				}
 				for mi := range c.VirtualMethods {
-					if r8PatchMethod(f, c, &c.VirtualMethods[mi], fileByClass, hierarchy, fileEntry, synthesized, &diags) {
+					if r8PatchMethod(f, c, &c.VirtualMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags) {
 						changedInPass = true
 					}
 				}
@@ -69,6 +70,76 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 		}
 	}
 	return diags
+}
+
+type r8MethodKey struct {
+	class    string
+	name     string
+	protoIdx uint16
+}
+
+// r8FileIndex provides O(1) deduplicated lookup into a DEX file's string, type,
+// proto, and method tables during R8 forwarding-constructor synthesis, replacing
+// O(N) per-site linear table scans while preserving exact first-match indices.
+type r8FileIndex struct {
+	strings map[string]uint32
+	types   map[string]uint32
+	protos  map[string]uint16
+	methods map[r8MethodKey]uint32
+}
+
+func r8GetFileIndex(indexes map[*model.File]*r8FileIndex, f *model.File) *r8FileIndex {
+	if idx := indexes[f]; idx != nil {
+		return idx
+	}
+	idx := &r8FileIndex{
+		strings: make(map[string]uint32, len(f.Strings)),
+		types:   make(map[string]uint32, len(f.Types)),
+		protos:  make(map[string]uint16, len(f.Protos)),
+		methods: make(map[r8MethodKey]uint32, len(f.Methods)),
+	}
+	for i, s := range f.Strings {
+		if _, exists := idx.strings[s]; !exists {
+			idx.strings[s] = uint32(i)
+		}
+	}
+	for i, t := range f.Types {
+		if _, exists := idx.types[t.Descriptor]; !exists {
+			idx.types[t.Descriptor] = uint32(i)
+		}
+	}
+	for i, p := range f.Protos {
+		sig := protoSignature(p)
+		if _, exists := idx.protos[sig]; !exists {
+			idx.protos[sig] = uint16(i)
+		}
+	}
+	for i, m := range f.Methods {
+		k := r8MethodKey{class: m.Class, name: m.Name, protoIdx: m.ProtoIndex}
+		if _, exists := idx.methods[k]; !exists {
+			idx.methods[k] = uint32(i)
+		}
+	}
+	indexes[f] = idx
+	return idx
+}
+
+func hasRawInitInvoke(code *model.Code, methods []model.MethodID) bool {
+	if len(code.PatchedMethods) > 0 {
+		return true
+	}
+	words := code.Instructions
+	limit := len(words) - 1
+	for i := 0; i < limit; i++ {
+		op := words[i] & 0xff
+		if op == 0x70 || op == 0x76 {
+			mIdx := int(words[i+1])
+			if mIdx < len(methods) && methods[mIdx].Name == "<init>" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type r8PatchSite struct {
@@ -85,10 +156,14 @@ func r8PatchMethod(
 	fileByClass map[string]*model.File,
 	hierarchy map[string]*model.Class,
 	fileEntry map[*model.File]string,
+	fileIndexes map[*model.File]*r8FileIndex,
 	synthesized map[string]bool,
 	diags *[]ConversionDiagnostic,
 ) bool {
 	if m == nil || m.Code == nil {
+		return false
+	}
+	if !hasRawInitInvoke(m.Code, f.Methods) {
 		return false
 	}
 	ctx := ir.Context{Entry: f.Entry, Class: c.Descriptor, Method: m.Method.Name}
@@ -123,15 +198,16 @@ func r8PatchMethod(
 		if int(site.offset)+1 >= len(m.Code.Instructions) {
 			continue
 		}
-		resolvedProto, extraNulls, ok := ensureForwardingCtorChain(c.Descriptor, site.desiredTarget, site.callee.Class, site.proto, fileByClass, hierarchy, fileEntry, synthesized, diags)
+		resolvedProto, extraNulls, ok := ensureForwardingCtorChain(c.Descriptor, site.desiredTarget, site.callee.Class, site.proto, fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, diags)
 		if !ok {
 			continue
 		}
-		pIdx, ok := r8EnsureProto(f, resolvedProto)
+		fIdx := r8GetFileIndex(fileIndexes, f)
+		pIdx, ok := r8EnsureProto(f, fIdx, resolvedProto)
 		if !ok {
 			continue
 		}
-		mIdx, ok := r8EnsureMethod(f, site.desiredTarget, "<init>", pIdx)
+		mIdx, ok := r8EnsureMethod(f, fIdx, site.desiredTarget, "<init>", pIdx)
 		if !ok {
 			continue
 		}
@@ -550,6 +626,7 @@ func ensureForwardingCtorChain(
 	fileByClass map[string]*model.File,
 	hierarchy map[string]*model.Class,
 	fileEntry map[*model.File]string,
+	fileIndexes map[*model.File]*r8FileIndex,
 	synthesized map[string]bool,
 	diags *[]ConversionDiagnostic,
 ) (model.Proto, int, bool) {
@@ -672,19 +749,20 @@ func ensureForwardingCtorChain(
 			}
 			continue
 		}
-		pIdx, ok := r8EnsureProto(tf, chosenProto)
+		tfIdx := r8GetFileIndex(fileIndexes, tf)
+		pIdx, ok := r8EnsureProto(tf, tfIdx, chosenProto)
 		if !ok {
 			return model.Proto{}, 0, false
 		}
-		selfIdx, ok := r8EnsureMethod(tf, cls.Descriptor, "<init>", pIdx)
+		selfIdx, ok := r8EnsureMethod(tf, tfIdx, cls.Descriptor, "<init>", pIdx)
 		if !ok {
 			return model.Proto{}, 0, false
 		}
-		superPIdx, ok := r8EnsureProto(tf, calleeProto)
+		superPIdx, ok := r8EnsureProto(tf, tfIdx, calleeProto)
 		if !ok {
 			return model.Proto{}, 0, false
 		}
-		superIdx, ok := r8EnsureMethod(tf, cls.Superclass, "<init>", superPIdx)
+		superIdx, ok := r8EnsureMethod(tf, tfIdx, cls.Superclass, "<init>", superPIdx)
 		if !ok {
 			return model.Proto{}, 0, false
 		}
@@ -832,53 +910,49 @@ func hasFileMetadataSizes(f *model.File) bool {
 		f.Header.ProtoIDsSize != 0 || f.Header.FieldIDsSize != 0 || f.Header.MethodIDsSize != 0
 }
 
-func r8EnsureString(f *model.File, s string) uint32 {
-	for i, existing := range f.Strings {
-		if existing == s {
-			return uint32(i)
-		}
+func r8EnsureString(f *model.File, fileIdx *r8FileIndex, s string) uint32 {
+	if existing, ok := fileIdx.strings[s]; ok {
+		return existing
 	}
 	idx := uint32(len(f.Strings))
 	f.Strings = append(f.Strings, s)
+	fileIdx.strings[s] = idx
 	if hasFileMetadataSizes(f) {
 		f.Header.StringIDsSize = uint32(len(f.Strings))
 	}
 	return idx
 }
 
-func r8EnsureType(f *model.File, desc string) uint32 {
-	for i, existing := range f.Types {
-		if existing.Descriptor == desc {
-			return uint32(i)
-		}
+func r8EnsureType(f *model.File, fileIdx *r8FileIndex, desc string) uint32 {
+	if existing, ok := fileIdx.types[desc]; ok {
+		return existing
 	}
 	meta := hasFileMetadataSizes(f)
-	strIdx := r8EnsureString(f, desc)
+	strIdx := r8EnsureString(f, fileIdx, desc)
 	idx := uint32(len(f.Types))
 	f.Types = append(f.Types, model.Type{DescriptorIndex: strIdx, Descriptor: desc})
+	fileIdx.types[desc] = idx
 	if meta || f.Header.TypeIDsSize != 0 {
 		f.Header.TypeIDsSize = uint32(len(f.Types))
 	}
 	return idx
 }
 
-func r8EnsureProto(f *model.File, proto model.Proto) (uint16, bool) {
+func r8EnsureProto(f *model.File, fileIdx *r8FileIndex, proto model.Proto) (uint16, bool) {
 	sig := protoSignature(proto)
-	for i, existing := range f.Protos {
-		if protoSignature(existing) == sig {
-			return uint16(i), true
-		}
+	if existing, ok := fileIdx.protos[sig]; ok {
+		return existing, true
 	}
 	if len(f.Protos) >= 0xffff {
 		return 0, false
 	}
 	meta := hasFileMetadataSizes(f)
 	shorty := protoShorty(proto)
-	shortyIdx := r8EnsureString(f, shorty)
-	retIdx := r8EnsureType(f, proto.ReturnType)
+	shortyIdx := r8EnsureString(f, fileIdx, shorty)
+	retIdx := r8EnsureType(f, fileIdx, proto.ReturnType)
 	paramTypes := make([]uint32, len(proto.Parameters))
 	for i, p := range proto.Parameters {
-		paramTypes[i] = r8EnsureType(f, p)
+		paramTypes[i] = r8EnsureType(f, fileIdx, p)
 	}
 	idx := uint16(len(f.Protos))
 	f.Protos = append(f.Protos, model.Proto{
@@ -889,24 +963,24 @@ func r8EnsureProto(f *model.File, proto model.Proto) (uint16, bool) {
 		ParameterTypes:  paramTypes,
 		Parameters:      append([]string(nil), proto.Parameters...),
 	})
+	fileIdx.protos[sig] = idx
 	if meta || f.Header.ProtoIDsSize != 0 {
 		f.Header.ProtoIDsSize = uint32(len(f.Protos))
 	}
 	return idx, true
 }
 
-func r8EnsureMethod(f *model.File, classDesc, name string, protoIdx uint16) (uint32, bool) {
-	for i, existing := range f.Methods {
-		if existing.Class == classDesc && existing.Name == name && existing.ProtoIndex == protoIdx {
-			return uint32(i), true
-		}
+func r8EnsureMethod(f *model.File, fileIdx *r8FileIndex, classDesc, name string, protoIdx uint16) (uint32, bool) {
+	key := r8MethodKey{class: classDesc, name: name, protoIdx: protoIdx}
+	if existing, ok := fileIdx.methods[key]; ok {
+		return existing, true
 	}
 	meta := hasFileMetadataSizes(f)
-	classIdx := r8EnsureType(f, classDesc)
+	classIdx := r8EnsureType(f, fileIdx, classDesc)
 	if classIdx > 0xffff {
 		return 0, false
 	}
-	nameIdx := r8EnsureString(f, name)
+	nameIdx := r8EnsureString(f, fileIdx, name)
 	idx := uint32(len(f.Methods))
 	f.Methods = append(f.Methods, model.MethodID{
 		ClassIndex: uint16(classIdx),
@@ -915,6 +989,7 @@ func r8EnsureMethod(f *model.File, classDesc, name string, protoIdx uint16) (uin
 		Name:       name,
 		ProtoIndex: protoIdx,
 	})
+	fileIdx.methods[key] = idx
 	if meta || f.Header.MethodIDsSize != 0 {
 		f.Header.MethodIDsSize = uint32(len(f.Methods))
 	}

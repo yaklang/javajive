@@ -44,14 +44,16 @@ type CachedNaturalLoop struct {
 // GraphAnalysis is an immutable snapshot of a cached query. Callers receive a
 // deep copy; mutating the returned slices must not poison the cache.
 type GraphAnalysis struct {
-	Kind            AnalysisKind
-	Domain          GraphAnalysisDomain
-	IDom            []int
-	IPDom           []int
-	VirtualExitUsed bool
-	LoopHeaders     []int
-	Loops           []CachedNaturalLoop
-	NodeCount       int
+	Kind              AnalysisKind
+	Domain            GraphAnalysisDomain
+	IDom              []int
+	IPDom             []int
+	VirtualExitUsed   bool
+	LoopHeaders       []int
+	Loops             []CachedNaturalLoop
+	NodeCount         int
+	domTin, domTout   []int
+	pdomTin, pdomTout []int
 }
 
 // graphAnalysisState is attached to an immutable SemanticCFG.
@@ -174,6 +176,10 @@ func cloneAnalysis(a *GraphAnalysis) *GraphAnalysis {
 	out := *a
 	out.IDom = append([]int(nil), a.IDom...)
 	out.IPDom = append([]int(nil), a.IPDom...)
+	out.domTin = append([]int(nil), a.domTin...)
+	out.domTout = append([]int(nil), a.domTout...)
+	out.pdomTin = append([]int(nil), a.pdomTin...)
+	out.pdomTout = append([]int(nil), a.pdomTout...)
 	out.LoopHeaders = append([]int(nil), a.LoopHeaders...)
 	out.Domain.Roots = append([]int(nil), a.Domain.Roots...)
 	if len(a.Loops) > 0 {
@@ -216,24 +222,32 @@ func (c *GraphAnalysisCache) getOrComputeShared(graphID, epoch uint64, kind Anal
 	var computed *GraphAnalysis
 	switch kind {
 	case AnalysisDominators:
+		idom := computeImmediateDominators(n, succs, domain.Roots)
+		tin, tout := computeParentTreeIntervals(idom)
 		computed = &GraphAnalysis{
 			Kind:      AnalysisDominators,
 			Domain:    GraphAnalysisDomain{Roots: append([]int(nil), domain.Roots...), IncludeException: domain.IncludeException},
-			IDom:      computeImmediateDominators(n, succs, domain.Roots),
+			IDom:      idom,
 			NodeCount: n,
+			domTin:    tin,
+			domTout:   tout,
 		}
 	case AnalysisPostDominators:
 		ipdom, used := computeImmediatePostDominators(n, succs, domain.Roots)
+		ptin, ptout := computeParentTreeIntervals(ipdom)
 		computed = &GraphAnalysis{
 			Kind:            AnalysisPostDominators,
 			Domain:          GraphAnalysisDomain{Roots: append([]int(nil), domain.Roots...), IncludeException: domain.IncludeException},
 			IPDom:           ipdom,
 			VirtualExitUsed: used,
 			NodeCount:       n,
+			pdomTin:         ptin,
+			pdomTout:        ptout,
 		}
 	case AnalysisLoopForest:
 		idom := computeImmediateDominators(n, succs, domain.Roots)
-		headers, loops := computeLoopForest(n, succs, idom)
+		tin, tout := computeParentTreeIntervals(idom)
+		headers, loops := computeLoopForestWithIntervals(n, succs, idom, tin, tout)
 		computed = &GraphAnalysis{
 			Kind:        AnalysisLoopForest,
 			Domain:      GraphAnalysisDomain{Roots: append([]int(nil), domain.Roots...), IncludeException: domain.IncludeException},
@@ -241,6 +255,8 @@ func (c *GraphAnalysisCache) getOrComputeShared(graphID, epoch uint64, kind Anal
 			LoopHeaders: headers,
 			Loops:       loops,
 			NodeCount:   n,
+			domTin:      tin,
+			domTout:     tout,
 		}
 	default:
 		computed = &GraphAnalysis{Kind: kind, NodeCount: n}
@@ -383,6 +399,14 @@ func (a *GraphAnalysis) Dominates(dominator, node int) bool {
 	if a == nil {
 		return false
 	}
+	if len(a.domTin) == len(a.IDom) && len(a.domTout) == len(a.IDom) {
+		if dominator < 0 || dominator >= len(a.domTin) || node < 0 || node >= len(a.domTin) {
+			return false
+		}
+		dt := a.domTin[dominator]
+		nt := a.domTin[node]
+		return dt > 0 && nt > 0 && dt <= nt && a.domTout[node] <= a.domTout[dominator]
+	}
 	return idomDominates(a.IDom, dominator, node)
 }
 
@@ -394,6 +418,14 @@ func (a *GraphAnalysis) PostDominates(p, n int) bool {
 	}
 	if p == VirtualExitSentinel {
 		return false
+	}
+	if len(a.pdomTin) == len(a.IPDom) && len(a.pdomTout) == len(a.IPDom) {
+		if p < 0 || p >= len(a.pdomTin) {
+			return false
+		}
+		pt := a.pdomTin[p]
+		nt := a.pdomTin[n]
+		return pt > 0 && nt > 0 && pt <= nt && a.pdomTout[n] <= a.pdomTout[p]
 	}
 	// -1 denotes a node outside this root domain, including self queries.
 	if a.IPDom[n] == -1 {
@@ -565,7 +597,12 @@ func computeImmediateDominators(n int, succs [][]int, roots []int) []int {
 		return idom
 	}
 	scratch := dominatorScratchPool.Get().(*dominatorScratch)
-	defer dominatorScratchPool.Put(scratch)
+	defer func() {
+		const maxPooledDominatorNodes = 4096
+		if cap(scratch.succs2) <= maxPooledDominatorNodes && cap(scratch.preds) <= maxPooledDominatorNodes {
+			dominatorScratchPool.Put(scratch)
+		}
+	}()
 	roots = uniqueInts(roots)
 	reach, stack := reachableFromInto(n, succs, roots, scratch.reach, scratch.stack)
 	scratch.reach, scratch.stack = reach, stack[:0]
@@ -816,7 +853,73 @@ func idomDominates(idom []int, dominator, node int) bool {
 	return false
 }
 
+// computeParentTreeIntervals computes Euler-tour DFS entry/exit timestamps for
+// a parent-pointer forest (idom or ipdom) in O(n) time so ancestor queries
+// run in O(1) instead of O(tree depth). Unreachable nodes (-1) stay tin=0;
+// roots are nodes whose parent is themselves or VirtualExitSentinel.
+func computeParentTreeIntervals(parents []int) (tin, tout []int) {
+	n := len(parents)
+	if n == 0 {
+		return nil, nil
+	}
+	firstChild := make([]int, n)
+	nextSibling := make([]int, n)
+	for i := 0; i < n; i++ {
+		firstChild[i] = -1
+		nextSibling[i] = -1
+	}
+	var roots []int
+	for i, p := range parents {
+		if p == -1 {
+			continue
+		}
+		if p == i || p == VirtualExitSentinel || p < 0 || p >= n {
+			roots = append(roots, i)
+			continue
+		}
+		nextSibling[i] = firstChild[p]
+		firstChild[p] = i
+	}
+	tin = make([]int, n)
+	tout = make([]int, n)
+	type frame struct {
+		node  int
+		child int
+	}
+	stack := make([]frame, 0, 64)
+	timer := 0
+	for _, r := range roots {
+		if tin[r] != 0 {
+			continue
+		}
+		timer++
+		tin[r] = timer
+		stack = append(stack, frame{node: r, child: firstChild[r]})
+		for len(stack) > 0 {
+			top := &stack[len(stack)-1]
+			c := top.child
+			if c != -1 {
+				top.child = nextSibling[c]
+				if tin[c] == 0 {
+					timer++
+					tin[c] = timer
+					stack = append(stack, frame{node: c, child: firstChild[c]})
+				}
+			} else {
+				tout[top.node] = timer
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	return tin, tout
+}
+
 func computeLoopForest(n int, succs [][]int, idom []int) ([]int, []CachedNaturalLoop) {
+	tin, tout := computeParentTreeIntervals(idom)
+	return computeLoopForestWithIntervals(n, succs, idom, tin, tout)
+}
+
+func computeLoopForestWithIntervals(n int, succs [][]int, idom []int, tin, tout []int) ([]int, []CachedNaturalLoop) {
 	preds := make([][]int, n)
 	for u := 0; u < n; u++ {
 		for _, v := range succs[u] {
@@ -835,11 +938,14 @@ func computeLoopForest(n int, succs [][]int, idom []int) ([]int, []CachedNatural
 		if idom[u] < 0 {
 			continue
 		}
+		tu := tin[u]
+		tou := tout[u]
 		for _, v := range succs[u] {
 			if v < 0 || v >= n || idom[v] < 0 {
 				continue
 			}
-			if !idomDominates(idom, v, u) {
+			tv := tin[v]
+			if tv <= 0 || tu <= 0 || tv > tu || tou > tout[v] {
 				continue
 			}
 			acc := byHeader[v]

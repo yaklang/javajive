@@ -147,6 +147,7 @@ type MethodIR struct {
 	Values     []Value
 	EntryPC    uint16
 	instrIndex map[InstrID]int
+	instrBlock []int
 }
 
 func (m *MethodIR) InstrByID(id InstrID) (Instr, bool) {
@@ -162,6 +163,15 @@ func (m *MethodIR) InstrByID(id InstrID) (Instr, bool) {
 
 func (m *MethodIR) BlockOf(pc InstrID) (Block, bool) {
 	if m == nil {
+		return Block{}, false
+	}
+	if len(m.instrBlock) == len(m.Instrs) && m.instrIndex != nil {
+		if idx, ok := m.instrIndex[pc]; ok && idx >= 0 && idx < len(m.instrBlock) {
+			bi := m.instrBlock[idx]
+			if bi >= 0 && bi < len(m.Blocks) {
+				return m.Blocks[bi], true
+			}
+		}
 		return Block{}, false
 	}
 	for _, b := range m.Blocks {

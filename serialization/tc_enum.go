@@ -9,9 +9,20 @@ type JavaEnumDesc struct {
 }
 
 func (desc *JavaEnumDesc) Marshal(cfg *MarshalContext) []byte {
+	if desc == nil {
+		return nil
+	}
 	raw := []byte{TC_ENUM}
-	raw = append(raw, desc.TypeClassDesc.Marshal(cfg)...)
-	raw = append(raw, desc.ConstantName.Marshal(cfg)...)
+	if desc.TypeClassDesc != nil {
+		raw = append(raw, desc.TypeClassDesc.Marshal(cfg)...)
+	} else {
+		raw = append(raw, TC_NULL)
+	}
+	if desc.ConstantName != nil {
+		raw = append(raw, desc.ConstantName.Marshal(cfg)...)
+	} else {
+		raw = append(raw, TC_NULL)
+	}
 	return raw
 }
 

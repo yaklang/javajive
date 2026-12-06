@@ -53,7 +53,6 @@ type methodLowerer struct {
 	instDefID         map[regUseKey]int
 	useWebDef         map[regUseKey]int
 	entryDefByReg     []int
-	webReachIn        []defState
 	webPolySlots      map[webPolyKey]uint16
 	webPolyMask       map[int]uint8
 	webZeroKind       map[int]ir.CategoryKind
@@ -93,11 +92,24 @@ type methodLowerer struct {
 	canonicalClinitConsts    map[int]*canonicalEnumConstSpan
 	canonicalClinitConstSkip map[int]bool
 	fusedNoLocals            map[int]bool
+	instrBlock               []int
+	prologueZeroSlots        []prologueZeroSlot
 }
 
 func (l *methodLowerer) lower() error {
 	if l.code == nil {
 		return methodDiagnostic(l.method.Context, nil, "method", fmt.Errorf("concrete method has no builder"))
+	}
+	l.instrBlock = make([]int, len(l.method.Instructions))
+	for i := range l.instrBlock {
+		l.instrBlock[i] = -1
+	}
+	for bi := range l.method.Blocks {
+		for _, idx := range l.method.Blocks[bi].Instructions {
+			if idx >= 0 && idx < len(l.instrBlock) {
+				l.instrBlock[idx] = bi
+			}
+		}
 	}
 	if err := l.assignHomes(); err != nil {
 		return methodDiagnostic(l.method.Context, nil, "locals", err)
@@ -129,6 +141,8 @@ func (l *methodLowerer) lower() error {
 			for index := allocation.NewInstruction + 1; index < allocation.Constructor; index++ {
 				l.allocationAliasOps[index] = true
 			}
+		} else {
+			l.allocationNewLabels[allocation.ID] = l.code.NewLabel()
 		}
 		if err := l.validateAllocationCFG(allocation); err != nil {
 			return err
@@ -151,9 +165,6 @@ func (l *methodLowerer) lower() error {
 	} else if handled {
 		return nil
 	}
-	if err := l.emitPrologue(); err != nil {
-		return err
-	}
 	l.prepareAddressLabels()
 	if err := l.assignDeferredTemps(); err != nil {
 		return err
@@ -166,6 +177,34 @@ func (l *methodLowerer) lower() error {
 	}
 	l.canonicalClinit = l.detectCanonicalEnumClinitBacking()
 	l.detectCanonicalEnumClinitConstSpans()
+	var smState *stackMapState
+	if len(l.method.Code.Tries) > 0 || l.builder.Version() >= classfilebuilder.VersionJava7 {
+		state, err := l.computeStackMapFrames()
+		if err != nil {
+			if l.builder.Version() >= classfilebuilder.VersionJava7 {
+				return err
+			}
+		} else {
+			smState = state
+		}
+		if len(l.method.Code.Tries) > 0 && smState != nil {
+			if zeroSlots := l.findUninitReadSlots(smState); len(zeroSlots) > 0 {
+				l.prologueZeroSlots = zeroSlots
+				state, err := l.computeStackMapFrames()
+				if err != nil {
+					if l.builder.Version() >= classfilebuilder.VersionJava7 {
+						return err
+					}
+					smState = nil
+				} else {
+					smState = state
+				}
+			}
+		}
+	}
+	if err := l.emitPrologue(); err != nil {
+		return err
+	}
 	for _, block := range l.method.Blocks {
 		l.markLabel(l.labels[block.Start])
 		if !block.Reachable {
@@ -240,17 +279,6 @@ func (l *methodLowerer) lower() error {
 		l.markLabel(l.endLabel)
 	}
 	l.emitHandlerTrampolines()
-	var smState *stackMapState
-	if len(l.method.Code.Tries) > 0 || l.builder.Version() >= classfilebuilder.VersionJava7 {
-		state, err := l.computeStackMapFrames()
-		if err != nil {
-			if l.builder.Version() >= classfilebuilder.VersionJava7 {
-				return err
-			}
-		} else {
-			smState = state
-		}
-	}
 	if err := l.emitExceptionTable(smState); err != nil {
 		return err
 	}
@@ -672,11 +700,18 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 				hasOpen = false
 			}
 		}
+		var curFrame slotFrame
+		if canCoalesce {
+			curFrame = make(slotFrame, len(state.entryFrame))
+		}
 		for blockIdx, block := range l.method.Blocks {
-			var curFrame slotFrame
+			if block.End <= tryStart || block.Start >= tryEnd {
+				flush()
+				continue
+			}
 			blockValid := canCoalesce && state.visited[blockIdx]
 			if blockValid {
-				curFrame = cloneSlotFrame(state.in[blockIdx])
+				copy(curFrame, state.in[blockIdx])
 				if hasOpen && !compatibleFrame(curFrame) {
 					flush()
 				}
@@ -1003,6 +1038,20 @@ func (l *methodLowerer) emitPrologue() error {
 		parameterRegister += words
 		jvmLocal += words
 	}
+	for _, z := range l.prologueZeroSlots {
+		switch z.kind {
+		case classfilebuilder.IntLocal:
+			l.code.Emit(classfilebuilder.ICONST_0).Store(classfilebuilder.IntLocal, z.slot)
+		case classfilebuilder.FloatLocal:
+			l.code.Emit(classfilebuilder.FCONST_0).Store(classfilebuilder.FloatLocal, z.slot)
+		case classfilebuilder.LongLocal:
+			l.code.Emit(classfilebuilder.LCONST_0).Store(classfilebuilder.LongLocal, z.slot)
+		case classfilebuilder.DoubleLocal:
+			l.code.Emit(classfilebuilder.DCONST_0).Store(classfilebuilder.DoubleLocal, z.slot)
+		case classfilebuilder.RefLocal:
+			l.code.Emit(classfilebuilder.ACONST_NULL).Store(classfilebuilder.RefLocal, z.slot)
+		}
+	}
 	return nil
 }
 
@@ -1103,7 +1152,13 @@ func (l *methodLowerer) emitInstruction(index int) error {
 		}
 		l.store(instruction.Regs[0])
 	case instruction.Opcode == 0x1a || instruction.Opcode == 0x1b:
-		constant, err := l.builder.Pool().String(l.file.Strings[instruction.Index])
+		var constant uint16
+		var err error
+		if units, ok := l.file.StringUnits[instruction.Index]; ok {
+			constant, err = l.builder.Pool().StringUTF16(units)
+		} else {
+			constant, err = l.builder.Pool().String(l.file.Strings[instruction.Index])
+		}
 		if err != nil {
 			return methodDiagnostic(l.method.Context, instruction, "", err)
 		}
@@ -1230,7 +1285,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 				l.registerDescriptor[dst] = l.registerDescriptor[src]
 			}
 			return nil
-		} else if rawSrc.Kind == ir.Bits32 {
+		} else if rawSrc.Kind == ir.Bits32 || rawSrc.Kind == ir.Int || rawSrc.Kind == ir.Float {
 			dst, src := instruction.Regs[0], instruction.Regs[1]
 			hasDstPoly := false
 			for _, lk := range []classfilebuilder.LocalKind{classfilebuilder.IntLocal, classfilebuilder.FloatLocal} {
@@ -1240,6 +1295,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 				}
 			}
 			srcResolvedLK := localKind(l.resolvedUseCategoryAt(l.index, src).Kind)
+			dstLK := localKind(kind)
 			if hasDstPoly {
 				for _, lk := range []classfilebuilder.LocalKind{classfilebuilder.IntLocal, classfilebuilder.FloatLocal} {
 					dstSlot, ok := l.slotIfCompanion(l.index, dst, lk, true)
@@ -1252,9 +1308,34 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 				}
 				return nil
 			}
-			dstLK := localKind(kind)
+			if rawSrc.Kind == ir.Bits32 || srcResolvedLK != dstLK {
+				dstSlot := l.storeSlotAt(l.index, dst, dstLK)
+				return l.emitBits32Copy(instruction, src, dstSlot, dstLK, srcResolvedLK)
+			}
+		}
+	} else if instruction.Opcode <= 0x06 {
+		dst, src := instruction.Regs[0], instruction.Regs[1]
+		srcResolvedLK := localKind(l.resolvedUseCategoryAt(l.index, src).Kind)
+		dstLK := localKind(kind)
+		if srcResolvedLK != dstLK {
+			srcSlot := l.loadSlotAt(l.index, src, srcResolvedLK)
 			dstSlot := l.storeSlotAt(l.index, dst, dstLK)
-			return l.emitBits32Copy(instruction, src, dstSlot, dstLK, srcResolvedLK)
+			if srcResolvedLK == classfilebuilder.DoubleLocal && dstLK == classfilebuilder.LongLocal {
+				conv, err := l.builder.Pool().Methodref("java/lang/Double", "doubleToRawLongBits", "(D)J")
+				if err != nil {
+					return methodDiagnostic(l.method.Context, instruction, "", err)
+				}
+				l.code.Load(classfilebuilder.DoubleLocal, srcSlot).CP(classfilebuilder.INVOKESTATIC, conv).Store(classfilebuilder.LongLocal, dstSlot)
+				return nil
+			}
+			if srcResolvedLK == classfilebuilder.LongLocal && dstLK == classfilebuilder.DoubleLocal {
+				conv, err := l.builder.Pool().Methodref("java/lang/Double", "longBitsToDouble", "(J)D")
+				if err != nil {
+					return methodDiagnostic(l.method.Context, instruction, "", err)
+				}
+				l.code.Load(classfilebuilder.LongLocal, srcSlot).CP(classfilebuilder.INVOKESTATIC, conv).Store(classfilebuilder.DoubleLocal, dstSlot)
+				return nil
+			}
 		}
 	}
 	l.load(instruction.Regs[1])
@@ -1686,11 +1767,17 @@ func (l *methodLowerer) emitAllocationNew(instruction *ir.Instruction, allocatio
 	if err != nil {
 		return methodDiagnostic(l.method.Context, instruction, "", err)
 	}
-	newLabel := l.code.NewLabel()
-	l.markLabel(newLabel)
+	var newLabel *classfilebuilder.Label
 	if l.allocationNewLabels != nil {
-		l.allocationNewLabels[allocation.ID] = newLabel
+		newLabel = l.allocationNewLabels[allocation.ID]
 	}
+	if newLabel == nil {
+		newLabel = l.code.NewLabel()
+		if l.allocationNewLabels != nil {
+			l.allocationNewLabels[allocation.ID] = newLabel
+		}
+	}
+	l.markLabel(newLabel)
 	l.code.CP(classfilebuilder.NEW, classIndex)
 	l.store(instruction.Regs[0])
 	return nil
@@ -2442,6 +2529,9 @@ func (l *methodLowerer) lowerBootstrapArg(value model.EncodedValue) (uint16, err
 	case model.ValueDouble:
 		return pool.Double(value.Unsigned)
 	case model.ValueString:
+		if units, ok := l.file.StringUnits[uint32(value.Unsigned)]; ok {
+			return pool.StringUTF16(units)
+		}
 		return pool.String(l.file.Strings[value.Unsigned])
 	case model.ValueTypeRef:
 		name, err := ir.InternalName(l.file.Types[value.Unsigned].Descriptor)

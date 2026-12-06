@@ -3,7 +3,6 @@ package javaclassparser
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
-	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 )
 
 // A terminal flat declaration never completed a native family's indexed-caller
@@ -85,12 +84,11 @@ func (z *JarFS) flatStaticOriginalConstructorAccessClosed(prepared *nativeMember
 					return false
 				}
 				seen = true
-				decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(object.ConstantPool, i) })
-				decoder.Work = d.Work
-				if decoder.ParseOpcode() != nil {
+				_, motionOps, decoded := decodeReadOnlyOpcodesCached(code.Code)
+				if !decoded {
 					return false
 				}
-				for _, op := range constructorMotionOps(decoder) {
+				for _, op := range motionOps {
 					if !nativeProofWork(d.Work, 1) {
 						return false
 					}

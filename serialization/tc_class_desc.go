@@ -10,12 +10,10 @@ type JavaClassDesc struct {
 }
 
 func (j *JavaClassDesc) Marshal(cfg *MarshalContext) []byte {
+	if j == nil || j.Detail == nil {
+		return []byte{TC_NULL}
+	}
 	return j.Detail.Marshal(cfg)
-	//var raw []byte
-	//for _, i := range j.Items {
-	//	raw = append(raw, i.MarshalJavaObjects()...)
-	//}
-	//return raw
 }
 
 func (g *JavaClassDesc) SetDetails(d *JavaClassDetails) {

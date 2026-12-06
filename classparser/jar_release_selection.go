@@ -91,6 +91,26 @@ func (p *jarReleaseSelection) work(n int64) error {
 	return nil
 }
 
+func (p *jarReleaseSelection) hasArchiveByteLimit() bool {
+	if p == nil || p.root == nil {
+		return true
+	}
+	if rootBudget := p.root.ArchiveBudget(); rootBudget != nil && rootBudget.Work() != nil {
+		if rootBudget.Work().Limit(workbudget.CounterArchiveTotalBytes) > 0 || rootBudget.Work().Limit(workbudget.CounterRequestWork) > 0 {
+			return true
+		}
+	}
+	if p.request != nil && p.request.budget != nil && p.request.budget.Work() != nil {
+		if p.request.budget.Work().Limit(workbudget.CounterArchiveTotalBytes) > 0 || p.request.budget.Work().Limit(workbudget.CounterRequestWork) > 0 {
+			return true
+		}
+	}
+	if p.legacyWork != nil && (p.legacyWork.Limit(workbudget.CounterArchiveTotalBytes) > 0 || p.legacyWork.Limit(workbudget.CounterRequestWork) > 0) {
+		return true
+	}
+	return false
+}
+
 func (p *jarReleaseSelection) checkAlloc(n int64) error {
 	rootBudget := p.root.ArchiveBudget()
 	if rootBudget != nil && rootBudget.Work() != nil {

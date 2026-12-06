@@ -7,7 +7,7 @@ type JavaNull struct {
 }
 
 func (s *JavaNull) Marshal(cfg *MarshalContext) []byte {
-	if s.IsEmpty {
+	if s == nil || s.IsEmpty {
 		return nil
 	}
 	return []byte{TC_NULL}

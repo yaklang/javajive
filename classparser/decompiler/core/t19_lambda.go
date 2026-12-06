@@ -54,7 +54,7 @@ func t19LambdaAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 		}
 		if flags&lambdaFlagBridges != 0 {
 			n, _ := intFromLiteral(static[next])
-			if n != 0 {
+			if n != 0 && (d == nil || !d.RetainUnprovedSource) {
 				return unsupportedDispatch(req, FamilyLambda, DiagBootstrapUnknown, "altMetafactory explicit bridge methods require a proven source representation", resultType)
 			}
 		}

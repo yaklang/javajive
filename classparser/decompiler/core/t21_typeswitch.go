@@ -502,6 +502,13 @@ func recoverTypeCase(d *Decompiler, byOff map[int]*OpCode, start, mergePC, loopP
 	componentNames := map[string]int{}
 	seedPatternBindNames(env, componentNames)
 	if recordPattern, bodyStart, bodyEnv, recovered := d.recoverRecordPattern(cur, byOff, bindSlot, recordType, mergePC, loopPC, restartSlot, caseIndex, env, componentNames); recovered {
+		if g, success, hasGuard := recoverGuard(d, bodyStart, byOff, mergePC, loopPC, restartSlot, maps.Clone(bodyEnv), caseIndex); hasGuard {
+			b, ok := arm(d, byOff, success, mergePC, selectorSlot, bodyEnv)
+			if !ok {
+				return "", "", "", true, false
+			}
+			return b, g, recordPattern, false, true
+		}
 		b, ok := arm(d, byOff, int(bodyStart.CurrentOffset), mergePC, selectorSlot, bodyEnv)
 		if !ok {
 			return "", "", "", true, false
@@ -769,6 +776,26 @@ func simExprOp(d *Decompiler, op *OpCode, stack *[]string, env map[int]string) b
 		}
 		b, a := pop(), pop()
 		push("(" + a + " * " + b + ")")
+		return true
+	case OP_IDIV, OP_LDIV, OP_FDIV, OP_DDIV:
+		if len(*stack) < 2 {
+			return false
+		}
+		b, a := pop(), pop()
+		push("(" + a + " / " + b + ")")
+		return true
+	case OP_IREM, OP_LREM, OP_FREM, OP_DREM:
+		if len(*stack) < 2 {
+			return false
+		}
+		b, a := pop(), pop()
+		push("(" + a + " % " + b + ")")
+		return true
+	case OP_INEG, OP_LNEG, OP_FNEG, OP_DNEG:
+		if len(*stack) < 1 {
+			return false
+		}
+		push("(-" + pop() + ")")
 		return true
 	case OP_ARRAYLENGTH:
 		if len(*stack) < 1 {

@@ -13,14 +13,35 @@ type JavaString struct {
 }
 
 func (s *JavaString) Marshal(cfg *MarshalContext) []byte {
+	if s == nil {
+		return nil
+	}
+	rawBytes := s.Raw
+	if len(rawBytes) == 0 && len(s.Value) > 0 {
+		rawBytes = []byte(s.Value)
+	}
 	if s.IsLong {
 		raw := []byte{TC_LONGSTRING}
-		raw = append(raw, Uint64To8Bytes(s.Size)...)
-		raw = append(raw, s.Raw...)
+		size := uint64(len(rawBytes))
+		if size == 0 && s.Size > 0 {
+			size = s.Size
+		}
+		raw = append(raw, Uint64To8Bytes(size)...)
+		raw = append(raw, rawBytes...)
+		return raw
+	}
+	charLen := 1
+	if cfg != nil && cfg.StringCharLength > 0 {
+		charLen = cfg.StringCharLength
+	}
+	byts := utils.Utf8EncodeBySpecificLength(rawBytes, charLen)
+	if len(byts) > 0xffff {
+		raw := []byte{TC_LONGSTRING}
+		raw = append(raw, Uint64To8Bytes(uint64(len(byts)))...)
+		raw = append(raw, byts...)
 		return raw
 	}
 	raw := []byte{TC_STRING}
-	byts := utils.Utf8EncodeBySpecificLength(s.Raw, cfg.StringCharLength)
 	raw = append(raw, IntTo2Bytes(len(byts))...)
 	raw = append(raw, byts...)
 	return raw

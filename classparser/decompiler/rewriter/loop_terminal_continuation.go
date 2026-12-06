@@ -242,16 +242,28 @@ var commonExitPool = sync.Pool{New: func() any {
 }}
 
 func commonLoopExit(exits []*core.Node) *core.Node {
+	return commonLoopExitWithOptions(exits, false)
+}
+
+func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.Node {
 	if len(exits) == 0 {
 		return nil
 	}
 	scratch := commonExitPool.Get().(*commonExitScratch)
 	defer func() {
+		const maxPooledCommonExit = 4096
+		oversized := cap(scratch.queue) > maxPooledCommonExit ||
+			len(scratch.distances) > maxPooledCommonExit ||
+			len(scratch.common) > maxPooledCommonExit ||
+			len(scratch.order) > maxPooledCommonExit
 		clear(scratch.distances)
 		clear(scratch.common)
 		clear(scratch.order)
+		clear(scratch.queue)
 		scratch.queue = scratch.queue[:0]
-		commonExitPool.Put(scratch)
+		if !oversized {
+			commonExitPool.Put(scratch)
+		}
 	}()
 	clear(scratch.common)
 	clear(scratch.order)
@@ -310,6 +322,26 @@ func commonLoopExit(exits []*core.Node) *core.Node {
 		return order[candidates[i]] < order[candidates[j]]
 	})
 	for _, candidate := range candidates {
+		canReach := func(start *core.Node) bool {
+			seen := map[*core.Node]bool{start: true}
+			q := []*core.Node{start}
+			for head := 0; head < len(q) && len(seen) < 4096; head++ {
+				cur := q[head]
+				if cur == candidate || isMethodTerminal(cur) {
+					return true
+				}
+				if IsEndNode(cur) {
+					continue
+				}
+				for _, nx := range loopAnalysisSuccessors(cur) {
+					if nx != nil && !seen[nx] {
+						seen[nx] = true
+						q = append(q, nx)
+					}
+				}
+			}
+			return false
+		}
 		state := map[*core.Node]uint8{}
 		var covered func(*core.Node) bool
 		covered = func(n *core.Node) bool {
@@ -317,7 +349,14 @@ func commonLoopExit(exits []*core.Node) *core.Node {
 				return true
 			}
 			if state[n] != 0 {
-				return state[n] == 2 // a grey node is a non-terminating bypass
+				if state[n] == 2 {
+					return true
+				}
+				if allowNestedLoops {
+					_, nested := n.Statement.(*statements.DoWhileStatement)
+					return nested && canReach(n)
+				}
+				return false // a grey node is a non-terminating bypass
 			}
 			state[n] = 1
 			next := loopAnalysisSuccessors(n)

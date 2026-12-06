@@ -170,35 +170,52 @@ type blockRun struct {
 // walkBlock applies the instruction category constraints in program order.
 // Definitions replace the previous lifetime of a register; uses must agree with
 // the category already established for that register.
-func walkBlock(method *Method, file *model.File, allocations []Allocation, blockIndex int, entryState []Category, final bool) (*blockRun, error) {
+func walkBlock(method *Method, file *model.File, allocations []Allocation, blockIndex int, entryState []Category, final bool, needStates bool) (*blockRun, error) {
 	block := method.Blocks[blockIndex]
-	run := &blockRun{
-		states:      make([][]Category, 0, len(block.Instructions)),
-		definitions: make([]Definition, 0, len(block.Instructions)),
-		demands:     make([][]demand, 0, len(block.Instructions)),
+	run := &blockRun{}
+	var stateSlab []Category
+	stride := len(entryState)
+	if needStates {
+		run.states = make([][]Category, len(block.Instructions))
+		stateSlab = make([]Category, len(block.Instructions)*stride)
+		run.definitions = make([]Definition, len(block.Instructions))
+		if final {
+			run.demands = make([][]demand, len(block.Instructions))
+		}
 	}
 	state := append([]Category(nil), entryState...)
 	// A constant has no intrinsic type; it adopts the type of its first use.
 	// Track where the current untyped lifetime started so the definition and
 	// every intermediate state can be refined retroactively.
-	untypedLifetime := make(map[uint16]int)
+	var untypedLifetime map[uint16]int
+	if needStates {
+		untypedLifetime = make(map[uint16]int)
+	}
 	wideHigh := func(register uint16, instruction *Instruction) error {
 		if int(register)+1 >= len(state) {
 			return diagnostic(method.Context, instruction, "", fmt.Errorf("wide value in v%d requires register v%d", register, register+1))
 		}
 		state[register+1] = Category{Kind: WideUpper}
-		delete(untypedLifetime, register+1)
+		if untypedLifetime != nil {
+			delete(untypedLifetime, register+1)
+		}
 		return nil
 	}
-	for _, instructionIndex := range block.Instructions {
-		run.states = append(run.states, append([]Category(nil), state...))
-		position := len(run.states) - 1
+	for position, instructionIndex := range block.Instructions {
+		if needStates {
+			row := stateSlab[position*stride : (position+1)*stride]
+			copy(row, state)
+			run.states[position] = row
+		}
 		instruction := &method.Instructions[instructionIndex]
 		uses, defs, err := instructionConstraints(method, file, instructionIndex, state, allocations, final)
 		if err != nil {
 			return nil, diagnostic(method.Context, instruction, "", err)
 		}
-		record := make([]demand, 0, len(uses))
+		var record []demand
+		if final && len(uses) > 0 {
+			record = make([]demand, 0, len(uses))
+		}
 		// Operand requirements first: they constrain the values read at this
 		// point, including a destination register that is also an operand.
 		for _, item := range uses {
@@ -206,7 +223,9 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			if category.Kind == Unknown {
 				continue
 			}
-			record = append(record, item)
+			if final {
+				record = append(record, item)
+			}
 			// A reference use does not define the register. Preserve the
 			// descriptor from its definitions and wait for unresolved loop edges.
 			if category.Kind == Reference && (state[register].Kind == Reference || state[register].Kind == Unknown) {
@@ -219,7 +238,9 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 					// predecessor entry is still unresolved. Drop the stale value
 					// and let the final walk judge the converged state.
 					state[register] = Category{}
-					delete(untypedLifetime, register)
+					if untypedLifetime != nil {
+						delete(untypedLifetime, register)
+					}
 					continue
 				}
 				return nil, diagnostic(method.Context, instruction, "", fmt.Errorf("v%d: %w", register, err))
@@ -230,7 +251,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				// null use does not stamp a concrete descriptor before an array/ref join.
 				continue
 			}
-			if state[register].Kind.isUntyped() && merged.Kind != state[register].Kind {
+			if needStates && state[register].Kind.isUntyped() && merged.Kind != state[register].Kind {
 				if start, ok := untypedLifetime[register]; ok && start < position {
 					for index := start + 1; index <= position; index++ {
 						run.states[index][register] = merged
@@ -246,7 +267,9 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				}
 			}
 		}
-		run.demands = append(run.demands, record)
+		if final {
+			run.demands[position] = record
+		}
 		definition := Definition{Register: -1}
 		for _, register := range sortedCategoryRegisters(defs) {
 			category := defs[register]
@@ -256,7 +279,9 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				// source). The previous lifetime no longer describes it, so clear
 				// it instead of keeping a stale category.
 				state[register] = Category{}
-				delete(untypedLifetime, register)
+				if untypedLifetime != nil {
+					delete(untypedLifetime, register)
+				}
 				continue
 			}
 			// Redefining a wide register narrowly retires the pair, so a stale
@@ -268,10 +293,12 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			}
 			state[register] = category
 			definition = Definition{Register: int32(register), Category: category}
-			if category.Kind.isUntyped() {
-				untypedLifetime[register] = position
-			} else {
-				delete(untypedLifetime, register)
+			if untypedLifetime != nil {
+				if category.Kind.isUntyped() {
+					untypedLifetime[register] = position
+				} else {
+					delete(untypedLifetime, register)
+				}
 			}
 			if category.Kind.Words() == 2 {
 				if err := wideHigh(register, instruction); err != nil {
@@ -279,7 +306,9 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				}
 			}
 		}
-		run.definitions = append(run.definitions, definition)
+		if needStates {
+			run.definitions[position] = definition
+		}
 	}
 	run.exit = state
 	return run, nil
@@ -422,7 +451,9 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 // solveCategories runs the forward category fixpoint and materializes the
 // per-instruction states, definitions and operand demands.
 func solveCategories(method *Method, file *model.File, allocations []Allocation, entry []Category, registerCount int, propagate []map[uint16]bool) ([][]Category, error) {
-	protected := make([]map[int]bool, len(method.Blocks))
+	numBlocks := len(method.Blocks)
+	protected := make([]map[int]bool, numBlocks)
+	blockNeedsStates := make([]bool, numBlocks)
 	for index := range method.Blocks {
 		if len(method.Blocks[index].Protected) == 0 {
 			continue
@@ -432,96 +463,143 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 			set[instructionIndex] = true
 		}
 		protected[index] = set
-	}
-	entries := make([][]Category, len(method.Blocks))
-	for index := range entries {
-		entries[index] = make([]Category, registerCount)
-	}
-	if len(method.Blocks) > 0 {
-		copy(entries[0], entry)
-	}
-	var joinErr error
-	for pass := 0; pass <= len(method.Blocks)+1; pass++ {
-		joinErr = nil
-		changed := false
-		for blockIndex := 1; blockIndex < len(method.Blocks); blockIndex++ {
-			next := append([]Category(nil), entries[blockIndex]...)
-			registers := sortedRegisters(propagate[blockIndex])
-			// Walking a predecessor is independent of the register, so do it once
-			// per block instead of once per register.
-			type predecessorRun struct {
-				index     int
-				run       *blockRun
-				exception []Category
-			}
-			runs := make([]predecessorRun, 0, len(method.Blocks[blockIndex].Predecessors))
-			for _, predecessor := range method.Blocks[blockIndex].Predecessors {
-				if !method.Blocks[predecessor].Reachable {
-					// Dead code may fall through into a live block; its register
-					// state is not part of any real path.
-					continue
-				}
-				run, err := walkBlock(method, file, allocations, predecessor, entries[predecessor], false)
-				if err != nil {
-					return nil, err
-				}
-				entry := predecessorRun{index: predecessor, run: run}
-				if protected[blockIndex] != nil {
-					// A handler observes the register file as it was when the
-					// protected instruction started, so use those pre-states
-					// instead of the protected block's exit state.
-					entry.exception, err = protectedStates(method, run, predecessor, protected[blockIndex], registerCount, propagate[blockIndex])
-					if err != nil {
-						instruction := &method.Instructions[firstInstruction(method, blockIndex)]
-						return nil, diagnostic(method.Context, instruction, "", err)
-					}
-				}
-				runs = append(runs, entry)
-			}
-			for _, register := range registers {
-				merged := Category{}
-				conflict := false
-				for _, predecessor := range runs {
-					incoming := predecessor.run.exit[register]
-					if predecessor.exception != nil {
-						// An exception edge observes the protected instruction's
-						// pre-state, never the block exit; an untyped register is
-						// simply unknown at the throw point.
-						incoming = predecessor.exception[register]
-					}
-					if incoming.Kind == Unknown {
-						continue
-					}
-					result, _, err := mergeCategory(merged, incoming)
-					if err != nil {
-						// A conflict during the fixpoint can come from a predecessor
-						// that has not converged yet. Record it and retry with the
-						// register unknown; only a conflict that persists at
-						// convergence is a real type error.
-						if joinErr == nil {
-							instruction := &method.Instructions[firstInstruction(method, blockIndex)]
-							joinErr = diagnostic(method.Context, instruction, "", fmt.Errorf("v%d has incompatible categories at a control-flow join: %w", register, err))
-						}
-						conflict = true
-						break
-					}
-					merged = result
-				}
-				if conflict {
-					merged = Category{}
-				}
-				next[register] = merged
-			}
-			if !sameCategories(entries[blockIndex], next) {
-				entries[blockIndex] = next
-				changed = true
+		for _, pred := range method.Blocks[index].Predecessors {
+			if pred >= 0 && pred < numBlocks {
+				blockNeedsStates[pred] = true
 			}
 		}
-		if !changed {
-			if joinErr != nil {
-				return nil, joinErr
+	}
+	propagatedRegs := make([][]uint16, numBlocks)
+	for i := 1; i < numBlocks; i++ {
+		propagatedRegs[i] = sortedRegisters(propagate[i])
+	}
+	entries := make([][]Category, numBlocks)
+	entrySlab := make([]Category, numBlocks*registerCount)
+	for index := range entries {
+		entries[index] = entrySlab[index*registerCount : (index+1)*registerCount]
+	}
+	if numBlocks > 0 {
+		copy(entries[0], entry)
+	}
+
+	// Cache walkBlock results per predecessor so each block is re-walked only
+	// when its entry state actually changes, and drive convergence via a dirty
+	// worklist instead of sweeping all blocks on every pass.
+	blockRuns := make([]*blockRun, numBlocks)
+	blockRunValid := make([]bool, numBlocks)
+	getBlockRun := func(p int) (*blockRun, error) {
+		if blockRunValid[p] {
+			return blockRuns[p], nil
+		}
+		run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p])
+		if err != nil {
+			return nil, err
+		}
+		blockRuns[p] = run
+		blockRunValid[p] = true
+		return run, nil
+	}
+
+	blockJoinErr := make([]error, numBlocks)
+	inQueue := make([]bool, numBlocks)
+	worklist := make([]int, 0, numBlocks)
+	for i := 1; i < numBlocks; i++ {
+		inQueue[i] = true
+		worklist = append(worklist, i)
+	}
+	next := make([]Category, registerCount)
+	maxSteps := (numBlocks + 2) * (numBlocks + 1)
+	if maxSteps < 64 {
+		maxSteps = 64
+	}
+	steps := 0
+	for len(worklist) > 0 && steps < maxSteps {
+		steps++
+		blockIndex := worklist[0]
+		worklist = worklist[1:]
+		inQueue[blockIndex] = false
+
+		copy(next, entries[blockIndex])
+		registers := propagatedRegs[blockIndex]
+		type predecessorRun struct {
+			index     int
+			run       *blockRun
+			exception []Category
+		}
+		runs := make([]predecessorRun, 0, len(method.Blocks[blockIndex].Predecessors))
+		for _, predecessor := range method.Blocks[blockIndex].Predecessors {
+			if !method.Blocks[predecessor].Reachable {
+				// Dead code may fall through into a live block; its register
+				// state is not part of any real path.
+				continue
 			}
-			break
+			run, err := getBlockRun(predecessor)
+			if err != nil {
+				return nil, err
+			}
+			entryRun := predecessorRun{index: predecessor, run: run}
+			if protected[blockIndex] != nil {
+				// A handler observes the register file as it was when the
+				// protected instruction started, so use those pre-states
+				// instead of the protected block's exit state.
+				entryRun.exception, err = protectedStates(method, run, predecessor, protected[blockIndex], registerCount, propagate[blockIndex])
+				if err != nil {
+					instruction := &method.Instructions[firstInstruction(method, blockIndex)]
+					return nil, diagnostic(method.Context, instruction, "", err)
+				}
+			}
+			runs = append(runs, entryRun)
+		}
+		var localJoinErr error
+		for _, register := range registers {
+			merged := Category{}
+			conflict := false
+			for _, predecessor := range runs {
+				incoming := predecessor.run.exit[register]
+				if predecessor.exception != nil {
+					// An exception edge observes the protected instruction's
+					// pre-state, never the block exit; an untyped register is
+					// simply unknown at the throw point.
+					incoming = predecessor.exception[register]
+				}
+				if incoming.Kind == Unknown {
+					continue
+				}
+				result, _, err := mergeCategory(merged, incoming)
+				if err != nil {
+					// A conflict during the fixpoint can come from a predecessor
+					// that has not converged yet. Record it and retry with the
+					// register unknown; only a conflict that persists at
+					// convergence is a real type error.
+					if localJoinErr == nil {
+						instruction := &method.Instructions[firstInstruction(method, blockIndex)]
+						localJoinErr = diagnostic(method.Context, instruction, "", fmt.Errorf("v%d has incompatible categories at a control-flow join: %w", register, err))
+					}
+					conflict = true
+					break
+				}
+				merged = result
+			}
+			if conflict {
+				merged = Category{}
+			}
+			next[register] = merged
+		}
+		blockJoinErr[blockIndex] = localJoinErr
+		if !sameCategories(entries[blockIndex], next) {
+			copy(entries[blockIndex], next)
+			blockRunValid[blockIndex] = false
+			for _, succ := range method.Blocks[blockIndex].Successors {
+				if succ > 0 && succ < numBlocks && !inQueue[succ] {
+					inQueue[succ] = true
+					worklist = append(worklist, succ)
+				}
+			}
+		}
+	}
+	for _, err := range blockJoinErr {
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -535,7 +613,7 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		method.Definitions[index].Register = -1
 	}
 	for blockIndex, block := range method.Blocks {
-		run, err := walkBlock(method, file, allocations, blockIndex, entries[blockIndex], method.Blocks[blockIndex].Reachable)
+		run, err := walkBlock(method, file, allocations, blockIndex, entries[blockIndex], method.Blocks[blockIndex].Reachable, true)
 		if err != nil {
 			return nil, err
 		}
@@ -548,7 +626,9 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		for offset, instructionIndex := range block.Instructions {
 			copy(method.Categories[instructionIndex*stride:], run.states[offset])
 			method.Definitions[instructionIndex] = run.definitions[offset]
-			method.demands[instructionIndex] = run.demands[offset]
+			if offset < len(run.demands) {
+				method.demands[instructionIndex] = run.demands[offset]
+			}
 		}
 	}
 	return entries, nil

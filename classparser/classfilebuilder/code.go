@@ -11,6 +11,7 @@ import (
 type Label struct {
 	owner *Code
 	id    int
+	bound bool
 }
 
 type instructionKind byte
@@ -149,12 +150,11 @@ func (c *Code) Mark(label *Label) *Code {
 	if !c.validLabel(label) {
 		return c
 	}
-	for _, node := range c.nodes {
-		if node.label == label {
-			c.fail("label %d is already bound", label.id)
-			return c
-		}
+	if label.bound {
+		c.fail("label %d is already bound", label.id)
+		return c
 	}
+	label.bound = true
 	c.nodes = append(c.nodes, codeNode{label: label})
 	return c
 }

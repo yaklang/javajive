@@ -185,6 +185,12 @@ func New(ctx context.Context, limits Limits) *Budget {
 	}
 }
 
+// HasReadLimits reports whether this budget enforces any classfile read/parse
+// or aggregate request-work cap that requires per-read accounting on cache hits.
+func (b *Budget) HasReadLimits() bool {
+	return b != nil && (b.limits.MaxReadBytes > 0 || b.limits.MaxParseItems > 0 || b.limits.MaxInputBytes > 0 || b.limits.MaxRequestWork > 0)
+}
+
 // Limit reports the immutable configured bound. Zero means unbounded, including
 // a nil budget. Adapters must inspect the actual Work instead of claiming a
 // tighter aggregate bound through their own descriptive metadata.
@@ -335,6 +341,51 @@ func (b *Budget) Charge(c Counter, n int64) error {
 		return nil
 	}
 	return b.chargeLocked(c, n, true)
+}
+
+// ChargeRead is a zero-allocation equivalent of ChargeMany for classfile
+// read_bytes and read_ops counters.
+func (b *Budget) ChargeRead(readBytes, readOps int64) error {
+	if b == nil {
+		return nil
+	}
+	if readBytes <= 0 && readOps <= 0 && !b.failed.Load() && (b.ctx == nil || b.ctx.Err() == nil) {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.checkCancelLocked(); err != nil {
+		return err
+	}
+	total := int64(0)
+	if readBytes > 0 {
+		if overflowOrExceed(b.used[CounterReadBytes], readBytes, b.limits.MaxReadBytes) {
+			return b.setErrLocked(exceedError(CounterReadBytes, b.used[CounterReadBytes], readBytes, b.limits.MaxReadBytes))
+		}
+		total = readBytes
+	}
+	if readOps > 0 {
+		if overflowOrExceed(b.used[CounterReadOps], readOps, 0) {
+			return b.setErrLocked(exceedError(CounterReadOps, b.used[CounterReadOps], readOps, 0))
+		}
+		if total > math.MaxInt64-readOps {
+			return b.setErrLocked(exceedError(CounterRequestWork, total, readOps, b.limits.MaxRequestWork))
+		}
+		total += readOps
+	}
+	if total > 0 && overflowOrExceed(b.used[CounterRequestWork], total, b.limits.MaxRequestWork) {
+		return b.setErrLocked(exceedError(CounterRequestWork, b.used[CounterRequestWork], total, b.limits.MaxRequestWork))
+	}
+	if readBytes > 0 {
+		b.used[CounterReadBytes] += readBytes
+	}
+	if readOps > 0 {
+		b.used[CounterReadOps] += readOps
+	}
+	if total > 0 {
+		b.used[CounterRequestWork] += total
+	}
+	return nil
 }
 
 // ChargeMany validates every named counter and aggregate request work before

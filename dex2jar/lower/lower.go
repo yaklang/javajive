@@ -647,7 +647,11 @@ func applyStaticValue(file *model.File, class *model.Class, field *model.Encoded
 			if index >= uint64(len(file.Strings)) {
 				return classDiagnostic(file, class, "static-value", fmt.Errorf("field %q string index %d is out of range", field.Field.Name, index))
 			}
-			builder.SetConstantString(member, file.Strings[index])
+			if units, ok := file.StringUnits[uint32(index)]; ok {
+				builder.SetConstantStringUTF16(member, units)
+			} else {
+				builder.SetConstantString(member, file.Strings[index])
+			}
 			return nil
 		default:
 			return classDiagnostic(file, class, "static-value", fmt.Errorf("field %q has unsupported reference initializer", field.Field.Name))

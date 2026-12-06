@@ -2,6 +2,7 @@ package lower
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,43 +17,31 @@ const nullDescriptor = "<null>"
 // fixpoint copy is shallow and a merge allocates only when the union grows.
 type descriptorSet []string
 
-// referenceState is sparse: only registers with a provable reference descriptor
-// appear. The previous dense []map[string]bool allocated one map per register
-// for every block and deep-copied all of them on every pass.
-type referenceState map[uint16]descriptorSet
+// referenceState is a dense slice indexed by DEX register number. Using a flat
+// slice eliminates per-block map allocations, hashing, and bucket scanning while
+// keeping descriptorSet sharing immutable.
+type referenceState []descriptorSet
 
 func (s referenceState) setOne(register uint16, descriptor string) {
-	if descriptor == "" {
+	if descriptor == "" || int(register) >= len(s) {
 		return
 	}
 	s[register] = descriptorSet{descriptor}
 }
 
 func (s referenceState) set(register uint16, descriptors descriptorSet) {
+	if int(register) >= len(s) {
+		return
+	}
 	if len(descriptors) == 0 {
-		delete(s, register)
+		s[register] = nil
 		return
 	}
 	s[register] = descriptors
 }
 
 func descriptorSetsEqual(left, right descriptorSet) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for _, descriptor := range left {
-		found := false
-		for _, other := range right {
-			if descriptor == other {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(left, right)
 }
 
 func unionDescriptorSets(left, right descriptorSet) descriptorSet {
@@ -115,55 +104,152 @@ func (l *methodLowerer) validateReferenceUses() error {
 		// start after both of them.
 		parameter += kind.Words()
 	}
-	in := make([]referenceState, len(l.method.Blocks))
-	out := make([]referenceState, len(l.method.Blocks))
+	numBlocks := len(l.method.Blocks)
+	inSlab := make([]descriptorSet, numBlocks*registerCount)
+	outSlab := make([]descriptorSet, numBlocks*registerCount)
+	in := make([]referenceState, numBlocks)
+	out := make([]referenceState, numBlocks)
 	for index := range l.method.Blocks {
-		in[index] = newReferenceState(registerCount)
-		out[index] = newReferenceState(registerCount)
+		in[index] = referenceState(inSlab[index*registerCount : (index+1)*registerCount])
+		out[index] = referenceState(outSlab[index*registerCount : (index+1)*registerCount])
 	}
-	in[0] = copyReferenceState(entry)
-	limit := len(l.method.Blocks)*int(l.method.Code.RegistersSize+1) + 1
-	for pass := 0; pass < limit; pass++ {
-		changed := false
-		for blockIndex, block := range l.method.Blocks {
-			if blockIndex != 0 {
-				merged := newReferenceState(registerCount)
-				if block.Handler {
-					merged = l.handlerReferenceEntry(blockIndex, in, out)
-				} else {
-					for _, predecessor := range block.Predecessors {
-						if !l.method.Blocks[predecessor].Reachable {
-							continue
+	if numBlocks > 0 {
+		copy(in[0], entry)
+	}
+
+	// Precompute handler protected-block indices and reverse notifications once
+	// so the dirty worklist never rescans protected lists or unchanged blocks.
+	type refHandlerInfo struct {
+		normalPreds []int
+		byBlock     map[int]map[int]bool
+	}
+	handlerInfos := make([]*refHandlerInfo, numBlocks)
+	protHandlersByBlock := make([][]int, numBlocks)
+	protSeen := make([]map[int]bool, numBlocks)
+	for blockIndex, block := range l.method.Blocks {
+		if !block.Handler || !block.Reachable {
+			continue
+		}
+		info := &refHandlerInfo{}
+		if len(block.Protected) > 0 {
+			info.byBlock = make(map[int]map[int]bool)
+			for _, instructionIndex := range block.Protected {
+				pb := l.blockOfInstruction(instructionIndex)
+				if pb < 0 {
+					continue
+				}
+				if info.byBlock[pb] == nil {
+					info.byBlock[pb] = make(map[int]bool)
+				}
+				info.byBlock[pb][instructionIndex] = true
+				if protSeen[pb] == nil {
+					protSeen[pb] = make(map[int]bool)
+				}
+				if !protSeen[pb][blockIndex] {
+					protSeen[pb][blockIndex] = true
+					protHandlersByBlock[pb] = append(protHandlersByBlock[pb], blockIndex)
+				}
+			}
+			for _, pred := range block.Predecessors {
+				if info.byBlock[pred] == nil && l.method.Blocks[pred].Reachable {
+					info.normalPreds = append(info.normalPreds, pred)
+				}
+			}
+		} else {
+			for _, pred := range block.Predecessors {
+				if l.method.Blocks[pred].Reachable {
+					info.normalPreds = append(info.normalPreds, pred)
+				}
+			}
+		}
+		handlerInfos[blockIndex] = info
+	}
+
+	inQueue := make([]bool, numBlocks)
+	worklist := make([]int, 0, numBlocks)
+	for i := range l.method.Blocks {
+		if l.method.Blocks[i].Reachable {
+			inQueue[i] = true
+			worklist = append(worklist, i)
+		}
+	}
+	merged := newReferenceState(registerCount)
+	state := newReferenceState(registerCount)
+	stepLimit := (numBlocks*int(l.method.Code.RegistersSize+1) + 1) * (numBlocks + 1)
+	if stepLimit < 1024 {
+		stepLimit = 1024
+	}
+	steps := 0
+	for len(worklist) > 0 {
+		steps++
+		if steps > stepLimit {
+			return methodDiagnostic(l.method.Context, nil, "cfg", fmt.Errorf("reference descriptor analysis did not converge"))
+		}
+		blockIndex := worklist[0]
+		worklist = worklist[1:]
+		inQueue[blockIndex] = false
+		block := l.method.Blocks[blockIndex]
+		inChanged := false
+		if blockIndex != 0 {
+			clear(merged)
+			if block.Handler {
+				info := handlerInfos[blockIndex]
+				for _, pred := range info.normalPreds {
+					mergeReferenceState(merged, out[pred])
+				}
+				for pb, wanted := range info.byBlock {
+					copy(state, in[pb])
+					for _, instructionIndex := range l.method.Blocks[pb].Instructions {
+						if wanted[instructionIndex] {
+							mergeReferenceState(merged, state)
 						}
-						mergeReferenceState(merged, out[predecessor])
+						l.transferReferences(instructionIndex, state)
 					}
 				}
-				if !referenceStatesEqual(in[blockIndex], merged) {
-					in[blockIndex] = merged
-					changed = true
+			} else {
+				for _, predecessor := range block.Predecessors {
+					if !l.method.Blocks[predecessor].Reachable {
+						continue
+					}
+					mergeReferenceState(merged, out[predecessor])
 				}
 			}
-			state := copyReferenceState(in[blockIndex])
-			for _, instructionIndex := range block.Instructions {
-				l.transferReferences(instructionIndex, state)
-			}
-			if !referenceStatesEqual(out[blockIndex], state) {
-				out[blockIndex] = state
-				changed = true
+			if !referenceStatesEqual(in[blockIndex], merged) {
+				copy(in[blockIndex], merged)
+				inChanged = true
 			}
 		}
-		if !changed {
-			break
+		copy(state, in[blockIndex])
+		for _, instructionIndex := range block.Instructions {
+			l.transferReferences(instructionIndex, state)
 		}
-		if pass == limit-1 {
-			return methodDiagnostic(l.method.Context, nil, "cfg", fmt.Errorf("reference descriptor analysis did not converge"))
+		outChanged := false
+		if !referenceStatesEqual(out[blockIndex], state) {
+			copy(out[blockIndex], state)
+			outChanged = true
+		}
+		if outChanged {
+			for _, succ := range block.Successors {
+				if l.method.Blocks[succ].Reachable && !inQueue[succ] {
+					inQueue[succ] = true
+					worklist = append(worklist, succ)
+				}
+			}
+		}
+		if inChanged {
+			for _, h := range protHandlersByBlock[blockIndex] {
+				if !inQueue[h] {
+					inQueue[h] = true
+					worklist = append(worklist, h)
+				}
+			}
 		}
 	}
 	for blockIndex, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
 		}
-		state := copyReferenceState(in[blockIndex])
+		copy(state, in[blockIndex])
 		for _, instructionIndex := range block.Instructions {
 			if err := l.checkReferenceInstruction(instructionIndex, state); err != nil {
 				return err
@@ -173,47 +259,6 @@ func (l *methodLowerer) validateReferenceUses() error {
 	}
 	l.refIn = in
 	return nil
-}
-
-// handlerReferenceEntry merges the descriptor state observed at the start of
-// every protected instruction that dispatches to this handler. A protected
-// block's exit state can describe a later lifetime, which would invent types
-// the handler never observes.
-func (l *methodLowerer) handlerReferenceEntry(blockIndex int, in, out []referenceState) referenceState {
-	merged := newReferenceState(len(in[0]))
-	protected := l.method.Blocks[blockIndex].Protected
-	if len(protected) == 0 {
-		for _, predecessor := range l.method.Blocks[blockIndex].Predecessors {
-			mergeReferenceState(merged, out[predecessor])
-		}
-		return merged
-	}
-	byBlock := make(map[int]map[int]bool)
-	for _, instructionIndex := range protected {
-		block := l.blockOfInstruction(instructionIndex)
-		if block < 0 {
-			continue
-		}
-		if byBlock[block] == nil {
-			byBlock[block] = make(map[int]bool)
-		}
-		byBlock[block][instructionIndex] = true
-	}
-	for _, predecessor := range l.method.Blocks[blockIndex].Predecessors {
-		if byBlock[predecessor] == nil && l.method.Blocks[predecessor].Reachable {
-			mergeReferenceState(merged, out[predecessor])
-		}
-	}
-	for block, wanted := range byBlock {
-		state := copyReferenceState(in[block])
-		for _, instructionIndex := range l.method.Blocks[block].Instructions {
-			if wanted[instructionIndex] {
-				mergeReferenceState(merged, state)
-			}
-			l.transferReferences(instructionIndex, state)
-		}
-	}
-	return merged
 }
 
 func (l *methodLowerer) checkReferenceInstruction(index int, state referenceState) error {
@@ -607,29 +652,28 @@ func (l *methodLowerer) provablyAssignable(actual, expected string) bool {
 }
 
 func newReferenceState(registers int) referenceState {
-	// Only non-empty registers are stored. Cap the hint: large register files
-	// are usually sparse even when every register is allocated.
-	hint := registers / 4
-	if hint > 32 {
-		hint = 32
+	if registers < 0 {
+		registers = 0
 	}
-	if hint < 0 {
-		hint = 0
-	}
-	return make(referenceState, hint)
+	return make(referenceState, registers)
 }
 
 func copyReferenceState(source referenceState) referenceState {
 	result := make(referenceState, len(source))
-	for register, descriptors := range source {
-		result[register] = descriptors
-	}
+	copy(result, source)
 	return result
 }
 
 func mergeReferenceState(destination, source referenceState) {
-	for register, descriptors := range source {
-		destination[register] = unionDescriptorSets(destination[register], descriptors)
+	limit := len(destination)
+	if len(source) < limit {
+		limit = len(source)
+	}
+	for register := 0; register < limit; register++ {
+		if len(source[register]) == 0 {
+			continue
+		}
+		destination[register] = unionDescriptorSets(destination[register], source[register])
 	}
 }
 
@@ -637,8 +681,8 @@ func referenceStatesEqual(left, right referenceState) bool {
 	if len(left) != len(right) {
 		return false
 	}
-	for register, descriptors := range left {
-		if !descriptorSetsEqual(descriptors, right[register]) {
+	for register := range left {
+		if !descriptorSetsEqual(left[register], right[register]) {
 			return false
 		}
 	}

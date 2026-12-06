@@ -17,9 +17,19 @@ type JavaArray struct {
 }
 
 func (j *JavaArray) Marshal(cfg *MarshalContext) []byte {
+	if j == nil {
+		return nil
+	}
+	if cfg == nil {
+		cfg = NewMarshalContext()
+	}
 	var rawBuffer bytes.Buffer
 	rawBuffer.WriteByte(TC_ARRAY)
-	rawBuffer.Write(j.ClassDesc.Marshal(cfg))
+	if j.ClassDesc != nil {
+		rawBuffer.Write(j.ClassDesc.Marshal(cfg))
+	} else {
+		rawBuffer.WriteByte(TC_NULL)
+	}
 	rawBuffer.Write(IntTo4Bytes(j.Size))
 	if j.Bytescode {
 		funk.ForEach(j.Bytes, func(i byte) {
@@ -27,14 +37,17 @@ func (j *JavaArray) Marshal(cfg *MarshalContext) []byte {
 		})
 		return rawBuffer.Bytes()
 	}
-	funk.ForEach(j.Values, func(i JavaSerializable) {
+	for _, i := range j.Values {
+		if i == nil {
+			continue
+		}
 		rawBuffer.Write(i.Marshal(cfg))
-	})
+	}
 	return rawBuffer.Bytes()
 }
 
 func (ret *JavaArray) fixBytescode() {
-	if ret.Bytescode {
+	if ret == nil || ret.Bytescode || ret.Size < 0 {
 		return
 	}
 	// 初始化成功之后，看一下 是不是 Bytescode
@@ -44,7 +57,7 @@ func (ret *JavaArray) fixBytescode() {
 			if len(ret.Values) > 100 {
 				ret.Bytescode = true
 				for _, value := range ret.Values[:100] {
-					if value.FieldType != JT_BYTE {
+					if value == nil || value.FieldType != JT_BYTE {
 						ret.Bytescode = false
 						break
 					}
@@ -59,10 +72,14 @@ func (ret *JavaArray) fixBytescode() {
 	}
 
 	if ret.Bytescode {
-		ret.Bytes = make([]byte, ret.Size)
-		for i, value := range ret.Values {
-			if len(value.Bytes) > 0 {
-				ret.Bytes[i] = value.Bytes[0]
+		n := len(ret.Values)
+		if ret.Size < n {
+			n = ret.Size
+		}
+		ret.Bytes = make([]byte, n)
+		for i := 0; i < n; i++ {
+			if ret.Values[i] != nil && len(ret.Values[i].Bytes) > 0 {
+				ret.Bytes[i] = ret.Values[i].Bytes[0]
 			}
 		}
 		ret.Values = nil

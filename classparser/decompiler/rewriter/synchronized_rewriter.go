@@ -99,6 +99,19 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 		}
 	}
 	if !foundTop {
+		// Some bytecode compilers close the synthetic catch-all range right before
+		// a trailing non-throwing register copy + monitorexit. When no normal
+		// release sat inside TryBody, absorb a single-predecessor linear chain
+		// directly after tryNode up to the matching monitor_exit.
+		_, owner, hasOwner := entry.OriginalMonitor()
+		if trailing, exitNode, ok := collectTrailingMonitorExit(currentNode, owner, hasOwner); ok {
+			bodySts = append(append([]statements.Statement{}, trySt.TryBody...), trailing...)
+			otherBody = nil
+			currentNode = exitNode
+			foundTop = true
+		}
+	}
+	if !foundTop {
 		// Throw-only (or otherwise non-completing) synchronized bodies have no normal-path
 		// monitorexit; javac puts the only monitorexit in the synthetic catch-all.
 		bodySts = trySt.TryBody
@@ -297,6 +310,58 @@ func (scope *monitorExitScope) stripReleasedLoopExits(body []statements.Statemen
 		out = append(out, st)
 	}
 	return out, count, falls, !released
+}
+
+// collectTrailingMonitorExit scans a single-predecessor linear continuation
+// immediately after a synchronized try node for a matching monitor_exit left
+// outside the exception range by non-throwing tail instructions.
+func collectTrailingMonitorExit(tryNode *core.Node, owner int, hasOwner bool) ([]statements.Statement, *core.Node, bool) {
+	if tryNode == nil || len(tryNode.Next) != 1 {
+		return nil, nil, false
+	}
+	var trailing []statements.Statement
+	cur := tryNode.Next[0]
+	for steps := 0; steps < 16 && cur != nil; steps++ {
+		if len(cur.Source) != 1 {
+			return nil, nil, false
+		}
+		if ms, ok := cur.Statement.(*statements.MiddleStatement); ok && ms != nil {
+			if ms.Flag == "monitor_exit" {
+				if hasOwner {
+					if _, paired, known := ms.OriginalMonitor(); known && paired != owner {
+						return nil, nil, false
+					}
+				}
+				return trailing, cur, true
+			}
+			if ms.Flag == "monitor_enter" {
+				return nil, nil, false
+			}
+			if len(cur.Next) != 1 {
+				return nil, nil, false
+			}
+			cur = cur.Next[0]
+			continue
+		}
+		if _, isGoto := cur.Statement.(*statements.GOTOStatement); isGoto {
+			if len(cur.Next) != 1 {
+				return nil, nil, false
+			}
+			cur = cur.Next[0]
+			continue
+		}
+		switch cur.Statement.(type) {
+		case *statements.AssignStatement, *statements.ExpressionStatement:
+			if len(cur.Next) != 1 {
+				return nil, nil, false
+			}
+			trailing = append(trailing, cur.Statement)
+			cur = cur.Next[0]
+		default:
+			return nil, nil, false
+		}
+	}
+	return nil, nil, false
 }
 
 // Only a literal true loop can leave through the proved transfers. A normal

@@ -148,6 +148,17 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 		ir.instrIndex[in.ID] = len(ir.Instrs)
 		ir.Instrs = append(ir.Instrs, in)
 	}
+	ir.instrBlock = make([]int, len(ir.Instrs))
+	for i := range ir.instrBlock {
+		ir.instrBlock[i] = -1
+	}
+	for bi, b := range ir.Blocks {
+		for _, id := range b.InstrIDs {
+			if idx, ok := ir.instrIndex[id]; ok {
+				ir.instrBlock[idx] = bi
+			}
+		}
+	}
 
 	seen := map[EdgeID]int{}
 	for _, e := range cfg.Edges {

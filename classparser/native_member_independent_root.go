@@ -255,13 +255,9 @@ func (z *JarFS) nativeMemberIndependentObject(obj *ClassObject) *ClassObject {
 		if flags&8 != 0 {
 			boundary = obj
 		}
-		raw, found := z.enumSiblingResolver()(owner)
-		if !found {
-			return nil
-		}
-		var err error
-		obj, err = reader.parseResolved(raw)
-		if err != nil || obj.GetClassName() != owner {
+		var valid bool
+		obj, _, _, valid = z.loadCachedArchiveClass(owner, reader.Work)
+		if !valid || obj == nil || obj.GetClassName() != owner {
 			return nil
 		}
 	}

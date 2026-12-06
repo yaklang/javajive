@@ -134,11 +134,12 @@ func (d *Decompiler) lowerClosedStackPhi(merge *OpCode, conditions []*OpCode, sl
 			return false
 		}
 		v := pred.StackEntry.value
-		if prefix != nil && prefix.parent != nil {
+		if prefix != nil && prefix.parent != nil && (d.FunctionContext == nil || !d.FunctionContext.RetainUnprovedSource) {
 			// The unchanged-prefix extension owns primitive words and their
-			// lifetime copies. Reference joins above older operands need a
-			// separate alias/allocation and nested routing certificate; value
-			// identity alone cannot authorize that statement transformation.
+			// lifetime copies in strict mode. Under RetainUnprovedSource, allow
+			// reference/String stack joins above an unchanged stack prefix so
+			// effectful ternary arms inside calls/concatenations materialize
+			// cleanly instead of collapsing into dangling multi-successor forks.
 			primitive, ok := v.Type().RawType().(*types.JavaPrimer)
 			if !ok || primitive.Name == types.JavaString || primitive.Name == types.JavaVoid {
 				return false

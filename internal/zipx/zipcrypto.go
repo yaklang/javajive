@@ -66,14 +66,22 @@ func crc32update(pCrc32 uint32, bval byte) uint32 {
 	return crc32.IEEETable[(pCrc32^uint32(bval))&0xff] ^ (pCrc32 >> 8)
 }
 
+const maxZipCryptoDecryptSize = 256 << 20
+
 func ZipCryptoDecryptor(r *io.SectionReader, password []byte) (*io.SectionReader, error) {
+	if r == nil || r.Size() < 12 {
+		return nil, ErrFormat
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxZipCryptoDecryptSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) < 12 || len(b) > maxZipCryptoDecryptSize {
+		return nil, ErrFormat
+	}
 	z := NewZipCrypto(password)
-	b := make([]byte, r.Size())
-
-	r.Read(b)
-
 	m := z.Decrypt(b)
-	return io.NewSectionReader(bytes.NewReader(m), 12, int64(len(m))), nil
+	return io.NewSectionReader(bytes.NewReader(m), 12, int64(len(m)-12)), nil
 }
 
 type zipCryptoWriter struct {

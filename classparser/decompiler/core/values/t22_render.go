@@ -67,7 +67,7 @@ func literalExactOutputBytes(j *JavaLiteral, funcCtx *class_context.ClassContext
 			return int64(JavaUnitCharLiteralLen(u))
 		}
 	}
-	if typeStr == "java.lang.String" || typeStr == "String" {
+	if j.isStringLiteral() || typeStr == "java.lang.String" || typeStr == "String" {
 		return int64(JavaStringLiteralOutputBytes(j.Data, j.Units))
 	}
 	if typeStr == types.NewJavaPrimer(types.JavaInteger).String(funcCtx) ||

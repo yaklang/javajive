@@ -31,11 +31,20 @@ func NewJavaClassData(fields []JavaSerializable, blockData []JavaSerializable) *
 }
 
 func (d *JavaClassData) Marshal(cfg *MarshalContext) []byte {
+	if d == nil {
+		return nil
+	}
 	var raw []byte
 	for _, f := range d.Fields {
+		if f == nil {
+			continue
+		}
 		raw = append(raw, f.Marshal(cfg)...)
 	}
 	for _, b := range d.BlockData {
+		if b == nil {
+			continue
+		}
 		raw = append(raw, b.Marshal(cfg)...)
 	}
 	return raw
