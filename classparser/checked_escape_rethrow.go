@@ -246,6 +246,8 @@ func catchSourceChildren(st statements.Statement) ([]values.JavaValue, [][]state
 		return []values.JavaValue{x.ConditionValue}, [][]statements.Statement{x.Body}, true
 	case *statements.DoWhileStatement:
 		return []values.JavaValue{x.ConditionValue}, [][]statements.Statement{x.Body}, true
+	case *statements.LabeledBlockStatement:
+		return nil, [][]statements.Statement{x.Body}, true
 	case *statements.ForStatement:
 		children := [][]statements.Statement{x.SubStatements}
 		for _, header := range []statements.Statement{x.InitVar, x.Condition, x.EndExp} {

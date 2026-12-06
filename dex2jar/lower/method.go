@@ -1236,7 +1236,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 				l.registerDescriptor[dst] = l.registerDescriptor[src]
 			}
 			return nil
-		} else if rawSrc.Kind == ir.Bits32 {
+		} else if rawSrc.Kind == ir.Bits32 || rawSrc.Kind == ir.Int || rawSrc.Kind == ir.Float {
 			dst, src := instruction.Regs[0], instruction.Regs[1]
 			hasDstPoly := false
 			for _, lk := range []classfilebuilder.LocalKind{classfilebuilder.IntLocal, classfilebuilder.FloatLocal} {
@@ -1246,6 +1246,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 				}
 			}
 			srcResolvedLK := localKind(l.resolvedUseCategoryAt(l.index, src).Kind)
+			dstLK := localKind(kind)
 			if hasDstPoly {
 				for _, lk := range []classfilebuilder.LocalKind{classfilebuilder.IntLocal, classfilebuilder.FloatLocal} {
 					dstSlot, ok := l.slotIfCompanion(l.index, dst, lk, true)
@@ -1258,9 +1259,34 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 				}
 				return nil
 			}
-			dstLK := localKind(kind)
+			if rawSrc.Kind == ir.Bits32 || srcResolvedLK != dstLK {
+				dstSlot := l.storeSlotAt(l.index, dst, dstLK)
+				return l.emitBits32Copy(instruction, src, dstSlot, dstLK, srcResolvedLK)
+			}
+		}
+	} else if instruction.Opcode <= 0x06 {
+		dst, src := instruction.Regs[0], instruction.Regs[1]
+		srcResolvedLK := localKind(l.resolvedUseCategoryAt(l.index, src).Kind)
+		dstLK := localKind(kind)
+		if srcResolvedLK != dstLK {
+			srcSlot := l.loadSlotAt(l.index, src, srcResolvedLK)
 			dstSlot := l.storeSlotAt(l.index, dst, dstLK)
-			return l.emitBits32Copy(instruction, src, dstSlot, dstLK, srcResolvedLK)
+			if srcResolvedLK == classfilebuilder.DoubleLocal && dstLK == classfilebuilder.LongLocal {
+				conv, err := l.builder.Pool().Methodref("java/lang/Double", "doubleToRawLongBits", "(D)J")
+				if err != nil {
+					return methodDiagnostic(l.method.Context, instruction, "", err)
+				}
+				l.code.Load(classfilebuilder.DoubleLocal, srcSlot).CP(classfilebuilder.INVOKESTATIC, conv).Store(classfilebuilder.LongLocal, dstSlot)
+				return nil
+			}
+			if srcResolvedLK == classfilebuilder.LongLocal && dstLK == classfilebuilder.DoubleLocal {
+				conv, err := l.builder.Pool().Methodref("java/lang/Double", "longBitsToDouble", "(J)D")
+				if err != nil {
+					return methodDiagnostic(l.method.Context, instruction, "", err)
+				}
+				l.code.Load(classfilebuilder.LongLocal, srcSlot).CP(classfilebuilder.INVOKESTATIC, conv).Store(classfilebuilder.DoubleLocal, dstSlot)
+				return nil
+			}
 		}
 	}
 	l.load(instruction.Regs[1])

@@ -2140,6 +2140,9 @@ func nativeAnonymousSignatureLexicalShadow(signature string, lexical *class_cont
 // Name binding needs operand dependencies, not permission to move or absorb a
 // control transfer. Unknown text stays opaque even if it prints a familiar word.
 func nativeSourceNameChildren(st statements.Statement) ([]values.JavaValue, [][]statements.Statement, bool) {
+	if block, ok := st.(*statements.LabeledBlockStatement); ok && block != nil {
+		return nil, [][]statements.Statement{block.Body}, true
+	}
 	if anchor, ok := st.(*statements.SourceAnchorStatement); ok {
 		return nil, nil, anchor != nil
 	}

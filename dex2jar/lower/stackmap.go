@@ -568,7 +568,7 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 				}
 				setSlot(frame, dstSlot, vt)
 				return
-			} else if rawSrc.Kind == ir.Bits32 {
+			} else if rawSrc.Kind == ir.Bits32 || rawSrc.Kind == ir.Int || rawSrc.Kind == ir.Float {
 				dst, src := insn.Regs[0], insn.Regs[1]
 				srcResolvedLK := localKind(l.resolvedUseCategoryAt(insnIdx, src).Kind)
 				setBits32Slot := func(dstSlot uint16, dstLK classfilebuilder.LocalKind) {
@@ -601,8 +601,10 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 					return
 				}
 				dstLK := localKind(kind)
-				setBits32Slot(l.storeSlotAt(insnIdx, dst, dstLK), dstLK)
-				return
+				if rawSrc.Kind == ir.Bits32 || srcResolvedLK != dstLK {
+					setBits32Slot(l.storeSlotAt(insnIdx, dst, dstLK), dstLK)
+					return
+				}
 			}
 		}
 		srcCat := l.resolvedUseCategoryAt(insnIdx, insn.Regs[1])
@@ -612,7 +614,7 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 		dstLK := localKind(dstCat.Kind)
 		dstSlot := int(l.storeSlotAt(insnIdx, insn.Regs[0], dstLK))
 		entry := slotEntry{vt: verifyTypeFromCategory(dstCat)}
-		if srcSlot >= 0 && srcSlot < len(frame) && frame[srcSlot].vt.Tag != classfilebuilder.VerifyTop {
+		if srcLK == dstLK && srcSlot >= 0 && srcSlot < len(frame) && frame[srcSlot].vt.Tag != classfilebuilder.VerifyTop {
 			entry = frame[srcSlot]
 		}
 		setSlotEntry(frame, dstSlot, entry)

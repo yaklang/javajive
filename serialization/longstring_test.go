@@ -89,3 +89,35 @@ func TestLongStringInObjectField(t *testing.T) {
 		t.Fatalf("object field TC_LONGSTRING roundtrip mismatch: got %d bytes, want %d bytes", len(reEncoded), len(stream))
 	}
 }
+
+func TestBlockDataLongRoundTripAndUpgrade(t *testing.T) {
+	payload := bytes.Repeat([]byte{0xde, 0xad, 0xbe, 0xef}, 300) // 1200 bytes > 255
+	orig := NewJavaBlockDataBytes(payload)
+	if !orig.IsLong || orig.Type != TC_BLOCKDATALONG {
+		t.Fatalf("expected TC_BLOCKDATALONG, got type=%#x isLong=%v", orig.Type, orig.IsLong)
+	}
+
+	stream := MarshalJavaObjects(orig)
+	objs, err := ParseJavaSerialized(stream)
+	if err != nil {
+		t.Fatalf("ParseJavaSerialized TC_BLOCKDATALONG failed: %v", err)
+	}
+	jsonBytes, err := ToJson(objs)
+	if err != nil {
+		t.Fatalf("ToJson TC_BLOCKDATALONG failed: %v", err)
+	}
+	rebuilt, err := FromJson(jsonBytes)
+	if err != nil {
+		t.Fatalf("FromJson TC_BLOCKDATALONG failed: %v", err)
+	}
+	rebuiltBytes := MarshalJavaObjects(rebuilt...)
+	if !bytes.Equal(stream, rebuiltBytes) {
+		t.Fatalf("TC_BLOCKDATALONG JSON roundtrip mismatch: got %d bytes, want %d bytes", len(rebuiltBytes), len(stream))
+	}
+
+	// Auto-upgrade a TC_BLOCKDATA whose Contents exceed 255 bytes.
+	upgraded := (&JavaBlockData{IsLong: false, Contents: payload}).Marshal(nil)
+	if len(upgraded) != 1+4+len(payload) || upgraded[0] != TC_BLOCKDATALONG {
+		t.Fatalf("expected auto-upgraded TC_BLOCKDATALONG (len=%d), got tag=%#x len=%d", 5+len(payload), upgraded[0], len(upgraded))
+	}
+}

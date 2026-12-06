@@ -34,7 +34,8 @@ type File struct {
 
 // Application is an ordered collection of DEX files.
 type Application struct {
-	Files []*File
+	Files         []*File
+	ParseWarnings []ParseWarning
 }
 
 type Header struct {

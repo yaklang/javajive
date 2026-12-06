@@ -287,6 +287,7 @@ func parseDEXSources(sources []DEXSource, options Options, strictDuplicates bool
 	seen := make(map[string]model.Class)
 	seenEntry := make(map[string]string)
 	var totalDEXSize uint64
+	var firstErr error
 	for index := range sources {
 		source := &sources[index]
 		if int64(len(source.Data)) > options.maxDEXSize() {
@@ -302,7 +303,17 @@ func parseDEXSources(sources []DEXSource, options Options, strictDuplicates bool
 		// parsing advances.
 		source.Data = nil
 		if err != nil {
-			return nil, err
+			if !options.TolerateCorruptDEXEntries {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			app.ParseWarnings = append(app.ParseWarnings, model.ParseWarning{
+				Entry: source.Entry, Code: "dex.corrupt_entry", Action: "skip_dex",
+				Feature: "dex_container", Message: err.Error(),
+			})
+			continue
 		}
 		if len(app.Files)+len(files) > options.maxDEXFiles() {
 			return nil, report.New(source.Entry, "", "", -1, "input", fmt.Errorf("DEX file count %d exceeds limit %d", len(app.Files)+len(files), options.maxDEXFiles()))
@@ -315,6 +326,14 @@ func parseDEXSources(sources []DEXSource, options Options, strictDuplicates bool
 					if !strictDuplicates && reflect.DeepEqual(previous, *class) {
 						continue
 					}
+					if options.TolerateCorruptDEXEntries {
+						app.ParseWarnings = append(app.ParseWarnings, model.ParseWarning{
+							Entry: file.Entry, Class: class.Descriptor, Code: "dex.duplicate_class",
+							Action: "skip_duplicate_class", Feature: "multidex",
+							Message: fmt.Sprintf("descriptor already defined in %q", seenEntry[class.Descriptor]),
+						})
+						continue
+					}
 					return nil, report.New(file.Entry, class.Descriptor, "", -1, "duplicate class", fmt.Errorf("descriptor already defined in %q", seenEntry[class.Descriptor]))
 				}
 				seen[class.Descriptor] = *class
@@ -324,6 +343,9 @@ func parseDEXSources(sources []DEXSource, options Options, strictDuplicates bool
 			file.Classes = kept
 			app.Files = append(app.Files, file)
 		}
+	}
+	if len(app.Files) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return app, nil
 }

@@ -648,8 +648,10 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 	webHasWide := make([]bool, len(defs))
+	webHasBits32 := make([]bool, len(defs))
 	pinnedNarrowMask := make([]uint8, registerCount)
 	pinnedHasWide := make([]bool, registerCount)
+	pinnedHasBits32 := make([]bool, registerCount)
 	for _, p := range params {
 		d := entryDefByReg[p.reg]
 		if d < 0 {
@@ -668,6 +670,14 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 	recordCat := func(pinnedReg int, defIdx int, hasWeb bool, cat ir.Category) {
+		if cat.Kind == ir.Bits32 {
+			if hasWeb {
+				webHasBits32[ufFind(defIdx)] = true
+			} else if pinnedReg >= 0 && pinnedReg < registerCount && pinned[pinnedReg] {
+				pinnedHasBits32[pinnedReg] = true
+			}
+			return
+		}
 		bit, wide := categoryMaskBit(cat.Kind, cat.Allocation, cat.Descriptor)
 		if bit == 0 && !wide {
 			return
@@ -726,6 +736,22 @@ func (l *methodLowerer) assignWebs() bool {
 					recordCat(int(u), 0, false, cat)
 				}
 			}
+		}
+	}
+	// A non-zero 32-bit constant (ir.Bits32) defaults to IntLocal when neither
+	// Int nor Float was proven anywhere in its web. Ensure the web carries
+	// PolyZeroInt so any untyped zero (ir.Null) in the same web materializes as
+	// iconst_0/istore rather than aconst_null/astore, and any Ref-mixed web gets
+	// companion slots.
+	for i := range defs {
+		root := ufFind(i)
+		if root == i && webHasBits32[root] && webKindMask[root]&(ir.PolyZeroInt|ir.PolyZeroFloat) == 0 {
+			webKindMask[root] |= ir.PolyZeroInt
+		}
+	}
+	for r := 0; r < registerCount; r++ {
+		if pinned[r] && pinnedHasBits32[r] && pinnedNarrowMask[r]&(ir.PolyZeroInt|ir.PolyZeroFloat) == 0 {
+			pinnedNarrowMask[r] |= ir.PolyZeroInt
 		}
 	}
 

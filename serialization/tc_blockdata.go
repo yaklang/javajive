@@ -10,12 +10,13 @@ type JavaBlockData struct {
 
 func (j *JavaBlockData) Marshal(cfg *MarshalContext) []byte {
 	var header []byte
-	if !j.IsLong {
+	size := len(j.Contents)
+	if !j.IsLong && size <= 0xff {
 		header = append(header, TC_BLOCKDATA)
-		header = append(header, IntToByte(int(j.Size))...)
+		header = append(header, IntToByte(size)...)
 	} else {
 		header = append(header, TC_BLOCKDATALONG)
-		header = append(header, Uint64To4Bytes(j.Size)...)
+		header = append(header, Uint64To4Bytes(uint64(size))...)
 	}
 	header = append(header, j.Contents...)
 	return header

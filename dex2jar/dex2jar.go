@@ -385,6 +385,7 @@ func parseApplicationWithPolicy(data []byte, options Options, policy FailurePoli
 	if policy == FailureRecover {
 		inOpts.TolerateSignatureMismatch = true
 		inOpts.TolerateOrphanAnnotationDefault = true
+		inOpts.TolerateCorruptDEXEntries = true
 	}
 	app, kind, err := input.ParseApplicationWithOptions(data, "", inOpts)
 	if err != nil {
@@ -435,13 +436,29 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 		err      error
 		panicVal any
 	}
+	for _, w := range app.ParseWarnings {
+		detailed.Summary.Warnings++
+		appendConversionDiagnostic(&detailed, ConversionDiagnostic{
+			Entry: w.Entry, Class: w.Class, Category: "recovery", Action: w.Action,
+			Feature: w.Feature, Code: w.Code, Kind: "structural",
+			Scope: "dex", Stage: "parse_dex", Severity: "warning", Message: w.Message,
+		})
+	}
 	jobs := make([]classJob, 0, len(hierarchy))
 	for _, file := range app.Files {
 		if file == nil {
+			if policy == FailureRecover {
+				continue
+			}
 			return nil, detailed, errors.New("dex2jar: application contains a nil DEX file")
 		}
 		if err := ir.ValidateFile(file); err != nil {
 			err = dexreport.New(file.Entry, "", "", 0, "metadata", err)
+			if policy == FailureRecover {
+				detailed.Summary.Warnings++
+				appendConversionDiagnostic(&detailed, diagnosticFromError(err, "skip_dex", ""))
+				continue
+			}
 			appendConversionDiagnostic(&detailed, diagnosticFromError(err, "failed", ""))
 			return nil, detailed, err
 		}

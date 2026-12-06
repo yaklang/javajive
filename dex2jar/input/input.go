@@ -42,6 +42,9 @@ type Options struct {
 	// TolerateOrphanAnnotationDefault drops a default attribute when its annotation method is
 	// absent.
 	TolerateOrphanAnnotationDefault bool
+	// TolerateCorruptDEXEntries skips corrupt or duplicate sibling DEX entries
+	// in multi-DEX containers when at least one valid DEX file can be parsed.
+	TolerateCorruptDEXEntries bool
 }
 
 func ParseDEX(data []byte, entry string) (*model.File, error) {

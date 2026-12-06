@@ -372,12 +372,16 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 			j.DynamicProxyClassInterfaceCount = len(j.DynamicProxyClassInterfaceNames)
 		}
 		return j, nil
-	case "TC_BLOCKDATA":
+	case "TC_BLOCKDATA", "TC_BLOCKDATALONG":
 		var j JavaBlockData
 		err = json.Unmarshal(raw, &j)
 		if err != nil {
 			return nil, err
 		}
+		if mj.TypeVerbose == "TC_BLOCKDATALONG" || len(j.Contents) > 0xff {
+			j.IsLong = true
+		}
+		j.Size = uint64(len(j.Contents))
 		return &j, nil
 	case "X_CLASSDESC":
 		obj, err := _rawIdentToJavaSerializable(_getBytes(m, "detail"))

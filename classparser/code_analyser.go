@@ -307,7 +307,7 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 		}
 		if hasPC && len(captured) == 0 && dumper.ordinaryArrowChangesStaticImplementationPorts(name, desc, request) {
 			request.checkedInput = dumper.proveLambdaCheckedInputAdapter(name, desc, request)
-			if request.checkedInput == nil {
+			if request.checkedInput == nil && !dumper.options.RetainUnprovedSource {
 				return core.LambdaBodySource{}, fmt.Errorf("%w: ordinary arrow changes original static implementation input types", core.ErrLambdaSourceUnsupported)
 			}
 		}

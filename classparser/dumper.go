@@ -4556,7 +4556,18 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				return nil, localErr
 			}
 			if lambdaParameterSource == nil && !c.prepareOrdinaryMethodParameterNamespace(parameterNameBinding, statementList, params) {
-				return nil, fmt.Errorf("unproved original parameter namespace")
+				if !c.options.RetainUnprovedSource || (c.Work != nil && c.Work.Check() != nil) {
+					return nil, fmt.Errorf("unproved original parameter namespace")
+				}
+				if parameterNameBinding != nil {
+					for i, identity := range parameterNameBinding.identities {
+						if identity != nil {
+							identity.SetName(fmt.Sprintf("var%d", i))
+						}
+					}
+					parameterNameBinding = nil
+				}
+				c.prepareNativeLocalShadowing(statementList, params)
 			}
 			if isLambda && lambdaParameterSource == nil && !c.prepareLambdaEnclosingParameterNamespace(statementList, samParams) {
 				return nil, fmt.Errorf("unproved enclosing parameter/lambda namespace")
@@ -6033,6 +6044,8 @@ func renameStatementsInScope(stmts []statements.Statement, live map[string]*util
 			renameStatementsInScope(s.ElseBody, cloneScope(live))
 		case *statements.DoWhileStatement:
 			renameStatementsInScope(s.Body, cloneScope(live))
+		case *statements.LabeledBlockStatement:
+			renameStatementsInScope(s.Body, cloneScope(live))
 		case *statements.WhileStatement:
 			renameStatementsInScope(s.Body, cloneScope(live))
 		case *statements.ForStatement:
@@ -6288,6 +6301,8 @@ func countConstructorFieldAssignments(stmts []statements.Statement, className st
 			case *statements.WhileStatement:
 				walk(s.Body)
 			case *statements.DoWhileStatement:
+				walk(s.Body)
+			case *statements.LabeledBlockStatement:
 				walk(s.Body)
 			case *statements.TryCatchStatement:
 				walk(s.TryBody)
