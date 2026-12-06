@@ -34,6 +34,27 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.3.0 GA 验证（生产可用性加固、开箱即用默认 CLI、MR-JAR 缓存与 DEX / Java 21 缺陷清零版）
+
+使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.3.0`，OpenJDK 21.0.2 +
+`android-34.jar`）实测，严格保持**零事后源码文本补丁**（`len(RegisteredSourceRewriteOrder()) == 0`、
+0 `JDEC_*` 开关、非测试 `.go` 文件 0 第三方库/应用名特判）。`v1.3.0 GA` 针对独立盲测审计发现的
+7 类生产可用性与正确性问题完成系统性修复：开箱即用的弹性默认 CLI（Android 容器默认开启
+`DexFailureRecover`，归档默认采用 `Precision` + `RetainUnprovedSource`，新增 `--strict`
+还原严格模式）、单条目 panic 隔离与损坏嵌套 JAR 跳过、空 JAR 优雅退出、`64 MiB` 有界 MR-JAR
+解析缓存与零分配 `WorkBudget.ChargeRead`、DEX 合法孤立 UTF-16 代理项字面量保真 + 多捕获
+`Throwable` 栈图溯源 + 50 个 Android API 34 异常父类、`TC_LONGSTRING`（`0x7c`）字节级精确
+序列化往返，以及多出口嵌套循环、Java 21 带守卫嵌套多态 Record 模式解构、反射 Lambda 误伤和
+字符串字面量丢引号等反编译缺陷修复。完整实测账本见
+[docs/convergence/v1.3-final-verification.md](docs/convergence/v1.3-final-verification.md)。
+
+| 维度 | 结果（`javajive 1.3.0` —— 默认 CLI，零额外参数） |
+|---|---|
+| 1 · 大型与多版本（MR-JAR）未见开源库 | `byte-buddy-1.15.11.jar`（5,795 类，MR-JAR）：**由 >240s 超时卡死降至 `22.32s`**（13 stub）；`guava-33.4.0-jre.jar`：**`2.78s`、`1` stub**（默认由 `240` 降至 `1`）；`spring-core-6.2.1.jar`：**`2.10s`、`4` stub**（由 `16` 降至 `4`）；`reactor-core-3.7.1.jar`：**`2.46s`、`0` stub**；`lucene-core-10.0.0.jar`：**`6.00s`、`1` stub**；`gson-2.11.0.jar`：**`587ms`、`0` stub**；`clojure-1.12.0` 与 `scala-library-2.13.15` 定点语法错清零。AAR：`appcompat`（`1.49s` / `0` stub）、`material`（`3.56s` / `0` stub）、`compose-ui-android`（`4.11s`，提速 **2.55×**）。 |
+| 2 · 12 个生产级 APK 与 58,432 类 Nextcloud APK | **12 / 12 个真实生产 APK 默认 CLI 直接成功（`exit=0`）**（`v1.2.0` 为 `0 / 12`；耗时 `1.55s–22.08s`）。`nextcloud-files-gplay-350010090.apk`（147.2 MB，7 个 DEX 039，**58,432 类**，`359,101 / 376,829` 方法）：**由 0.6s 致命崩溃修复为 `22.08s` 完成**，且 `java -Xverify:all` 达成 **`0` `VerifyError`、`0` `ClassFormatError`**。`Obtainium` B 阶段 `c30.java:844` 空右值语法错修复（`Object var21 = "";`）。 |
+| 3 · 未见库运行时预言机、Java 21 拷打集与 `TC_LONGSTRING` | **5 / 5 全新未见库差分运行时预言机 `IDENTICAL=true`**（`snakeyaml-2.3`、`jackson-core-2.18.2`、`gson-2.11.0`、`jsoup-1.18.3`、`commons-collections4-4.4`）。16 项特性 **Java 21 拷打集**：**`0` stub**（由 `3` 降至 `0`），`javac --release 21 --enable-preview` 零错误重编译并完整运行通过。**`javajive serial` `TC_LONGSTRING`（70,009 B）**：**`orig=70796B rebuilt=70796B byteExact=true`**，OpenJDK 21 实测读出 `longLen=70009`。 |
+| 4 · 健壮性、安全隔离与密封门禁 | `empty.jar` 优雅退出（`exit=0`，`20ms`）；best-effort 模式下支持单条目 panic 捕获与损坏嵌套 JAR 跳过；Zip-Slip 拦截（`escaped=false`）、6 类畸形输入 `0` panic、NTFS 大小写碰撞 `3 / 3`。`CGO_ENABLED=0` 双构建（默认与 `-tags javajive_full_jdk`）、`go vet ./...`、`requiredci -check` 与 4 组门禁（`9,629 / 11,494` DEX 语句）、22 包 `go test -race`（`0` 竞态）**全部通过**。 |
+
 ## v1.2.0 GA 验证（纯算法深水区精度跃升、原生 R8/DEX 脱糖与 COW 内存治理版）
 
 使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.2.0`，OpenJDK 21.0.2 +

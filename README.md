@@ -43,6 +43,32 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v1.3.0 GA (Production Resilience, Resilient CLI Defaults, MR-JAR Caching & DEX/Java 21 Hardening)
+
+Measured with the single final pure-Go `CGO_ENABLED=0` binary (`javajive 1.3.0`,
+OpenJDK 21.0.2 + `android-34.jar`), preserving **zero post-hoc source-text patches**
+(`len(RegisteredSourceRewriteOrder()) == 0`, `0` `JDEC_*` tokens, `0` third-party
+library/app names in non-test `.go` files). `v1.3.0 GA` focuses on real-world
+production availability, default CLI ergonomics, and edge-case soundness uncovered
+by an independent unseen-corpus GA audit: resilient default CLI (`DexFailureRecover`
+on Android containers + retained `Precision` on archives, with `--strict` to opt
+into fail-fast zero-retention), per-entry panic & corrupt-nested-JAR containment,
+empty JAR support, bounded `64 MiB` MR-JAR parsed-class caching + zero-alloc
+`WorkBudget.ChargeRead`, DEX lone UTF-16 surrogate literal preservation +
+multi-catch `Throwable` StackMapTable provenance + 50 Android API 34 exception
+superclasses, byte-exact `TC_LONGSTRING` (`0x7c`) serialization roundtrip, and
+decompiler fixes for multi-exit nested loops, Java 21 guarded nested polymorphic
+record patterns, reflection-lambda over-stubbing, and widened string literals.
+Full verification ledger:
+[docs/convergence/v1.3-final-verification.md](docs/convergence/v1.3-final-verification.md).
+
+| Dimension | Result (`javajive 1.3.0` — Default CLI, Zero Extra Flags) |
+|---|---|
+| 1 · Unseen Large & Multi-Release JARs | `byte-buddy-1.15.11.jar` (5,795 classes, MR-JAR): **>240s hang → `22.32s`** (`13` stubs); `guava-33.4.0-jre.jar`: **`2.78s`, `1` stub** (was `240` default); `spring-core-6.2.1.jar`: **`2.10s`, `4` stubs** (was `16`); `reactor-core-3.7.1.jar`: **`2.46s`, `0` stubs**; `lucene-core-10.0.0.jar`: **`6.00s`, `1` stub**; `gson-2.11.0.jar`: **`587ms`, `0` stubs**; `clojure-1.12.0.jar` & `scala-library-2.13.15.jar` targeted syntax errors fixed (`0` syntax errors). AARs: `appcompat` (`1.49s`, `0` stubs), `material` (`3.56s`, `0` stubs), `compose-ui-android` (`4.11s`, **2.55×** faster). |
+| 2 · 12 Production APKs & 58,432-Class Nextcloud APK | **12 / 12 real-world production APKs succeed (`exit=0`) with default CLI** (up from `0 / 12` in `v1.2.0`; `1.55s–22.08s`). `nextcloud-files-gplay-350010090.apk` (147.2 MB, 7 DEX 039, **58,432 classes**, `359,101 / 376,829` methods): **0.6s fatal crash → `22.08s`** and **`0` `VerifyError` / `0` `ClassFormatError`** under `java -Xverify:all`. `Obtainium` Stage B `c30.java:844` empty-RHS syntax error fixed (`Object var21 = "";`). |
+| 3 · Runtime Oracles, Java 21 Torture & `TC_LONGSTRING` | **5 / 5 unseen differential runtime oracles `IDENTICAL=true`** (`snakeyaml-2.3`, `jackson-core-2.18.2`, `gson-2.11.0`, `jsoup-1.18.3`, `commons-collections4-4.4`). 16-feature **Java 21 torture fixture**: **`0` stubs** (was `3`), compiles cleanly with `javac --release 21 --enable-preview` and executes all 16 checks accurately. **`javajive serial` `TC_LONGSTRING` (70,009 B)**: **`orig=70796B rebuilt=70796B byteExact=true`**, OpenJDK 21 reads `longLen=70009`. |
+| 4 · Robustness, Security & Sealed CI Gates | `empty.jar` exits cleanly (`exit=0`, `20ms`); per-entry panic recovery & corrupt nested-JAR isolation in best-effort mode; Zip-Slip blocked (`escaped=false`), 6/6 corrupt inputs `0` panics, NTFS case-collision `3 / 3`. `CGO_ENABLED=0` builds (default & `-tags javajive_full_jdk`), `go vet ./...`, `requiredci -check` & all 4 groups (`9,629 / 11,494` DEX stmts), and 22-package `go test -race` (`0` races): **all pass**. |
+
 ## Validation of v1.2.0 GA (Next-Gen Pure-Precision Certificates, R8/DEX Desugaring & COW SSA Memory Governance)
 
 Measured with the single final pure-Go `CGO_ENABLED=0` binary (`javajive 1.2.0`,
