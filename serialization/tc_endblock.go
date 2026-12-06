@@ -7,7 +7,7 @@ type JavaEndBlockData struct {
 }
 
 func (j *JavaEndBlockData) Marshal(cfg *MarshalContext) []byte {
-	if j.IsEmpty {
+	if j == nil || j.IsEmpty {
 		return nil
 	}
 	return []byte{TC_ENDBLOCKDATA}

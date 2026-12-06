@@ -21,6 +21,7 @@ import (
 	"github.com/yaklang/javajive/dex2jar/model"
 	dexreport "github.com/yaklang/javajive/dex2jar/report"
 	"github.com/yaklang/javajive/internal/inputkind"
+	"github.com/yaklang/javajive/internal/utils"
 	"github.com/yaklang/javajive/jimage"
 )
 
@@ -191,8 +192,20 @@ func Analyze(data []byte, name string) Report {
 }
 
 // AnalyzeWithOptions inspects data with an explicit detail policy.
-func AnalyzeWithOptions(data []byte, name string, options Options) Report {
-	report := newReport(name, data)
+func AnalyzeWithOptions(data []byte, name string, options Options) (report Report) {
+	report = newReport(name, data)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
+			report.Status = StatusFailed
+			report.Diagnostics = append(report.Diagnostics, Diagnostic{
+				Source:  "internal",
+				Offset:  -1,
+				Op:      "panic",
+				Message: fmt.Sprintf("inspect internal panic: %v [%s]", recovered, loc),
+			})
+		}
+	}()
 	switch report.Artifact.Magic {
 	case "dex":
 		report.Artifact.Format = "dex"

@@ -36,7 +36,7 @@ func FuzzDexToJarNeverPanics(f *testing.F) {
 			t.Fatalf("recover succeeded without JAR: %#v", report)
 		}
 		for _, diagnostic := range report.Diagnostics {
-			if diagnostic.Category == "internal" && diagnostic.Action == "failed" {
+			if diagnostic.Category == "internal" {
 				t.Fatalf("recover converted an internal panic into a diagnostic: %#v", diagnostic)
 			}
 		}

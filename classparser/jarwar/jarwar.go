@@ -29,8 +29,9 @@ type JarWar struct {
 
 	bestEffort bool
 
-	// 存储反编译失败的文件列表
+	// 存储反编译失败的文件列表及原因
 	failedDecompiledFiles map[string]struct{}
+	failedFileReasons     map[string]string
 	failedFilesLock       sync.RWMutex
 	createdDirs           sync.Map
 }
@@ -83,6 +84,7 @@ func NewWithAnalysisBudget(compressedFile string, maxAnalysisUpdates int) (*JarW
 	}
 	fsIns, err := NewFromJarFS(fs)
 	if err != nil {
+		_ = fs.Close()
 		return nil, utils.Wrapf(err, "failed to create jarwar")
 	}
 	return fsIns, nil
@@ -180,13 +182,37 @@ func (j *JarWar) DumpToLocalFileSystem(dir string) error {
 	return nil
 }
 
-func (j *JarWar) recordFailedFile(visiblePath string) {
+func (j *JarWar) recordFailedFile(visiblePath string, reason ...string) {
 	j.failedFilesLock.Lock()
 	if j.failedDecompiledFiles == nil {
 		j.failedDecompiledFiles = make(map[string]struct{})
 	}
 	j.failedDecompiledFiles[visiblePath] = struct{}{}
+	if len(reason) > 0 && reason[0] != "" {
+		if j.failedFileReasons == nil {
+			j.failedFileReasons = make(map[string]string)
+		}
+		j.failedFileReasons[visiblePath] = reason[0]
+	}
 	j.failedFilesLock.Unlock()
+}
+
+// FailedEntries returns a snapshot of archive entries that failed or panicked
+// during best-effort decompilation mapped to their diagnostic reason.
+func (j *JarWar) FailedEntries() map[string]string {
+	if j == nil {
+		return nil
+	}
+	j.failedFilesLock.RLock()
+	defer j.failedFilesLock.RUnlock()
+	if len(j.failedDecompiledFiles) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(j.failedDecompiledFiles))
+	for k := range j.failedDecompiledFiles {
+		out[k] = j.failedFileReasons[k]
+	}
+	return out
 }
 
 func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, paths *caseFoldPaths) error {
@@ -200,7 +226,7 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, pat
 		if statErr != nil {
 			if j.bestEffort {
 				log.Warnf("stat archive entry %q failed: %v", entryPath, statErr)
-				j.recordFailedFile(entryPath)
+				j.recordFailedFile(entryPath, statErr.Error())
 				continue
 			}
 			return fmt.Errorf("stat archive entry %q: %w", entryPath, statErr)
@@ -216,7 +242,7 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, pat
 			if joinErr != nil {
 				if j.bestEffort {
 					log.Warnf("resolve archive directory %q failed: %v", entryPath, joinErr)
-					j.recordFailedFile(entryPath)
+					j.recordFailedFile(entryPath, joinErr.Error())
 					continue
 				}
 				return fmt.Errorf("resolve archive directory %q: %w", entryPath, joinErr)
@@ -229,7 +255,7 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, pat
 			if walkErr := j.collectDumpTasks(root, entryPath, tasks, paths); walkErr != nil {
 				if j.bestEffort && !workbudget.Is(walkErr) {
 					log.Warnf("walk archive directory %q failed: %v", entryPath, walkErr)
-					j.recordFailedFile(entryPath)
+					j.recordFailedFile(entryPath, walkErr.Error())
 					continue
 				}
 				return walkErr
@@ -271,19 +297,21 @@ func archiveJavaPath(entry string) string {
 func (j *JarWar) executeDumpTask(root string, task dumpTask) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
-			j.recordFailedFile(task.visiblePath)
+			loc := utils.ConcisePanicLocation(3, 4)
+			msg := fmt.Sprintf("panic decompiling archive entry %q: %v [%s]", task.entryPath, r, loc)
+			j.recordFailedFile(task.visiblePath, msg)
 			if j.bestEffort {
-				log.Warnf("panic decompiling archive entry %q: %v", task.entryPath, r)
+				log.Warnf("%s", msg)
 				retErr = nil
 				return
 			}
-			retErr = fmt.Errorf("panic decompiling archive entry %q: %v", task.entryPath, r)
+			retErr = fmt.Errorf("%s", msg)
 		}
 	}()
 	if task.isClass {
 		outcome, err := j.fs.ReadClassOutcome(task.entryPath)
 		if err != nil {
-			j.recordFailedFile(task.visiblePath)
+			j.recordFailedFile(task.visiblePath, err.Error())
 			if j.bestEffort && !workbudget.Is(err) {
 				log.Warnf("decompile archive entry %q failed: %v", task.entryPath, err)
 				return nil
@@ -297,7 +325,7 @@ func (j *JarWar) executeDumpTask(root string, task dumpTask) (retErr error) {
 		if err := j.writeFlatFile(root, task.outPath, decompiled); err != nil {
 			if j.bestEffort {
 				log.Warnf("write archive entry %q failed: %v", task.entryPath, err)
-				j.recordFailedFile(task.visiblePath)
+				j.recordFailedFile(task.visiblePath, err.Error())
 				return nil
 			}
 			return fmt.Errorf("write archive entry %q: %w", task.entryPath, err)
@@ -318,7 +346,7 @@ func (j *JarWar) executeDumpTask(root string, task dumpTask) (retErr error) {
 	if err != nil {
 		if j.bestEffort && !workbudget.Is(err) {
 			log.Warnf("read archive entry %q failed: %v", task.entryPath, err)
-			j.recordFailedFile(task.visiblePath)
+			j.recordFailedFile(task.visiblePath, err.Error())
 			return nil
 		}
 		return fmt.Errorf("read archive entry %q: %w", task.entryPath, err)
@@ -326,7 +354,7 @@ func (j *JarWar) executeDumpTask(root string, task dumpTask) (retErr error) {
 	if err := j.writeFlatFile(root, task.outPath, raw); err != nil {
 		if j.bestEffort {
 			log.Warnf("write archive entry %q failed: %v", task.entryPath, err)
-			j.recordFailedFile(task.visiblePath)
+			j.recordFailedFile(task.visiblePath, err.Error())
 			return nil
 		}
 		return fmt.Errorf("write archive entry %q: %w", task.entryPath, err)

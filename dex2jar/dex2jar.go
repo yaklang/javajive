@@ -27,6 +27,7 @@ import (
 	dexreport "github.com/yaklang/javajive/dex2jar/report"
 	"github.com/yaklang/javajive/internal/dexparser"
 	"github.com/yaklang/javajive/internal/inputkind"
+	"github.com/yaklang/javajive/internal/utils"
 )
 
 const manifest = "Manifest-Version: 1.0\r\n\r\n"
@@ -255,14 +256,17 @@ func DexToJarWithOptions(data []byte, options ConvertOptions) (jar []byte, detai
 	detailed.Status = "failed"
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
 			jar = nil
 			detailed.Status = "failed"
+			msg := fmt.Sprintf("dex2jar internal panic: %v [%s]", recovered, loc)
 			appendConversionDiagnostic(&detailed, ConversionDiagnostic{
 				Category: "internal",
 				Action:   "failed",
-				Message:  fmt.Sprintf("dex2jar internal panic: %v", recovered),
+				Severity: "error",
+				Message:  msg,
 			})
-			err = fmt.Errorf("dex2jar: internal panic: %v", recovered)
+			err = errors.New(msg)
 		}
 	}()
 	policy := options.Policy
@@ -284,9 +288,10 @@ func DexToJarWithOptions(data []byte, options ConvertOptions) (jar []byte, detai
 func APKToJar(data []byte, options Options) (jar []byte, report Report, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
 			jar = nil
 			report = Report{}
-			err = fmt.Errorf("dex2jar: internal panic: %v", recovered)
+			err = fmt.Errorf("dex2jar: internal panic: %v [%s]", recovered, loc)
 		}
 	}()
 	if !hasZIPMagic(data) {
@@ -400,9 +405,18 @@ func applicationToJar(app *model.Application) ([]byte, Report, error) {
 }
 
 func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([]byte, DetailedReport, error) {
+	return applicationToJarWithLower(app, policy, lower.ClassWithPolicy)
+}
+
+type classLowerFunc func(*model.File, *model.Class, lower.ClassOptions, lower.FailurePolicy) (lower.ClassResult, error)
+
+func applicationToJarWithLower(app *model.Application, policy FailurePolicy, lowerFn classLowerFunc) ([]byte, DetailedReport, error) {
 	detailed := DetailedReport{Status: "failed"}
 	if app == nil {
 		return nil, detailed, errors.New("dex2jar: nil application")
+	}
+	if lowerFn == nil {
+		lowerFn = lower.ClassWithPolicy
 	}
 	detailed.Summary.DEXFiles = len(app.Files)
 	entries := make([]jarEntry, 0)
@@ -435,6 +449,7 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 		result   lower.ClassResult
 		err      error
 		panicVal any
+		panicLoc string
 	}
 	for _, w := range app.ParseWarnings {
 		detailed.Summary.Warnings++
@@ -479,11 +494,27 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 			name, err := classEntryName(class.Descriptor)
 			if err != nil {
 				err = fmt.Errorf("dex2jar: class %q: %w", class.Descriptor, err)
+				if policy == FailureRecover {
+					detailed.Summary.Warnings++
+					appendConversionDiagnostic(&detailed, ConversionDiagnostic{
+						Entry: file.Entry, Class: class.Descriptor, Category: "recovery", Action: "skip_class",
+						Stage: "lower", Severity: "warning", Message: err.Error(),
+					})
+					continue
+				}
 				appendConversionDiagnostic(&detailed, diagnosticFromError(err, "failed", ""))
 				return nil, detailed, err
 			}
 			if previous, exists := seen[name]; exists {
 				err = fmt.Errorf("dex2jar: duplicate output entry %q from %q and %q", name, previous, file.Entry)
+				if policy == FailureRecover {
+					detailed.Summary.Warnings++
+					appendConversionDiagnostic(&detailed, ConversionDiagnostic{
+						Entry: file.Entry, Class: class.Descriptor, Category: "recovery", Action: "skip_duplicate_class",
+						Stage: "lower", Severity: "warning", Message: err.Error(),
+					})
+					continue
+				}
 				appendConversionDiagnostic(&detailed, diagnosticFromError(err, "failed", ""))
 				return nil, detailed, err
 			}
@@ -496,9 +527,10 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 		defer func() {
 			if r := recover(); r != nil {
 				res.panicVal = r
+				res.panicLoc = utils.ConcisePanicLocation(3, 4)
 			}
 		}()
-		res.result, res.err = lower.ClassWithPolicy(job.file, job.class, lower.ClassOptions{FileValidated: true, Hierarchy: hierarchy}, lowerPolicy)
+		res.result, res.err = lowerFn(job.file, job.class, lower.ClassOptions{FileValidated: true, Hierarchy: hierarchy}, lowerPolicy)
 		return res
 	}
 	if len(jobs) == 1 {
@@ -554,7 +586,18 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 	for i, job := range jobs {
 		res := results[i]
 		if res.panicVal != nil {
-			panic(res.panicVal)
+			msg := fmt.Sprintf("internal panic lowering %s (%s): %v [%s]", job.class.Descriptor, job.file.Entry, res.panicVal, res.panicLoc)
+			if policy == FailureRecover {
+				detailed.Summary.Warnings++
+				appendConversionDiagnostic(&detailed, ConversionDiagnostic{
+					Entry: job.file.Entry, Class: job.class.Descriptor,
+					Category: "internal", Action: "skip_class_panic", Feature: "lower",
+					Code: "dex.lower_panic", Kind: "internal", Scope: "class", Stage: "lower",
+					Severity: "error", Message: msg,
+				})
+				continue
+			}
+			panic(msg)
 		}
 		if res.err != nil {
 			detailed.AttemptedClasses = i + 1

@@ -52,21 +52,39 @@ func marshalString(str string, l int) []byte {
 
 // utils method
 func ReadBytesLength(r io.Reader, length uint64) ([]byte, error) {
-	var buf = make([]byte, length)
-	n, err := io.ReadAtLeast(r, buf, int(length))
-	//n, err := r.Read(buf)
+	if length == 0 {
+		return []byte{}, nil
+	}
+	if length > maxSerialElementBytes {
+		return nil, utils.Errorf("yserx readBytes length %d exceeds safety limit %d", length, maxSerialElementBytes)
+	}
+	const directAllocCap = 64 << 10
+	if length <= directAllocCap {
+		buf := make([]byte, int(length))
+		n, err := io.ReadFull(r, buf)
+		if err != nil {
+			return buf[:n], err
+		}
+		return buf, nil
+	}
+	// Stream larger declared lengths in bounded chunks so a truncated malicious
+	// header cannot trigger an upfront multi-megabyte allocation.
+	var out bytes.Buffer
+	out.Grow(directAllocCap)
+	n, err := io.Copy(&out, io.LimitReader(r, int64(length)))
 	if err != nil {
-		return buf[:], err
+		return out.Bytes(), err
 	}
-	_ = n
-
 	if uint64(n) < length {
-		return buf[:], utils.Errorf("yserx readBytes len current length[%v] is not [%v]: 0x%v", n, length, codec.EncodeToHex(buf))
+		return out.Bytes(), io.ErrUnexpectedEOF
 	}
-	return buf[:], nil
+	return out.Bytes(), nil
 }
 
 func ReadBytesLengthInt(r io.Reader, length int) ([]byte, error) {
+	if length < 0 {
+		return nil, utils.Errorf("yserx readBytes negative length %d", length)
+	}
 	return ReadBytesLength(r, uint64(length))
 }
 
@@ -75,10 +93,7 @@ func Read2ByteToInt(r io.Reader) (int, error) {
 	if err != nil {
 		return 0, utils.Errorf("read bytes length failed: %s", err)
 	}
-
-	raw = append(bytes.Repeat([]byte{0x00}, 6), raw...)
-	i := binary.BigEndian.Uint64(raw)
-	return int(i), nil
+	return int(binary.BigEndian.Uint16(raw)), nil
 }
 
 func ReadByteToInt(r io.Reader) (int, error) {
@@ -86,10 +101,7 @@ func ReadByteToInt(r io.Reader) (int, error) {
 	if err != nil {
 		return 0, utils.Errorf("read bytes length failed: %s", err)
 	}
-
-	raw = append(bytes.Repeat([]byte{0x00}, 7), raw...)
-	i := binary.BigEndian.Uint64(raw)
-	return int(i), nil
+	return int(raw[0]), nil
 }
 
 func Read4ByteToInt(r io.Reader) (int, error) {
@@ -97,11 +109,11 @@ func Read4ByteToInt(r io.Reader) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int(i), nil
+	return int(int32(uint32(i))), nil
 }
 func ReadByte(r io.Reader) ([]byte, error) {
 	raw := make([]byte, 1)
-	n, err := r.Read(raw)
+	n, err := io.ReadFull(r, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -115,9 +127,7 @@ func Read4ByteToUint64(r io.Reader) (uint64, error) {
 	if err != nil {
 		return 0, utils.Errorf("read bytes length failed: %s", err)
 	}
-
-	raw = append(bytes.Repeat([]byte{0x00}, 4), raw...)
-	return binary.BigEndian.Uint64(raw), nil
+	return uint64(binary.BigEndian.Uint32(raw)), nil
 }
 
 func Read8BytesToUint64(r io.Reader) (uint64, error) {
@@ -189,6 +199,9 @@ func Float64To8Byte(float float64) []byte {
 }
 
 func (p *JavaSerializationParser) ShowByte(raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
 	b := raw[0]
 	if b > 0x20 && b <= 0x7e {
 		p.debug("(byte) 0x%02x (ASCII: %v)", b, string(raw))
@@ -250,13 +263,24 @@ func _getBytes(m map[string]json.RawMessage, key string) []byte {
 	return o
 }
 func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
+	return _rawIdentToJavaSerializableDepth(raw, 0)
+}
+
+func _rawIdentToJavaSerializableDepth(raw []byte, depth int) (JavaSerializable, error) {
+	if depth >= maxSerialDepth {
+		return nil, utils.Errorf("serialization JSON nesting depth exceeds limit %d", maxSerialDepth)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal([]byte("null"), trimmed) {
+		return nil, nil
+	}
 	var mj _middleSerialization
-	err := json.Unmarshal(raw, &mj)
+	err := json.Unmarshal(trimmed, &mj)
 	if err != nil {
 		return nil, err
 	}
 	var m = make(map[string]json.RawMessage)
-	err = json.Unmarshal(raw, &m)
+	err = json.Unmarshal(trimmed, &m)
 	if err != nil {
 		return nil, err
 	}
@@ -273,6 +297,14 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		return false
 	}
 
+	unmarshalOptional := func(key string, dst any) error {
+		b := bytes.TrimSpace(_getBytes(m, key))
+		if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+			return nil
+		}
+		return json.Unmarshal(b, dst)
+	}
+
 	switch mj.TypeVerbose {
 	case "TC_NULL":
 		nullObj := NewJavaNull()
@@ -280,7 +312,7 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		return nullObj, nil
 	case "TC_STRING", "TC_LONGSTRING":
 		var n JavaString
-		err := json.Unmarshal(raw, &n)
+		err := json.Unmarshal(trimmed, &n)
 		if err != nil {
 			return nil, err
 		}
@@ -305,68 +337,69 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 			j.DynamicProxyClass = true
 		}
 
-		err = json.Unmarshal(_getBytes(m, "class_name"), &j.ClassName)
-		if err != nil {
+		if err = unmarshalOptional("class_name", &j.ClassName); err != nil {
 			return nil, err
 		}
-		err = json.Unmarshal(_getBytes(m, "serial_version"), &j.SerialVersion)
-		if err != nil {
+		if err = unmarshalOptional("serial_version", &j.SerialVersion); err != nil {
 			return nil, err
 		}
-		err = json.Unmarshal(_getBytes(m, "handle"), &j.Handle)
-		if err != nil {
+		if err = unmarshalOptional("handle", &j.Handle); err != nil {
 			return nil, err
 		}
-		err = json.Unmarshal(_getBytes(m, "desc_flag"), &j.DescFlag)
-		if err != nil {
+		if err = unmarshalOptional("desc_flag", &j.DescFlag); err != nil {
 			return nil, err
 		}
 
-		obj, err := _rawIdentToJavaSerializable(_getBytes(m, "fields"))
+		obj, err := _rawIdentToJavaSerializableDepth(_getBytes(m, "fields"), depth+1)
 		if err != nil {
 			return nil, err
 		}
-		var ok bool
-		j.Fields, ok = obj.(*JavaClassFields)
-		if !ok {
-			return nil, utils.Errorf("parse TC_CLASSDESC/PROXYCLASSDESC's fields failed: obj[%v]", reflect.TypeOf(obj))
+		if obj == nil {
+			j.Fields = NewJavaClassFields()
+		} else {
+			var ok bool
+			j.Fields, ok = obj.(*JavaClassFields)
+			if !ok {
+				return nil, utils.Errorf("parse TC_CLASSDESC/PROXYCLASSDESC's fields failed: obj[%v]", reflect.TypeOf(obj))
+			}
 		}
 
 		// general super class
-		j.SuperClass, err = _rawIdentToJavaSerializable(_getBytes(m, "super_class"))
+		j.SuperClass, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "super_class"), depth+1)
 		if err != nil {
 			return nil, err
 		}
 
 		if !j.DynamicProxyClass {
 			var annotations []json.RawMessage
-			err = json.Unmarshal(_getBytes(m, "annotations"), &annotations)
-			if err != nil {
+			if err = unmarshalOptional("annotations", &annotations); err != nil {
 				return nil, err
 			}
 			for _, a := range annotations {
-				obj, err := _rawIdentToJavaSerializable(a)
+				obj, err := _rawIdentToJavaSerializableDepth(a, depth+1)
 				if err != nil {
 					return nil, err
 				}
-				j.Annotations = append(j.Annotations, obj)
+				if obj != nil {
+					j.Annotations = append(j.Annotations, obj)
+				}
 			}
 
 		} else {
 			var proxyAnnotations []json.RawMessage
-			err = json.Unmarshal(_getBytes(m, "dynamic_proxy_annotation"), &proxyAnnotations)
-			if err != nil {
+			if err = unmarshalOptional("dynamic_proxy_annotation", &proxyAnnotations); err != nil {
 				return nil, err
 			}
 			for _, a := range proxyAnnotations {
-				obj, err := _rawIdentToJavaSerializable(a)
+				obj, err := _rawIdentToJavaSerializableDepth(a, depth+1)
 				if err != nil {
 					return nil, err
 				}
-				j.DynamicProxyAnnotation = append(j.DynamicProxyAnnotation, obj)
+				if obj != nil {
+					j.DynamicProxyAnnotation = append(j.DynamicProxyAnnotation, obj)
+				}
 			}
-			err = json.Unmarshal(_getBytes(m, "dynamic_proxy_class_interface_names"), &j.DynamicProxyClassInterfaceNames)
-			if err != nil {
+			if err = unmarshalOptional("dynamic_proxy_class_interface_names", &j.DynamicProxyClassInterfaceNames); err != nil {
 				return nil, err
 			}
 			j.DynamicProxyClassInterfaceCount = len(j.DynamicProxyClassInterfaceNames)
@@ -374,7 +407,7 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		return j, nil
 	case "TC_BLOCKDATA", "TC_BLOCKDATALONG":
 		var j JavaBlockData
-		err = json.Unmarshal(raw, &j)
+		err = json.Unmarshal(trimmed, &j)
 		if err != nil {
 			return nil, err
 		}
@@ -384,28 +417,29 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		j.Size = uint64(len(j.Contents))
 		return &j, nil
 	case "X_CLASSDESC":
-		obj, err := _rawIdentToJavaSerializable(_getBytes(m, "detail"))
+		obj, err := _rawIdentToJavaSerializableDepth(_getBytes(m, "detail"), depth+1)
 		if err != nil {
 			return nil, err
 		}
 		details, ok := obj.(*JavaClassDetails)
-		if !ok {
+		if !ok || details == nil {
 			return nil, utils.Errorf("javaClassDesc need javaClassDetails but got: %v", reflect.TypeOf(obj))
 		}
 		j := &JavaClassDesc{}
 		j.SetDetails(details)
-		desc, ok := details.SuperClass.(*JavaClassDetails)
-		_ = desc
-		//if ok {
-		//	j.AddSuperClassDetails(desc)
-		//}
 		return j, nil
 	case "X_CLASSFIELD":
 		j := &JavaClassField{}
-		json.Unmarshal(_getBytes(m, "name"), &j.Name)
-		json.Unmarshal(_getBytes(m, "field_type"), &j.FieldType)
-		json.Unmarshal(_getBytes(m, "field_type_verbose"), &j.FieldTypeVerbose)
-		j.ClassName1, err = _rawIdentToJavaSerializable(_getBytes(m, "class_name_1"))
+		if err = unmarshalOptional("name", &j.Name); err != nil {
+			return nil, err
+		}
+		if err = unmarshalOptional("field_type", &j.FieldType); err != nil {
+			return nil, err
+		}
+		if err = unmarshalOptional("field_type_verbose", &j.FieldTypeVerbose); err != nil {
+			return nil, err
+		}
+		j.ClassName1, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "class_name_1"), depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -413,17 +447,16 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 	case "X_CLASSFIELDS":
 		var objs []json.RawMessage
 		j := &JavaClassFields{}
-		err = json.Unmarshal(_getBytes(m, "fields"), &objs)
-		if err != nil {
+		if err = unmarshalOptional("fields", &objs); err != nil {
 			return nil, err
 		}
 		for _, o := range objs {
-			newObj, err := _rawIdentToJavaSerializable(o)
+			newObj, err := _rawIdentToJavaSerializableDepth(o, depth+1)
 			if err != nil {
 				return nil, err
 			}
 			field, ok := newObj.(*JavaClassField)
-			if !ok {
+			if !ok || field == nil {
 				return nil, utils.Errorf("need javaClassField but got: %v", reflect.TypeOf(newObj))
 			}
 			j.Fields = append(j.Fields, field)
@@ -432,58 +465,54 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		return j, nil
 	case "TC_ENUM":
 		j := &JavaEnumDesc{}
-		err = json.Unmarshal(_getBytes(m, "handle"), &j.Handle)
+		if err = unmarshalOptional("handle", &j.Handle); err != nil {
+			return nil, err
+		}
+		j.TypeClassDesc, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "type_class_desc"), depth+1)
 		if err != nil {
 			return nil, err
 		}
-		j.TypeClassDesc, err = _rawIdentToJavaSerializable(_getBytes(m, "type_class_desc"))
-		if err != nil {
-			return nil, err
-		}
-		j.ConstantName, err = _rawIdentToJavaSerializable(_getBytes(m, "constant_name"))
+		j.ConstantName, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "constant_name"), depth+1)
 		if err != nil {
 			return nil, err
 		}
 		return j, nil
 	case "TC_ARRAY":
 		j := &JavaArray{}
-		j.ClassDesc, err = _rawIdentToJavaSerializable(_getBytes(m, "class_desc"))
-		err = json.Unmarshal(_getBytes(m, "size"), &j.Size)
+		j.ClassDesc, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "class_desc"), depth+1)
 		if err != nil {
 			return nil, err
 		}
-		err = json.Unmarshal(_getBytes(m, "handle"), &j.Handle)
-		if err != nil {
+		if err = unmarshalOptional("size", &j.Size); err != nil {
+			return nil, err
+		}
+		if j.Size < 0 || j.Size > maxSerialCollectionLen {
+			return nil, utils.Errorf("TC_ARRAY invalid size %d", j.Size)
+		}
+		if err = unmarshalOptional("handle", &j.Handle); err != nil {
 			return nil, err
 		}
 
 		//	这儿有点特殊，如果是 TC_ARRAY 需要针对 [B 的 bytescode 做优化，不然大的离谱了
-		_ = json.Unmarshal(_getBytes(m, "bytescode"), &j.Bytescode)
+		_ = unmarshalOptional("bytescode", &j.Bytescode)
 		if j.Bytescode {
-			err = json.Unmarshal(_getBytes(m, "bytes"), &j.Bytes)
-			if err != nil {
+			if err = unmarshalOptional("bytes", &j.Bytes); err != nil {
 				return nil, err
 			}
-			//j.Values = funk.Map(j.Bytes, func(i byte) *JavaFieldValue {
-			//	f := NewJavaFieldByteValue(i)
-			//	initTCType(f)
-			//	return f
-			//}).([]*JavaFieldValue)
 			return j, nil
 		}
 
 		var objs []json.RawMessage
-		err = json.Unmarshal(_getBytes(m, "values"), &objs)
-		if err != nil {
+		if err = unmarshalOptional("values", &objs); err != nil {
 			return nil, err
 		}
 		for _, o := range objs {
-			obj, err := _rawIdentToJavaSerializable(o)
+			obj, err := _rawIdentToJavaSerializableDepth(o, depth+1)
 			if err != nil {
 				return nil, err
 			}
 			f, ok := obj.(*JavaFieldValue)
-			if !ok {
+			if !ok || f == nil {
 				return nil, utils.Errorf("need *JavaFieldValue but got: %v", reflect.TypeOf(obj))
 			}
 			j.Values = append(j.Values, f)
@@ -491,92 +520,89 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		return j, nil
 	case "TC_REFERENCE":
 		var j JavaReference
-		err := json.Unmarshal(raw, &j)
+		err := json.Unmarshal(trimmed, &j)
 		if err != nil {
 			return nil, err
 		}
 		return &j, nil
 	case "TC_OBJECT":
 		var j = &JavaObject{}
-		j.Class, err = _rawIdentToJavaSerializable(_getBytes(m, "class_desc"))
+		j.Class, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "class_desc"), depth+1)
 		if err != nil {
 			return nil, err
 		}
 		var objs []json.RawMessage
-		err = json.Unmarshal(_getBytes(m, "class_data"), &objs)
-		if err != nil {
+		if err = unmarshalOptional("class_data", &objs); err != nil {
 			return nil, err
 		}
 		for _, o := range objs {
-			obj, err := _rawIdentToJavaSerializable(o)
+			obj, err := _rawIdentToJavaSerializableDepth(o, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			j.ClassData = append(j.ClassData, obj)
+			if obj != nil {
+				j.ClassData = append(j.ClassData, obj)
+			}
 		}
-		err = json.Unmarshal(_getBytes(m, "handle"), &j.Handle)
-		if err != nil {
+		if err = unmarshalOptional("handle", &j.Handle); err != nil {
 			return nil, err
 		}
 		return j, nil
 	case "X_CLASSDATA":
 		j := &JavaClassData{}
 		var objs []json.RawMessage
-		err = json.Unmarshal(_getBytes(m, "fields"), &objs)
-		if err != nil {
+		if err = unmarshalOptional("fields", &objs); err != nil {
 			return nil, err
 		}
 		for _, o := range objs {
-			obj, err := _rawIdentToJavaSerializable(o)
+			obj, err := _rawIdentToJavaSerializableDepth(o, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			j.Fields = append(j.Fields, obj)
-		}
-		err = json.Unmarshal(_getBytes(m, "fields"), &objs)
-		if err != nil {
-			return nil, err
+			if obj != nil {
+				j.Fields = append(j.Fields, obj)
+			}
 		}
 
 		objs = nil
-		err = json.Unmarshal(_getBytes(m, "block_data"), &objs)
+		if err = unmarshalOptional("block_data", &objs); err != nil {
+			return nil, err
+		}
 		for _, o := range objs {
-			obj, err := _rawIdentToJavaSerializable(o)
+			obj, err := _rawIdentToJavaSerializableDepth(o, depth+1)
 			if err != nil {
 				return nil, err
 			}
-			j.BlockData = append(j.BlockData, obj)
+			if obj != nil {
+				j.BlockData = append(j.BlockData, obj)
+			}
 		}
 		return j, nil
 	case "X_FIELDVALUE":
 		j := &JavaFieldValue{}
-		err = json.Unmarshal(_getBytes(m, "field_type"), &j.FieldType)
-		if err != nil {
+		if err = unmarshalOptional("field_type", &j.FieldType); err != nil {
 			return nil, err
 		}
-		err = json.Unmarshal(_getBytes(m, "field_type_verbose"), &j.FieldTypeVerbose)
-		if err != nil {
+		if err = unmarshalOptional("field_type_verbose", &j.FieldTypeVerbose); err != nil {
 			return nil, err
 		}
 		if j.FieldType == JT_OBJECT || j.FieldType == JT_ARRAY {
-			j.Object, err = _rawIdentToJavaSerializable(_getBytes(m, "object"))
+			j.Object, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "object"), depth+1)
 			if err != nil {
 				return nil, err
 			}
 		} else {
-			err = json.Unmarshal(_getBytes(m, "bytes"), &j.Bytes)
-			if err != nil {
+			if err = unmarshalOptional("bytes", &j.Bytes); err != nil {
 				return nil, err
 			}
 		}
 		return j, nil
 	case "TC_CLASS":
 		j := &JavaClass{}
-		err = json.Unmarshal(_getBytes(m, "handle"), &j.Handle)
-		if err != nil {
+		if err = unmarshalOptional("handle", &j.Handle); err != nil {
 			return nil, err
 		}
-		j.Desc, err = _rawIdentToJavaSerializable(_getBytes(m, "class_desc"))
+		j.Desc, err = _rawIdentToJavaSerializableDepth(_getBytes(m, "class_desc"), depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -586,20 +612,30 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		endblock.IsEmpty = haveIsEmptyField()
 		return endblock, nil
 	default:
-		if bytes.Equal([]byte("null"), raw) {
-			return nil, nil
-		}
-		log.Infof("parse bytes to JavaSerializable failed: %v", string(raw))
+		log.Infof("parse bytes to JavaSerializable failed: %v", string(trimmed))
 		return nil, utils.Errorf("unsupported type: %v", mj.TypeVerbose)
 	}
 }
 
 func initTCType(j JavaSerializable) {
+	initTCTypeDepth(j, 0)
+}
+
+func initTCTypeDepth(j JavaSerializable, depth int) {
+	if j == nil || depth >= maxSerialDepth {
+		return
+	}
 	switch ret := j.(type) {
 	case *JavaNull:
+		if ret == nil {
+			return
+		}
 		ret.Type = TC_NULL
 		ret.TypeVerbose = tcToVerbose(TC_NULL)
 	case *JavaString:
+		if ret == nil {
+			return
+		}
 		if ret.IsLong {
 			ret.Type = TC_LONGSTRING
 			ret.TypeVerbose = tcToVerbose(TC_LONGSTRING)
@@ -608,6 +644,9 @@ func initTCType(j JavaSerializable) {
 			ret.TypeVerbose = tcToVerbose(TC_STRING)
 		}
 	case *JavaClassDetails:
+		if ret == nil {
+			return
+		}
 		if ret.IsJavaNull() {
 			ret = &JavaClassDetails{}
 			ret.TypeVerbose = tcToVerbose(TC_NULL)
@@ -625,23 +664,29 @@ func initTCType(j JavaSerializable) {
 		if ret.Fields == nil {
 			ret.Fields = NewJavaClassFields()
 		}
-		initTCType(ret.Fields)
-		initTCType(ret.SuperClass)
+		initTCTypeDepth(ret.Fields, depth+1)
+		initTCTypeDepth(ret.SuperClass, depth+1)
 
 		if ret.DynamicProxyClass {
 			for _, i := range ret.DynamicProxyAnnotation {
-				initTCType(i)
+				initTCTypeDepth(i, depth+1)
 			}
 		} else {
 			for _, i := range ret.Annotations {
-				initTCType(i)
+				initTCTypeDepth(i, depth+1)
 			}
 		}
 	case *JavaClass:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = tcToVerbose(TC_CLASS)
 		ret.Type = TC_CLASS
-		initTCType(ret.Desc)
+		initTCTypeDepth(ret.Desc, depth+1)
 	case *JavaBlockData:
+		if ret == nil {
+			return
+		}
 		if ret.IsLong {
 			ret.TypeVerbose = tcToVerbose(TC_BLOCKDATALONG)
 			ret.Type = TC_BLOCKDATALONG
@@ -650,51 +695,81 @@ func initTCType(j JavaSerializable) {
 			ret.Type = TC_BLOCKDATA
 		}
 	case *JavaClassDesc:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = "X_CLASSDESC"
-		initTCType(ret.Detail)
+		initTCTypeDepth(ret.Detail, depth+1)
 	case *JavaClassField:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = "X_CLASSFIELD"
-		initTCType(ret.ClassName1)
+		initTCTypeDepth(ret.ClassName1, depth+1)
 	case *JavaClassFields:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = "X_CLASSFIELDS"
 		for _, i := range ret.Fields {
-			initTCType(i)
+			initTCTypeDepth(i, depth+1)
 		}
 	case *JavaEnumDesc:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = tcToVerbose(TC_ENUM)
 		ret.Type = TC_ENUM
-		initTCType(ret.ConstantName)
-		initTCType(ret.TypeClassDesc)
+		initTCTypeDepth(ret.ConstantName, depth+1)
+		initTCTypeDepth(ret.TypeClassDesc, depth+1)
 	case *JavaArray:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = tcToVerbose(TC_ARRAY)
 		ret.Type = TC_ARRAY
-		initTCType(ret.ClassDesc)
+		initTCTypeDepth(ret.ClassDesc, depth+1)
 
 		for _, v := range ret.Values {
-			initTCType(v)
+			initTCTypeDepth(v, depth+1)
 		}
 	case *JavaReference:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = tcToVerbose(TC_REFERENCE)
 		ret.Type = TC_REFERENCE
 	case *JavaObject:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = tcToVerbose(TC_OBJECT)
 		ret.Type = TC_OBJECT
 		for _, d := range ret.ClassData {
-			initTCType(d)
+			initTCTypeDepth(d, depth+1)
 		}
-		initTCType(ret.Class)
+		initTCTypeDepth(ret.Class, depth+1)
 	case *JavaClassData:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = "X_CLASSDATA"
 		for _, f := range ret.Fields {
-			initTCType(f)
+			initTCTypeDepth(f, depth+1)
 		}
 		for _, b := range ret.BlockData {
-			initTCType(b)
+			initTCTypeDepth(b, depth+1)
 		}
 	case *JavaFieldValue:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = "X_FIELDVALUE"
-		initTCType(ret.Object)
+		initTCTypeDepth(ret.Object, depth+1)
 	case *JavaEndBlockData:
+		if ret == nil {
+			return
+		}
 		ret.TypeVerbose = tcToVerbose(TC_ENDBLOCKDATA)
 		ret.Type = TC_ENDBLOCKDATA
 	}

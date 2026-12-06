@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	jj "github.com/yaklang/javajive"
+	"github.com/yaklang/javajive/internal/utils"
 )
 
 const version = jj.Version
@@ -28,6 +29,13 @@ func main() {
 	}
 	cmd := os.Args[1]
 	args := os.Args[2:]
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
+			fmt.Fprintf(os.Stderr, "error: javajive %s (%s): internal panic: %v [%s]\n", version, cmd, recovered, loc)
+			os.Exit(1)
+		}
+	}()
 
 	var err error
 	switch cmd {

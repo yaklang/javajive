@@ -11,6 +11,9 @@ type JavaObject struct {
 const INDENT = "  "
 
 func (j *JavaObject) Marshal(cfg *MarshalContext) []byte {
+	if cfg == nil {
+		cfg = NewMarshalContext()
+	}
 	return cfg.JavaMarshaler.ObjectMarshaler(j, cfg)
 }
 

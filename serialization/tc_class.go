@@ -8,8 +8,15 @@ type JavaClass struct {
 }
 
 func (j *JavaClass) Marshal(cfg *MarshalContext) []byte {
+	if j == nil {
+		return nil
+	}
 	raw := []byte{TC_CLASS}
-	raw = append(raw, j.Desc.Marshal(cfg)...)
+	if j.Desc != nil {
+		raw = append(raw, j.Desc.Marshal(cfg)...)
+	} else {
+		raw = append(raw, TC_NULL)
+	}
 	return raw
 }
 

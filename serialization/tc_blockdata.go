@@ -9,6 +9,9 @@ type JavaBlockData struct {
 }
 
 func (j *JavaBlockData) Marshal(cfg *MarshalContext) []byte {
+	if j == nil {
+		return nil
+	}
 	var header []byte
 	size := len(j.Contents)
 	if !j.IsLong && size <= 0xff {

@@ -251,11 +251,19 @@ func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.
 	}
 	scratch := commonExitPool.Get().(*commonExitScratch)
 	defer func() {
+		const maxPooledCommonExit = 4096
+		oversized := cap(scratch.queue) > maxPooledCommonExit ||
+			len(scratch.distances) > maxPooledCommonExit ||
+			len(scratch.common) > maxPooledCommonExit ||
+			len(scratch.order) > maxPooledCommonExit
 		clear(scratch.distances)
 		clear(scratch.common)
 		clear(scratch.order)
+		clear(scratch.queue)
 		scratch.queue = scratch.queue[:0]
-		commonExitPool.Put(scratch)
+		if !oversized {
+			commonExitPool.Put(scratch)
+		}
 	}()
 	clear(scratch.common)
 	clear(scratch.order)

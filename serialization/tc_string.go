@@ -13,6 +13,9 @@ type JavaString struct {
 }
 
 func (s *JavaString) Marshal(cfg *MarshalContext) []byte {
+	if s == nil {
+		return nil
+	}
 	rawBytes := s.Raw
 	if len(rawBytes) == 0 && len(s.Value) > 0 {
 		rawBytes = []byte(s.Value)

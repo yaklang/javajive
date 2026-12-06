@@ -396,15 +396,29 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 			break
 		}
 	}
-	for _, method := range bootstrapMethod {
-		val := GetValueFromCP(pool, int(method.BootstrapMethodRef))
-		arguments := make([]values.JavaValue, len(method.BootstrapArguments))
-		for i, arg := range method.BootstrapArguments {
-			arguments[i] = GetLiteralFromCP(pool, int(arg))
+	for bmIdx, method := range bootstrapMethod {
+		if method == nil {
+			return nil, nil, fmt.Errorf("invalid bootstrap method #%d: nil entry", bmIdx)
+		}
+		bmRef, bmArgs, bmErr := func() (ref values.JavaValue, args []values.JavaValue, err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("invalid bootstrap method #%d constant pool reference: %v", bmIdx, r)
+				}
+			}()
+			ref = GetValueFromCP(pool, int(method.BootstrapMethodRef))
+			args = make([]values.JavaValue, len(method.BootstrapArguments))
+			for i, arg := range method.BootstrapArguments {
+				args[i] = GetLiteralFromCP(pool, int(arg))
+			}
+			return ref, args, nil
+		}()
+		if bmErr != nil {
+			return nil, nil, bmErr
 		}
 		parser.BootstrapMethods = append(parser.BootstrapMethods, &core.BootstrapMethod{
-			Ref:       val,
-			Arguments: arguments,
+			Ref:       bmRef,
+			Arguments: bmArgs,
 		})
 	}
 

@@ -32,6 +32,9 @@ func (j *JavaClassDetails) IsJavaNull() bool {
 }
 
 func (j *JavaClassDetails) Marshal(cfg *MarshalContext) []byte {
+	if cfg == nil {
+		cfg = NewMarshalContext()
+	}
 	return cfg.JavaMarshaler.ClassDescMarshaler(j, cfg)
 }
 

@@ -14,6 +14,13 @@ import (
 
 var MAGIC_BANNER = []byte{0xac, 0xed}
 
+const (
+	maxSerialDepth         = 256
+	maxSerialElementBytes  = 64 << 20
+	maxSerialCollectionLen = 1 << 20
+	maxSerialSuperChain    = 1024
+)
+
 type JavaSerializationParser struct {
 	MagicBanner       []byte
 	JavaSerialVersion []byte
@@ -23,6 +30,21 @@ type JavaSerializationParser struct {
 
 	output io.Writer
 	indent int
+	depth  int
+}
+
+func (j *JavaSerializationParser) enterDepth() error {
+	if j.depth >= maxSerialDepth {
+		return utils.Errorf("serialization nesting depth exceeds limit %d", maxSerialDepth)
+	}
+	j.depth++
+	return nil
+}
+
+func (j *JavaSerializationParser) leaveDepth() {
+	if j.depth > 0 {
+		j.depth--
+	}
 }
 
 func (j *JavaSerializationParser) increaseIndent() {
@@ -45,24 +67,31 @@ func MarshalJavaObjectsWithConfig(cfg *MarshalContext, res ...JavaSerializable) 
 	if cfg == nil {
 		cfg = NewMarshalContext()
 	}
-	raw := MAGIC_BANNER
+	raw := make([]byte, 0, len(MAGIC_BANNER)+2)
+	raw = append(raw, MAGIC_BANNER...)
 	raw = append(raw, 0x00, 0x05)
-	if cfg.DirtyDataLength != 0 {
+	if cfg.DirtyDataLength > 0 {
 		buf := bytes.Buffer{}
 		serIns, err := GetJavaObjectArrayIns()
-		if err != nil {
+		if err != nil || serIns == nil {
 			log.Errorf("generate java object array instance error: %v", err)
+		} else {
+			arrayObjDescSer := serIns.Marshal(cfg)
+			if len(arrayObjDescSer) >= 4 {
+				buf.Write(arrayObjDescSer[:len(arrayObjDescSer)-4])
+				buf.Write(IntTo4Bytes(2))
+				buf.Write([]byte{0x7C})
+				buf.Write(Uint64To8Bytes(uint64(cfg.DirtyDataLength)))
+				buf.Write([]byte(utils.RandStringBytes(cfg.DirtyDataLength)))
+				buf.Write([]byte{0x7b})
+				raw = append(raw, buf.Bytes()...)
+			}
 		}
-		arrayObjDescSer := serIns.Marshal(cfg)
-		buf.Write(arrayObjDescSer[:len(arrayObjDescSer)-4])
-		buf.Write(IntTo4Bytes(2))
-		buf.Write([]byte{0x7C})
-		buf.Write(Uint64To8Bytes(uint64(cfg.DirtyDataLength)))
-		buf.Write([]byte(utils.RandStringBytes(cfg.DirtyDataLength)))
-		buf.Write([]byte{0x7b})
-		raw = append(raw, buf.Bytes()...)
 	}
 	for _, i := range res {
+		if i == nil {
+			continue
+		}
 		raw = append(raw, i.Marshal(cfg)...)
 	}
 	return raw
@@ -168,7 +197,6 @@ func ParseMultiJavaSerializedEx(r io.Reader, writer io.Writer, n int, callback .
 	for i := 0; i != n; i++ {
 		result, err := p.readContentElement(r)
 		if err == io.EOF {
-			handleResult(result)
 			break
 		}
 

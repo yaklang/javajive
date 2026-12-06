@@ -110,10 +110,23 @@ type CommonMarshaler struct {
 }
 
 func (j *CommonMarshaler) ObjectMarshaler(obj *JavaObject, ctx *MarshalContext) []byte {
+	if obj == nil {
+		return []byte{TC_NULL}
+	}
+	if ctx == nil {
+		ctx = NewMarshalContext()
+	}
 	var raw = []byte{TC_OBJECT}
 
-	raw = append(raw, obj.Class.Marshal(ctx)...)
+	if obj.Class != nil {
+		raw = append(raw, obj.Class.Marshal(ctx)...)
+	} else {
+		raw = append(raw, TC_NULL)
+	}
 	for _, i := range obj.ClassData {
+		if i == nil {
+			continue
+		}
 		raw = append(raw, i.Marshal(ctx)...)
 	}
 	return raw
@@ -122,6 +135,9 @@ func (j *CommonMarshaler) ClassDescMarshaler(obj *JavaClassDetails, ctx *Marshal
 	nullRaw := []byte{TC_NULL}
 	if obj == nil {
 		return nullRaw
+	}
+	if ctx == nil {
+		ctx = NewMarshalContext()
 	}
 
 	if obj.IsNull {
@@ -135,6 +151,9 @@ func (j *CommonMarshaler) ClassDescMarshaler(obj *JavaClassDetails, ctx *Marshal
 			raw = append(raw, marshalString(i, ctx.StringCharLength)...)
 		}
 		for _, i := range obj.DynamicProxyAnnotation {
+			if i == nil {
+				continue
+			}
 			raw = append(raw, i.Marshal(ctx)...)
 		}
 		raw = append(raw, TC_ENDBLOCKDATA)
@@ -150,10 +169,17 @@ func (j *CommonMarshaler) ClassDescMarshaler(obj *JavaClassDetails, ctx *Marshal
 	raw = append(raw, marshalString(obj.ClassName, ctx.StringCharLength)...)
 	raw = append(raw, obj.SerialVersion...)
 	raw = append(raw, obj.DescFlag)
-	raw = append(raw, obj.Fields.Marshal(ctx)...)
+	if obj.Fields != nil {
+		raw = append(raw, obj.Fields.Marshal(ctx)...)
+	} else {
+		raw = append(raw, 0x00, 0x00)
+	}
 
 	// annotation
 	for _, i := range obj.Annotations {
+		if i == nil {
+			continue
+		}
 		raw = append(raw, i.Marshal(ctx)...)
 	}
 	raw = append(raw, TC_ENDBLOCKDATA)

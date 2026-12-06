@@ -565,7 +565,12 @@ func computeImmediateDominators(n int, succs [][]int, roots []int) []int {
 		return idom
 	}
 	scratch := dominatorScratchPool.Get().(*dominatorScratch)
-	defer dominatorScratchPool.Put(scratch)
+	defer func() {
+		const maxPooledDominatorNodes = 4096
+		if cap(scratch.succs2) <= maxPooledDominatorNodes && cap(scratch.preds) <= maxPooledDominatorNodes {
+			dominatorScratchPool.Put(scratch)
+		}
+	}()
 	roots = uniqueInts(roots)
 	reach, stack := reachableFromInto(n, succs, roots, scratch.reach, scratch.stack)
 	scratch.reach, scratch.stack = reach, stack[:0]

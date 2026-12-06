@@ -703,10 +703,46 @@ func (z *JarFS) GetNestedJarFS(jarPath string) (*JarFS, error) {
 	return nested, nil
 }
 
-// Close releases the outer archive handle. Nested archives are memory-backed
-// views owned by this JarFS and do not hold independent file descriptors.
+// Close releases the outer archive handle and drops in-memory per-archive caches
+// so long-running hosts do not retain megabytes of parsed classes if a closed
+// JarFS reference outlives the decompilation call.
 func (z *JarFS) Close() error {
-	if z == nil || z.ZipFS == nil {
+	if z == nil {
+		return nil
+	}
+	z.parsedClassMu.Lock()
+	z.parsedClasses = nil
+	z.parsedByHash = nil
+	z.parsedClassBytes = 0
+	z.parsedClassMu.Unlock()
+
+	z.nativeMembersMu.Lock()
+	z.nativeMembersCache = nil
+	z.nativeMemberTransactions = nil
+	z.nativeMembersBytes = 0
+	z.nativeMembersMu.Unlock()
+
+	z.nativeAnonymousMu.Lock()
+	z.nativeAnonymousCache = nil
+	z.nativeAnonymousBytes = 0
+	z.nativeAnonymousMu.Unlock()
+
+	z.releaseViewsMu.Lock()
+	views := z.releaseViews
+	z.releaseViews = nil
+	z.releaseViewsMu.Unlock()
+	for _, v := range views {
+		if v != nil && v != z {
+			v.parsedClassMu.Lock()
+			v.parsedClasses = nil
+			v.parsedByHash = nil
+			v.parsedClassBytes = 0
+			v.parsedClassMu.Unlock()
+		}
+	}
+	z.desugaredSources.Store(nil)
+
+	if z.ZipFS == nil {
 		return nil
 	}
 	return z.ZipFS.Close()

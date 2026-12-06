@@ -17,18 +17,34 @@ type JavaClassField struct {
 }
 
 func (f *JavaClassField) Marshal(cfg *MarshalContext) []byte {
+	if f == nil {
+		return nil
+	}
+	if cfg == nil {
+		cfg = NewMarshalContext()
+	}
 	raw := []byte{f.FieldType}
 	raw = append(raw, marshalString(f.Name, cfg.StringCharLength)...)
 
 	if f.FieldType == JT_ARRAY || f.FieldType == JT_OBJECT {
-		raw = append(raw, f.ClassName1.Marshal(cfg)...)
+		if f.ClassName1 != nil {
+			raw = append(raw, f.ClassName1.Marshal(cfg)...)
+		} else {
+			raw = append(raw, TC_NULL)
+		}
 	}
 	return raw
 }
 
 func (fs *JavaClassFields) Marshal(cfg *MarshalContext) []byte {
+	if fs == nil {
+		return []byte{0x00, 0x00}
+	}
 	raw := IntTo2Bytes(fs.FieldCount)
 	for _, i := range fs.Fields {
+		if i == nil {
+			continue
+		}
 		raw = append(raw, i.Marshal(cfg)...)
 	}
 	return raw
