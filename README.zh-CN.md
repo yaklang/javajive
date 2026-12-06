@@ -34,26 +34,28 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
-## v1.3.0 GA 验证（生产可用性加固、开箱即用默认 CLI、MR-JAR 缓存与 DEX / Java 21 缺陷清零版）
+## v1.3.0 GA 验证（生产可用性加固、开箱即用默认 CLI、MR-JAR 缓存与 DEX / Java 21 / 序列化缺陷清零版）
 
 使用同一份最终纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.3.0`，OpenJDK 21.0.2 +
 `android-34.jar`）实测，严格保持**零事后源码文本补丁**（`len(RegisteredSourceRewriteOrder()) == 0`、
-0 `JDEC_*` 开关、非测试 `.go` 文件 0 第三方库/应用名特判）。`v1.3.0 GA` 针对独立盲测审计发现的
-7 类生产可用性与正确性问题完成系统性修复：开箱即用的弹性默认 CLI（Android 容器默认开启
+0 `JDEC_*` 开关、非测试 `.go` 文件 0 第三方库/应用名特判）。`v1.3.0 GA` 经过两轮独立盲测深度审计
+（**32 个全新未见 Maven JAR**、**21 个真实生产 APK** 最高达 338.6 MB / 29 DEX / 58,432 类、**7 个未见库运行时差分预言机**），
+系统性根治 13 类生产可用性、校验、序列化与反编译隐患：开箱即用的弹性默认 CLI（Android 容器默认开启
 `DexFailureRecover`，归档默认采用 `Precision` + `RetainUnprovedSource`，新增 `--strict`
-还原严格模式）、单条目 panic 隔离与损坏嵌套 JAR 跳过、空 JAR 优雅退出、`64 MiB` 有界 MR-JAR
-解析缓存与零分配 `WorkBudget.ChargeRead`、DEX 合法孤立 UTF-16 代理项字面量保真 + 多捕获
-`Throwable` 栈图溯源 + 50 个 Android API 34 异常父类、`TC_LONGSTRING`（`0x7c`）字节级精确
-序列化往返，以及多出口嵌套循环、Java 21 带守卫嵌套多态 Record 模式解构、反射 Lambda 误伤和
+还原严格模式）、单条目 panic 隔离、损坏嵌套 JAR 与损坏多 DEX 兄弟文件跳过、空 JAR 优雅退出、
+`64 MiB` 有界 MR-JAR 解析缓存与零分配 `WorkBudget.ChargeRead`、DEX 合法孤立 UTF-16 代理项字面量保真 +
+多捕获 `Throwable` 栈图溯源 + 50 个 Android API 34 异常父类 + `move`/`move-wide` 浮点位转型与 `Bits32`-零值槽位修复、
+`TC_LONGSTRING`（`0x7c`）与 `TC_BLOCKDATALONG`（`0x7a`）字节级精确序列化往返，以及多出口嵌套循环、
+Java 21 带守卫嵌套多态 Record 模式解构、`LabeledBlockStatement` AST 遍历、反射/桥接 Lambda 误伤和
 字符串字面量丢引号等反编译缺陷修复。完整实测账本见
 [docs/convergence/v1.3-final-verification.md](docs/convergence/v1.3-final-verification.md)。
 
 | 维度 | 结果（`javajive 1.3.0` —— 默认 CLI，零额外参数） |
 |---|---|
-| 1 · 大型与多版本（MR-JAR）未见开源库 | `byte-buddy-1.15.11.jar`（5,795 类，MR-JAR）：**由 >240s 超时卡死降至 `22.32s`**（13 stub）；`guava-33.4.0-jre.jar`：**`2.78s`、`1` stub**（默认由 `240` 降至 `1`）；`spring-core-6.2.1.jar`：**`2.10s`、`4` stub**（由 `16` 降至 `4`）；`reactor-core-3.7.1.jar`：**`2.46s`、`0` stub**；`lucene-core-10.0.0.jar`：**`6.00s`、`1` stub**；`gson-2.11.0.jar`：**`587ms`、`0` stub**；`clojure-1.12.0` 与 `scala-library-2.13.15` 定点语法错清零。AAR：`appcompat`（`1.49s` / `0` stub）、`material`（`3.56s` / `0` stub）、`compose-ui-android`（`4.11s`，提速 **2.55×**）。 |
-| 2 · 12 个生产级 APK 与 58,432 类 Nextcloud APK | **12 / 12 个真实生产 APK 默认 CLI 直接成功（`exit=0`）**（`v1.2.0` 为 `0 / 12`；耗时 `1.55s–22.08s`）。`nextcloud-files-gplay-350010090.apk`（147.2 MB，7 个 DEX 039，**58,432 类**，`359,101 / 376,829` 方法）：**由 0.6s 致命崩溃修复为 `22.08s` 完成**，且 `java -Xverify:all` 达成 **`0` `VerifyError`、`0` `ClassFormatError`**。`Obtainium` B 阶段 `c30.java:844` 空右值语法错修复（`Object var21 = "";`）。 |
-| 3 · 未见库运行时预言机、Java 21 拷打集与 `TC_LONGSTRING` | **5 / 5 全新未见库差分运行时预言机 `IDENTICAL=true`**（`snakeyaml-2.3`、`jackson-core-2.18.2`、`gson-2.11.0`、`jsoup-1.18.3`、`commons-collections4-4.4`）。16 项特性 **Java 21 拷打集**：**`0` stub**（由 `3` 降至 `0`），`javac --release 21 --enable-preview` 零错误重编译并完整运行通过。**`javajive serial` `TC_LONGSTRING`（70,009 B）**：**`orig=70796B rebuilt=70796B byteExact=true`**，OpenJDK 21 实测读出 `longLen=70009`。 |
-| 4 · 健壮性、安全隔离与密封门禁 | `empty.jar` 优雅退出（`exit=0`，`20ms`）；best-effort 模式下支持单条目 panic 捕获与损坏嵌套 JAR 跳过；Zip-Slip 拦截（`escaped=false`）、6 类畸形输入 `0` panic、NTFS 大小写碰撞 `3 / 3`。`CGO_ENABLED=0` 双构建（默认与 `-tags javajive_full_jdk`）、`go vet ./...`、`requiredci -check` 与 4 组门禁（`9,629 / 11,494` DEX 语句）、22 包 `go test -race`（`0` 竞态）**全部通过**。 |
+| 1 · 32 个未见开源 JAR（两轮盲测、MR-JAR、老版本 `jsr`/`ret`、多语言 JVM） | **Wave-1（12 JAR + 3 AAR）**：`byte-buddy-1.15.11.jar`（5,795 类 MR-JAR）**由 >240s 卡死降至 `22.32s`**（13 stub）；`guava-33.4.0-jre.jar` **`2.78s`、`1` stub**（默认由 `240` 降至 `1`）；`spring-core-6.2.1.jar` **`2.10s`、`4` stub**（由 `16` 降至 `4`）；`reactor-core-3.7.1` / `gson-2.11.0` 均 **`0` stub**；AAR 最高提速 **2.55×**（`appcompat`/`material` 均 `0` stub）。**Wave-2（20 个全新 JAR，共 `25,664` 个 `.java` 文件）**：**全量 `25,664` 文件 `0` `javac` 语法错**，**11 / 20 个库 `0` stub**，含 `kafka-clients-3.9.0.jar`（`3,842 / 3,842`，`0` stub，原 7）、`protobuf-java-4.29.1.jar`（`738 / 738`，`0` stub，原 3）、`poi-5.3.0`、`pdfbox-3.0.3`、`jetty-server-12.0.15`、`netty-codec-http2`、`duckdb_jdbc-1.1.3`（69.5 MB）及全部 4 个 Java 1.2–1.4 `jsr`/`ret` 古老库（`axis-1.4`、`bcel-5.1`、`commons-httpclient-3.1`、`xercesImpl-2.6.2`）；`scala3-library_3-3.6.2` 消除全部 81 个 `altMetafactory` 桥接 stub（`149 → 112`）。 |
+| 2 · 21 个生产级 APK（58,432 类 Nextcloud + Wave-2 9 个超大型 APK / 141,324 类） | **21 / 21 个真实生产 APK 默认 CLI 直接成功（`exit=0`）**（`v1.2.0` 为 `0 / 12`）。`nextcloud-files-gplay-350010090.apk`（147.2 MB，7 DEX 039，**58,432 类**，`359,101 / 376,829` 方法）：**由 0.6s 致命崩溃修复为 `22.08s`**，且 **`0` `VerifyError`、`0` `ClassFormatError`**。**Wave-2 9 个超大型 APK**（含 338.6 MB Element X、29-DEX Termux、21-DEX **43,758 类 Jellyfin** 由 `45 → 0 VerifyError`）：**141,324 类 / 64 DEX**，**`0` `VerifyError`、`0` `ClassFormatError`、`0` `ICCE`、`0` `javac` 语法错**（扫描 33,770 文件）。 |
+| 3 · 7 个未见库运行时预言机、Java 21 拷打集与字节级精确序列化 | **7 / 7 全新未见库差分运行时预言机 `IDENTICAL=true`**（`-Xverify:all`，含 `snakeyaml-2.3`、`jackson-core-2.18.2`、`gson-2.11.0`、`jsoup-1.18.3`、`commons-collections4-4.4`，以及 Wave-2 重型库 `rhino-1.7.15` JS 字节码编译器 [`99.08%`] 与 `h2-2.3.232` 嵌入式 SQL 引擎 [`98.39%`]）。16 项特性 **Java 21 拷打集**：**`0` stub**（原 `3`），`--release 21 --enable-preview` 零错误重编译并完整运行。**`javajive serial`**：70,009 B `TC_LONGSTRING`（`70796B`）、4,096 B `TC_BLOCKDATALONG`（`8297B`）、`TC_PROXYCLASSDESC`（`180B`）、`Externalizable`（`63B`）及循环引用/原始数组/NaN/孤立代理项流（`70477B`）全部**逐字节完全一致**并通过 OpenJDK 21 反序列化校验。 |
+| 4 · 故障隔离、安全红线与密封门禁 | `empty.jar` 优雅退出（`exit=0`，`20ms`）；支持单条目 panic 捕获、损坏嵌套 JAR 跳过与 `FailureRecover` 下损坏/重复兄弟 DEX 隔离（`--strict` 保持严格拒绝）；Zip-Slip 与重复 ZIP 条目拦截、6 类畸形输入 `0` panic、NTFS 大小写碰撞 `3 / 3`。`CGO_ENABLED=0` 双构建（默认与 `-tags javajive_full_jdk`）、`go vet ./...`、`requiredci -check` 与 4 组门禁（含覆盖率基线与 `-race`，新增 14 项回归单测）、22 包 `go test -race`（`0` 竞态）**全部通过**。 |
 
 ## v1.2.0 GA 验证（纯算法深水区精度跃升、原生 R8/DEX 脱糖与 COW 内存治理版）
 

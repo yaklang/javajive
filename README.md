@@ -43,31 +43,35 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
-## Validation of v1.3.0 GA (Production Resilience, Resilient CLI Defaults, MR-JAR Caching & DEX/Java 21 Hardening)
+## Validation of v1.3.0 GA (Production Resilience, Resilient CLI Defaults, MR-JAR Caching & DEX/Java 21/Serialization Hardening)
 
 Measured with the single final pure-Go `CGO_ENABLED=0` binary (`javajive 1.3.0`,
 OpenJDK 21.0.2 + `android-34.jar`), preserving **zero post-hoc source-text patches**
 (`len(RegisteredSourceRewriteOrder()) == 0`, `0` `JDEC_*` tokens, `0` third-party
-library/app names in non-test `.go` files). `v1.3.0 GA` focuses on real-world
-production availability, default CLI ergonomics, and edge-case soundness uncovered
-by an independent unseen-corpus GA audit: resilient default CLI (`DexFailureRecover`
+library/app names in non-test `.go` files). `v1.3.0 GA` resolves 13 production
+availability, verifier, serialization, and decompiler defects uncovered across
+two independent unseen-corpus GA audit waves (**32 unseen Maven JARs**, **21
+real-world production APKs** up to 338.6 MB / 29 DEX / 58,432 classes, and **7
+unseen differential runtime oracles**): resilient default CLI (`DexFailureRecover`
 on Android containers + retained `Precision` on archives, with `--strict` to opt
-into fail-fast zero-retention), per-entry panic & corrupt-nested-JAR containment,
-empty JAR support, bounded `64 MiB` MR-JAR parsed-class caching + zero-alloc
-`WorkBudget.ChargeRead`, DEX lone UTF-16 surrogate literal preservation +
-multi-catch `Throwable` StackMapTable provenance + 50 Android API 34 exception
-superclasses, byte-exact `TC_LONGSTRING` (`0x7c`) serialization roundtrip, and
-decompiler fixes for multi-exit nested loops, Java 21 guarded nested polymorphic
-record patterns, reflection-lambda over-stubbing, and widened string literals.
+into fail-fast zero-retention), per-entry panic, corrupt nested-JAR & corrupt
+sibling-DEX containment, empty JAR support, bounded `64 MiB` MR-JAR parsed-class
+caching + zero-alloc `WorkBudget.ChargeRead`, DEX lone UTF-16 surrogate literal
+preservation + multi-catch `Throwable` provenance + 50 Android API 34 exception
+superclasses + `move`/`move-wide` float/int & `Bits32`-zero verifier fixes,
+byte-exact `TC_LONGSTRING` (`0x7c`) & `TC_BLOCKDATALONG` (`0x7a`) serialization
+roundtrip, and decompiler fixes for multi-exit nested loops, Java 21 guarded
+nested polymorphic record patterns, `LabeledBlockStatement` AST visitors,
+reflection/bridge lambda over-stubbing, and widened string literals.
 Full verification ledger:
 [docs/convergence/v1.3-final-verification.md](docs/convergence/v1.3-final-verification.md).
 
 | Dimension | Result (`javajive 1.3.0` — Default CLI, Zero Extra Flags) |
 |---|---|
-| 1 · Unseen Large & Multi-Release JARs | `byte-buddy-1.15.11.jar` (5,795 classes, MR-JAR): **>240s hang → `22.32s`** (`13` stubs); `guava-33.4.0-jre.jar`: **`2.78s`, `1` stub** (was `240` default); `spring-core-6.2.1.jar`: **`2.10s`, `4` stubs** (was `16`); `reactor-core-3.7.1.jar`: **`2.46s`, `0` stubs**; `lucene-core-10.0.0.jar`: **`6.00s`, `1` stub**; `gson-2.11.0.jar`: **`587ms`, `0` stubs**; `clojure-1.12.0.jar` & `scala-library-2.13.15.jar` targeted syntax errors fixed (`0` syntax errors). AARs: `appcompat` (`1.49s`, `0` stubs), `material` (`3.56s`, `0` stubs), `compose-ui-android` (`4.11s`, **2.55×** faster). |
-| 2 · 12 Production APKs & 58,432-Class Nextcloud APK | **12 / 12 real-world production APKs succeed (`exit=0`) with default CLI** (up from `0 / 12` in `v1.2.0`; `1.55s–22.08s`). `nextcloud-files-gplay-350010090.apk` (147.2 MB, 7 DEX 039, **58,432 classes**, `359,101 / 376,829` methods): **0.6s fatal crash → `22.08s`** and **`0` `VerifyError` / `0` `ClassFormatError`** under `java -Xverify:all`. `Obtainium` Stage B `c30.java:844` empty-RHS syntax error fixed (`Object var21 = "";`). |
-| 3 · Runtime Oracles, Java 21 Torture & `TC_LONGSTRING` | **5 / 5 unseen differential runtime oracles `IDENTICAL=true`** (`snakeyaml-2.3`, `jackson-core-2.18.2`, `gson-2.11.0`, `jsoup-1.18.3`, `commons-collections4-4.4`). 16-feature **Java 21 torture fixture**: **`0` stubs** (was `3`), compiles cleanly with `javac --release 21 --enable-preview` and executes all 16 checks accurately. **`javajive serial` `TC_LONGSTRING` (70,009 B)**: **`orig=70796B rebuilt=70796B byteExact=true`**, OpenJDK 21 reads `longLen=70009`. |
-| 4 · Robustness, Security & Sealed CI Gates | `empty.jar` exits cleanly (`exit=0`, `20ms`); per-entry panic recovery & corrupt nested-JAR isolation in best-effort mode; Zip-Slip blocked (`escaped=false`), 6/6 corrupt inputs `0` panics, NTFS case-collision `3 / 3`. `CGO_ENABLED=0` builds (default & `-tags javajive_full_jdk`), `go vet ./...`, `requiredci -check` & all 4 groups (`9,629 / 11,494` DEX stmts), and 22-package `go test -race` (`0` races): **all pass**. |
+| 1 · 32 Unseen Maven JARs (Wave-1 & Wave-2, MR-JAR, Legacy `jsr`/`ret`, Non-Java JVM) | **Wave-1 (12 JARs + 3 AARs)**: `byte-buddy-1.15.11.jar` (5,795 classes, MR-JAR) **>240s hang → `22.32s`** (`13` stubs); `guava-33.4.0-jre.jar` **`2.78s`, `1` stub** (was `240`); `spring-core-6.2.1.jar` **`2.10s`, `4` stubs** (was `16`); `reactor-core-3.7.1.jar` **`0` stubs**; `gson-2.11.0.jar` **`0` stubs**; `clojure-1.12.0` & `scala-library-2.13.15` targeted syntax errors fixed. AARs up to **2.55×** faster (`appcompat`/`material` `0` stubs). **Wave-2 (20 new JARs, `25,664` `.java` files)**: **`0` `javac` syntax errors across all 25,664 files**, **11 / 20 at `0` stubs** including `kafka-clients-3.9.0.jar` (`3,842 / 3,842`, `0` stubs, was `7`), `protobuf-java-4.29.1.jar` (`738 / 738`, `0` stubs, was `3`), `poi-5.3.0`, `pdfbox-3.0.3`, `jetty-server-12.0.15`, `netty-codec-http2`, `duckdb_jdbc-1.1.3` (69.5 MB), and all 4 legacy Java 1.2–1.4 `jsr`/`ret` JARs (`axis-1.4`, `bcel-5.1`, `commons-httpclient-3.1`, `xercesImpl-2.6.2`); `scala3-library_3-3.6.2` dropped 81 `altMetafactory` bridge stubs (`149 → 112`). |
+| 2 · 21 Production APKs (Nextcloud 58,432 Classes & 9 Wave-2 APKs / 141,324 Classes) | **21 / 21 real-world production APKs succeed (`exit=0`) with default CLI** (up from `0 / 12` in `v1.2.0`). `nextcloud-files-gplay-350010090.apk` (147.2 MB, 7 DEX 039, **58,432 classes**, `359,101 / 376,829` methods): **0.6s fatal crash → `22.08s`** and **`0` `VerifyError` / `0` `ClassFormatError`** under `java -Xverify:all`. **Wave-2 9 massive APKs** (up to 338.6 MB Element X, 29-DEX Termux, 21-DEX **43,758-class Jellyfin** `45 → 0 VerifyError`s): **141,324 classes / 64 DEX**, **`0` `VerifyError`, `0` `ClassFormatError`, `0` `ICCE`, `0` `javac` syntax errors** across 33,770 scanned files. |
+| 3 · 7 Unseen Runtime Oracles, Java 21 Torture & Byte-Exact Serialization | **7 / 7 unseen differential runtime oracles `IDENTICAL=true`** under `-Xverify:all` (`snakeyaml-2.3`, `jackson-core-2.18.2`, `gson-2.11.0`, `jsoup-1.18.3`, `commons-collections4-4.4`, plus Wave-2 heavyweights `rhino-1.7.15` JS compiler [`99.08%`] and `h2-2.3.232` SQL engine [`98.39%`]). 16-feature **Java 21 torture fixture**: **`0` stubs** (was `3`), clean `--release 21 --enable-preview` recompile & execution. **`javajive serial`**: byte-exact + OpenJDK 21 verified across 70,009 B `TC_LONGSTRING` (`70796B`), 4,096 B `TC_BLOCKDATALONG` (`8297B`), `TC_PROXYCLASSDESC` (`180B`), `Externalizable` (`63B`), and cyclic primitive-array/NaN/lone-surrogate streams (`70477B`). |
+| 4 · Fault Isolation, Security & Sealed CI Gates | `empty.jar` exits cleanly (`exit=0`, `20ms`); per-entry panic recovery, corrupt nested-JAR skipping, and corrupt/duplicate sibling-DEX isolation under `FailureRecover` (`--strict` remains fail-closed); Zip-Slip & duplicate-ZIP-entry blocked, 6/6 corrupt inputs `0` panics, NTFS case-collision `3 / 3`. `CGO_ENABLED=0` builds (default & `-tags javajive_full_jdk`), `go vet ./...`, `requiredci -check` & all 4 groups (`contract\|corpus\|algorithm\|dex`, coverage baseline + `-race`, 14 new regression tests), and 22-package `go test -race` (`0` races): **all pass**. |
 
 ## Validation of v1.2.0 GA (Next-Gen Pure-Precision Certificates, R8/DEX Desugaring & COW SSA Memory Governance)
 
