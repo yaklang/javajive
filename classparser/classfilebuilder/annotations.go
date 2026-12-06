@@ -29,13 +29,14 @@ const (
 
 // AnnotationValue is one element_value.
 type AnnotationValue struct {
-	Kind   AnnotationValueKind
-	Int    int64  // for B/C/S/I/J/Z
-	Bits   uint64 // IEEE-754 bits for F (low 32 bits) and D
-	Text   string // string constant, enum constant name, or class descriptor
-	Type   string // enum type descriptor, for Kind == AnnotationEnum
-	Nested *Annotation
-	Array  []AnnotationValue
+	Kind      AnnotationValueKind
+	Int       int64    // for B/C/S/I/J/Z
+	Bits      uint64   // IEEE-754 bits for F (low 32 bits) and D
+	Text      string   // string constant, enum constant name, or class descriptor
+	TextUnits []uint16 // optional lossless UTF-16 code units for AnnotationString
+	Type      string   // enum type descriptor, for Kind == AnnotationEnum
+	Nested    *Annotation
+	Array     []AnnotationValue
 }
 
 // AnnotationEntry binds one element name to a value.
@@ -208,7 +209,13 @@ func writeValue(pool *ConstantPool, out *byteWriter, value AnnotationValue) erro
 		}
 		out.u2(index)
 	case AnnotationString:
-		index, err := pool.UTF8(value.Text)
+		var index uint16
+		var err error
+		if len(value.TextUnits) > 0 {
+			index, err = pool.UTF16(value.TextUnits)
+		} else {
+			index, err = pool.UTF8(value.Text)
+		}
 		if err != nil {
 			return err
 		}

@@ -279,7 +279,7 @@ func (c *ClassObjectDumper) stubbedInterfaceLambdaMembers(source string, methods
 			continue
 		}
 		if !c.lambdaOriginalNestUsesClosed(method, c.Work) ||
-			!nativeLambdaBodyUseProjectionForFactories(c.obj, method, c.Work, nil, nil, true, true, true, parents) {
+			!nativeLambdaBodyUseProjectionForFactories(c.obj, method, c.Work, nil, nil, true, true, true, false, parents) {
 			return nil
 		}
 		omitted[method] = true

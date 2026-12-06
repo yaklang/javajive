@@ -250,7 +250,8 @@ func (d *Decompiler) recoverRecordPattern(start *OpCode, byOff map[int]*OpCode, 
 		return "", nil, nil, false
 	}
 	for _, plan := range plans {
-		componentType, typeOK := recordComponentSourceType(d, components[plan.index].Descriptor)
+		nestedType := types.NewJavaClass(strings.ReplaceAll(plan.typeName, "/", "."))
+		componentType, typeOK := recordComponentSourceTypeOf(d, nestedType)
 		if !typeOK {
 			return "", nil, nil, false
 		}
@@ -318,8 +319,14 @@ func (d *Decompiler) detectNestedComponent(afterStore *OpCode, tempSlot int, com
 		return "", 0, nil, false, true
 	}
 	isNested = true
-	nestedType, typeOK := recordComponentClass(component.Descriptor)
-	if !typeOK || !d.instanceOfClass(instanceOf, nestedType) {
+	if _, declOK := recordComponentClass(component.Descriptor); !declOK {
+		return "", 0, nil, true, false
+	}
+	nestedType, typeOK := d.classOperandName(instanceOf, OP_INSTANCEOF)
+	if !typeOK || d.RecordComponents == nil {
+		return "", 0, nil, true, false
+	}
+	if _, known := d.RecordComponents(nestedType); !known {
 		return "", 0, nil, true, false
 	}
 	ifOp := nextOp(instanceOf, byOff)
@@ -341,6 +348,13 @@ func (d *Decompiler) detectNestedComponent(afterStore *OpCode, tempSlot int, com
 		return "", 0, nil, true, false
 	}
 	bindOp := nextOp(success, byOff)
+	if bindOp != nil && bindOp.Instr != nil && bindOp.Instr.OpCode == OP_CHECKCAST {
+		castType, castOK := d.classOperandName(bindOp, OP_CHECKCAST)
+		if !castOK || castType != nestedType {
+			return "", 0, nil, true, false
+		}
+		bindOp = nextOp(bindOp, byOff)
+	}
 	if bindOp == nil || GetStoreIdx(bindOp) < 0 {
 		return "", 0, nil, true, false
 	}
@@ -359,20 +373,20 @@ func recordComponentClass(descriptor string) (string, bool) {
 	return strings.ReplaceAll(name, "/", "."), true
 }
 
-func (d *Decompiler) instanceOfClass(op *OpCode, want string) bool {
-	if op == nil || op.Instr == nil || op.Instr.OpCode != OP_INSTANCEOF ||
+func (d *Decompiler) classOperandName(op *OpCode, wantOp int) (string, bool) {
+	if op == nil || op.Instr == nil || op.Instr.OpCode != wantOp ||
 		d.constantPoolGetter == nil || len(op.Data) < 2 {
-		return false
+		return "", false
 	}
 	cv, ok := d.constantPoolGetter(int(Convert2bytesToInt(op.Data))).(*values.JavaClassValue)
 	if !ok || cv == nil || cv.JavaType == nil {
-		return false
+		return "", false
 	}
 	name, ok := types.ClassFQNOf(cv.JavaType)
 	if !ok {
 		name = cv.JavaType.String(&class_context.ClassContext{})
 	}
-	return strings.ReplaceAll(name, "/", ".") == strings.ReplaceAll(want, "/", ".")
+	return strings.ReplaceAll(name, "/", "."), true
 }
 
 // patternDeconstructionPrefix is the legacy shape check used only to fail

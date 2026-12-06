@@ -190,6 +190,12 @@ func (z *ZipFS) Stat(name string) (fs.FileInfo, error) {
 	name = z.Clean(name)
 	f, err := z.forest.Get(name)
 	if err != nil {
+		if name == "./" && z.r != nil && len(z.r.File) == 0 {
+			return &VirtualFileInfo{
+				name: name,
+				mod:  fs.ModeDir,
+			}, nil
+		}
 		return nil, err
 	}
 	if f == nil {
@@ -274,6 +280,9 @@ func (z *ZipFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	name = z.Clean(name)
 	node, err := z.forest.Get(name)
 	if err != nil {
+		if name == "./" && z.r != nil && len(z.r.File) == 0 {
+			return nil, nil
+		}
 		return nil, utils.Wrapf(err, "get %#v failed", name)
 	}
 	if node == nil {

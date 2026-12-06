@@ -36,18 +36,14 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 		if len(objects) >= 4096 || !nativeProofWork(work, 1) {
 			return nil, false
 		}
-		raw, known := z.enumSiblingResolver()(name)
-		if !known || len(raw) > 2<<20 || int64(len(raw)) > (128<<20)-total {
+		o, rawLen, present, valid := z.loadCachedArchiveClass(name, work)
+		if !present || !valid || o == nil || rawLen > 2<<20 || int64(rawLen) > (128<<20)-total {
 			return nil, false
 		}
-		if work != nil && work.CheckAlloc(total+int64(len(raw))) != nil {
+		if work != nil && work.CheckAlloc(total+int64(rawLen)) != nil {
 			return nil, false
 		}
-		o, err := z.nativeMemberReader(nil).parseResolved(raw)
-		if err != nil || o.GetClassName() != name {
-			return nil, false
-		}
-		total += int64(len(raw))
+		total += int64(rawLen)
 		objects[name] = o
 		return o, true
 	}
@@ -233,7 +229,11 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 							// Scan every body that source planning may render. In
 							// particular, an invocation used only inside a local
 							// method need not occur in its enclosing class's CP.
-							if _, found := z.enumSiblingResolver()(name); !found {
+							found, ok := z.jarClassExists(name)
+							if !ok {
+								return false
+							}
+							if !found {
 								continue
 							}
 							child, known := load(name)
@@ -259,7 +259,11 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 							// when its declaring class is available. It is not an
 							// unknown external edge merely because this reader is
 							// outside that family (or is the member itself).
-							if _, found := z.enumSiblingResolver()(parent); !found {
+							found, ok := z.jarClassExists(parent)
+							if !ok {
+								return false
+							}
+							if !found {
 								continue
 							}
 							if _, valid := load(parent); !valid {
@@ -290,12 +294,12 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 						if owned[name] {
 							continue
 						}
-						raw, found := z.enumSiblingResolver()(name)
+						found, ok := z.jarClassExists(name)
+						if !ok {
+							return false
+						}
 						if !found {
 							continue
-						}
-						if len(raw) > 2<<20 {
-							return false
 						}
 						child, known := load(name)
 						if !known {
@@ -316,7 +320,7 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 		}
 		dependencies := map[string]bool{}
 		for _, current := range queue {
-			names, known := nativeMemberSourceBindingNames(current, work)
+			names, known := z.cachedSourceBindingNames(current.GetClassName(), current, work)
 			if !known {
 				return false
 			}
@@ -327,12 +331,12 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 				if owned[name] {
 					continue
 				}
-				raw, found := z.enumSiblingResolver()(name)
+				found, ok := z.jarClassExists(name)
+				if !ok {
+					return false
+				}
 				if !found {
 					continue
-				}
-				if len(raw) > 2<<20 {
-					return false
 				}
 				other, known := load(name)
 				if !known {
@@ -369,7 +373,11 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 			// an external boundary and cover every matching archive symbol; do not
 			// let an absent or changing external provider invalidate unrelated roots.
 			scan, known := nativeMemberOriginalAccessorAncestorScan(current, func(n string) (*ClassObject, bool) {
-				if _, present := z.enumSiblingResolver()(n); present {
+				present, ok := z.jarClassExists(n)
+				if !ok {
+					return nil, true
+				}
+				if present {
 					// A present but invalid or over-budget archive declaration
 					// is not an external boundary. Preserve that hard refusal.
 					o, _ := load(n)

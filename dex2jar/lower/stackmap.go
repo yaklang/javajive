@@ -9,8 +9,9 @@ import (
 )
 
 type slotEntry struct {
-	vt       classfilebuilder.VerificationType
-	cat2Tail bool
+	vt        classfilebuilder.VerificationType
+	cat2Tail  bool
+	throwable bool
 }
 
 type slotFrame []slotEntry
@@ -35,7 +36,7 @@ func cloneSlotFrame(src slotFrame) slotFrame {
 }
 
 func slotEntriesEqual(a, b slotEntry) bool {
-	if a.cat2Tail != b.cat2Tail || a.vt.Tag != b.vt.Tag || a.vt.NewAt != b.vt.NewAt {
+	if a.cat2Tail != b.cat2Tail || a.throwable != b.throwable || a.vt.Tag != b.vt.Tag || a.vt.NewAt != b.vt.NewAt {
 		return false
 	}
 	if a.vt.Tag == classfilebuilder.VerifyObject && a.vt.Class != b.vt.Class {
@@ -61,6 +62,10 @@ func isCat2Tag(tag classfilebuilder.VerifyTag) bool {
 }
 
 func setSlot(frame slotFrame, slot int, vt classfilebuilder.VerificationType) {
+	setSlotEntry(frame, slot, slotEntry{vt: vt})
+}
+
+func setSlotEntry(frame slotFrame, slot int, entry slotEntry) {
 	if slot < 0 || slot >= len(frame) {
 		return
 	}
@@ -70,8 +75,8 @@ func setSlot(frame slotFrame, slot int, vt classfilebuilder.VerificationType) {
 	if isCat2Tag(frame[slot].vt.Tag) && slot+1 < len(frame) {
 		frame[slot+1] = topSlotEntry()
 	}
-	frame[slot] = slotEntry{vt: vt}
-	if isCat2Tag(vt.Tag) && slot+1 < len(frame) {
+	frame[slot] = slotEntry{vt: entry.vt, throwable: entry.throwable && entry.vt.Tag == classfilebuilder.VerifyObject}
+	if isCat2Tag(entry.vt.Tag) && slot+1 < len(frame) {
 		if isCat2Tag(frame[slot+1].vt.Tag) && slot+2 < len(frame) {
 			frame[slot+2] = topSlotEntry()
 		}
@@ -313,7 +318,7 @@ func (l *methodLowerer) slotFrameCompatibleWithHandler(cur, handler slotFrame) b
 			if c.vt.Tag == classfilebuilder.VerifyNull {
 				continue
 			}
-			if c.vt.Tag != classfilebuilder.VerifyObject || !l.isVerifySubtype(c.vt.Class, h.vt.Class) {
+			if c.vt.Tag != classfilebuilder.VerifyObject || (!l.isVerifySubtype(c.vt.Class, h.vt.Class) && !(h.vt.Class == "java/lang/Throwable" && l.isSlotThrowable(c))) {
 				return false
 			}
 		case classfilebuilder.VerifyUninitialized:
@@ -347,6 +352,13 @@ func (l *methodLowerer) isProvablyThrowable(internalName string) bool {
 		cur = sup
 	}
 	return false
+}
+
+func (l *methodLowerer) isSlotThrowable(e slotEntry) bool {
+	if e.vt.Tag != classfilebuilder.VerifyObject {
+		return false
+	}
+	return e.throwable || l.isProvablyThrowable(e.vt.Class)
 }
 
 func (l *methodLowerer) mergeCatchClass(cur, next string) string {
@@ -386,10 +398,18 @@ func (l *methodLowerer) joinSlotFrames(dst slotFrame, visitedDst bool, src slotF
 		case a.vt.Tag == classfilebuilder.VerifyObject && b.vt.Tag == classfilebuilder.VerifyNull:
 			// keep a
 		case a.vt.Tag == classfilebuilder.VerifyObject && b.vt.Tag == classfilebuilder.VerifyObject:
-			out[i] = slotEntry{vt: classfilebuilder.VerificationType{
-				Tag:   classfilebuilder.VerifyObject,
-				Class: l.commonVerifyClass(a.vt.Class, b.vt.Class),
-			}}
+			bothThrowable := l.isSlotThrowable(a) && l.isSlotThrowable(b)
+			lca := l.commonVerifyClass(a.vt.Class, b.vt.Class)
+			if bothThrowable && !l.isProvablyThrowable(lca) {
+				lca = "java/lang/Throwable"
+			}
+			out[i] = slotEntry{
+				vt: classfilebuilder.VerificationType{
+					Tag:   classfilebuilder.VerifyObject,
+					Class: lca,
+				},
+				throwable: bothThrowable,
+			}
 		default:
 			out[i] = topSlotEntry()
 		}
@@ -434,12 +454,12 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 	if store, ok := deferred[insnIdx]; ok {
 		if !store.direct {
 			lk := localKind(store.category.Kind)
-			vt := verifyTypeFromCategory(store.category)
+			entry := slotEntry{vt: verifyTypeFromCategory(store.category)}
 			srcSlot := int(l.loadSlotAt(insnIdx, store.register, lk))
 			if store.category.Kind == ir.Reference && srcSlot >= 0 && srcSlot < len(frame) && frame[srcSlot].vt.Tag != classfilebuilder.VerifyTop {
-				vt = frame[srcSlot].vt
+				entry = frame[srcSlot]
 			}
-			setSlot(frame, int(store.temp), vt)
+			setSlotEntry(frame, int(store.temp), entry)
 		}
 		return
 	}
@@ -591,11 +611,11 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 		dstCat := l.resolvedDefCategoryAt(insnIdx, insn.Regs[0])
 		dstLK := localKind(dstCat.Kind)
 		dstSlot := int(l.storeSlotAt(insnIdx, insn.Regs[0], dstLK))
-		vt := verifyTypeFromCategory(dstCat)
+		entry := slotEntry{vt: verifyTypeFromCategory(dstCat)}
 		if srcSlot >= 0 && srcSlot < len(frame) && frame[srcSlot].vt.Tag != classfilebuilder.VerifyTop {
-			vt = frame[srcSlot].vt
+			entry = frame[srcSlot]
 		}
-		setSlot(frame, dstSlot, vt)
+		setSlotEntry(frame, dstSlot, entry)
 
 	case insn.Opcode == 0x0d:
 		catchCls := catchClassByAddr[l.method.Blocks[blockIdx].Start]
@@ -604,7 +624,10 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 		}
 		dstLK := localKind(l.definitionCategoryAt(insnIdx, insn.Regs[0]).Kind)
 		dstSlot := int(l.storeSlotAt(insnIdx, insn.Regs[0], dstLK))
-		setSlot(frame, dstSlot, classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyObject, Class: catchCls})
+		setSlotEntry(frame, dstSlot, slotEntry{
+			vt:        classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyObject, Class: catchCls},
+			throwable: true,
+		})
 
 	case insn.Opcode >= 0x12 && insn.Opcode <= 0x15:
 		rawDef := l.definitionCategoryAt(insnIdx, insn.Regs[0])

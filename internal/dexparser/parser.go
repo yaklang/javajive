@@ -33,6 +33,12 @@ type ParseOptions struct {
 	TolerateOrphanAnnotationDefault bool
 }
 
+type unpairedStringInfo struct {
+	offset  int
+	unitIdx int
+	kind    string
+}
+
 type parser struct {
 	data             []byte
 	entry            string
@@ -46,6 +52,7 @@ type parser struct {
 	hasMethodHandles bool
 	methodHandleOff  uint32
 	methodHandleSize uint32
+	unpairedStrings  map[uint32]unpairedStringInfo
 }
 
 func Parse(data []byte, entry string) (*model.File, error) {
@@ -374,6 +381,9 @@ func (p *parser) parseCallSites() error {
 			return p.fail(int(csOff), "call_site", "invalid call site method type element type=%#x index=%d", arr[2].Type, arr[2].Unsigned)
 		}
 		nameIdx := uint32(arr[1].Unsigned)
+		if err := p.requireValidUTF16String(nameIdx); err != nil {
+			return err
+		}
 		var extraArgs []model.EncodedValue
 		if len(arr) > 3 {
 			extraArgs = append([]model.EncodedValue(nil), arr[3:]...)
@@ -423,39 +433,83 @@ func (p *parser) parseStrings() error {
 	for i := range p.file.Strings {
 		idOff := int(h.StringIDsOff) + i*4
 		dataOff := binary.LittleEndian.Uint32(p.data[idOff : idOff+4])
-		s, err := p.stringData(dataOff)
+		s, units, unpaired, err := p.stringData(dataOff)
 		if err != nil {
 			return err
 		}
 		p.file.Strings[i] = s
+		if units != nil {
+			if p.file.StringUnits == nil {
+				p.file.StringUnits = make(map[uint32][]uint16)
+			}
+			p.file.StringUnits[uint32(i)] = units
+		}
+		if unpaired != nil {
+			if p.unpairedStrings == nil {
+				p.unpairedStrings = make(map[uint32]unpairedStringInfo)
+			}
+			p.unpairedStrings[uint32(i)] = *unpaired
+		}
 	}
 	return nil
 }
 
-func (p *parser) stringData(off uint32) (string, error) {
+func (p *parser) requireValidUTF16String(idx uint32) error {
+	if info, bad := p.unpairedStrings[idx]; bad {
+		return p.fail(info.offset, "string_data", "unpaired %s surrogate at UTF-16 unit %d", info.kind, info.unitIdx)
+	}
+	return nil
+}
+
+func (p *parser) stringData(off uint32) (string, []uint16, *unpairedStringInfo, error) {
 	cur := int(off)
 	units, err := p.uleb(&cur)
 	if err != nil {
-		return "", p.fail(int(off), "string_data", "%v", err)
+		return "", nil, nil, p.fail(int(off), "string_data", "%v", err)
 	}
 	start := cur
 	for cur < len(p.data) && p.data[cur] != 0 {
 		cur++
 	}
 	if cur >= len(p.data) {
-		return "", p.fail(start, "string_data", "missing NUL terminator")
+		return "", nil, nil, p.fail(start, "string_data", "missing NUL terminator")
 	}
 	decoded, err := mutf8.DecodeBounded(p.data[start:cur], int(units))
 	if err != nil {
-		return "", p.fail(start, "string_data", "%v", err)
+		return "", nil, nil, p.fail(start, "string_data", "%v", err)
 	}
 	if uint32(len(decoded)) != units {
-		return "", p.fail(int(off), "string_data", "utf16_size=%d, decoded=%d", units, len(decoded))
+		return "", nil, nil, p.fail(int(off), "string_data", "utf16_size=%d, decoded=%d", units, len(decoded))
 	}
-	if unit, kind, ok := unpairedSurrogate(decoded); ok {
-		return "", p.fail(start+mutf8UnitOffset(p.data[start:cur], unit), "string_data", "unpaired %s surrogate at UTF-16 unit %d", kind, unit)
+	if unitIdx, kind, ok := unpairedSurrogate(decoded); ok {
+		// Dalvik MUTF-8 legally permits lone UTF-16 surrogates in string literals
+		// (e.g. regex/charset tables), while type descriptors and member names
+		// must remain well-formed Unicode. Preserve exact UTF-16 code units in
+		// File.StringUnits and defer surrogate rejection to identifier tables.
+		info := &unpairedStringInfo{
+			offset:  start + mutf8UnitOffset(decoded, unitIdx),
+			unitIdx: unitIdx,
+			kind:    kind,
+		}
+		return string(utf16.Decode(decoded)), decoded, info, nil
 	}
-	return string(utf16.Decode(decoded)), nil
+	return string(utf16.Decode(decoded)), nil, nil, nil
+}
+
+func mutf8UnitOffset(units []uint16, index int) int {
+	off := 0
+	for i := 0; i < index && i < len(units); i++ {
+		u := units[i]
+		switch {
+		case u >= 0x0001 && u <= 0x007f:
+			off++
+		case u == 0 || u <= 0x07ff:
+			off += 2
+		default:
+			off += 3
+		}
+	}
+	return off
 }
 
 func unpairedSurrogate(units []uint16) (int, string, bool) {
@@ -473,21 +527,6 @@ func unpairedSurrogate(units []uint16) (int, string, bool) {
 	return 0, "", false
 }
 
-func mutf8UnitOffset(raw []byte, unit int) int {
-	off := 0
-	for i := 0; i < unit; i++ {
-		switch {
-		case raw[off] < 0x80:
-			off++
-		case raw[off] < 0xe0:
-			off += 2
-		default:
-			off += 3
-		}
-	}
-	return off
-}
-
 func (p *parser) parseTypes() error {
 	h := p.file.Header
 	if err := p.tableRange(h.TypeIDsOff, h.TypeIDsSize, 4, "type_ids"); err != nil {
@@ -499,6 +538,9 @@ func (p *parser) parseTypes() error {
 		idx := binary.LittleEndian.Uint32(p.data[off : off+4])
 		if idx >= uint32(len(p.file.Strings)) {
 			return p.fail(off, "type_ids", "descriptor_idx=%d out of range", idx)
+		}
+		if err := p.requireValidUTF16String(idx); err != nil {
+			return err
 		}
 		p.file.Types[i] = model.Type{DescriptorIndex: idx, Descriptor: p.file.Strings[idx]}
 	}
@@ -518,6 +560,9 @@ func (p *parser) parseProtos() error {
 		paramsOff := binary.LittleEndian.Uint32(p.data[off+8 : off+12])
 		if shorty >= uint32(len(p.file.Strings)) || ret >= uint32(len(p.file.Types)) {
 			return p.fail(off, "proto_ids", "invalid shorty_idx=%d or return_type_idx=%d", shorty, ret)
+		}
+		if err := p.requireValidUTF16String(shorty); err != nil {
+			return err
 		}
 		indices, names, err := p.typeList(paramsOff)
 		if err != nil {
@@ -596,6 +641,9 @@ func (p *parser) parseFields() error {
 		if uint32(classIdx) >= uint32(len(p.file.Types)) || uint32(typeIdx) >= uint32(len(p.file.Types)) || nameIdx >= uint32(len(p.file.Strings)) {
 			return p.fail(off, "field_ids", "invalid class_idx=%d type_idx=%d name_idx=%d", classIdx, typeIdx, nameIdx)
 		}
+		if err := p.requireValidUTF16String(nameIdx); err != nil {
+			return err
+		}
 		p.file.Fields[i] = model.FieldID{ClassIndex: classIdx, TypeIndex: typeIdx, NameIndex: nameIdx, Class: p.file.Types[classIdx].Descriptor, Type: p.file.Types[typeIdx].Descriptor, Name: p.file.Strings[nameIdx]}
 	}
 	return nil
@@ -614,6 +662,9 @@ func (p *parser) parseMethods() error {
 		nameIdx := binary.LittleEndian.Uint32(p.data[off+4 : off+8])
 		if uint32(classIdx) >= uint32(len(p.file.Types)) || uint32(protoIdx) >= uint32(len(p.file.Protos)) || nameIdx >= uint32(len(p.file.Strings)) {
 			return p.fail(off, "method_ids", "invalid class_idx=%d proto_idx=%d name_idx=%d", classIdx, protoIdx, nameIdx)
+		}
+		if err := p.requireValidUTF16String(nameIdx); err != nil {
+			return err
 		}
 		p.file.Methods[i] = model.MethodID{ClassIndex: classIdx, ProtoIndex: protoIdx, NameIndex: nameIdx, Class: p.file.Types[classIdx].Descriptor, Name: p.file.Strings[nameIdx]}
 	}

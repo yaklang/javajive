@@ -278,14 +278,23 @@ func _rawIdentToJavaSerializable(raw []byte) (JavaSerializable, error) {
 		nullObj := NewJavaNull()
 		nullObj.IsEmpty = haveIsEmptyField()
 		return nullObj, nil
-	case "TC_STRING":
+	case "TC_STRING", "TC_LONGSTRING":
 		var n JavaString
 		err := json.Unmarshal(raw, &n)
 		if err != nil {
 			return nil, err
 		}
+		if mj.TypeVerbose == "TC_LONGSTRING" {
+			n.IsLong = true
+		}
 		if n.Value != "" {
 			n.Raw = []byte(n.Value)
+			n.Size = uint64(len(n.Raw))
+		} else if len(n.Raw) > 0 {
+			n.Size = uint64(len(n.Raw))
+		}
+		if len(n.Raw) > 0xffff {
+			n.IsLong = true
 		}
 		return &n, nil
 	case "TC_PROXYCLASSDESC":

@@ -406,6 +406,26 @@ func (c *Class) SetConstantString(field *Field, value string) *Class {
 	return c
 }
 
+// SetConstantStringUTF16 adds a ConstantValue attribute for a String field from
+// lossless UTF-16 code units (preserving lone surrogates).
+func (c *Class) SetConstantStringUTF16(field *Field, units []uint16) *Class {
+	if field == nil {
+		c.fail("nil field for ConstantValue")
+		return c
+	}
+	if field.descriptorText != "Ljava/lang/String;" {
+		c.fail("string ConstantValue is incompatible with field %q descriptor %q", field.name, field.descriptorText)
+		return c
+	}
+	index, err := c.pool.StringUTF16(units)
+	if err != nil {
+		c.fail("field %q ConstantValue: %v", field.name, err)
+		return c
+	}
+	c.setConstantValue(field, index)
+	return c
+}
+
 // SetConstantLong adds a ConstantValue attribute for a long field.
 func (c *Class) SetConstantLong(field *Field, value int64) *Class {
 	if field == nil {

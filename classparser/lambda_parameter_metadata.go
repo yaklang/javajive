@@ -200,7 +200,7 @@ func (c *ClassObjectDumper) precisionLambdaParametersClosed(method *MemberInfo, 
 	textWork := int64(0)
 	_, present, err := sourceParameterRows(c.obj, method, work, &textWork)
 	return present && err == nil && c.lambdaOriginalNestUsesClosed(method, work) &&
-		nativeLambdaBodyUseProjectionWithPolicy(c.obj, method, work, nil, nil, true, c.serializableArrowImplementationClosed(method), true)
+		nativeLambdaBodyUseProjectionForFactories(c.obj, method, work, nil, nil, true, c.serializableArrowImplementationClosed(method), true, c.allowRetainedSerializableLambda(work), nil)
 }
 
 func (c *ClassObjectDumper) lambdaParameterMetadataInFactoryScopeStrict(method *MemberInfo, work *workbudget.Budget, active map[*MemberInfo]bool, factory *lambdaSourceFactory) (*lambdaParameterMetadata, bool) {

@@ -195,12 +195,8 @@ func (z *JarFS) nativeMemberOutermostNamedOwner(owner string, work *workbudget.B
 			return "", false
 		}
 		seen[owner] = true
-		raw, known := z.enumSiblingResolver()(owner)
-		if !known {
-			return "", false
-		}
-		obj, err := z.nativeMemberReader(nil).parseResolved(raw)
-		if err != nil || obj.GetClassName() != owner {
+		obj, _, _, valid := z.loadCachedArchiveClass(owner, work)
+		if !valid || obj == nil || obj.GetClassName() != owner {
 			return "", false
 		}
 		next, _, _, member := originalMemberOwner(obj)
@@ -265,12 +261,8 @@ func (z *JarFS) nativeMemberOriginalLocalParent(obj *ClassObject, work *workbudg
 			if !ok {
 				return "", false
 			}
-			raw, ok := z.enumSiblingResolver()(owner)
-			if !ok {
-				return "", false
-			}
-			parent, err := z.nativeMemberReader(obj).parseResolved(raw)
-			if err != nil || parent.GetClassName() != owner {
+			parent, _, _, valid := z.loadCachedArchiveClass(owner, work)
+			if !valid || parent == nil || parent.GetClassName() != owner {
 				return "", false
 			}
 			local, ok := originalMethodLocalOwner(obj, parent, work)

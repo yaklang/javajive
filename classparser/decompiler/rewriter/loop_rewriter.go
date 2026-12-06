@@ -1520,6 +1520,18 @@ func searchCircleEndNodeInBody(circleNode *core.Node, loopStart *core.Node, elem
 		if shared := ownedSharedLoopExit(outNodes, circleNode, domTree); shared != nil {
 			return shared
 		}
+		var nonTerminalOut []*core.Node
+		for _, out := range outNodes {
+			if IsEndNode(out) || exclusiveTerminalLoopBranchWithLive(out, circleNode, domTree, live) {
+				continue
+			}
+			nonTerminalOut = append(nonTerminalOut, out)
+		}
+		if len(nonTerminalOut) >= 2 && len(nonTerminalOut) < len(outNodes) {
+			if shared := ownedSharedLoopExitWithOptions(nonTerminalOut, circleNode, domTree, true); shared != nil {
+				return shared
+			}
+		}
 		var headerOut []*core.Node
 		for _, n := range loopStart.Next {
 			if n.IsCatchStart {

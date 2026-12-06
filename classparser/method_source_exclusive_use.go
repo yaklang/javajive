@@ -49,14 +49,14 @@ func nativeLambdaBodyUseProjection(object *ClassObject, implementation *MemberIn
 // in the same original Code attribute; ordinary callers retain the single-site
 // rule. No table name, implementation name or capture arity picks an origin.
 func nativeLambdaBodyUseProjectionWithOptions(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly bool, allowSerializable bool) bool {
-	return nativeLambdaBodyUseProjectionWithPolicy(object, implementation, work, parameters, selected, declarationOnly, allowSerializable, allowSerializable)
+	return nativeLambdaBodyUseProjectionForFactories(object, implementation, work, parameters, selected, declarationOnly, allowSerializable, allowSerializable, allowSerializable, nil)
 }
 
 func nativeLambdaBodyUseProjectionWithPolicy(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly, allowSerializable, allowUnprojectedParameters bool) bool {
-	return nativeLambdaBodyUseProjectionForFactories(object, implementation, work, parameters, selected, declarationOnly, allowSerializable, allowUnprojectedParameters, nil)
+	return nativeLambdaBodyUseProjectionForFactories(object, implementation, work, parameters, selected, declarationOnly, allowSerializable, allowUnprojectedParameters, false, nil)
 }
 
-func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly, allowSerializable, allowUnprojectedParameters bool, parents map[*MemberInfo]bool) bool {
+func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementation *MemberInfo, work *workbudget.Budget, parameters *lambdaParameterMetadata, selected *lambdaSourceFactory, declarationOnly, allowSerializable, allowUnprojectedParameters, allowReflective bool, parents map[*MemberInfo]bool) bool {
 	if declarationOnly && selected != nil {
 		return false
 	}
@@ -162,7 +162,7 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 			return false
 		}
 		target, valid := nativeLambdaOriginalHandleTarget(object, handle)
-		if valid && nativeLambdaReflectiveLookup(target.owner, target.name) {
+		if !allowReflective && valid && nativeLambdaReflectiveLookup(target.owner, target.name) {
 			return false
 		}
 		if valid && target.owner == object.GetClassName() && target.name == name && target.descriptor == descriptor {
@@ -272,7 +272,7 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 				return false
 			}
 			for _, op := range constructorMotionOps(decoder) {
-				if !nativeProofWork(work, 1) || !nativeLambdaExclusiveOpcodeUse(object, object.GetClassName(), name, descriptor, handles, op) {
+				if !nativeProofWork(work, 1) || !nativeLambdaExclusiveOpcodeUseWithOptions(object, object.GetClassName(), name, descriptor, handles, op, allowReflective) {
 					return false
 				}
 				if method == implementation && parameters != nil && core.LocalAccessOf(op.Instr.OpCode).Write {
@@ -455,6 +455,10 @@ func lambdaWritesOnlyMutableFormals(parameters *lambdaParameterMetadata, writes 
 // Shared by the original native scope proof and the source-body declaration
 // proof. Inspect every original opcode, including unreachable uses.
 func nativeLambdaExclusiveOpcodeUse(object *ClassObject, owner, name, descriptor string, handles map[uint16]bool, op *core.OpCode) bool {
+	return nativeLambdaExclusiveOpcodeUseWithOptions(object, owner, name, descriptor, handles, op, false)
+}
+
+func nativeLambdaExclusiveOpcodeUseWithOptions(object *ClassObject, owner, name, descriptor string, handles map[uint16]bool, op *core.OpCode, allowReflective bool) bool {
 	if object == nil || op == nil || op.Instr == nil {
 		return false
 	}
@@ -471,7 +475,7 @@ func nativeLambdaExclusiveOpcodeUse(object *ClassObject, owner, name, descriptor
 		return !handles[index]
 	case core.OP_INVOKESTATIC, core.OP_INVOKEVIRTUAL, core.OP_INVOKEINTERFACE, core.OP_INVOKESPECIAL:
 		ref := constructorMotionMember(object, op, op.Instr.OpCode)
-		return ref != nil && !nativeLambdaReflectiveLookup(ref.Name, ref.Member) && (ref.Name != owner || ref.Member != name || ref.Description != descriptor)
+		return ref != nil && (allowReflective || !nativeLambdaReflectiveLookup(ref.Name, ref.Member)) && (ref.Name != owner || ref.Member != name || ref.Description != descriptor)
 	}
 	return true
 }

@@ -2,6 +2,7 @@ package javaclassparser
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -222,6 +223,22 @@ func (c *ClassObjectDumper) consultResolverForCancel() error {
 func (c *ClassObjectDumper) parseResolved(data []byte) (*ClassObject, error) {
 	if err := c.checkWork(); err != nil {
 		return nil, err
+	}
+	if c.parsedJar != nil && !c.Work.HasReadLimits() && len(data) > 0 && len(data) <= jarParsedClassMaxEntryBytes {
+		sum := sha256.Sum256(data)
+		if cached := c.parsedJar.lookupParsedByHash(sum); cached != nil {
+			return cached, nil
+		}
+		reader, err := NewClassReaderWithBudget(data, c.Work)
+		if err != nil {
+			return nil, err
+		}
+		reader.context = c.options.Context
+		obj, err := parseWithReader(reader)
+		if err == nil && obj != nil {
+			c.parsedJar.storeParsedByHash(sum, obj, len(data))
+		}
+		return obj, err
 	}
 	reader, err := NewClassReaderWithBudget(data, c.Work)
 	if err != nil {

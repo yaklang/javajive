@@ -28,7 +28,7 @@ func (d *Decompiler) materializeDiscardedValue(opcode *OpCode, value values.Java
 		// ordinary JLS §8.8.7 block. Every mode can materialize a discarded value
 		// into a synthetic boolean local here, including strict Precision.
 		delegation := d.constructorDelegationOffset()
-		if delegation < 0 || int(opcode.CurrentOffset) <= delegation {
+		if delegation < 0 || (int(opcode.CurrentOffset) <= delegation && !d.FunctionContext.RetainUnprovedSource) {
 			return nil
 		}
 	}

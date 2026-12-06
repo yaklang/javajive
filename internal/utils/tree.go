@@ -82,6 +82,7 @@ func (p *PathForest) addPath(path string, v ...any) error {
 }
 
 func (w *PathForest) ReadOnly() {
+	w.readOnly = true
 	w.Recursive(func(node2 *PathNode) {
 		node2.ReadOnly = true
 	})

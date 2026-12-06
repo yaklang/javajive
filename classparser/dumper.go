@@ -254,6 +254,7 @@ type ClassObjectDumper struct {
 	// this nil, so folding is OFF and per-class output is byte-for-byte unchanged (zero regression by
 	// construction); only the multi-class entry (DecompileWithResolver / jar path) sets it.
 	foldSiblingResolver func(internalName string) ([]byte, bool)
+	parsedJar           *JarFS
 	// Declaration-only inputs are not members of the flattened output family.
 	declarationResolver func(internalName string) ([]byte, bool)
 	// Archive lookup preserves declaration identity without proving nested source layout.
@@ -5106,8 +5107,15 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 							break
 						}
 					}
-					condition := values.SimplifyConditionValue(ret.Condition).String(funcCtx)
+					condVal := values.SimplifyConditionValue(ret.Condition)
 					left, right := statementListToString(ret.IfBody), statementListToString(ret.ElseBody)
+					if strings.TrimSpace(left) == "" && strings.TrimSpace(right) != "" &&
+						funcCtx != nil && funcCtx.RetainUnprovedSource && funcCtx.SourceBranchSwap == nil {
+						negCond := values.SimplifyConditionValue(values.NewUnaryExpression(condVal, values.Not, types.NewJavaPrimer(types.JavaBoolean)))
+						statementStr = fmt.Sprintf(c.GetTabString()+"if (%s){\n%s\n"+c.GetTabString()+"}", negCond.String(funcCtx), right)
+						break
+					}
+					condition := condVal.String(funcCtx)
 					condition, left, right = funcCtx.OrderSourceConditionalArms(condition, left, right)
 					statementStr = fmt.Sprintf(c.GetTabString()+"if (%s){\n%s\n"+c.GetTabString()+"}", condition, left)
 					if len(ret.ElseBody) > 0 {

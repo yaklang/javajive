@@ -132,6 +132,17 @@ func (p *ConstantPool) String(value string) (uint16, error) {
 	return p.add(cpEntry{tag: cpString, a: utf8Index, key: "s:" + value, text: value})
 }
 
+// StringUTF16 adds a CONSTANT_String from lossless UTF-16 code units, preserving
+// isolated surrogates that cannot be represented losslessly as Go UTF-8 strings.
+func (p *ConstantPool) StringUTF16(units []uint16) (uint16, error) {
+	utf8Index, err := p.UTF16(units)
+	if err != nil {
+		return 0, err
+	}
+	key := "su:" + string(p.entries[utf8Index-1].bytes)
+	return p.add(cpEntry{tag: cpString, a: utf8Index, key: key})
+}
+
 // Integer adds a CONSTANT_Integer.
 func (p *ConstantPool) Integer(value int32) (uint16, error) {
 	return p.add(cpEntry{tag: cpInteger, i32: value, key: fmt.Sprintf("i:%d", value)})

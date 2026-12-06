@@ -841,7 +841,7 @@ func (p *JavaSerializationParser) readTC_STRING(r io.Reader) (*JavaString, error
 func (p *JavaSerializationParser) readTC_LONGSTRING(r io.Reader) (*JavaString, error) {
 	p.debug("TC_LONGSTRING - 0x%v", codec.EncodeToHex(TC_LONGSTRING))
 	p.increaseIndent()
-	p.decreaseIndent()
+	defer p.decreaseIndent()
 
 	handler := p.newHandler()
 	raw, err := p.readLongStringUTF(r)
@@ -849,7 +849,7 @@ func (p *JavaSerializationParser) readTC_LONGSTRING(r io.Reader) (*JavaString, e
 		return nil, err
 	}
 	obj := &JavaString{
-		IsLong: false,
+		IsLong: true,
 		Size:   uint64(len(raw)),
 		Raw:    []byte(raw),
 		Value:  raw,
@@ -1264,6 +1264,8 @@ func (p *JavaSerializationParser) readObjectField(r io.Reader) (JavaSerializable
 		return p.readTC_NULL(r)
 	case TC_STRING:
 		return p.readTC_STRING(r)
+	case TC_LONGSTRING:
+		return p.readTC_LONGSTRING(r)
 	case TC_CLASS:
 		return p.readNewClass(r)
 	case TC_ARRAY:

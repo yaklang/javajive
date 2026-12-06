@@ -17,6 +17,7 @@ import (
 	"github.com/yaklang/javajive/internal/filesys"
 	"github.com/yaklang/javajive/internal/log"
 	"github.com/yaklang/javajive/internal/utils"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 type JarWar struct {
@@ -226,6 +227,11 @@ func (j *JarWar) collectDumpTasks(root, directory string, tasks *[]dumpTask, pat
 				}
 			}
 			if walkErr := j.collectDumpTasks(root, entryPath, tasks, paths); walkErr != nil {
+				if j.bestEffort && !workbudget.Is(walkErr) {
+					log.Warnf("walk archive directory %q failed: %v", entryPath, walkErr)
+					j.recordFailedFile(entryPath)
+					continue
+				}
 				return walkErr
 			}
 			continue
@@ -262,12 +268,23 @@ func archiveJavaPath(entry string) string {
 	return stem + ".java"
 }
 
-func (j *JarWar) executeDumpTask(root string, task dumpTask) error {
+func (j *JarWar) executeDumpTask(root string, task dumpTask) (retErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			j.recordFailedFile(task.visiblePath)
+			if j.bestEffort {
+				log.Warnf("panic decompiling archive entry %q: %v", task.entryPath, r)
+				retErr = nil
+				return
+			}
+			retErr = fmt.Errorf("panic decompiling archive entry %q: %v", task.entryPath, r)
+		}
+	}()
 	if task.isClass {
 		outcome, err := j.fs.ReadClassOutcome(task.entryPath)
 		if err != nil {
 			j.recordFailedFile(task.visiblePath)
-			if j.bestEffort {
+			if j.bestEffort && !workbudget.Is(err) {
 				log.Warnf("decompile archive entry %q failed: %v", task.entryPath, err)
 				return nil
 			}
@@ -299,7 +316,7 @@ func (j *JarWar) executeDumpTask(root string, task dumpTask) error {
 
 	raw, err := j.fs.ReadRawFile(task.entryPath)
 	if err != nil {
-		if j.bestEffort {
+		if j.bestEffort && !workbudget.Is(err) {
 			log.Warnf("read archive entry %q failed: %v", task.entryPath, err)
 			j.recordFailedFile(task.visiblePath)
 			return nil

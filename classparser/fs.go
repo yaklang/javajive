@@ -51,6 +51,10 @@ type JarFS struct {
 	nativeAnonymousMu         sync.Mutex
 	nativeAnonymousCache      map[string]*nativeAnonymousCacheEntry
 	nativeAnonymousBytes      int64
+	parsedClassMu             sync.RWMutex
+	parsedClasses             map[string]*jarParsedClassEntry
+	parsedByHash              map[[32]byte]*ClassObject
+	parsedClassBytes          int64
 	*filesys.ZipFS
 	jarCache               *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
 	recursiveParse         bool // 是否递归解析嵌套的jar文件，默认为true
@@ -324,6 +328,7 @@ func (z *JarFS) dumpParsedArchiveClass(name string, data []byte, cf *ClassObject
 		d.nativeMemberLookup = z.nativeMemberLookup
 	}
 	d.foldSiblingResolver = z.enumSiblingResolver()
+	d.parsedJar = z
 	if root, known := desugaredArchiveRoot(name, cf.GetClassName()); known && root != "" {
 		d.archiveDeclarationResolver = z.desugaredRootResolver(root)
 	}
@@ -449,11 +454,7 @@ func isClassResourceError(err error) bool {
 // "pkg/Outer$1") from the underlying zip, feeding enum constant-body folding.
 func (z *JarFS) enumSiblingResolver() func(internalName string) ([]byte, bool) {
 	return func(internalName string) ([]byte, bool) {
-		raw, err := z.readJarEntry(internalName + ".class")
-		if err != nil || len(raw) == 0 {
-			return nil, false
-		}
-		return raw, true
+		return z.readCachedSiblingRaw(internalName)
 	}
 }
 

@@ -2,6 +2,7 @@ package rewriter
 
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
+	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/utils"
 )
 
@@ -10,10 +11,14 @@ import (
 // An ancestor continuation, foreign entry, protected boundary or cyclic
 // bypass cannot establish this region and retains the ordinary header rule.
 func ownedSharedLoopExit(exits []*core.Node, owner *core.Node, dom map[*core.Node][]*core.Node) *core.Node {
+	return ownedSharedLoopExitWithOptions(exits, owner, dom, false)
+}
+
+func ownedSharedLoopExitWithOptions(exits []*core.Node, owner *core.Node, dom map[*core.Node][]*core.Node, allowNestedLoops bool) *core.Node {
 	if owner == nil || len(exits) < 2 {
 		return nil
 	}
-	join := commonLoopExit(exits)
+	join := commonLoopExitWithOptions(exits, allowNestedLoops)
 	if join == nil || join == owner || join.IsCatchStart || join.HasProtectedRange || IsEndNode(join) || len(join.EncodedJumps) != 0 {
 		return nil
 	}
@@ -33,7 +38,14 @@ func ownedSharedLoopExit(exits []*core.Node, owner *core.Node, dom map[*core.Nod
 			return false
 		}
 		if state[n] != 0 {
-			return state[n] == 2
+			if state[n] == 2 {
+				return true
+			}
+			if allowNestedLoops {
+				_, nested := n.Statement.(*statements.DoWhileStatement)
+				return nested
+			}
+			return false
 		}
 		state[n] = 1
 		if originalLoopThrowLeaf(n) {

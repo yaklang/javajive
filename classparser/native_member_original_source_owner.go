@@ -27,13 +27,9 @@ func (z *JarFS) nativeMemberOriginalSourceOwner(obj *ClassObject) (string, bool)
 				if !known {
 					return "", false
 				}
-				bytes, found := z.enumSiblingResolver()(localOwner)
-				if !found {
-					return "", false
-				}
 				reader := z.nativeMemberReader(obj)
-				enclosing, e := reader.parseResolved(bytes)
-				if e != nil {
+				enclosing, _, _, valid := z.loadCachedArchiveClass(localOwner, reader.Work)
+				if !valid || enclosing == nil {
 					return "", false
 				}
 				if _, known := originalMethodLocalOwner(obj, enclosing, reader.Work); known {

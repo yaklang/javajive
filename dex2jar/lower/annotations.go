@@ -103,7 +103,11 @@ func builderValue(file *model.File, value model.EncodedValue) (classfilebuilder.
 		if value.Unsigned >= uint64(len(file.Strings)) {
 			return classfilebuilder.AnnotationValue{}, fmt.Errorf("string index %d is out of range", value.Unsigned)
 		}
-		return classfilebuilder.AnnotationValue{Kind: classfilebuilder.AnnotationString, Text: file.Strings[value.Unsigned]}, nil
+		return classfilebuilder.AnnotationValue{
+			Kind:      classfilebuilder.AnnotationString,
+			Text:      file.Strings[value.Unsigned],
+			TextUnits: file.StringUnits[uint32(value.Unsigned)],
+		}, nil
 	case model.ValueTypeRef:
 		if value.Unsigned >= uint64(len(file.Types)) {
 			return classfilebuilder.AnnotationValue{}, fmt.Errorf("type index %d is out of range", value.Unsigned)

@@ -1103,7 +1103,13 @@ func (l *methodLowerer) emitInstruction(index int) error {
 		}
 		l.store(instruction.Regs[0])
 	case instruction.Opcode == 0x1a || instruction.Opcode == 0x1b:
-		constant, err := l.builder.Pool().String(l.file.Strings[instruction.Index])
+		var constant uint16
+		var err error
+		if units, ok := l.file.StringUnits[instruction.Index]; ok {
+			constant, err = l.builder.Pool().StringUTF16(units)
+		} else {
+			constant, err = l.builder.Pool().String(l.file.Strings[instruction.Index])
+		}
 		if err != nil {
 			return methodDiagnostic(l.method.Context, instruction, "", err)
 		}
@@ -2442,6 +2448,9 @@ func (l *methodLowerer) lowerBootstrapArg(value model.EncodedValue) (uint16, err
 	case model.ValueDouble:
 		return pool.Double(value.Unsigned)
 	case model.ValueString:
+		if units, ok := l.file.StringUnits[uint32(value.Unsigned)]; ok {
+			return pool.StringUTF16(units)
+		}
 		return pool.String(l.file.Strings[value.Unsigned])
 	case model.ValueTypeRef:
 		name, err := ir.InternalName(l.file.Types[value.Unsigned].Descriptor)
