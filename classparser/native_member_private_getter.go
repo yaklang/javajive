@@ -311,12 +311,11 @@ func nativeMemberGetterCallSites(obj *ClassObject, p *nativeMemberFamily, work *
 			if !nativeProofWork(work, int64(len(code.Code))) {
 				return nil, false
 			}
-			decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(obj.ConstantPool, i) })
-			decoder.Work = work
-			if decoder.ParseOpcode() != nil {
+			opcodes, _, decoded := decodeReadOnlyOpcodesCached(code.Code)
+			if !decoded {
 				return nil, false
 			}
-			for _, op := range decoder.Opcodes() {
+			for _, op := range opcodes {
 				call := constructorMotionMember(obj, op, op.Instr.OpCode)
 				if op.Instr.OpCode != core.OP_INVOKESTATIC && op.Instr.OpCode != core.OP_INVOKEVIRTUAL && op.Instr.OpCode != core.OP_INVOKESPECIAL && op.Instr.OpCode != core.OP_INVOKEINTERFACE {
 					call = nil

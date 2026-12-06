@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -26,6 +27,16 @@ type jarParsedClassEntry struct {
 	bindingCached bool
 	bindingValid  bool
 	bindingNames  []string
+
+	invocMu     sync.Mutex
+	invocCached [2]bool
+	invocValid  [2]bool
+	invocClass  [2]callbinding.Class
+
+	genSigMu      sync.Mutex
+	genSigCached  bool
+	genSigClass   string
+	genSigMethods map[string]string
 }
 
 // jarClassExists checks whether internalName maps to a physical class entry in
@@ -44,9 +55,13 @@ func (z *JarFS) jarClassExists(internalName string) (present bool, ok bool) {
 	}
 	z.parsedClassMu.RLock()
 	entry, cached := z.parsedClasses[internalName]
+	var presentVal bool
+	if cached {
+		presentVal = entry.present
+	}
 	z.parsedClassMu.RUnlock()
 	if cached {
-		return entry.present, true
+		return presentVal, true
 	}
 	name := jarLogicalPath(internalName + ".class")
 	chosen := name
@@ -141,6 +156,114 @@ func (z *JarFS) lookupParsedByHash(sum [32]byte) *ClassObject {
 	return obj
 }
 
+// lookupParsedByNameRaw avoids SHA-256 hashing when data is the exact
+// read-only byte slice previously served by readCachedSiblingRaw for
+// internalName. Any different slice backing array or length falls back to
+// full content hashing.
+func (z *JarFS) lookupParsedByNameRaw(internalName string, data []byte) *ClassObject {
+	if z == nil || internalName == "" || len(data) == 0 {
+		return nil
+	}
+	z.parsedClassMu.RLock()
+	entry := z.parsedClasses[internalName]
+	var obj *ClassObject
+	if entry != nil && entry.obj != nil && len(entry.raw) == len(data) && &entry.raw[0] == &data[0] {
+		obj = entry.obj
+	}
+	z.parsedClassMu.RUnlock()
+	return obj
+}
+
+func (z *JarFS) attachParsedByNameRaw(internalName string, data []byte, obj *ClassObject) {
+	if z == nil || internalName == "" || len(data) == 0 || obj == nil {
+		return
+	}
+	z.parsedClassMu.Lock()
+	if entry := z.parsedClasses[internalName]; entry != nil && entry.obj == nil && len(entry.raw) == len(data) && &entry.raw[0] == &data[0] {
+		entry.obj = obj
+		entry.valid = true
+		entry.present = true
+		entry.rawLen = len(data)
+	}
+	z.parsedClassMu.Unlock()
+}
+
+func (z *JarFS) cachedInvocationMetadata(internalName string, obj *ClassObject, samePackage bool, work *workbudget.Budget, build func() (callbinding.Class, bool)) (callbinding.Class, bool) {
+	if work != nil && work.Check() != nil {
+		return callbinding.Class{}, false
+	}
+	if z == nil || internalName == "" || obj == nil {
+		return build()
+	}
+	z.parsedClassMu.RLock()
+	entry := z.parsedClasses[internalName]
+	matches := entry != nil && entry.obj == obj
+	z.parsedClassMu.RUnlock()
+	if !matches {
+		return build()
+	}
+	idx := 0
+	if samePackage {
+		idx = 1
+	}
+	entry.invocMu.Lock()
+	if entry.invocCached[idx] {
+		cl, ok := entry.invocClass[idx], entry.invocValid[idx]
+		entry.invocMu.Unlock()
+		return cl, ok
+	}
+	entry.invocMu.Unlock()
+
+	cl, ok := build()
+	if work == nil || work.Check() == nil {
+		entry.invocMu.Lock()
+		if !entry.invocCached[idx] {
+			entry.invocClass[idx] = cl
+			entry.invocValid[idx] = ok
+			entry.invocCached[idx] = true
+		}
+		entry.invocMu.Unlock()
+	}
+	return cl, ok
+}
+
+func (z *JarFS) cachedGenericDeclarationSignatures(internalName string, obj *ClassObject, work *workbudget.Budget, build func() (string, map[string]string, bool)) (string, map[string]string, bool) {
+	if work != nil && work.Check() != nil {
+		return "", nil, false
+	}
+	if z == nil || internalName == "" || obj == nil {
+		cs, ms, _ := build()
+		return cs, ms, true
+	}
+	z.parsedClassMu.RLock()
+	entry := z.parsedClasses[internalName]
+	matches := entry != nil && entry.obj == obj
+	z.parsedClassMu.RUnlock()
+	if !matches {
+		cs, ms, _ := build()
+		return cs, ms, true
+	}
+	entry.genSigMu.Lock()
+	if entry.genSigCached {
+		cs, ms := entry.genSigClass, entry.genSigMethods
+		entry.genSigMu.Unlock()
+		return cs, ms, true
+	}
+	entry.genSigMu.Unlock()
+
+	cs, ms, cacheable := build()
+	if cacheable && (work == nil || work.Check() == nil) {
+		entry.genSigMu.Lock()
+		if !entry.genSigCached {
+			entry.genSigClass = cs
+			entry.genSigMethods = ms
+			entry.genSigCached = true
+		}
+		entry.genSigMu.Unlock()
+	}
+	return cs, ms, true
+}
+
 func (z *JarFS) storeParsedByHash(sum [32]byte, obj *ClassObject, rawLen int) {
 	if z == nil || obj == nil || rawLen <= 0 || rawLen > jarParsedClassMaxEntryBytes {
 		return
@@ -181,13 +304,19 @@ func (z *JarFS) readCachedSiblingRaw(internalName string) ([]byte, bool) {
 	}
 	z.parsedClassMu.RLock()
 	entry, cached := z.parsedClasses[internalName]
+	var present bool
+	var cachedRaw []byte
+	if cached {
+		present = entry.present
+		cachedRaw = entry.raw
+	}
 	z.parsedClassMu.RUnlock()
 	if cached {
-		if !entry.present {
+		if !present {
 			return nil, false
 		}
-		if len(entry.raw) > 0 {
-			return entry.raw, true
+		if len(cachedRaw) > 0 {
+			return cachedRaw, true
 		}
 	}
 	exists, ok := z.jarClassExists(internalName)
@@ -240,13 +369,20 @@ func (z *JarFS) loadCachedArchiveClass(internalName string, work *workbudget.Bud
 	}
 	z.parsedClassMu.RLock()
 	entry, cached := z.parsedClasses[internalName]
+	var eObj *ClassObject
+	var eRaw []byte
+	var eRawLen int
+	var ePresent, eValid bool
+	if cached {
+		eObj, eRaw, eRawLen, ePresent, eValid = entry.obj, entry.raw, entry.rawLen, entry.present, entry.valid
+	}
 	z.parsedClassMu.RUnlock()
-	if cached && (!entry.present || entry.obj != nil || (entry.present && !entry.valid && entry.raw == nil)) {
-		return entry.obj, entry.rawLen, entry.present, entry.valid
+	if cached && (!ePresent || eObj != nil || (ePresent && !eValid && eRaw == nil)) {
+		return eObj, eRawLen, ePresent, eValid
 	}
 	var raw []byte
-	if cached && len(entry.raw) > 0 && !p.hasArchiveByteLimit() {
-		raw = entry.raw
+	if cached && len(eRaw) > 0 && !p.hasArchiveByteLimit() {
+		raw = eRaw
 	} else {
 		exists, ok := z.jarClassExists(internalName)
 		if !ok || !exists {
@@ -310,8 +446,9 @@ func (z *JarFS) cachedSourceBindingNames(internalName string, object *ClassObjec
 	}
 	z.parsedClassMu.RLock()
 	entry := z.parsedClasses[internalName]
+	matches := entry != nil && entry.obj == object
 	z.parsedClassMu.RUnlock()
-	if entry == nil || entry.obj != object {
+	if !matches {
 		return nativeMemberSourceBindingNames(object, work)
 	}
 	entry.bindingMu.Lock()

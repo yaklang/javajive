@@ -2,7 +2,6 @@ package javaclassparser
 
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
-	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -226,13 +225,27 @@ func nativeLambdaBodyNestUsesClosed(object *ClassObject, method *MemberInfo, obj
 				if peer == object {
 					continue
 				} // The own-use query scans this Code.
-				decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(peer.ConstantPool, i) })
-				decoder.Work = work
-				if decoder.ParseOpcode() != nil {
+				summary := summarizeLambdaMethodOpcodesCached(code.Code)
+				if !summary.valid {
 					return false
 				}
-				for _, op := range constructorMotionOps(decoder) {
-					if !nativeProofWork(work, 1) || !nativeLambdaExclusiveOpcodeUse(peer, owner, name, descriptor, nil, op) {
+				charged := 0
+				for _, ev := range summary.events {
+					if ev.kind != lambdaSummaryEventLDC && ev.kind != lambdaSummaryEventInvoke {
+						continue
+					}
+					if delta := int(ev.opIndex) + 1 - charged; delta > 0 {
+						if !nativeProofWork(work, int64(delta)) {
+							return false
+						}
+						charged += delta
+					}
+					if !nativeLambdaExclusiveSummaryEvent(peer, owner, name, descriptor, nil, ev, false) {
+						return false
+					}
+				}
+				if rem := summary.motionCount - charged; rem > 0 {
+					if !nativeProofWork(work, int64(rem)) {
 						return false
 					}
 				}

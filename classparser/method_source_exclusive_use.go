@@ -3,7 +3,6 @@ package javaclassparser
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
-	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -254,10 +253,12 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 	var captureTypesKnown bool
 	var sitesCaptures []string
 	var factory *lambdaSourceFactory
+	className := object.GetClassName()
 	for _, method := range object.Methods {
 		if allowSerializable && isSyntheticDeserializeLambdaMethod(object, method) {
 			continue
 		}
+		checkWrites := method == implementation && parameters != nil
 		for _, attribute := range method.Attributes {
 			code, ok := attribute.(*CodeAttribute)
 			if !ok {
@@ -266,76 +267,89 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 			if !nativeProofWork(work, int64(len(code.Code))) {
 				return false
 			}
-			decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(object.ConstantPool, i) })
-			decoder.Work = work
-			if decoder.ParseOpcode() != nil {
+			summary := summarizeLambdaMethodOpcodesCached(code.Code)
+			if !summary.valid {
 				return false
 			}
-			for _, op := range constructorMotionOps(decoder) {
-				if !nativeProofWork(work, 1) || !nativeLambdaExclusiveOpcodeUseWithOptions(object, object.GetClassName(), name, descriptor, handles, op, allowReflective) {
-					return false
+			charged := 0
+			for _, ev := range summary.events {
+				if ev.kind == lambdaSummaryEventWrite && !checkWrites {
+					continue
 				}
-				if method == implementation && parameters != nil && core.LocalAccessOf(op.Instr.OpCode).Write {
+				if delta := int(ev.opIndex) + 1 - charged; delta > 0 {
+					if !nativeProofWork(work, int64(delta)) {
+						return false
+					}
+					charged += delta
+				}
+				switch ev.kind {
+				case lambdaSummaryEventLDC, lambdaSummaryEventInvoke:
+					if !nativeLambdaExclusiveSummaryEvent(object, className, name, descriptor, handles, ev, allowReflective) {
+						return false
+					}
+				case lambdaSummaryEventWrite:
 					// A captured word is effectively final in the lexical scope
 					// (JLS 15.27.2) and a source SAM formal declared final is
 					// immutable, but an ordinary SAM formal is a mutable local
 					// (JLS 15.27.1). Which words are captures is only known at the
 					// factory below, so the write set is judged after the scan.
-					slot := core.GetStoreIdx(op)
-					if slot < 0 {
+					if ev.slot < 0 {
 						return false
 					}
-					implementationWrites = append(implementationWrites, slot)
-				}
-				if op.Instr.OpCode != core.OP_INVOKEDYNAMIC {
-					continue
-				}
-				if len(op.Data) != 4 || op.Data[2] != 0 || op.Data[3] != 0 {
-					return false
-				}
-				dynamic, ok := constant(core.Convert2bytesToInt(op.Data[:2])).(*ConstantInvokeDynamicInfo)
-				if !ok || dynamic == nil {
-					return false
-				}
-				row := int(dynamic.BootstrapMethodAttrIndex)
-				if !allowed[row] {
-					continue
-				}
-				if sites >= 64 || parents != nil && !parents[method] {
-					return false
-				}
-				if parameters != nil {
-					origin := &lambdaSourceFactory{object: object, method: method, code: code, pc: int(op.CurrentOffset)}
-					_, named := lambdaFactoryNameComponent(origin)
-					nt, typed := constant(dynamic.NameAndTypeIndex).(*ConstantNameAndTypeInfo)
-					// A nested factory may reside in an actual synthetic body.
-					// This use query grants no lexical permission: its caller must
-					// close that body's own factory chain and source registration.
-					if !declarationOnly && selected == nil && factory != nil || !named || method.AccessFlags&(0x0040|0x0100|0x0400) != 0 || method.AccessFlags&0x1000 != 0 && method.AccessFlags != 0x100a && method.AccessFlags != 0x1002 || !typed || nt == nil {
+					implementationWrites = append(implementationWrites, int(ev.slot))
+				case lambdaSummaryEventIndy:
+					if ev.bad {
 						return false
 					}
-					if selected != nil && (origin.method != selected.method || origin.code != selected.code || core.Convert2bytesToInt(op.Data[:2]) != core.Convert2bytesToInt(selected.code.Code[selected.pc+1:selected.pc+3])) {
+					dynamic, ok := constant(ev.cpIndex).(*ConstantInvokeDynamicInfo)
+					if !ok || dynamic == nil {
 						return false
 					}
-					factoryDescriptor, known := sourceBridgeUTF8(object, nt.DescriptorIndex)
-					captures, result, err := callbinding.Descriptor(factoryDescriptor)
-					if !known || err != nil || len(captures) > 64 || len(result) < 3 || result[0] != 'L' || result[len(result)-1] != ';' {
+					row := int(dynamic.BootstrapMethodAttrIndex)
+					if !allowed[row] {
+						continue
+					}
+					if sites >= 64 || parents != nil && !parents[method] {
 						return false
 					}
-					if parameters.receiverWords != 0 {
-						if len(captures) == 0 || captures[0] != "L"+object.GetClassName()+";" || method.AccessFlags&8 != 0 {
+					if parameters != nil {
+						origin := &lambdaSourceFactory{object: object, method: method, code: code, pc: int(ev.pc)}
+						_, named := lambdaFactoryNameComponent(origin)
+						nt, typed := constant(dynamic.NameAndTypeIndex).(*ConstantNameAndTypeInfo)
+						// A nested factory may reside in an actual synthetic body.
+						// This use query grants no lexical permission: its caller must
+						// close that body's own factory chain and source registration.
+						if !declarationOnly && selected == nil && factory != nil || !named || method.AccessFlags&(0x0040|0x0100|0x0400) != 0 || method.AccessFlags&0x1000 != 0 && method.AccessFlags != 0x100a && method.AccessFlags != 0x1002 || !typed || nt == nil {
 							return false
 						}
-						captures = captures[1:]
+						if selected != nil && (origin.method != selected.method || origin.code != selected.code || ev.cpIndex != core.Convert2bytesToInt(selected.code.Code[selected.pc+1:selected.pc+3])) {
+							return false
+						}
+						factoryDescriptor, known := sourceBridgeUTF8(object, nt.DescriptorIndex)
+						captures, result, err := callbinding.Descriptor(factoryDescriptor)
+						if !known || err != nil || len(captures) > 64 || len(result) < 3 || result[0] != 'L' || result[len(result)-1] != ';' {
+							return false
+						}
+						if parameters.receiverWords != 0 {
+							if len(captures) == 0 || captures[0] != "L"+className+";" || method.AccessFlags&8 != 0 {
+								return false
+							}
+							captures = captures[1:]
+						}
+						if !declarationOnly && (selected == nil || origin.same(selected)) {
+							parameters.captureTypes = captures
+							factory = origin
+						}
+						captureTypesKnown, sitesCaptures = true, captures
 					}
-					if !declarationOnly && (selected == nil || origin.same(selected)) {
-						parameters.captureTypes = captures
-						factory = origin
-					}
-					captureTypesKnown, sitesCaptures = true, captures
+					usedRows[row] = true
+					sites++
 				}
-				usedRows[row] = true
-				sites++
+			}
+			if rem := summary.motionCount - charged; rem > 0 {
+				if !nativeProofWork(work, int64(rem)) {
+					return false
+				}
 			}
 		}
 	}
@@ -476,6 +490,23 @@ func nativeLambdaExclusiveOpcodeUseWithOptions(object *ClassObject, owner, name,
 	case core.OP_INVOKESTATIC, core.OP_INVOKEVIRTUAL, core.OP_INVOKEINTERFACE, core.OP_INVOKESPECIAL:
 		ref := constructorMotionMember(object, op, op.Instr.OpCode)
 		return ref != nil && (allowReflective || !nativeLambdaReflectiveLookup(ref.Name, ref.Member)) && (ref.Name != owner || ref.Member != name || ref.Description != descriptor)
+	}
+	return true
+}
+
+func nativeLambdaExclusiveSummaryEvent(object *ClassObject, owner, name, descriptor string, handles map[uint16]bool, ev lambdaSummaryEvent, allowReflective bool) bool {
+	if object == nil {
+		return false
+	}
+	switch ev.kind {
+	case lambdaSummaryEventLDC:
+		return !ev.bad && !handles[ev.cpIndex]
+	case lambdaSummaryEventInvoke:
+		if ev.bad {
+			return false
+		}
+		refOwner, refMember, refDesc, ok := constructorMotionMemberStrings(object, int(ev.opcode), ev.cpIndex)
+		return ok && (allowReflective || !nativeLambdaReflectiveLookup(refOwner, refMember)) && (refOwner != owner || refMember != name || refDesc != descriptor)
 	}
 	return true
 }

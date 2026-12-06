@@ -474,12 +474,11 @@ func nativeMemberProofWithSourceMetadata(obj, enclosing *ClassObject, work *work
 					if !nativeProofWork(work, int64(len(code.Code))) {
 						return nil
 					}
-					d := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(obj.ConstantPool, i) })
-					d.Work = work
-					if d.ParseOpcode() != nil {
+					rawOpcodes, _, decoded := decodeReadOnlyOpcodesCached(code.Code)
+					if !decoded {
 						return nil
 					}
-					for _, op := range d.Opcodes() {
+					for _, op := range rawOpcodes {
 						if field := constructorMotionMember(obj, op, core.OP_PUTFIELD); field != nil && field.Name == obj.GetClassName() && field.Member == p.field {
 							return nil
 						}
@@ -1029,12 +1028,10 @@ func (c *ClassObjectDumper) nativeMemberAllocations(p *nativeMemberFamily) (map[
 			if !nativeProofWork(c.Work, int64(len(code.Code))) {
 				return nil, false
 			}
-			d := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(c.obj.ConstantPool, i) })
-			d.Work = c.Work
-			if d.ParseOpcode() != nil {
+			rawOpcodes, ops, decoded := decodeReadOnlyOpcodesCached(code.Code)
+			if !decoded {
 				return nil, false
 			}
-			ops := constructorMotionOps(d)
 			foreignBindings := c.nativeMemberForeignAnonymousPhysicalBindings(p, m)
 			var allocationInvocations map[int]nativeMemberAllocationInvocation
 			allocationInvocationsChecked := false
@@ -1295,7 +1292,7 @@ func (c *ClassObjectDumper) nativeMemberAllocations(p *nativeMemberFamily) (map[
 					return nil, false
 				}
 			}
-			for _, op := range d.Opcodes() {
+			for _, op := range rawOpcodes {
 				call := constructorMotionMember(c.obj, op, core.OP_INVOKESPECIAL)
 				if call != nil && call.Member == "<init>" && !nativeMemberOriginalConstructorAccess(p, c.obj, call.Name, call.Description, c.Work) {
 					return nil, false
@@ -2097,12 +2094,11 @@ func (c *ClassObjectDumper) renderNativeMembers() ([]string, error) {
 				if !nativeProofWork(c.Work, int64(len(code.Code))) {
 					return nil, fmt.Errorf("member code budget")
 				}
-				d := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(child.object.ConstantPool, i) })
-				d.Work = c.Work
-				if d.ParseOpcode() != nil {
+				rawOpcodes, _, decoded := decodeReadOnlyOpcodesCached(code.Code)
+				if !decoded {
 					return nil, fmt.Errorf("member code parse")
 				}
-				for _, op := range d.Opcodes() {
+				for _, op := range rawOpcodes {
 					if field := constructorMotionMember(child.object, op, core.OP_GETFIELD); field != nil && field.Name == name && field.Member == child.field {
 						sub.nativeCapturedReads[key][int(op.CurrentOffset)] = child.field
 					}
@@ -2212,12 +2208,11 @@ func nativeJointAnonymousAllocationsClosed(obj *ClassObject, anonymous *nativeAn
 				if !nativeProofWork(work, int64(len(code.Code))) {
 					return false
 				}
-				d := core.NewDecompiler(code.Code, func(int) values.JavaValue { return nil })
-				d.Work = work
-				if d.ParseOpcode() != nil {
+				rawOpcodes, _, decoded := decodeReadOnlyOpcodesCached(code.Code)
+				if !decoded {
 					return false
 				}
-				for _, op := range d.Opcodes() {
+				for _, op := range rawOpcodes {
 					if op.Instr.OpCode != core.OP_NEW {
 						continue
 					}

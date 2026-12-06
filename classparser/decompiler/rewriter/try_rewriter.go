@@ -202,6 +202,15 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 				} else if middle, ok := stopAt.Statement.(*statements.MiddleStatement); ok && middle.Flag == "monitor_exit" {
 					// The protected range can end before the normal monitor exit. Include the exit marker in the synchronized body.
 					stopAt = nil
+				} else if exitNode := trailingMonitorExitAtBoundary(stopAt); exitNode != nil {
+					// Some bytecode compilers close the catch-all range just before a
+					// non-throwing local copy followed by monitor_exit. Advance the
+					// try boundary past the monitor_exit so SynchronizeRewriter pairs it.
+					if len(exitNode.Next) == 1 {
+						stopAt = exitNode.Next[0]
+					} else {
+						stopAt = nil
+					}
 				}
 			}
 		}
@@ -367,6 +376,45 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 		retargetProtectedTryBoundary(manager.TryNodes, node, tryNode)
 	}
 	return finishForwardRegion(manager, node, regionStart)
+}
+
+// trailingMonitorExitAtBoundary checks whether a protected-range boundary
+// consists of a short linear sequence of non-throwing local/expression steps
+// leading directly into a monitor_exit node.
+func trailingMonitorExitAtBoundary(start *core.Node) *core.Node {
+	cur := start
+	for steps := 0; steps < 8 && cur != nil; steps++ {
+		if ms, ok := cur.Statement.(*statements.MiddleStatement); ok && ms != nil {
+			if ms.Flag == "monitor_exit" {
+				return cur
+			}
+			if ms.Flag == "monitor_enter" {
+				return nil
+			}
+			if len(cur.Next) != 1 {
+				return nil
+			}
+			cur = cur.Next[0]
+			continue
+		}
+		if _, isGoto := cur.Statement.(*statements.GOTOStatement); isGoto {
+			if len(cur.Next) != 1 {
+				return nil
+			}
+			cur = cur.Next[0]
+			continue
+		}
+		switch cur.Statement.(type) {
+		case *statements.AssignStatement, *statements.ExpressionStatement:
+			if len(cur.Next) != 1 {
+				return nil
+			}
+			cur = cur.Next[0]
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 func isDanglingCaughtExceptionDiscard(st statements.Statement) bool {

@@ -117,9 +117,9 @@ func CoalesceWithWorkCounter(low *Lowered, opt CoalesceOptions, counter ssabuild
 	}
 	a := coalescer{
 		low: low, counter: counter,
-		points:  map[uint16]*flowPoint{},
-		byBlock: map[methodir.BlockID]*flowBlock{},
-		edges:   map[methodir.EdgeID]*flowEdge{},
+		points:   map[uint16]*flowPoint{},
+		byBlock:  map[methodir.BlockID]*flowBlock{},
+		edges:    map[methodir.EdgeID]*flowEdge{},
 		vars:     map[VarID]*webNode{},
 		realUsed: varSet{},
 		deadPhis: varSet{},
@@ -146,6 +146,7 @@ type flowBlock struct {
 	catch      VarID
 	live       varSet // immediately after phi and catch definitions
 	idom       *flowBlock
+	up         []*flowBlock // binary-lifting ancestors for O(log N) LCA on large CFGs
 	rpo, depth int
 }
 
@@ -340,8 +341,29 @@ func (a *coalescer) dominators() {
 		}
 	}
 	a.work(len(a.order))
+	maxDepth := 0
 	for _, b := range a.order[1:] {
 		b.depth = b.idom.depth + 1
+		if b.depth > maxDepth {
+			maxDepth = b.depth
+		}
+	}
+	if maxDepth >= 32 {
+		levels := 1
+		for (1 << levels) <= maxDepth {
+			levels++
+		}
+		a.work(len(a.order) * levels)
+		slab := make([]*flowBlock, len(a.order)*levels)
+		for i, b := range a.order {
+			b.up = slab[i*levels : (i+1)*levels]
+			b.up[0] = b.idom
+		}
+		for k := 1; k < levels; k++ {
+			for _, b := range a.order {
+				b.up[k] = b.up[k-1].up[k-1]
+			}
+		}
 	}
 }
 
@@ -351,6 +373,31 @@ func (a *coalescer) ncd(b, c *flowBlock) *flowBlock {
 	}
 	if c == nil {
 		return b
+	}
+	if len(b.up) > 0 && len(c.up) == len(b.up) {
+		if b.depth < c.depth {
+			b, c = c, b
+		}
+		diff := b.depth - c.depth
+		for k := 0; diff > 0; k++ {
+			if diff&1 != 0 {
+				a.work(1)
+				b = b.up[k]
+			}
+			diff >>= 1
+		}
+		if b == c {
+			return b
+		}
+		for k := len(b.up) - 1; k >= 0; k-- {
+			if b.up[k] != c.up[k] {
+				a.work(1)
+				b = b.up[k]
+				c = c.up[k]
+			}
+		}
+		a.work(1)
+		return b.idom
 	}
 	for b != c {
 		a.work(1)

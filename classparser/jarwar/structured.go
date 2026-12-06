@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -307,10 +308,7 @@ func writeStructuredFile(root, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	parent, err := SafeJoin(root, path.Dir(name))
-	if err != nil {
-		return err
-	}
+	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}

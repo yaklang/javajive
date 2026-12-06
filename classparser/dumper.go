@@ -2715,77 +2715,97 @@ func (c *ClassObjectDumper) buildGenericDeclarationSignatures(platform bool) fun
 		if !ok || len(data) == 0 {
 			return "", nil, false
 		}
-		sObj, err := c.parseResolved(data)
+		sObj, err := c.parseResolvedNamed(internal, data)
 		if err != nil || sObj == nil || sObj.GetClassName() != internal {
 			return "", nil, false
 		}
-		for _, attr := range sObj.Attributes {
-			if sa, ok := attr.(*SignatureAttribute); ok {
-				if s, err := sObj.getUtf8(sa.SignatureIndex); err == nil {
-					e.classSig = s
-				}
-				break
-			}
-		}
-		if e.classSig == "" {
-			// No generic Signature still has a real superclass/interface ABI.
-			// Preserve those raw edges; no type arguments are invented.
-			if parent := sObj.GetSupperClassName(); parent != "" {
-				e.classSig = "L" + strings.ReplaceAll(parent, ".", "/") + ";"
-			}
-			for _, iface := range sObj.GetInterfacesName() {
-				e.classSig += "L" + strings.ReplaceAll(iface, ".", "/") + ";"
-			}
-		}
-		methodSigs := map[string]string{}
-		methodSeen := map[string]bool{}
-		for _, m := range sObj.Methods {
-			name, err := sObj.getUtf8(m.NameIndex)
-			if err != nil || name == "" || name == "<clinit>" {
-				continue
-			}
-			descriptor, err := sObj.getUtf8(m.DescriptorIndex)
-			if err != nil || descriptor == "" {
-				continue
-			}
-			descKey := class_context.MethodDescKey(name, descriptor)
-			if _, exists := methodSigs[descKey]; !exists {
-				methodSigs[descKey] = ""
-			}
-			for _, attr := range m.Attributes {
-				sigAttr, ok := attr.(*SignatureAttribute)
-				if !ok {
-					continue
-				}
-				sigStr, err := sObj.getUtf8(sigAttr.SignatureIndex)
-				if err != nil || sigStr == "" || (!strings.HasPrefix(sigStr, "(") && !strings.HasPrefix(sigStr, "<")) {
-					continue
-				}
-				// The exact descriptor identifies a Signature even when arity is ambiguous.
-				if name == "<init>" {
-					// Synthetic captured/outer parameters may be absent from
-					// Signature. Never align constructor arguments by arity
-					// or inherit an ancestor's constructor declaration.
-					_, ps, _ := types.ParseMethodSignatureFull(sigStr, c.FuncCtx)
-					if len(ps) == len(methodParamFieldDescriptors(descriptor)) {
-						methodSigs[descKey] = sigStr
-					} else if lifted, proved := constructorEnclosingDeclarationSignature(sObj, m, c.Work, c.nativeAnnotationDeclarationResolver()); proved {
-						methodSigs[descKey] = lifted
+		buildSigs := func() (string, map[string]string, bool) {
+			classSig := ""
+			for _, attr := range sObj.Attributes {
+				if sa, ok := attr.(*SignatureAttribute); ok {
+					if s, err := sObj.getUtf8(sa.SignatureIndex); err == nil {
+						classSig = s
 					}
-					continue
+					break
 				}
-				methodSigs[descKey] = sigStr
-				key := class_context.MethodSigKey(name, len(methodParamFieldDescriptors(descriptor)))
-				if methodSeen[key] {
-					// (name, arity) collision (overload): ambiguous, drop so no arity-keyed call binds it.
-					delete(methodSigs, key)
-					continue
-				}
-				methodSeen[key] = true
-				methodSigs[key] = sigStr
 			}
+			if classSig == "" {
+				// No generic Signature still has a real superclass/interface ABI.
+				// Preserve those raw edges; no type arguments are invented.
+				if parent := sObj.GetSupperClassName(); parent != "" {
+					classSig = "L" + strings.ReplaceAll(parent, ".", "/") + ";"
+				}
+				for _, iface := range sObj.GetInterfacesName() {
+					classSig += "L" + strings.ReplaceAll(iface, ".", "/") + ";"
+				}
+			}
+			methodSigs := map[string]string{}
+			methodSeen := map[string]bool{}
+			cacheable := c.declarationResolver == nil && c.archiveDeclarationResolver == nil
+			for _, m := range sObj.Methods {
+				name, err := sObj.getUtf8(m.NameIndex)
+				if err != nil || name == "" || name == "<clinit>" {
+					continue
+				}
+				descriptor, err := sObj.getUtf8(m.DescriptorIndex)
+				if err != nil || descriptor == "" {
+					continue
+				}
+				descKey := class_context.MethodDescKey(name, descriptor)
+				if _, exists := methodSigs[descKey]; !exists {
+					methodSigs[descKey] = ""
+				}
+				for _, attr := range m.Attributes {
+					sigAttr, ok := attr.(*SignatureAttribute)
+					if !ok {
+						continue
+					}
+					sigStr, err := sObj.getUtf8(sigAttr.SignatureIndex)
+					if err != nil || sigStr == "" || (!strings.HasPrefix(sigStr, "(") && !strings.HasPrefix(sigStr, "<")) {
+						continue
+					}
+					// The exact descriptor identifies a Signature even when arity is ambiguous.
+					if name == "<init>" {
+						// Synthetic captured/outer parameters may be absent from
+						// Signature. Never align constructor arguments by arity
+						// or inherit an ancestor's constructor declaration.
+						_, ps, _ := types.ParseMethodSignatureFull(sigStr, c.FuncCtx)
+						if len(ps) == len(methodParamFieldDescriptors(descriptor)) {
+							methodSigs[descKey] = sigStr
+						} else {
+							cacheable = false
+							if lifted, proved := constructorEnclosingDeclarationSignature(sObj, m, c.Work, c.nativeAnnotationDeclarationResolver()); proved {
+								methodSigs[descKey] = lifted
+							}
+						}
+						continue
+					}
+					methodSigs[descKey] = sigStr
+					key := class_context.MethodSigKey(name, len(methodParamFieldDescriptors(descriptor)))
+					if methodSeen[key] {
+						// (name, arity) collision (overload): ambiguous, drop so no arity-keyed call binds it.
+						delete(methodSigs, key)
+						continue
+					}
+					methodSeen[key] = true
+					methodSigs[key] = sigStr
+				}
+			}
+			return classSig, methodSigs, cacheable
 		}
-		e.methodSigs = methodSigs
+		if c.parsedJar != nil && c.declarationResolver == nil && c.archiveDeclarationResolver == nil {
+			cs, ms, ok := c.parsedJar.cachedGenericDeclarationSignatures(internal, sObj, c.Work, buildSigs)
+			if !ok {
+				return "", nil, false
+			}
+			e.classSig = cs
+			e.methodSigs = ms
+			e.ok = true
+			return e.classSig, e.methodSigs, true
+		}
+		cs, ms, _ := buildSigs()
+		e.classSig = cs
+		e.methodSigs = ms
 		e.ok = true
 		return e.classSig, e.methodSigs, true
 	}
@@ -2814,7 +2834,7 @@ func (c *ClassObjectDumper) buildSiblingCtorSig() func(internalName string, argc
 			cache[internal] = e
 			data, ok := resolver(internal)
 			if ok && len(data) > 0 {
-				if sObj, err := c.parseResolved(data); err == nil {
+				if sObj, err := c.parseResolvedNamed(internal, data); err == nil {
 					ctorSigs := map[int]string{}
 					seen := map[int]bool{}
 					for _, m := range sObj.Methods {
@@ -2901,7 +2921,7 @@ func (c *ClassObjectDumper) buildSiblingFieldSig() func(internalName, fieldName 
 			cache[internal] = e
 			data, ok := resolver(internal)
 			if ok && len(data) > 0 {
-				if sObj, err := c.parseResolved(data); err == nil {
+				if sObj, err := c.parseResolvedNamed(internal, data); err == nil {
 					fieldSigs := map[string]string{}
 					for _, fld := range sObj.Fields {
 						name, err := sObj.getUtf8(fld.NameIndex)
@@ -2972,7 +2992,7 @@ func (c *ClassObjectDumper) buildSiblingClassAccessible() func(string) (bool, bo
 		if !ok {
 			return false, false
 		}
-		obj, err := Parse(raw)
+		obj, err := c.parseResolvedNamed(name, raw)
 		if err != nil {
 			return false, false
 		}
@@ -3029,7 +3049,7 @@ func (c *ClassObjectDumper) buildSiblingSuperTypes() func(internalName string) (
 			}
 			return nil, false
 		}
-		sObj, err := c.parseResolved(data)
+		sObj, err := c.parseResolvedNamed(internal, data)
 		if err != nil || sObj == nil || sObj.GetClassName() != internal {
 			return nil, false
 		}
@@ -4248,14 +4268,16 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	var renderedConstructorReceipt *constructorInvocationThrowsReceipt
 	for _, attribute := range method.Attributes {
 		if exceptionAttr, ok := attribute.(*ExceptionsAttribute); ok {
-			exceptions = " throws "
 			expList := []string{}
 			for _, u := range exceptionAttr.ExceptionIndexTable {
 				info, err := c.obj.getConstantInfo(u)
 				if err != nil {
 					continue
 				}
-				classInfo := info.(*ConstantClassInfo)
+				classInfo, ok := info.(*ConstantClassInfo)
+				if !ok || classInfo == nil {
+					continue
+				}
 				name, err := c.obj.getUtf8(classInfo.NameIndex)
 				if err != nil {
 					continue
@@ -4267,7 +4289,9 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					expList = append(expList, name)
 				}
 			}
-			exceptions += strings.Join(expList, ", ")
+			if len(expList) > 0 {
+				exceptions = " throws " + strings.Join(expList, ", ")
+			}
 		}
 		// When the method has a generic Signature attribute with a `^`-prefixed throws clause that
 		// mentions a TYPE VARIABLE (e.g. `<T extends Throwable> void accept(...) throws T`), the

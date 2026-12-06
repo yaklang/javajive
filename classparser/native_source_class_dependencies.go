@@ -117,12 +117,11 @@ func nativeMemberSourceBindingNames(object *ClassObject, work *workbudget.Budget
 				if !attributes(a.Attributes, depth+1) {
 					return false
 				}
-				decoder := core.NewDecompiler(a.Code, nil)
-				decoder.Work = work
-				if decoder.ParseOpcode() != nil {
+				opcodes, _, decoded := decodeReadOnlyOpcodesCached(a.Code)
+				if !decoded {
 					return false
 				}
-				for _, op := range decoder.Opcodes() {
+				for _, op := range opcodes {
 					if op == nil || op.Instr == nil || !nativeProofWork(work, 1) {
 						return false
 					}

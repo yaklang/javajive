@@ -45,18 +45,6 @@ func slotEntriesEqual(a, b slotEntry) bool {
 	return true
 }
 
-func slotFramesEqual(a, b slotFrame) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !slotEntriesEqual(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
 func isCat2Tag(tag classfilebuilder.VerifyTag) bool {
 	return tag == classfilebuilder.VerifyLong || tag == classfilebuilder.VerifyDouble
 }
@@ -378,49 +366,81 @@ func (l *methodLowerer) mergeCatchClass(cur, next string) string {
 	return "java/lang/Throwable"
 }
 
+type prologueZeroSlot struct {
+	slot uint16
+	kind classfilebuilder.LocalKind
+}
+
+func verifyTypeForZeroSlot(lk classfilebuilder.LocalKind) classfilebuilder.VerificationType {
+	switch lk {
+	case classfilebuilder.IntLocal:
+		return classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyInt}
+	case classfilebuilder.FloatLocal:
+		return classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyFloat}
+	case classfilebuilder.LongLocal:
+		return classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyLong}
+	case classfilebuilder.DoubleLocal:
+		return classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyDouble}
+	default:
+		return classfilebuilder.VerificationType{Tag: classfilebuilder.VerifyNull}
+	}
+}
+
+func (l *methodLowerer) joinSlotFramesInto(dst slotFrame, src slotFrame) bool {
+	changed := false
+	for i := range dst {
+		a, b := dst[i], src[i]
+		if slotEntriesEqual(a, b) {
+			continue
+		}
+		var next slotEntry
+		if a.cat2Tail || b.cat2Tail || a.vt.Tag == classfilebuilder.VerifyTop || b.vt.Tag == classfilebuilder.VerifyTop {
+			next = topSlotEntry()
+		} else {
+			switch {
+			case a.vt.Tag == classfilebuilder.VerifyNull && b.vt.Tag == classfilebuilder.VerifyObject:
+				next = b
+			case a.vt.Tag == classfilebuilder.VerifyObject && b.vt.Tag == classfilebuilder.VerifyNull:
+				continue
+			case a.vt.Tag == classfilebuilder.VerifyObject && b.vt.Tag == classfilebuilder.VerifyObject:
+				bothThrowable := l.isSlotThrowable(a) && l.isSlotThrowable(b)
+				lca := l.commonVerifyClass(a.vt.Class, b.vt.Class)
+				if bothThrowable && !l.isProvablyThrowable(lca) {
+					lca = "java/lang/Throwable"
+				}
+				next = slotEntry{
+					vt: classfilebuilder.VerificationType{
+						Tag:   classfilebuilder.VerifyObject,
+						Class: lca,
+					},
+					throwable: bothThrowable,
+				}
+			default:
+				next = topSlotEntry()
+			}
+		}
+		if !slotEntriesEqual(a, next) {
+			dst[i] = next
+			changed = true
+		}
+	}
+	// If the low half of a wide local joined to VerifyTop, clear its paired tail.
+	for i := 0; i+1 < len(dst); i++ {
+		if dst[i+1].cat2Tail && !isCat2Tag(dst[i].vt.Tag) {
+			dst[i+1] = topSlotEntry()
+			changed = true
+		}
+	}
+	return changed
+}
+
 func (l *methodLowerer) joinSlotFrames(dst slotFrame, visitedDst bool, src slotFrame) (slotFrame, bool) {
 	if !visitedDst {
 		return cloneSlotFrame(src), true
 	}
 	out := cloneSlotFrame(dst)
-	for i := range out {
-		a, b := out[i], src[i]
-		if slotEntriesEqual(a, b) {
-			continue
-		}
-		if a.cat2Tail || b.cat2Tail || a.vt.Tag == classfilebuilder.VerifyTop || b.vt.Tag == classfilebuilder.VerifyTop {
-			out[i] = topSlotEntry()
-			continue
-		}
-		switch {
-		case a.vt.Tag == classfilebuilder.VerifyNull && b.vt.Tag == classfilebuilder.VerifyObject:
-			out[i] = b
-		case a.vt.Tag == classfilebuilder.VerifyObject && b.vt.Tag == classfilebuilder.VerifyNull:
-			// keep a
-		case a.vt.Tag == classfilebuilder.VerifyObject && b.vt.Tag == classfilebuilder.VerifyObject:
-			bothThrowable := l.isSlotThrowable(a) && l.isSlotThrowable(b)
-			lca := l.commonVerifyClass(a.vt.Class, b.vt.Class)
-			if bothThrowable && !l.isProvablyThrowable(lca) {
-				lca = "java/lang/Throwable"
-			}
-			out[i] = slotEntry{
-				vt: classfilebuilder.VerificationType{
-					Tag:   classfilebuilder.VerifyObject,
-					Class: lca,
-				},
-				throwable: bothThrowable,
-			}
-		default:
-			out[i] = topSlotEntry()
-		}
-	}
-	// If the low half of a wide local joined to VerifyTop, clear its paired tail.
-	for i := 0; i+1 < len(out); i++ {
-		if out[i+1].cat2Tail && !isCat2Tag(out[i].vt.Tag) {
-			out[i+1] = topSlotEntry()
-		}
-	}
-	return out, !slotFramesEqual(dst, out)
+	changed := l.joinSlotFramesInto(out, src)
+	return out, changed
 }
 
 func compactStackMapLocals(frame slotFrame) []classfilebuilder.VerificationType {
@@ -868,6 +888,9 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 		paramReg += uint16(words)
 		jvmLocal += words
 	}
+	for _, z := range l.prologueZeroSlots {
+		setSlot(entryFrame, int(z.slot), verifyTypeForZeroSlot(z.kind))
+	}
 
 	deferred := make(map[int]*deferredStore, len(l.deferredStores))
 	for i := range l.deferredStores {
@@ -927,14 +950,17 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 
 	numBlocks := len(l.method.Blocks)
 	in := make([]slotFrame, numBlocks)
-	out := make([]slotFrame, numBlocks)
 	visited := make([]bool, numBlocks)
 	in[0] = cloneSlotFrame(entryFrame)
 	visited[0] = true
 
 	inQueue := make([]bool, numBlocks)
-	worklist := []int{0}
+	worklist := make([]int, 0, numBlocks)
+	worklist = append(worklist, 0)
 	inQueue[0] = true
+
+	st := make(slotFrame, len(entryFrame))
+	exBuf := make(slotFrame, len(entryFrame))
 
 	maxSteps := numBlocks*64 + 1024
 	steps := 0
@@ -947,20 +973,22 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 		worklist = worklist[1:]
 		inQueue[b] = false
 
-		st := cloneSlotFrame(in[b])
+		copy(st, in[b])
 		for _, insnIdx := range l.method.Blocks[b].Instructions {
 			if handlers := handlersForInsn[insnIdx]; len(handlers) > 0 {
 				exState := st
 				if alloc, ok := l.allocationByCtor[insnIdx]; ok && !alloc.Fused {
 					newLabel := l.allocationNewLabels[alloc.ID]
-					exState = cloneSlotFrame(st)
+					copy(exBuf, st)
+					exState = exBuf
 					for i := range exState {
 						if exState[i].vt.Tag == classfilebuilder.VerifyUninitialized && exState[i].vt.NewAt == newLabel {
 							exState[i] = topSlotEntry()
 						}
 					}
 				} else if l.isDelegationSite(insnIdx) {
-					exState = cloneSlotFrame(st)
+					copy(exBuf, st)
+					exState = exBuf
 					for i := range exState {
 						if exState[i].vt.Tag == classfilebuilder.VerifyUninitializedThis {
 							exState[i] = topSlotEntry()
@@ -968,9 +996,14 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 					}
 				}
 				for _, hb := range handlers {
-					joined, changed := l.joinSlotFrames(in[hb], visited[hb], exState)
-					visited[hb] = true
-					in[hb] = joined
+					var changed bool
+					if !visited[hb] {
+						in[hb] = cloneSlotFrame(exState)
+						visited[hb] = true
+						changed = true
+					} else {
+						changed = l.joinSlotFramesInto(in[hb], exState)
+					}
 					if changed && !inQueue[hb] {
 						inQueue[hb] = true
 						worklist = append(worklist, hb)
@@ -979,14 +1012,18 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 			}
 			l.transferSlotFrame(b, insnIdx, st, deferred, catchClassByAddr)
 		}
-		out[b] = st
 		for _, succ := range l.method.Blocks[b].Successors {
 			if !l.blockHasNormalEdgeTo(b, succ) {
 				continue
 			}
-			joined, changed := l.joinSlotFrames(in[succ], visited[succ], st)
-			visited[succ] = true
-			in[succ] = joined
+			var changed bool
+			if !visited[succ] {
+				in[succ] = cloneSlotFrame(st)
+				visited[succ] = true
+				changed = true
+			} else {
+				changed = l.joinSlotFramesInto(in[succ], st)
+			}
 			if changed && !inQueue[succ] {
 				inQueue[succ] = true
 				worklist = append(worklist, succ)
@@ -1002,6 +1039,151 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 		catchClassByAddr: catchClassByAddr,
 		deferred:         deferred,
 	}, nil
+}
+
+// findUninitReadSlots detects non-parameter JVM local slots that are read when
+// their merged verification type is VerifyTop (typically because a register is
+// assigned inside a protected try range after an earlier instruction that cannot
+// throw the caught exception type at runtime, yet the JVM verifier merges all
+// instructions in [from, to) into the handler frame). Pre-initializing such
+// single-kind slots with their type-matching zero constant in the prologue
+// satisfies both inference (Java 5) and StackMapTable (Java 7+) verifiers
+// without affecting runtime values on any reachable execution path.
+func (l *methodLowerer) findUninitReadSlots(state *stackMapState) []prologueZeroSlot {
+	if state == nil || len(state.entryFrame) == 0 {
+		return nil
+	}
+	numSlots := len(state.entryFrame)
+	const (
+		kindUnseen   int8 = 0
+		kindConflict int8 = -1
+		kindInt      int8 = 1
+		kindFloat    int8 = 2
+		kindLong     int8 = 3
+		kindDouble   int8 = 4
+		kindRef      int8 = 5
+	)
+	encodeKind := func(lk classfilebuilder.LocalKind) int8 {
+		switch lk {
+		case classfilebuilder.IntLocal:
+			return kindInt
+		case classfilebuilder.FloatLocal:
+			return kindFloat
+		case classfilebuilder.LongLocal:
+			return kindLong
+		case classfilebuilder.DoubleLocal:
+			return kindDouble
+		default:
+			return kindRef
+		}
+	}
+	decodeKind := func(code int8) classfilebuilder.LocalKind {
+		switch code {
+		case kindInt:
+			return classfilebuilder.IntLocal
+		case kindFloat:
+			return classfilebuilder.FloatLocal
+		case kindLong:
+			return classfilebuilder.LongLocal
+		case kindDouble:
+			return classfilebuilder.DoubleLocal
+		default:
+			return classfilebuilder.RefLocal
+		}
+	}
+	slotKind := make([]int8, numSlots)
+	for i := 0; i < numSlots; i++ {
+		if i < int(l.homeBase) || state.entryFrame[i].vt.Tag != classfilebuilder.VerifyTop || state.entryFrame[i].cat2Tail {
+			slotKind[i] = kindConflict
+		}
+	}
+	recordKind := func(slot int, lk classfilebuilder.LocalKind) {
+		if slot < int(l.homeBase) || slot >= numSlots {
+			return
+		}
+		code := encodeKind(lk)
+		if slotKind[slot] == kindUnseen {
+			slotKind[slot] = code
+		} else if slotKind[slot] != code {
+			slotKind[slot] = kindConflict
+		}
+		if lk == classfilebuilder.LongLocal || lk == classfilebuilder.DoubleLocal {
+			if slot+1 >= numSlots {
+				slotKind[slot] = kindConflict
+			} else if slotKind[slot+1] != kindUnseen && slotKind[slot+1] != kindConflict {
+				slotKind[slot] = kindConflict
+				slotKind[slot+1] = kindConflict
+			}
+		}
+	}
+	uninitRead := make([]bool, numSlots)
+	anyUninit := false
+	st := make(slotFrame, numSlots)
+	for b, block := range l.method.Blocks {
+		if !block.Reachable || !state.visited[b] {
+			continue
+		}
+		copy(st, state.in[b])
+		for _, index := range block.Instructions {
+			if !l.deferredInsn[index] && !l.allocationAliasOps[index] {
+				uses, defs := l.method.EffectsAt(index)
+				for _, u := range uses {
+					rawCat := l.method.CategoryAt(index, u)
+					if rawCat.Kind == ir.Unknown || rawCat.Kind == ir.WideUpper {
+						continue
+					}
+					if rawCat.Kind == ir.Null && rawCat.Allocation == ir.PolyZeroAllocation {
+						continue
+					}
+					cat := l.resolvedUseCategoryAt(index, u)
+					if cat.Kind == ir.Unknown || cat.Kind == ir.WideUpper || cat.Kind == ir.Null {
+						continue
+					}
+					lk := localKind(cat.Kind)
+					slot := int(l.loadSlotAt(index, u, lk))
+					if slot >= int(l.homeBase) && slot < numSlots {
+						recordKind(slot, lk)
+						if st[slot].vt.Tag == classfilebuilder.VerifyTop || st[slot].cat2Tail {
+							uninitRead[slot] = true
+							anyUninit = true
+						}
+					}
+				}
+				if len(defs) > 0 {
+					d := defs[0]
+					dcat := l.resolvedDefCategoryAt(index, d)
+					if dcat.Kind != ir.Unknown && dcat.Kind != ir.WideUpper && dcat.Kind != ir.Null {
+						lk := localKind(dcat.Kind)
+						slot := int(l.storeSlotAt(index, d, lk))
+						if slot >= int(l.homeBase) && slot < numSlots {
+							recordKind(slot, lk)
+						}
+					}
+				}
+			}
+			l.transferSlotFrame(b, index, st, state.deferred, state.catchClassByAddr)
+		}
+	}
+	if !anyUninit {
+		return nil
+	}
+	var result []prologueZeroSlot
+	for slot := int(l.homeBase); slot < numSlots; slot++ {
+		if !uninitRead[slot] {
+			continue
+		}
+		code := slotKind[slot]
+		if code <= 0 {
+			continue
+		}
+		lk := decodeKind(code)
+		if (lk == classfilebuilder.LongLocal || lk == classfilebuilder.DoubleLocal) &&
+			(slot+1 >= numSlots || slotKind[slot+1] != kindUnseen) {
+			continue
+		}
+		result = append(result, prologueZeroSlot{slot: uint16(slot), kind: lk})
+	}
+	return result
 }
 
 func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {

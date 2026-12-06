@@ -1062,6 +1062,12 @@ func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, pr
 			}
 			continue
 		}
+		if monitorPath := protectedMonitorLoopExitNodes(tr, circleNode, finalSet); len(monitorPath) > 0 {
+			for _, node := range monitorPath {
+				finalSet.Add(node)
+			}
+			continue
+		}
 
 		end := tr.ProtectedEnd
 		if end == nil {

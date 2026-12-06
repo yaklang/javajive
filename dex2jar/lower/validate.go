@@ -627,6 +627,9 @@ func resolveInvokeSuperTarget(class *model.Class, calleeClass string, index map[
 
 // blockOfInstruction returns the index of the block containing an instruction.
 func (l *methodLowerer) blockOfInstruction(instructionIndex int) int {
+	if instructionIndex >= 0 && instructionIndex < len(l.instrBlock) {
+		return l.instrBlock[instructionIndex]
+	}
 	for index := range l.method.Blocks {
 		for _, candidate := range l.method.Blocks[index].Instructions {
 			if candidate == instructionIndex {

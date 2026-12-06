@@ -363,14 +363,15 @@ func (j *JarWar) executeDumpTask(root string, task dumpTask) (retErr error) {
 }
 
 func (j *JarWar) writeFlatFile(root, name string, data []byte) error {
-	target, err := SafeJoin(root, name)
+	var verified *sync.Map
+	if j != nil {
+		verified = &j.createdDirs
+	}
+	target, err := safeJoinWithCache(root, name, verified)
 	if err != nil {
 		return err
 	}
-	parent, err := SafeJoin(root, filepath.ToSlash(filepath.Dir(name)))
-	if err != nil {
-		return err
-	}
+	parent := filepath.Dir(target)
 	if j == nil {
 		if err := os.MkdirAll(parent, 0o755); err != nil {
 			return err

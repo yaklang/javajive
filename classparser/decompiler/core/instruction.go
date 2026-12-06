@@ -248,6 +248,7 @@ type StackType struct {
 }
 
 var InstrInfos = map[int]*Instruction{}
+var instrInfoByByte [256]*Instruction
 
 func init() {
 	content, err := classes.FS.ReadFile("instr_infos.json")
@@ -267,6 +268,9 @@ func init() {
 			instruction.Length = 0
 		}
 		InstrInfos[instruction.OpCode] = instruction
+		if instruction.OpCode >= 0 && instruction.OpCode < len(instrInfoByByte) {
+			instrInfoByByte[instruction.OpCode] = instruction
+		}
 	}
 	InstrInfos[OP_END] = &Instruction{
 		Name:   "end",
