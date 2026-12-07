@@ -162,6 +162,7 @@ func ParseSingleJavaSerializedFromReader(r io.Reader, callback ...func(serializa
 	return serInses[0], err
 }
 func ParseMultiJavaSerializedEx(r io.Reader, writer io.Writer, n int, callback ...func(j JavaSerializable)) ([]JavaSerializable, error) {
+	r = &pendingReader{Reader: r}
 	magicBanner, err := ReadBytesLengthInt(r, 2)
 	if err != nil {
 		return nil, err

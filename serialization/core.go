@@ -1139,7 +1139,22 @@ func (p *JavaSerializationParser) readClassData(r io.Reader, c *JavaClassDesc) (
 		}
 		p.increaseIndent()
 
-		if details.Is_SC_SERIALIZABLE() && details.Fields != nil {
+		advertisedAnnotation := (details.Is_SC_WRITE_METHOD() && details.Is_SC_SERIALIZABLE()) || (details.Is_SC_EXTERNALIZABLE() && details.Is_SC_BLOCKDATA())
+		reader, _ := r.(*pendingReader)
+		if advertisedAnnotation && reader != nil {
+			reader.advertisedDepth++
+		}
+		// writeObject may omit defaultWriteObject entirely and start with
+		// block data instead of the descriptor's declared fields.
+		customFields := false
+		if details.Is_SC_SERIALIZABLE() && details.Is_SC_WRITE_METHOD() {
+			var err error
+			customFields, err = startsObjectAnnotation(r)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if details.Is_SC_SERIALIZABLE() && details.Fields != nil && !customFields {
 			p.debug("values")
 			p.increaseIndent()
 			for _, f := range details.Fields.Fields {
@@ -1155,18 +1170,34 @@ func (p *JavaSerializationParser) readClassData(r io.Reader, c *JavaClassDesc) (
 			p.decreaseIndent()
 		}
 
-		if (details.Is_SC_WRITE_METHOD() && details.Is_SC_SERIALIZABLE()) || (details.Is_SC_EXTERNALIZABLE() && details.Is_SC_BLOCKDATA()) {
+		hasAnnotation := advertisedAnnotation
+		// Some streams carry annotations without advertising them. Do not
+		// consume a following field/object, or attach data to the null super.
+		// Inside advertised custom data, the enclosing class owns the next
+		// block/end marker; nested ordinary objects must leave it untouched.
+		if !hasAnnotation && !details.IsNull && (reader == nil || reader.advertisedDepth == 0) {
+			var err error
+			hasAnnotation, err = startsObjectAnnotation(r)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if hasAnnotation {
 			p.debug("objectAnnotation")
 			p.increaseIndent()
 
-			var isEmptyBlockData = false
+			isEmptyBlockData := false
 			for {
 				value, err := p.readContentElement(r)
 				if err != nil {
 					if err == io.EOF {
-						p.debug("TC_ENDBLOCKDATA - 0x%02x (EOF)", TC_ENDBLOCKDATA)
-						isEmptyBlockData = true
-						break
+						// Preserve the legacy omitted-empty annotation at EOF,
+						// but never accept a started block without its terminator.
+						if advertisedAnnotation && len(arr.BlockData) == 0 {
+							isEmptyBlockData = true
+							break
+						}
+						return nil, io.ErrUnexpectedEOF
 					}
 					log.Errorf("read byte failed: %s", err)
 					return nil, err
@@ -1179,6 +1210,9 @@ func (p *JavaSerializationParser) readClassData(r io.Reader, c *JavaClassDesc) (
 				arr.BlockData = append(arr.BlockData, value)
 				//data = append(data, value)
 				//haveBlockData = true
+			}
+			if advertisedAnnotation && reader != nil {
+				reader.advertisedDepth--
 			}
 			arr.BlockData = append(arr.BlockData, &JavaEndBlockData{IsEmpty: isEmptyBlockData})
 			p.decreaseIndent()
