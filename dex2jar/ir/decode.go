@@ -17,7 +17,11 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 	if uint64(len(words)) > math.MaxUint32 {
 		return nil, diagnostic(ctx, nil, "code", fmt.Errorf("instruction stream has %d code units; maximum addressable size is %d", len(words), uint64(math.MaxUint32)))
 	}
-	instructions := make([]Instruction, 0, len(words))
+	capHint := len(words)/2 + 4
+	if capHint > len(words) {
+		capHint = len(words)
+	}
+	instructions := make([]Instruction, 0, capHint)
 	for offset := uint32(0); offset < uint32(len(words)); {
 		word := words[offset]
 		opcode := byte(word)

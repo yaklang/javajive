@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"math/bits"
 
 	"github.com/yaklang/javajive/dex2jar/model"
 )
@@ -159,61 +160,104 @@ type demand struct {
 	category Category
 }
 
-// blockRun is the local result of walking one basic block.
+// blockRun is the local result of walking one basic block during fixpoint.
 type blockRun struct {
-	states      [][]Category
-	definitions []Definition
-	demands     [][]demand
-	exit        []Category
+	states [][]Category
+	exit   []Category
+}
+
+type walkScratch struct {
+	usesBuf    []demand
+	defsBuf    []defBinding
+	stateBuf   []Category
+	untypedPos []int
+	touched    []uint16
+}
+
+func newWalkScratch(registerCount int) *walkScratch {
+	untyped := make([]int, registerCount)
+	for i := range untyped {
+		untyped[i] = -1
+	}
+	return &walkScratch{
+		usesBuf:    make([]demand, 0, 8),
+		defsBuf:    make([]defBinding, 0, 4),
+		stateBuf:   make([]Category, registerCount),
+		untypedPos: untyped,
+		touched:    make([]uint16, 0, 8),
+	}
+}
+
+func (s *walkScratch) resetUntyped() {
+	for _, r := range s.touched {
+		s.untypedPos[r] = -1
+	}
+	s.touched = s.touched[:0]
+}
+
+func (s *walkScratch) setUntyped(r uint16, pos int) {
+	if s.untypedPos[r] < 0 {
+		s.touched = append(s.touched, r)
+	}
+	s.untypedPos[r] = pos
 }
 
 // walkBlock applies the instruction category constraints in program order.
 // Definitions replace the previous lifetime of a register; uses must agree with
-// the category already established for that register.
-func walkBlock(method *Method, file *model.File, allocations []Allocation, blockIndex int, entryState []Category, final bool, needStates bool) (*blockRun, error) {
+// the category already established for that register. When materialize is true,
+// per-instruction states, definitions, and demands are written directly into
+// method to avoid duplicating the full category table.
+func walkBlock(method *Method, file *model.File, allocations []Allocation, blockIndex int, entryState []Category, final bool, needStates bool, materialize bool, scratch *walkScratch) (*blockRun, error) {
 	block := method.Blocks[blockIndex]
-	run := &blockRun{}
-	var stateSlab []Category
 	stride := len(entryState)
-	if needStates {
-		run.states = make([][]Category, len(block.Instructions))
-		stateSlab = make([]Category, len(block.Instructions)*stride)
-		run.definitions = make([]Definition, len(block.Instructions))
-		if final {
-			run.demands = make([][]demand, len(block.Instructions))
+	var run *blockRun
+	var stateSlab []Category
+	var state []Category
+	if materialize {
+		state = scratch.stateBuf[:stride]
+		copy(state, entryState)
+	} else {
+		run = &blockRun{}
+		if needStates {
+			run.states = make([][]Category, len(block.Instructions))
+			stateSlab = make([]Category, len(block.Instructions)*stride)
 		}
+		state = append([]Category(nil), entryState...)
 	}
-	state := append([]Category(nil), entryState...)
 	// A constant has no intrinsic type; it adopts the type of its first use.
 	// Track where the current untyped lifetime started so the definition and
 	// every intermediate state can be refined retroactively.
-	var untypedLifetime map[uint16]int
-	if needStates {
-		untypedLifetime = make(map[uint16]int)
+	trackUntyped := needStates || materialize
+	if trackUntyped {
+		scratch.resetUntyped()
 	}
 	wideHigh := func(register uint16, instruction *Instruction) error {
 		if int(register)+1 >= len(state) {
 			return diagnostic(method.Context, instruction, "", fmt.Errorf("wide value in v%d requires register v%d", register, register+1))
 		}
 		state[register+1] = Category{Kind: WideUpper}
-		if untypedLifetime != nil {
-			delete(untypedLifetime, register+1)
+		if trackUntyped {
+			scratch.untypedPos[register+1] = -1
 		}
 		return nil
 	}
 	for position, instructionIndex := range block.Instructions {
-		if needStates {
+		if materialize {
+			copy(method.Categories[instructionIndex*stride:(instructionIndex+1)*stride], state)
+		} else if needStates {
 			row := stateSlab[position*stride : (position+1)*stride]
 			copy(row, state)
 			run.states[position] = row
 		}
 		instruction := &method.Instructions[instructionIndex]
-		uses, defs, err := instructionConstraints(method, file, instructionIndex, state, allocations, final)
+		uses, defs, err := instructionConstraints(method, file, instructionIndex, state, allocations, final, scratch.usesBuf, scratch.defsBuf)
 		if err != nil {
 			return nil, diagnostic(method.Context, instruction, "", err)
 		}
+		scratch.usesBuf = uses
+		scratch.defsBuf = defs
 		var record []demand
-		if final && len(uses) > 0 {
+		if materialize && final && len(uses) > 0 {
 			record = make([]demand, 0, len(uses))
 		}
 		// Operand requirements first: they constrain the values read at this
@@ -223,7 +267,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			if category.Kind == Unknown {
 				continue
 			}
-			if final {
+			if materialize && final {
 				record = append(record, item)
 			}
 			// A reference use does not define the register. Preserve the
@@ -238,8 +282,8 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 					// predecessor entry is still unresolved. Drop the stale value
 					// and let the final walk judge the converged state.
 					state[register] = Category{}
-					if untypedLifetime != nil {
-						delete(untypedLifetime, register)
+					if trackUntyped {
+						scratch.untypedPos[register] = -1
 					}
 					continue
 				}
@@ -251,13 +295,19 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				// null use does not stamp a concrete descriptor before an array/ref join.
 				continue
 			}
-			if needStates && state[register].Kind.isUntyped() && merged.Kind != state[register].Kind {
-				if start, ok := untypedLifetime[register]; ok && start < position {
-					for index := start + 1; index <= position; index++ {
-						run.states[index][register] = merged
+			if trackUntyped && state[register].Kind.isUntyped() && merged.Kind != state[register].Kind {
+				if start := scratch.untypedPos[register]; start >= 0 && start < position {
+					if materialize {
+						for index := start + 1; index <= position; index++ {
+							method.Categories[block.Instructions[index]*stride+int(register)] = merged
+						}
+						method.Definitions[block.Instructions[start]].Category = merged
+					} else {
+						for index := start + 1; index <= position; index++ {
+							run.states[index][register] = merged
+						}
 					}
-					run.definitions[start].Category = merged
-					delete(untypedLifetime, register)
+					scratch.untypedPos[register] = -1
 				}
 			}
 			state[register] = merged
@@ -267,20 +317,20 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				}
 			}
 		}
-		if final {
-			run.demands[position] = record
+		if materialize && final {
+			method.demands[instructionIndex] = record
 		}
 		definition := Definition{Register: -1}
-		for _, register := range sortedCategoryRegisters(defs) {
-			category := defs[register]
+		for _, def := range defs {
+			register, category := def.register, def.category
 			if category.Kind == Unknown {
 				// The instruction redefined the register but the analysis cannot
 				// type the new value yet (for example a move from an unresolved
 				// source). The previous lifetime no longer describes it, so clear
 				// it instead of keeping a stale category.
 				state[register] = Category{}
-				if untypedLifetime != nil {
-					delete(untypedLifetime, register)
+				if trackUntyped {
+					scratch.untypedPos[register] = -1
 				}
 				continue
 			}
@@ -293,11 +343,11 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			}
 			state[register] = category
 			definition = Definition{Register: int32(register), Category: category}
-			if untypedLifetime != nil {
+			if trackUntyped {
 				if category.Kind.isUntyped() {
-					untypedLifetime[register] = position
+					scratch.setUntyped(register, position)
 				} else {
-					delete(untypedLifetime, register)
+					scratch.untypedPos[register] = -1
 				}
 			}
 			if category.Kind.Words() == 2 {
@@ -306,9 +356,12 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				}
 			}
 		}
-		if needStates {
-			run.definitions[position] = definition
+		if materialize {
+			method.Definitions[instructionIndex] = definition
 		}
+	}
+	if materialize {
+		return nil, nil
 	}
 	run.exit = state
 	return run, nil
@@ -346,26 +399,34 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 	// categories must flow across block boundaries. A register that is live-in
 	// but neither used nor defined in a block still has to carry its category to
 	// the successors, otherwise the value would arrive untyped.
-	usedBeforeDef := make([]map[uint16]bool, len(method.Blocks))
-	definedIn := make([]map[uint16]bool, len(method.Blocks))
-	firstDefPos := make([]map[uint16]int, len(method.Blocks))
-	for index := range usedBeforeDef {
-		usedBeforeDef[index] = make(map[uint16]bool)
-		definedIn[index] = make(map[uint16]bool)
-		firstDefPos[index] = make(map[uint16]int)
+	numBlocks := len(method.Blocks)
+	words := (registerCount + 63) / 64
+	usedBeforeDef := make([]uint64, numBlocks*words)
+	definedIn := make([]uint64, numBlocks*words)
+	firstDefPos := make([]int32, numBlocks*registerCount)
+	for i := range firstDefPos {
+		firstDefPos[i] = -1
 	}
 	for blockIndex, block := range method.Blocks {
+		bitBase := blockIndex * words
+		defBase := blockIndex * registerCount
 		for pos, instructionIndex := range block.Instructions {
 			uses, defs := method.EffectsAt(instructionIndex)
 			for _, register := range uses {
-				if !definedIn[blockIndex][register] {
-					usedBeforeDef[blockIndex][register] = true
+				if int(register) < registerCount {
+					w, mask := int(register)/64, uint64(1)<<(uint(register)%64)
+					if definedIn[bitBase+w]&mask == 0 {
+						usedBeforeDef[bitBase+w] |= mask
+					}
 				}
 			}
 			for _, register := range defs {
-				if !definedIn[blockIndex][register] {
-					definedIn[blockIndex][register] = true
-					firstDefPos[blockIndex][register] = pos
+				if int(register) < registerCount {
+					w, mask := int(register)/64, uint64(1)<<(uint(register)%64)
+					if definedIn[bitBase+w]&mask == 0 {
+						definedIn[bitBase+w] |= mask
+						firstDefPos[defBase+int(register)] = int32(pos)
+					}
 				}
 			}
 		}
@@ -382,28 +443,31 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 			posInBlock[instructionIndex] = pos
 		}
 	}
-	liveIn, liveOut := computeLiveness(method, usedBeforeDef, definedIn)
-	for pass := 0; pass <= len(method.Blocks)+1; pass++ {
+	liveIn := make([]uint64, numBlocks*words)
+	computeLivenessBits(method, usedBeforeDef, definedIn, liveIn, words)
+	for pass := 0; pass <= numBlocks+1; pass++ {
 		changed := false
 		for handlerIndex := range method.Blocks {
 			if !method.Blocks[handlerIndex].Handler {
 				continue
 			}
+			hBase := handlerIndex * words
 			for _, instructionIndex := range method.Blocks[handlerIndex].Protected {
 				blockIndex := blockOfInstruction[instructionIndex]
-				throwPos := posInBlock[instructionIndex]
-				for register := range liveIn[handlerIndex] {
-					firstDef, hasDef := firstDefPos[blockIndex][register]
-					if (!hasDef || throwPos <= firstDef) && !usedBeforeDef[blockIndex][register] {
-						usedBeforeDef[blockIndex][register] = true
-						changed = true
-					}
-				}
-				for register := range usedBeforeDef[handlerIndex] {
-					firstDef, hasDef := firstDefPos[blockIndex][register]
-					if (!hasDef || throwPos <= firstDef) && !usedBeforeDef[blockIndex][register] {
-						usedBeforeDef[blockIndex][register] = true
-						changed = true
+				throwPos := int32(posInBlock[instructionIndex])
+				bBitBase := blockIndex * words
+				bDefBase := blockIndex * registerCount
+				for w := 0; w < words; w++ {
+					need := (liveIn[hBase+w] | usedBeforeDef[hBase+w]) &^ usedBeforeDef[bBitBase+w]
+					for need != 0 {
+						bit := bits.TrailingZeros64(need)
+						need &= need - 1
+						reg := w*64 + bit
+						fd := firstDefPos[bDefBase+reg]
+						if fd < 0 || throwPos <= fd {
+							usedBeforeDef[bBitBase+w] |= uint64(1) << uint(bit)
+							changed = true
+						}
 					}
 				}
 			}
@@ -411,30 +475,32 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 		if !changed {
 			break
 		}
-		liveIn, liveOut = computeLiveness(method, usedBeforeDef, definedIn)
+		computeLivenessBits(method, usedBeforeDef, definedIn, liveIn, words)
 	}
-	// propagate holds the registers whose category must be merged at the join:
-	// everything read before a local definition plus everything that stays live
-	// across the block without being redefined.
-	propagate := make([]map[uint16]bool, len(method.Blocks))
-	for index := range propagate {
-		propagate[index] = make(map[uint16]bool)
-		for register := range usedBeforeDef[index] {
-			propagate[index][register] = true
-		}
-		for register := range liveIn[index] {
-			if !definedIn[index][register] {
-				propagate[index][register] = true
+	// propagatedRegs holds the sorted registers whose category must be merged at
+	// each block join: everything read before a local definition plus everything
+	// that stays live across the block without being redefined.
+	propagatedRegs := make([][]uint16, numBlocks)
+	for blockIndex := 0; blockIndex < numBlocks; blockIndex++ {
+		base := blockIndex * words
+		var regs []uint16
+		for w := 0; w < words; w++ {
+			mask := usedBeforeDef[base+w] | (liveIn[base+w] &^ definedIn[base+w])
+			for mask != 0 {
+				bit := bits.TrailingZeros64(mask)
+				mask &= mask - 1
+				regs = append(regs, uint16(w*64+bit))
 			}
 		}
+		propagatedRegs[blockIndex] = regs
 	}
-	_ = liveOut
 
+	scratch := newWalkScratch(registerCount)
 	// Constants are raw bit patterns, so a const instruction only knows its
 	// width; the backward refinement pass resolves its interpretation and the
 	// forward solution is recomputed until no constant changes kind.
 	for pass := 0; pass <= len(method.Instructions)+2; pass++ {
-		if _, err := solveCategories(method, file, allocations, entry, registerCount, propagate); err != nil {
+		if _, err := solveCategories(method, file, allocations, entry, registerCount, propagatedRegs, scratch); err != nil {
 			return nil, err
 		}
 		changed, err := refineConstants(method, file)
@@ -450,7 +516,7 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 
 // solveCategories runs the forward category fixpoint and materializes the
 // per-instruction states, definitions and operand demands.
-func solveCategories(method *Method, file *model.File, allocations []Allocation, entry []Category, registerCount int, propagate []map[uint16]bool) ([][]Category, error) {
+func solveCategories(method *Method, file *model.File, allocations []Allocation, entry []Category, registerCount int, propagatedRegs [][]uint16, scratch *walkScratch) ([][]Category, error) {
 	numBlocks := len(method.Blocks)
 	protected := make([]map[int]bool, numBlocks)
 	blockNeedsStates := make([]bool, numBlocks)
@@ -468,10 +534,6 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 				blockNeedsStates[pred] = true
 			}
 		}
-	}
-	propagatedRegs := make([][]uint16, numBlocks)
-	for i := 1; i < numBlocks; i++ {
-		propagatedRegs[i] = sortedRegisters(propagate[i])
 	}
 	entries := make([][]Category, numBlocks)
 	entrySlab := make([]Category, numBlocks*registerCount)
@@ -491,7 +553,7 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		if blockRunValid[p] {
 			return blockRuns[p], nil
 		}
-		run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p])
+		run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p], false, scratch)
 		if err != nil {
 			return nil, err
 		}
@@ -508,6 +570,12 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		worklist = append(worklist, i)
 	}
 	next := make([]Category, registerCount)
+	type predecessorRun struct {
+		index     int
+		run       *blockRun
+		exception []Category
+	}
+	var runs []predecessorRun
 	maxSteps := (numBlocks + 2) * (numBlocks + 1)
 	if maxSteps < 64 {
 		maxSteps = 64
@@ -521,12 +589,7 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 
 		copy(next, entries[blockIndex])
 		registers := propagatedRegs[blockIndex]
-		type predecessorRun struct {
-			index     int
-			run       *blockRun
-			exception []Category
-		}
-		runs := make([]predecessorRun, 0, len(method.Blocks[blockIndex].Predecessors))
+		runs = runs[:0]
 		for _, predecessor := range method.Blocks[blockIndex].Predecessors {
 			if !method.Blocks[predecessor].Reachable {
 				// Dead code may fall through into a live block; its register
@@ -542,7 +605,7 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 				// A handler observes the register file as it was when the
 				// protected instruction started, so use those pre-states
 				// instead of the protected block's exit state.
-				entryRun.exception, err = protectedStates(method, run, predecessor, protected[blockIndex], registerCount, propagate[blockIndex])
+				entryRun.exception, err = protectedStates(method, run, predecessor, protected[blockIndex], registerCount, registers)
 				if err != nil {
 					instruction := &method.Instructions[firstInstruction(method, blockIndex)]
 					return nil, diagnostic(method.Context, instruction, "", err)
@@ -603,43 +666,40 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		}
 	}
 
-	// Materialize per-instruction states, definitions and demands.
+	// Materialize per-instruction states, definitions and demands directly into
+	// method, reusing buffers across constant/allocation refinement passes.
 	stride := registerCount
 	method.CategoryStride = stride
-	method.Categories = make([]Category, len(method.Instructions)*stride)
-	method.Definitions = make([]Definition, len(method.Instructions))
-	method.demands = make([][]demand, len(method.Instructions))
-	for index := range method.Definitions {
-		method.Definitions[index].Register = -1
+	totalCells := len(method.Instructions) * stride
+	if len(method.Categories) == totalCells {
+		clear(method.Categories)
+	} else {
+		method.Categories = make([]Category, totalCells)
 	}
-	for blockIndex, block := range method.Blocks {
-		run, err := walkBlock(method, file, allocations, blockIndex, entries[blockIndex], method.Blocks[blockIndex].Reachable, true)
-		if err != nil {
+	if len(method.Definitions) != len(method.Instructions) {
+		method.Definitions = make([]Definition, len(method.Instructions))
+	}
+	if len(method.demands) == len(method.Instructions) {
+		clear(method.demands)
+	} else {
+		method.demands = make([][]demand, len(method.Instructions))
+	}
+	for index := range method.Definitions {
+		method.Definitions[index] = Definition{Register: -1}
+	}
+	for blockIndex := range method.Blocks {
+		if _, err := walkBlock(method, file, allocations, blockIndex, entries[blockIndex], method.Blocks[blockIndex].Reachable, true, true, scratch); err != nil {
 			return nil, err
 		}
-		entryState := append([]Category(nil), entries[blockIndex]...)
-		if len(block.Entry) != len(entryState) {
-			method.Blocks[blockIndex].Entry = entryState
-		} else {
-			copy(method.Blocks[blockIndex].Entry, entryState)
-		}
-		for offset, instructionIndex := range block.Instructions {
-			copy(method.Categories[instructionIndex*stride:], run.states[offset])
-			method.Definitions[instructionIndex] = run.definitions[offset]
-			if offset < len(run.demands) {
-				method.demands[instructionIndex] = run.demands[offset]
-			}
-		}
+		method.Blocks[blockIndex].Entry = entries[blockIndex]
 	}
 	return entries, nil
 }
 
-// computeLiveness runs the standard backward live-variable analysis over the
-// block graph using the per-instruction use/define table.
 // protectedStates joins, for every register, the pre-instruction categories of
 // the protected instructions that live in one predecessor block. It returns nil
 // when the block protects nothing for the handler.
-func protectedStates(method *Method, run *blockRun, predecessor int, protected map[int]bool, registers int, propagate map[uint16]bool) ([]Category, error) {
+func protectedStates(method *Method, run *blockRun, predecessor int, protected map[int]bool, registers int, propagate []uint16) ([]Category, error) {
 	joined := make([]Category, registers)
 	found := false
 	for offset, instructionIndex := range method.Blocks[predecessor].Instructions {
@@ -649,7 +709,7 @@ func protectedStates(method *Method, run *blockRun, predecessor int, protected m
 		found = true
 		// Only registers that the join needs can conflict here; a register the
 		// handler never reads is not part of the handler entry state.
-		for register := range propagate {
+		for _, register := range propagate {
 			incoming := run.states[offset][register]
 			if incoming.Kind == Unknown {
 				continue
@@ -667,53 +727,33 @@ func protectedStates(method *Method, run *blockRun, predecessor int, protected m
 	return joined, nil
 }
 
-func computeLiveness(method *Method, usedBeforeDef, definedIn []map[uint16]bool) ([]map[uint16]bool, []map[uint16]bool) {
-	liveIn := make([]map[uint16]bool, len(method.Blocks))
-	liveOut := make([]map[uint16]bool, len(method.Blocks))
-	for index := range liveIn {
-		liveIn[index] = make(map[uint16]bool)
-		liveOut[index] = make(map[uint16]bool)
+// computeLivenessBits runs backward live-variable analysis over bitset slabs.
+func computeLivenessBits(method *Method, usedBeforeDef, definedIn, liveIn []uint64, words int) {
+	numBlocks := len(method.Blocks)
+	clear(liveIn)
+	if words == 0 {
+		return
 	}
-	for pass := 0; pass <= len(method.Blocks)+1; pass++ {
+	for pass := 0; pass <= numBlocks+1; pass++ {
 		changed := false
-		for blockIndex := len(method.Blocks) - 1; blockIndex >= 0; blockIndex-- {
-			out := make(map[uint16]bool)
-			for _, successor := range method.Blocks[blockIndex].Successors {
-				for register := range liveIn[successor] {
-					out[register] = true
+		for blockIndex := numBlocks - 1; blockIndex >= 0; blockIndex-- {
+			base := blockIndex * words
+			for w := 0; w < words; w++ {
+				var out uint64
+				for _, successor := range method.Blocks[blockIndex].Successors {
+					out |= liveIn[successor*words+w]
 				}
-			}
-			in := make(map[uint16]bool)
-			for register := range usedBeforeDef[blockIndex] {
-				in[register] = true
-			}
-			for register := range out {
-				if !definedIn[blockIndex][register] {
-					in[register] = true
+				in := usedBeforeDef[base+w] | (out &^ definedIn[base+w])
+				if liveIn[base+w] != in {
+					liveIn[base+w] = in
+					changed = true
 				}
-			}
-			if !sameRegisterSet(liveOut[blockIndex], out) || !sameRegisterSet(liveIn[blockIndex], in) {
-				changed = true
-				liveOut[blockIndex], liveIn[blockIndex] = out, in
 			}
 		}
 		if !changed {
 			break
 		}
 	}
-	return liveIn, liveOut
-}
-
-func sameRegisterSet(left, right map[uint16]bool) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for register := range left {
-		if !right[register] {
-			return false
-		}
-	}
-	return true
 }
 
 func firstInstruction(method *Method, blockIndex int) int {

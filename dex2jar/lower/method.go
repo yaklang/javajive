@@ -1302,7 +1302,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 					if !ok {
 						continue
 					}
-					if err := l.emitBits32Copy(instruction, src, dstSlot, lk, srcResolvedLK); err != nil {
+					if err := l.emitBits32Copy(instruction, src, dstSlot, rawSrc.Kind, lk, srcResolvedLK); err != nil {
 						return err
 					}
 				}
@@ -1310,7 +1310,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 			}
 			if rawSrc.Kind == ir.Bits32 || srcResolvedLK != dstLK {
 				dstSlot := l.storeSlotAt(l.index, dst, dstLK)
-				return l.emitBits32Copy(instruction, src, dstSlot, dstLK, srcResolvedLK)
+				return l.emitBits32Copy(instruction, src, dstSlot, rawSrc.Kind, dstLK, srcResolvedLK)
 			}
 		}
 	} else if instruction.Opcode <= 0x06 {
@@ -1346,14 +1346,16 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 	return nil
 }
 
-func (l *methodLowerer) emitBits32Copy(instruction *ir.Instruction, src, dstSlot uint16, dstLK, srcResolvedLK classfilebuilder.LocalKind) error {
-	if srcSlot, srcOK := l.slotIfCompanion(l.index, src, dstLK, false); srcOK {
-		l.code.Load(dstLK, srcSlot).Store(dstLK, dstSlot)
-		return nil
-	}
-	if srcResolvedLK == dstLK {
-		l.code.Load(dstLK, l.loadSlotAt(l.index, src, dstLK)).Store(dstLK, dstSlot)
-		return nil
+func (l *methodLowerer) emitBits32Copy(instruction *ir.Instruction, src, dstSlot uint16, rawSrcKind ir.CategoryKind, dstLK, srcResolvedLK classfilebuilder.LocalKind) error {
+	if rawSrcKind == ir.Bits32 || srcResolvedLK == dstLK {
+		if srcSlot, srcOK := l.slotIfCompanion(l.index, src, dstLK, false); srcOK {
+			l.code.Load(dstLK, srcSlot).Store(dstLK, dstSlot)
+			return nil
+		}
+		if srcResolvedLK == dstLK {
+			l.code.Load(dstLK, l.loadSlotAt(l.index, src, dstLK)).Store(dstLK, dstSlot)
+			return nil
+		}
 	}
 	if dstLK == classfilebuilder.FloatLocal {
 		srcSlot, ok := l.slotIfCompanion(l.index, src, classfilebuilder.IntLocal, false)

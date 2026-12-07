@@ -403,11 +403,11 @@ func erasedInvocationDeclaration(ctx *class_context.ClassContext, owner, name, d
 				if m.Name != name || m.Desc != desc {
 					continue
 				}
-				cs, methods, known := invocationSignatureEvidence(ctx, node)
+				cs, sig, _, known := invocationMethodSignatureEvidence(ctx, node, name, desc)
 				if !known || found != "" {
 					return "", "", ""
 				}
-				found, classSig, signature = node, cs, methods[class_context.MethodDescKey(name, desc)]
+				found, classSig, signature = node, cs, sig
 			}
 			next = append(next, meta.Parents...)
 		}
@@ -535,6 +535,39 @@ func invocationSignatureEvidence(ctx *class_context.ClassContext, name string) (
 		m[class_context.MethodDescKey(method.Name, method.Desc)] = method.Signature
 	}
 	return meta.Signature, m, true
+}
+
+// invocationMethodSignatureEvidence resolves one (methodName, methodDesc)
+// signature without allocating a per-callsite map over every method of owner.
+// It preserves the exact sibling-first precedence, last-entry match semantics,
+// and work-budget charges of invocationSignatureEvidence.
+func invocationMethodSignatureEvidence(ctx *class_context.ClassContext, owner, methodName, methodDesc string) (classSig, methodSig string, declared, known bool) {
+	if ctx == nil {
+		return "", "", false, false
+	}
+	if ctx.SiblingClassSig != nil {
+		if cs, m, ok := ctx.SiblingClassSig(owner); ok {
+			sig, decl := m[class_context.MethodDescKey(methodName, methodDesc)]
+			return cs, sig, decl, true
+		}
+	}
+	if ctx.InvocationMetadata == nil {
+		return "", "", false, false
+	}
+	meta, ok := ctx.InvocationMetadata(owner)
+	if !ok || meta.Name != owner || !meta.MembersComplete || !meta.ParentsComplete {
+		return "", "", false, false
+	}
+	if ctx.Work.Charge(workbudget.CounterGraphEdges, int64(len(meta.Methods))+1) != nil {
+		return "", "", false, false
+	}
+	for _, method := range meta.Methods {
+		if method.Name == methodName && method.Desc == methodDesc {
+			methodSig = method.Signature
+			declared = true
+		}
+	}
+	return meta.Signature, methodSig, declared, true
 }
 
 // SourceTypeErasure requires a denotable caller type with an exact JVM erasure.

@@ -53,8 +53,8 @@ func erasedOriginalArrayFactoryResult(ctx *class_context.ClassContext, f *Functi
 	// Platform declarations can be known only to InvocationMetadata. Keep this
 	// evidence local to the erasure proof; publishing it into legacy generic
 	// inference would change unrelated source arguments and captures.
-	_, signatures, known := invocationSignatureEvidence(ctx, owner)
-	if !known || signatures[class_context.MethodDescKey(f.FunctionName, f.Descriptor)] != signature {
+	_, foundSig, _, known := invocationMethodSignatureEvidence(ctx, owner, f.FunctionName, f.Descriptor)
+	if !known || foundSig != signature {
 		return false
 	}
 	erasure, throws, valid := types.EraseLexicalMethodSignatureWithThrows("", signature)

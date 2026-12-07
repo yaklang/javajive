@@ -49,6 +49,7 @@ type nativeMemberCacheEntry struct {
 	dependenciesKnown      bool
 	dependenciesCyclic     bool
 	dependencyParticipants []string // immutable own component; no retained class objects/graph
+	independentAcyclicDone bool     // guarded by nativeMembersMu; acyclic independent entry.once completed
 	family                 *nativeMemberFamily
 	source                 string
 }
@@ -141,7 +142,7 @@ func (z *JarFS) originalMemberIndex() *nativeMemberIndex {
 			if reader.Work != nil && reader.Work.CheckAlloc(int64(len(raw))) != nil {
 				return fmt.Errorf("member index budget")
 			}
-			obj, e := reader.parseResolved(raw)
+			obj, e := reader.parseResolvedNamed(strings.TrimSuffix(logical, ".class"), raw)
 			if e != nil || obj.GetClassName()+".class" != logical {
 				return fmt.Errorf("member index identity")
 			}
@@ -500,7 +501,7 @@ func (z *JarFS) nativeMemberLookupMode(name string, independent bool) *nativeMem
 	if !valid || obj == nil || obj.GetClassName() != name {
 		return nil
 	}
-	if _, _, _, known := originalMemberOwner(obj); !known {
+	if _, _, _, known := z.originalMemberOwnerCached(obj); !known {
 		return nil
 	}
 	entry := z.nativeMemberEntry(obj)

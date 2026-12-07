@@ -7,36 +7,52 @@ import (
 	"github.com/yaklang/javajive/dex2jar/model"
 )
 
+type defBinding struct {
+	register uint16
+	category Category
+}
+
 // instructionConstraints separates the category an instruction reads from its
 // operands (uses) from the category it writes into its destination (defs). The
 // distinction matters when one register is both: `new-array v1, v1` reads an int
 // size and writes an array reference into the same register, and `invoke` can
 // pass one zero-constant register as both int and Object.
-func instructionConstraints(method *Method, file *model.File, index int, current []Category, allocations []Allocation, final bool) (uses []demand, defs map[uint16]Category, err error) {
-	instruction := method.Instructions[index]
-	defs = make(map[uint16]Category)
+func instructionConstraints(method *Method, file *model.File, index int, current []Category, allocations []Allocation, final bool, usesBuf []demand, defsBuf []defBinding) (uses []demand, defs []defBinding, err error) {
+	instruction := &method.Instructions[index]
+	uses = usesBuf[:0]
+	defs = defsBuf[:0]
 	intCategory := Category{Kind: IntLike}
 	refCategory := Category{Kind: Reference}
 	use := func(register uint16, category Category) {
 		uses = append(uses, demand{register: register, category: category})
 	}
-	define := func(register uint16, category Category) { defs[register] = category }
+	define := func(register uint16, category Category) {
+		for i := range defs {
+			if defs[i].register == register {
+				defs[i].category = category
+				return
+			}
+		}
+		defs = append(defs, defBinding{register: register, category: category})
+	}
 
 	// The constructor initializes every alias that still points at the new
 	// object, so after it runs those registers hold an ordinary reference.
-	for _, allocation := range allocations {
-		initializes := false
-		for _, site := range allocation.Constructors {
-			if site == index {
-				initializes = true
-				break
+	if method.allocationCtor[index] {
+		for _, allocation := range allocations {
+			initializes := false
+			for _, site := range allocation.Constructors {
+				if site == index {
+					initializes = true
+					break
+				}
 			}
-		}
-		if !initializes {
-			continue
-		}
-		for _, register := range allocation.AliasRegisters {
-			define(register, Category{Kind: Reference, Descriptor: allocation.Descriptor})
+			if !initializes {
+				continue
+			}
+			for _, register := range allocation.AliasRegisters {
+				define(register, Category{Kind: Reference, Descriptor: allocation.Descriptor})
+			}
 		}
 	}
 
@@ -324,6 +340,17 @@ func instructionConstraints(method *Method, file *model.File, index int, current
 		use(instruction.Regs[1], intCategory)
 		define(instruction.Regs[0], intCategory)
 	}
+	if len(defs) > 1 {
+		for i := 1; i < len(defs); i++ {
+			cur := defs[i]
+			j := i - 1
+			for j >= 0 && defs[j].register > cur.register {
+				defs[j+1] = defs[j]
+				j--
+			}
+			defs[j+1] = cur
+		}
+	}
 	return uses, defs, nil
 }
 
@@ -460,16 +487,6 @@ func allocationAt(allocations []Allocation, instruction int) Allocation {
 // sortedRegisters returns the keys of a register set in ascending order so
 // analysis output is deterministic.
 func sortedRegisters(set map[uint16]bool) []uint16 {
-	registers := make([]uint16, 0, len(set))
-	for register := range set {
-		registers = append(registers, register)
-	}
-	sort.Slice(registers, func(i, j int) bool { return registers[i] < registers[j] })
-	return registers
-}
-
-// sortedCategoryRegisters returns the keys of a category map in ascending order.
-func sortedCategoryRegisters(set map[uint16]Category) []uint16 {
 	registers := make([]uint16, 0, len(set))
 	for register := range set {
 		registers = append(registers, register)

@@ -563,7 +563,7 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 	}
 	sizeHint := len(bytecodes)/2 + 8
 	opcodes = make([]*OpCode, 0, sizeHint)
-	opcodes = append(opcodes, &OpCode{Instr: &Instruction{OpCode: OP_START}})
+	opcodes = append(opcodes, &OpCode{Instr: &startInstruction})
 	if trackOffsets {
 		offsetToIndex = make(map[uint16]int, sizeHint)
 	}
@@ -595,9 +595,20 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 			opcode.CurrentOffset = wideOffset
 			isWide = false
 		}
-		var factory = DefaultFactory
-		if v, ok := OpFactories[instr.HandleName]; ok {
-			factory = v
+		var factory OpFactory
+		switch instr.HandleName {
+		case "OperationFactoryDefault":
+			factory = DefaultFactory
+		case "OperationFactoryTableSwitch":
+			factory = OperationFactoryTableSwitch
+		case "OperationFactoryLookupSwitch":
+			factory = OperationFactoryLookupSwitch
+		default:
+			if v, ok := OpFactories[instr.HandleName]; ok {
+				factory = v
+			} else {
+				factory = DefaultFactory
+			}
 		}
 		if facErr := factory(reader, opcode); facErr != nil {
 			return nil, nil, 0, facErr
@@ -613,6 +624,8 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 	}
 	return opcodes, offsetToIndex, id, nil
 }
+
+var startInstruction = Instruction{OpCode: OP_START}
 
 // rebuildOpcodeOffsetsByID indexes offsets by stable opcode Id. Slice order can
 // change when unreachable code is removed, so Id is the only safe key.

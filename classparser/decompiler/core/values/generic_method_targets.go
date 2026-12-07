@@ -356,9 +356,7 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 			sig = ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor)
 		}
 		if sig == "" {
-			var methods map[string]string
-			owner, methods, _ = invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
-			sig = methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+			owner, sig, _, _ = invocationMethodSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
 		}
 		if methodSignatureAgrees(ctx, owner, sig, f.Descriptor) {
 			_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
@@ -390,11 +388,11 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 	if ctx.SiblingClassSig == nil && ctx.InvocationMetadata == nil {
 		return nil, nil, nil, declaration
 	}
-	ownerSig, ownerMethods, known := invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
+	ownerSig, sig, declared, known := invocationMethodSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
 	if !known {
 		return nil, nil, nil, declaration
 	}
-	if sig, declared := ownerMethods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]; declared {
+	if declared {
 		if !methodSignatureAgrees(ctx, ownerSig, sig, f.Descriptor) {
 			return nil, nil, nil, declaration
 		}
@@ -702,8 +700,7 @@ func (f *FunctionCallExpression) erasedCallerArgumentAgrees(i int, bound types.J
 	if planned == nil || !reflect.DeepEqual(planned.RawType(), bound.RawType()) {
 		return false
 	}
-	owner, methods, known := invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
-	signature := methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+	owner, signature, _, known := invocationMethodSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
 	if sameErasureClassName(f.ClassName, ctx.ClassName) {
 		owner, signature, known = ctx.ClassSig, ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor), true
 	}

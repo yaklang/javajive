@@ -137,7 +137,7 @@ func (z *JarFS) prepareNativeMemberFamilyFromRoot(root *ClassObject, independent
 			if !known {
 				return nil
 			}
-			other, err := d.parseResolved(raw)
+			other, err := d.parseResolvedNamed(user, raw)
 			if err != nil || other.GetClassName() != user {
 				return nil
 			}
@@ -178,7 +178,7 @@ func (z *JarFS) prepareNativeMemberFamilyFromRoot(root *ClassObject, independent
 			if !known {
 				return nil
 			}
-			other, e := d.parseResolved(raw)
+			other, e := d.parseResolvedNamed(user, raw)
 			if e != nil || other.GetClassName() != user {
 				return nil
 			}
@@ -262,7 +262,7 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 			if !found {
 				continue
 			}
-			other, e := d.parseResolved(raw)
+			other, e := d.parseResolvedNamed(n, raw)
 			if e != nil {
 				return nil
 			}
