@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
@@ -94,7 +96,32 @@ type ActiveSSAOrigin struct {
 	Slot, Aux int
 }
 
-func (o ActiveSSAOrigin) Key() string { return fmt.Sprintf("%d:%d:%d:%d", o.Kind, o.PC, o.Slot, o.Aux) }
+// AppendKey appends the canonical Key() representation of o into dst.
+func (o ActiveSSAOrigin) AppendKey(dst []byte) []byte {
+	dst = strconv.AppendUint(dst, uint64(o.Kind), 10)
+	dst = append(dst, ':')
+	dst = strconv.AppendUint(dst, uint64(o.PC), 10)
+	dst = append(dst, ':')
+	dst = strconv.AppendInt(dst, int64(o.Slot), 10)
+	dst = append(dst, ':')
+	dst = strconv.AppendInt(dst, int64(o.Aux), 10)
+	return dst
+}
+
+func (o ActiveSSAOrigin) Key() string {
+	var buf [48]byte
+	return string(o.AppendKey(buf[:0]))
+}
+
+// CompareOriginKeyLex compares a and b in exact ActiveSSAOrigin.Key()
+// lexicographical order without heap allocations.
+func CompareOriginKeyLex(a, b ActiveSSAOrigin) int {
+	if a == b {
+		return 0
+	}
+	var ba, bb [48]byte
+	return bytes.Compare(a.AppendKey(ba[:0]), b.AppendKey(bb[:0]))
+}
 
 type ActiveSSAWeb struct {
 	ID, CanonicalVar                          int

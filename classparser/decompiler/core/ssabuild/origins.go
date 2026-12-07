@@ -24,11 +24,11 @@ type originValue struct {
 	width  int
 }
 
-func decodeOrigins(types []frametransfer.Type, origins []Origin) ([]originValue, error) {
+func decodeOriginsInto(dst []originValue, types []frametransfer.Type, origins []Origin) ([]originValue, error) {
 	if len(types) != len(origins) {
 		return nil, fmt.Errorf("invalid_input: origin/frame length mismatch")
 	}
-	var values []originValue
+	values := dst[:0]
 	for i := 0; i < len(types); i++ {
 		t := types[i]
 		if !t.Computational() || origins[i].Kind == OriginTop {
@@ -44,6 +44,25 @@ func decodeOrigins(types []frametransfer.Type, origins []Origin) ([]originValue,
 		values = append(values, v)
 	}
 	return values, nil
+}
+
+func validateOrigins(types []frametransfer.Type, origins []Origin) error {
+	if len(types) != len(origins) {
+		return fmt.Errorf("invalid_input: origin/frame length mismatch")
+	}
+	for i := 0; i < len(types); i++ {
+		t := types[i]
+		if !t.Computational() || origins[i].Kind == OriginTop {
+			return fmt.Errorf("invalid_input: unavailable stack origin at %d", i)
+		}
+		if t.Width() == 2 {
+			if i+1 >= len(types) || types[i+1].Kind != frametransfer.TailOf(t).Kind || origins[i+1] != origins[i] {
+				return fmt.Errorf("invalid_input: mismatched wide origin at %d", i)
+			}
+			i++
+		}
+	}
+	return nil
 }
 
 // originGroup consumes exact JVM slots, never a half category-2 value.
@@ -67,7 +86,8 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	if len(before) != len(beforeF.Locals)+len(beforeF.Stack) {
 		return fail(fmt.Errorf("invalid_input: missing origins at pc %d", ins.PC))
 	}
-	stack, err := decodeOrigins(beforeF.Stack, before[len(beforeF.Locals):])
+	var stackBuf [16]originValue
+	stack, err := decodeOriginsInto(stackBuf[:0], beforeF.Stack, before[len(beforeF.Locals):])
 	if err != nil {
 		return fail(err)
 	}
@@ -76,9 +96,14 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	acc := core.LocalAccessOf(op)
 	loc := effectiveLocal(ins)
 	addUses := func(v []originValue) {
-		for _, x := range v {
-			record.Uses = append(record.Uses, x.origin)
+		if len(v) == 0 {
+			return
 		}
+		uses := make([]Origin, len(v))
+		for i, x := range v {
+			uses[i] = x.origin
+		}
+		record.Uses = uses
 	}
 	def := Origin{Kind: OriginInstr, PC: ins.PC}
 	switch {
@@ -131,9 +156,10 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 			return fail(e)
 		}
 		addUses(stack[b:])
-		hi := append([]originValue(nil), stack[a:]...)
-		lo := append([]originValue(nil), stack[b:a]...)
-		stack = append([]originValue(nil), stack[:b]...)
+		var hiBuf, loBuf [4]originValue
+		hi := append(hiBuf[:0], stack[a:]...)
+		lo := append(loBuf[:0], stack[b:a]...)
+		stack = stack[:b]
 		if op != core.OP_POP && op != core.OP_POP2 {
 			stack = append(stack, hi...)
 			stack = append(stack, lo...)
@@ -147,7 +173,7 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 		}
 		v := stack[len(stack)-1]
 		record.Uses = []Origin{v.origin}
-		stack = []originValue{v}
+		stack = append(stackBuf[:0], v)
 	default:
 		pop, push, e := originEffect(ins)
 		if e != nil {
@@ -172,7 +198,8 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 		}
 	}
 	// Encode aliases back to the expanded frame; both halves share one identity.
-	encoded := []Origin{}
+	var encBuf [16]Origin
+	encoded := encBuf[:0]
 	for _, v := range stack {
 		for j := 0; j < v.width; j++ {
 			encoded = append(encoded, v.origin)
@@ -181,7 +208,7 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	if len(encoded) != len(afterF.Stack) {
 		return fail(fmt.Errorf("invalid_input: origin stack effect mismatch at pc %d", ins.PC))
 	}
-	if _, err := decodeOrigins(afterF.Stack, encoded); err != nil {
+	if err := validateOrigins(afterF.Stack, encoded); err != nil {
 		return fail(err)
 	}
 	n := len(afterF.Locals)

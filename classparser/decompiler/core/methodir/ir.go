@@ -1,7 +1,9 @@
 package methodir
 
 import (
+	"bytes"
 	"fmt"
+	"strconv"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 )
@@ -23,8 +25,33 @@ type EdgeID struct {
 	HandlerOrder int
 }
 
+// AppendString appends the canonical String() representation of e into dst.
+func (e EdgeID) AppendString(dst []byte) []byte {
+	dst = strconv.AppendUint(dst, uint64(e.From), 10)
+	dst = append(dst, '>')
+	dst = strconv.AppendUint(dst, uint64(e.To), 10)
+	dst = append(dst, ':', 'k')
+	dst = strconv.AppendUint(dst, uint64(e.Kind), 10)
+	dst = append(dst, ':', 'c')
+	dst = strconv.AppendInt(dst, int64(e.CaseValue), 10)
+	dst = append(dst, ':', 'h')
+	dst = strconv.AppendInt(dst, int64(e.HandlerOrder), 10)
+	return dst
+}
+
 func (e EdgeID) String() string {
-	return fmt.Sprintf("%d>%d:k%d:c%d:h%d", e.From, e.To, e.Kind, e.CaseValue, e.HandlerOrder)
+	var buf [64]byte
+	return string(e.AppendString(buf[:0]))
+}
+
+// CompareEdgeIDLex compares a and b in exact EdgeID.String() lexicographical
+// order without heap allocations.
+func CompareEdgeIDLex(a, b EdgeID) int {
+	if a == b {
+		return 0
+	}
+	var ba, bb [64]byte
+	return bytes.Compare(a.AppendString(ba[:0]), b.AppendString(bb[:0]))
 }
 
 type MethodMeta struct {
@@ -151,14 +178,22 @@ type MethodIR struct {
 }
 
 func (m *MethodIR) InstrByID(id InstrID) (Instr, bool) {
-	if m == nil || m.instrIndex == nil {
+	p, ok := m.InstrPtrByID(id)
+	if !ok {
 		return Instr{}, false
+	}
+	return *p, true
+}
+
+func (m *MethodIR) InstrPtrByID(id InstrID) (*Instr, bool) {
+	if m == nil || m.instrIndex == nil {
+		return nil, false
 	}
 	i, ok := m.instrIndex[id]
 	if !ok || i < 0 || i >= len(m.Instrs) {
-		return Instr{}, false
+		return nil, false
 	}
-	return m.Instrs[i], true
+	return &m.Instrs[i], true
 }
 
 func (m *MethodIR) BlockOf(pc InstrID) (Block, bool) {

@@ -321,7 +321,7 @@ func (g *SemanticCFG) initAdjacency() {
 		for mode := range g.successors {
 			includeException := mode == 1
 			succs := make([][]int, len(g.Nodes))
-			seen := make([]map[int]struct{}, len(g.Nodes))
+			var seen []map[int]struct{}
 			for _, e := range g.Edges {
 				if !includeException && e.Kind == EdgeException {
 					continue
@@ -331,14 +331,37 @@ func (g *SemanticCFG) initAdjacency() {
 				if !ok1 || !ok2 {
 					continue
 				}
-				if seen[u] == nil {
-					seen[u] = map[int]struct{}{}
-				}
-				if _, dup := seen[u][v]; dup {
+				if seen != nil && seen[u] != nil {
+					if _, dup := seen[u][v]; dup {
+						continue
+					}
+					seen[u][v] = struct{}{}
+					succs[u] = append(succs[u], v)
 					continue
 				}
-				seen[u][v] = struct{}{}
-				succs[u] = append(succs[u], v)
+				list := succs[u]
+				dup := false
+				for _, existing := range list {
+					if existing == v {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+				list = append(list, v)
+				succs[u] = list
+				if len(list) >= 8 {
+					if seen == nil {
+						seen = make([]map[int]struct{}, len(g.Nodes))
+					}
+					m := make(map[int]struct{}, len(list)*2)
+					for _, existing := range list {
+						m[existing] = struct{}{}
+					}
+					seen[u] = m
+				}
 			}
 			g.successors[mode] = succs
 		}

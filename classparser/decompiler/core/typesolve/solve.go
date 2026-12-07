@@ -88,11 +88,52 @@ type bound struct {
 type variable struct {
 	typ           frametransfer.Type
 	result        WebType
-	seen          map[bound]bool
+	smallSeen     [2]bound
+	smallSeenN    uint8
+	seen          map[bound]struct{}
 	neighbors     [3][]*variable
 	bitwiseResult bool
 	excluded      numericSet
 	tokens, sinks []int
+}
+
+func (v *variable) hasSeen(b bound) bool {
+	if v.seen != nil {
+		_, ok := v.seen[b]
+		return ok
+	}
+	for i := uint8(0); i < v.smallSeenN; i++ {
+		if v.smallSeen[i] == b {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *variable) markSeen(b bound) bool {
+	if v.seen != nil {
+		if _, ok := v.seen[b]; ok {
+			return false
+		}
+		v.seen[b] = struct{}{}
+		return true
+	}
+	for i := uint8(0); i < v.smallSeenN; i++ {
+		if v.smallSeen[i] == b {
+			return false
+		}
+	}
+	if int(v.smallSeenN) < len(v.smallSeen) {
+		v.smallSeen[v.smallSeenN] = b
+		v.smallSeenN++
+		return true
+	}
+	v.seen = make(map[bound]struct{}, len(v.smallSeen)*2)
+	for i := uint8(0); i < v.smallSeenN; i++ {
+		v.seen[v.smallSeen[i]] = struct{}{}
+	}
+	v.seen[b] = struct{}{}
+	return true
 }
 
 type pending struct {
@@ -155,15 +196,23 @@ func SolveWithOptions(co *ssalower.CoalescedPlan, opts Options) (solution *Solut
 		co.Lowered.Values == nil || co.Lowered.SSA.IR != co.Lowered.IR {
 		invalid("missing or mismatched lowering input")
 	}
-	s := solver{co: co, counter: opts.Counter, opts: opts, hierarchy: make(map[string]hierarchyNode),
-		closures: make(map[string]closure), captures: make(map[int]*captureBounds)}
+	s := solver{
+		co:      co,
+		counter: opts.Counter,
+		opts:    opts,
+		queue:   make([]pending, 0, len(co.Webs)*2+8),
+	}
 	s.work(len(co.Webs))
 	s.vars = make(map[ssalower.WebID]*variable, len(co.Webs))
-	for _, web := range co.Webs {
+	varSlab := make([]variable, len(co.Webs))
+	for i := range co.Webs {
+		web := &co.Webs[i]
 		if web.ID == 0 || s.vars[web.ID] != nil {
 			invalid("invalid web identity")
 		}
-		v := &variable{typ: web.Type, result: WebType{Web: web.ID}}
+		v := &varSlab[i]
+		v.typ = web.Type
+		v.result = WebType{Web: web.ID}
 		s.vars[web.ID] = v
 		s.work(len(web.Members))
 		for _, id := range web.Members {
@@ -193,27 +242,29 @@ func SolveWithOptions(co *ssalower.CoalescedPlan, opts Options) (solution *Solut
 			}
 		}
 	}
-	caught := co.Lowered.IR.CaughtClasses()
-	s.caughtClasses = make(map[string]bool, len(caught))
-	entries := make(map[methodir.BlockID]uint16, len(co.Exception.Catch))
-	for _, b := range co.Lowered.SSA.Blocks {
-		if _, handler := caught[b.First]; handler {
-			entries[b.ID] = b.First
+	if len(co.Exception.Catch) > 0 {
+		caught := co.Lowered.IR.CaughtClasses()
+		s.caughtClasses = make(map[string]bool, len(caught))
+		entries := make(map[methodir.BlockID]uint16, len(co.Exception.Catch))
+		for _, b := range co.Lowered.SSA.Blocks {
+			if _, handler := caught[b.First]; handler {
+				entries[b.ID] = b.First
+			}
 		}
-	}
-	for _, binding := range co.Exception.Catch {
-		v := s.vars[ssalower.WebID(binding.Destination)]
-		names := caught[entries[binding.Handler]]
-		if len(names) == 0 {
-			names = []string{binding.Type.Class}
-		}
-		s.work(len(names))
-		for _, class := range names {
-			s.add(v, bound{direction: lower, class: class})
-			s.caughtClasses[class] = true
-		}
-		if s.trackCapture() {
-			s.add(v, bound{ordinary: true})
+		for _, binding := range co.Exception.Catch {
+			v := s.vars[ssalower.WebID(binding.Destination)]
+			names := caught[entries[binding.Handler]]
+			if len(names) == 0 {
+				names = []string{binding.Type.Class}
+			}
+			s.work(len(names))
+			for _, class := range names {
+				s.add(v, bound{direction: lower, class: class})
+				s.caughtClasses[class] = true
+			}
+			if s.trackCapture() {
+				s.add(v, bound{ordinary: true})
+			}
 		}
 	}
 	ret := s.parameters()
@@ -287,13 +338,9 @@ func (s *solver) parameters() string {
 }
 
 func (s *solver) add(v *variable, b bound) {
-	if v.seen[b] {
+	if !v.markSeen(b) {
 		return
 	}
-	if v.seen == nil {
-		v.seen = make(map[bound]bool)
-	}
-	v.seen[b] = true
 	v.excluded |= b.excluded
 	if b.token != 0 {
 		if b.direction == lower {
@@ -572,11 +619,11 @@ const (
 func (s *solver) intKind(v *variable) IntKind {
 	// An int definition keeps its full range. A narrower consumer must
 	// perform the conversion at the store or invocation.
-	if v.seen[bound{direction: lower, integer: IntInt}] {
+	if v.hasSeen(bound{direction: lower, integer: IntInt}) {
 		return IntInt
 	}
-	if !v.seen[bound{direction: family, integer: IntConflictNumeric}] {
-		if v.seen[bound{direction: family, integer: IntBoolean}] {
+	if !v.hasSeen(bound{direction: family, integer: IntConflictNumeric}) {
+		if v.hasSeen(bound{direction: family, integer: IntBoolean}) {
 			return IntBoolean
 		}
 		return IntUnknown
@@ -594,11 +641,11 @@ func (s *solver) intKind(v *variable) IntKind {
 	}
 	s.work(len(lattice))
 	for _, t := range lattice {
-		if v.seen[bound{direction: lower, integer: t.kind}] {
+		if v.hasSeen(bound{direction: lower, integer: t.kind}) {
 			possible &= t.supers
 			hasLower = true
 		}
-		if v.seen[bound{direction: upper, integer: t.kind}] {
+		if v.hasSeen(bound{direction: upper, integer: t.kind}) {
 			possible &= t.subs
 		}
 	}

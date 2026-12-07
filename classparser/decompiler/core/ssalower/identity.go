@@ -39,7 +39,27 @@ func NewValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey) (*ValueReg
 	return newValueRegistry(keys, aliases, nil)
 }
 
+func valueKeyLess(a, b ValueKey) bool {
+	if a.Domain != b.Domain {
+		return a.Domain < b.Domain
+	}
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.PC != b.PC {
+		return a.PC < b.PC
+	}
+	if a.Slot != b.Slot {
+		return a.Slot < b.Slot
+	}
+	return a.Aux < b.Aux
+}
+
 func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ssabuild.WorkCounter) (*ValueRegistry, error) {
+	return newValueRegistryImpl(keys, aliases, counter, false)
+}
+
+func newValueRegistryImpl(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ssabuild.WorkCounter, keysUnique bool) (*ValueRegistry, error) {
 	keyCount, aliasCount := uint64(len(keys)), uint64(len(aliases))
 	if aliasCount > (^uint64(0)-keyCount)/2 {
 		if err := chargeWork(counter, ^uint64(0)); err != nil {
@@ -49,6 +69,57 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 	}
 	if err := chargeWork(counter, keyCount+2*aliasCount); err != nil {
 		return nil, err
+	}
+	if len(aliases) == 0 {
+		var sorted []ValueKey
+		if keysUnique {
+			sorted = make([]ValueKey, len(keys))
+			copy(sorted, keys)
+		} else {
+			seen := make(map[ValueKey]struct{}, len(keys))
+			sorted = make([]ValueKey, 0, len(keys))
+			for _, k := range keys {
+				if _, ok := seen[k]; !ok {
+					seen[k] = struct{}{}
+					sorted = append(sorted, k)
+				}
+			}
+		}
+		for range sorted {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+		}
+		if err := chargeWork(counter, uint64(len(sorted))); err != nil {
+			return nil, err
+		}
+		if err := chargeWork(counter, sortWork(len(sorted))); err != nil {
+			return nil, err
+		}
+		sort.Slice(sorted, func(i, j int) bool { return valueKeyLess(sorted[i], sorted[j]) })
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
+		}
+		r := &ValueRegistry{ids: make(map[ValueKey]VarID, len(sorted)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
+		for _, k := range sorted {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			r.ids[k] = r.next
+			r.next++
+		}
+		for range sorted {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+		}
+		return r, nil
 	}
 	canonical := func(k ValueKey) (ValueKey, error) {
 		for hops := 0; ; hops++ {
@@ -65,25 +136,27 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 			k = n
 		}
 	}
-	seenAll := make(map[ValueKey]bool)
-	uniqueAll := make([]ValueKey, 0, len(aliases)*2+64)
+	capHint := len(keys) + len(aliases)*2
+	seenAll := make(map[ValueKey]struct{}, capHint)
+	uniqueAll := make([]ValueKey, 0, capHint)
 	for _, k := range keys {
-		if !seenAll[k] {
-			seenAll[k] = true
+		if _, ok := seenAll[k]; !ok {
+			seenAll[k] = struct{}{}
 			uniqueAll = append(uniqueAll, k)
 		}
 	}
 	for a, b := range aliases {
-		if !seenAll[a] {
-			seenAll[a] = true
+		if _, ok := seenAll[a]; !ok {
+			seenAll[a] = struct{}{}
 			uniqueAll = append(uniqueAll, a)
 		}
-		if !seenAll[b] {
-			seenAll[b] = true
+		if _, ok := seenAll[b]; !ok {
+			seenAll[b] = struct{}{}
 			uniqueAll = append(uniqueAll, b)
 		}
 	}
-	set := make(map[ValueKey]bool, len(uniqueAll))
+	set := make(map[ValueKey]struct{}, len(uniqueAll))
+	sorted := make([]ValueKey, 0, len(uniqueAll))
 	for _, k := range uniqueAll {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
@@ -92,34 +165,24 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 		if err != nil {
 			return nil, err
 		}
-		set[c] = true
+		if _, ok := set[c]; !ok {
+			set[c] = struct{}{}
+			sorted = append(sorted, c)
+		}
 	}
-	if err := chargeWork(counter, uint64(len(set))); err != nil {
+	if err := chargeWork(counter, uint64(len(sorted))); err != nil {
 		return nil, err
-	}
-	sorted := make([]ValueKey, 0, len(set))
-	for k := range set {
-		sorted = append(sorted, k)
 	}
 	if err := chargeWork(counter, sortWork(len(sorted))); err != nil {
 		return nil, err
 	}
-	sort.Slice(sorted, func(i, j int) bool {
-		a, b := sorted[i], sorted[j]
-		aa, bb := [5]int{a.Domain, a.Kind, a.PC, a.Slot, a.Aux}, [5]int{b.Domain, b.Kind, b.PC, b.Slot, b.Aux}
-		for n := range aa {
-			if aa[n] != bb[n] {
-				return aa[n] < bb[n]
-			}
-		}
-		return false
-	})
+	sort.Slice(sorted, func(i, j int) bool { return valueKeyLess(sorted[i], sorted[j]) })
 	// Reserve map construction before make; capacities are bounded by the
 	// already charged key and alias lists.
 	if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
 		return nil, err
 	}
-	r := &ValueRegistry{ids: make(map[ValueKey]VarID, len(uniqueAll)+len(sorted)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
+	r := &ValueRegistry{ids: make(map[ValueKey]VarID, len(uniqueAll)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
 	for _, k := range sorted {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
@@ -135,7 +198,9 @@ func newValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey, counter ss
 		if err != nil {
 			return nil, err
 		}
-		r.ids[k] = r.ids[c]
+		if c != k {
+			r.ids[k] = r.ids[c]
+		}
 	}
 	return r, nil
 }
@@ -166,16 +231,23 @@ func registryFor(fn *ssabuild.Function) (*ValueRegistry, error) {
 }
 
 func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter) (*ValueRegistry, error) {
-	keys := []ValueKey{}
-	seenKey := map[ValueKey]bool{}
-	addKey := func(k ValueKey) {
-		if !seenKey[k] {
-			seenKey[k] = true
-			keys = append(keys, k)
+	est := len(fn.Instructions) + len(fn.Phis) + 8
+	keys := make([]ValueKey, 0, est)
+	infos := make([]ValueInfo, 0, est)
+	hasInfo := make([]bool, 0, est)
+	keyIdx := make(map[ValueKey]int, est)
+	addKey := func(k ValueKey) int {
+		if idx, ok := keyIdx[k]; ok {
+			return idx
 		}
+		idx := len(keys)
+		keyIdx[k] = idx
+		keys = append(keys, k)
+		infos = append(infos, ValueInfo{})
+		hasInfo = append(hasInfo, false)
+		return idx
 	}
-	aliases := map[ValueKey]ValueKey{}
-	types := map[ValueKey]ValueInfo{}
+	var aliases map[ValueKey]ValueKey
 	register := func(o ssabuild.Origin, t frametransfer.Type) error {
 		if err := chargeWork(counter, 1); err != nil {
 			return err
@@ -184,88 +256,77 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			return nil
 		}
 		k := OriginKey(o)
-		addKey(k)
-		if prev, ok := types[k]; ok && prev.Type.Kind == frametransfer.Ref && (t.Kind == frametransfer.UninitNew || t.Kind == frametransfer.UninitThis) {
+		idx, ok := keyIdx[k]
+		if !ok {
+			idx = len(keys)
+			keyIdx[k] = idx
+			keys = append(keys, k)
+			infos = append(infos, ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o})
+			hasInfo = append(hasInfo, true)
 			return nil
 		}
-		types[k] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
+		if hasInfo[idx] {
+			prev := &infos[idx]
+			if prev.Type.Kind == frametransfer.Ref && (t.Kind == frametransfer.UninitNew || t.Kind == frametransfer.UninitThis) {
+				return nil
+			}
+			if prev.Type.Kind == t.Kind && prev.Type.Class == t.Class && prev.Type.NewPC == t.NewPC && prev.Origin == o {
+				return nil
+			}
+		}
+		infos[idx] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
+		hasInfo[idx] = true
 		return nil
 	}
-	for _, b := range fn.Blocks {
+	registerFrame := func(f frametransfer.Frame, o []ssabuild.Origin) error {
+		for i, t := range f.Locals {
+			if i < len(o) {
+				if err := register(o[i], t); err != nil {
+					return err
+				}
+			} else if err := chargeWork(counter, 1); err != nil {
+				return err
+			}
+		}
+		for i, t := range f.Stack {
+			j := len(f.Locals) + i
+			if j < len(o) {
+				if err := register(o[j], t); err != nil {
+					return err
+				}
+			} else if err := chargeWork(counter, 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for i := range fn.Blocks {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
-		for _, frame := range []struct {
-			f frametransfer.Frame
-			o []ssabuild.Origin
-		}{{b.In, b.InOrig}, {b.Out, b.OutOrig}} {
-			for i, t := range frame.f.Locals {
-				if i < len(frame.o) {
-					if err := register(frame.o[i], t); err != nil {
-						return nil, err
-					}
-				} else if err := chargeWork(counter, 1); err != nil {
-					return nil, err
-				}
-			}
-			for i, t := range frame.f.Stack {
-				j := len(frame.f.Locals) + i
-				if j < len(frame.o) {
-					if err := register(frame.o[j], t); err != nil {
-						return nil, err
-					}
-				} else if err := chargeWork(counter, 1); err != nil {
-					return nil, err
-				}
-			}
+		b := &fn.Blocks[i]
+		if err := registerFrame(b.In, b.InOrig); err != nil {
+			return nil, err
+		}
+		if err := registerFrame(b.Out, b.OutOrig); err != nil {
+			return nil, err
 		}
 	}
 	for _, v := range fn.EdgeStates {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
-		for i, t := range v.Frame.Locals {
-			if i < len(v.Origins) {
-				if err := register(v.Origins[i], t); err != nil {
-					return nil, err
-				}
-			} else if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
-		}
-		for i, t := range v.Frame.Stack {
-			j := len(v.Frame.Locals) + i
-			if j < len(v.Origins) {
-				if err := register(v.Origins[j], t); err != nil {
-					return nil, err
-				}
-			} else if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
+		if err := registerFrame(v.Frame, v.Origins); err != nil {
+			return nil, err
 		}
 	}
-	for _, v := range fn.Instructions {
+	for i := range fn.Instructions {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
-		for i, t := range v.Before.Locals {
-			if i < len(v.BeforeOrigins) {
-				if err := register(v.BeforeOrigins[i], t); err != nil {
-					return nil, err
-				}
-			} else if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
-		}
-		for i, t := range v.Before.Stack {
-			j := len(v.Before.Locals) + i
-			if j < len(v.BeforeOrigins) {
-				if err := register(v.BeforeOrigins[j], t); err != nil {
-					return nil, err
-				}
-			} else if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
+		v := &fn.Instructions[i]
+		if err := registerFrame(v.Before, v.BeforeOrigins); err != nil {
+			return nil, err
 		}
 		for _, o := range v.Uses {
 			if err := chargeWork(counter, 1); err != nil {
@@ -284,58 +345,71 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			}
 		}
 	}
-	seenPhi := map[ssabuild.ValueID]bool{}
 	if err := chargeWork(counter, uint64(len(fn.Blocks))); err != nil {
 		return nil, err
 	}
-	blockByID := make(map[methodir.BlockID]ssabuild.BlockFrame, len(fn.Blocks))
-	for _, b := range fn.Blocks {
-		if err := chargeWork(counter, 1); err != nil {
-			return nil, err
-		}
-		if _, found := blockByID[b.ID]; !found {
-			blockByID[b.ID] = b
-		}
-	}
-	for _, p := range fn.Phis {
-		if err := chargeWork(counter, 1); err != nil {
-			return nil, err
-		}
-		if p.ID == 0 || seenPhi[p.ID] || !p.Type.Computational() {
-			return nil, fmt.Errorf("invalid_input: duplicate/invalid logical phi %d", p.ID)
-		}
-		seenPhi[p.ID] = true
-		b, found := blockByID[p.Block]
-		if !found {
-			return nil, fmt.Errorf("invalid_input: phi block missing")
-		}
-		flat := p.Slot.Index
-		n := len(b.In.Locals)
-		if !p.Slot.Local {
-			flat += n
-			n = len(b.In.Stack)
-		}
-		if p.Slot.Index < 0 || p.Slot.Index >= n {
-			return nil, fmt.Errorf("invalid_input: phi %d slot out of bounds", p.ID)
-		}
-		use := OriginKey(ssabuild.Origin{Kind: ssabuild.OriginPhi, PC: b.First, Slot: flat, Aux: int(b.ID)})
-		if _, ok := aliases[use]; ok {
-			return nil, fmt.Errorf("invalid_input: duplicate phi slot")
-		}
-		aliases[use] = PhiKey(p)
-		addKey(PhiKey(p))
-		types[PhiKey(p)] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width()}
-		for _, op := range p.Operands {
+	if len(fn.Phis) == 0 {
+		for range fn.Blocks {
 			if err := chargeWork(counter, 1); err != nil {
 				return nil, err
 			}
-			if op.Origin.Kind == ssabuild.OriginTop {
-				return nil, fmt.Errorf("invalid_input: phi %d has top operand", p.ID)
+		}
+	} else {
+		seenPhi := make(map[ssabuild.ValueID]struct{}, len(fn.Phis))
+		aliases = make(map[ValueKey]ValueKey, len(fn.Phis))
+		blockByID := make(map[methodir.BlockID]*ssabuild.BlockFrame, len(fn.Blocks))
+		for i := range fn.Blocks {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
 			}
-			k := OriginKey(op.Origin)
-			addKey(k)
-			if _, ok := types[k]; !ok {
-				types[k] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width(), Origin: op.Origin}
+			b := &fn.Blocks[i]
+			if _, found := blockByID[b.ID]; !found {
+				blockByID[b.ID] = b
+			}
+		}
+		for _, p := range fn.Phis {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			if _, dup := seenPhi[p.ID]; p.ID == 0 || dup || !p.Type.Computational() {
+				return nil, fmt.Errorf("invalid_input: duplicate/invalid logical phi %d", p.ID)
+			}
+			seenPhi[p.ID] = struct{}{}
+			b, found := blockByID[p.Block]
+			if !found {
+				return nil, fmt.Errorf("invalid_input: phi block missing")
+			}
+			flat := p.Slot.Index
+			n := len(b.In.Locals)
+			if !p.Slot.Local {
+				flat += n
+				n = len(b.In.Stack)
+			}
+			if p.Slot.Index < 0 || p.Slot.Index >= n {
+				return nil, fmt.Errorf("invalid_input: phi %d slot out of bounds", p.ID)
+			}
+			use := OriginKey(ssabuild.Origin{Kind: ssabuild.OriginPhi, PC: b.First, Slot: flat, Aux: int(b.ID)})
+			if _, ok := aliases[use]; ok {
+				return nil, fmt.Errorf("invalid_input: duplicate phi slot")
+			}
+			pk := PhiKey(p)
+			aliases[use] = pk
+			pIdx := addKey(pk)
+			infos[pIdx] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width()}
+			hasInfo[pIdx] = true
+			for _, op := range p.Operands {
+				if err := chargeWork(counter, 1); err != nil {
+					return nil, err
+				}
+				if op.Origin.Kind == ssabuild.OriginTop {
+					return nil, fmt.Errorf("invalid_input: phi %d has top operand", p.ID)
+				}
+				k := OriginKey(op.Origin)
+				oIdx := addKey(k)
+				if !hasInfo[oIdx] {
+					infos[oIdx] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width(), Origin: op.Origin}
+					hasInfo[oIdx] = true
+				}
 			}
 		}
 	}
@@ -349,18 +423,18 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			}
 		}
 	}
-	r, err := newValueRegistry(keys, aliases, counter)
+	r, err := newValueRegistryImpl(keys, aliases, counter, true)
 	if err != nil {
 		return nil, err
 	}
 	// Definition metadata wins over aliased incoming/use metadata.
-	for _, k := range keys {
+	for i, k := range keys {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
-		if info, ok := types[k]; ok {
+		if hasInfo[i] {
 			id, _ := r.Lookup(k)
-			r.Info[id] = info
+			r.Info[id] = infos[i]
 		}
 	}
 	for _, p := range fn.Phis {
@@ -368,7 +442,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			return nil, err
 		}
 		id, _ := r.Phi(p)
-		r.Info[id] = types[PhiKey(p)]
+		r.Info[id] = infos[keyIdx[PhiKey(p)]]
 	}
 	return r, nil
 }

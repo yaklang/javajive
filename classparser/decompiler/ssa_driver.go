@@ -236,9 +236,12 @@ func (o decompilerHierarchyOracle) IsInterface(internalName string) (bool, bool)
 }
 
 func activeMoves(in []ssalower.Move) []core.ActiveSSAMove {
-	var out []core.ActiveSSAMove
-	for _, m := range in {
-		out = append(out, core.ActiveSSAMove{Dst: int(m.Dst), Src: int(m.Src), Tmp: m.Tmp})
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]core.ActiveSSAMove, len(in))
+	for i, m := range in {
+		out[i] = core.ActiveSSAMove{Dst: int(m.Dst), Src: int(m.Src), Tmp: m.Tmp}
 	}
 	return out
 }
@@ -246,9 +249,12 @@ func activeEdge(id methodir.EdgeID, split int, pc uint16, coverage []ssalower.Ra
 	return core.ActiveSSASplit{ID: split, Edge: core.ActiveSSAEdgeKey{From: uint16(id.From), To: uint16(id.To), Kind: id.Kind, CaseValue: id.CaseValue, HandlerOrder: id.HandlerOrder}, OriginPC: pc, Coverage: activeCoverage(coverage), Moves: activeMoves(moves)}
 }
 func activeCoverage(in []ssalower.Range) []core.ActiveSSARange {
-	var out []core.ActiveSSARange
-	for _, r := range in {
-		out = append(out, core.ActiveSSARange(r))
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]core.ActiveSSARange, len(in))
+	for i, r := range in {
+		out[i] = core.ActiveSSARange(r)
 	}
 	return out
 }
@@ -259,22 +265,42 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 		return nil, err
 	}
 	p := &core.ActiveSSAPlan{
-		StackPhiByPC: map[uint16]core.StackPhiEvidence{},
-		Webs:         map[int]core.ActiveSSAWeb{}, LoadOriginByPC: map[uint16]core.ActiveSSAOrigin{},
-		NonBooleanWebs: map[int]bool{}, BooleanWebs: map[int]bool{},
-		LoadWebByPC: map[uint16]int{}, StoreWebByPC: map[uint16]int{}, ResultWebByPC: map[uint16]int{}, DeadLocalStorePCs: map[uint16]bool{},
-		StoreFeedsPhi: map[uint16]bool{}, LoadReadsPhi: map[uint16]bool{}, IsThisRead: map[uint16]bool{},
-		IdentityThisStores: map[uint16]bool{}, ReceiverBindings: map[uint16]bool{}, EntryMoves: activeMoves(co.EntryMoves),
-		SitesByPC: map[uint16]core.ActiveSSASite{}, CatchByHandlerPC: map[uint16]core.ActiveSSACatch{},
+		StackPhiByPC:       map[uint16]core.StackPhiEvidence{},
+		Webs:               make(map[int]core.ActiveSSAWeb, len(co.Webs)),
+		LoadOriginByPC:     map[uint16]core.ActiveSSAOrigin{},
+		NonBooleanWebs:     map[int]bool{},
+		BooleanWebs:        map[int]bool{},
+		LoadWebByPC:        map[uint16]int{},
+		StoreWebByPC:       map[uint16]int{},
+		ResultWebByPC:      make(map[uint16]int, len(low.SSA.Instructions)),
+		DeadLocalStorePCs:  map[uint16]bool{},
+		StoreFeedsPhi:      map[uint16]bool{},
+		LoadReadsPhi:       map[uint16]bool{},
+		IsThisRead:         map[uint16]bool{},
+		IdentityThisStores: map[uint16]bool{},
+		ReceiverBindings:   map[uint16]bool{},
+		EntryMoves:         activeMoves(co.EntryMoves),
+		Assigns:            make([]core.ActiveSSAAssign, 0, len(co.Assigns)),
+		Splits:             make([]core.ActiveSSASplit, 0, len(co.Splits)),
+		SitesByPC:          make(map[uint16]core.ActiveSSASite, len(co.Exception.Sites)),
+		CatchByHandlerPC:   make(map[uint16]core.ActiveSSACatch, len(co.Exception.Catch)),
 	}
 	for _, w := range co.Webs {
 		inferred := ts.Webs[w.ID]
 		if err := counter.Charge(uint64(len(w.Members) + len(inferred.LowerClasses) + len(inferred.UpperClasses))); err != nil {
 			return nil, err
 		}
+		var members []int
+		if len(w.Members) > 0 {
+			members = make([]int, len(w.Members))
+			for i, id := range w.Members {
+				members[i] = int(id)
+			}
+		}
 		web := core.ActiveSSAWeb{
 			ID:                     int(w.ID),
 			CanonicalVar:           int(w.CanonicalVar),
+			Members:                members,
 			Type:                   w.Type.String(),
 			RefClass:               w.Type.Class,
 			InferredDescriptor:     inferred.Descriptor,
@@ -314,14 +340,11 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 		if web.ProvenBoolean {
 			p.BooleanWebs[web.ID] = true
 		}
-		for _, id := range w.Members {
-			web.Members = append(web.Members, int(id))
-		}
 		p.Webs[web.ID] = web
 	}
 	// The entry edge can initialize other slots with receiver aliases. Only a
 	// local phi for slot zero denotes a writable receiver binding.
-	firstPC := map[methodir.BlockID]uint16{}
+	firstPC := make(map[methodir.BlockID]uint16, len(low.SSA.Blocks))
 	for _, b := range low.SSA.Blocks {
 		firstPC[b.ID] = b.First
 	}
@@ -473,16 +496,25 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 		}
 		p.Splits = append(p.Splits, activeEdge(s.Edge, s.ID, s.OriginPC, s.Coverage, s.Moves))
 	}
+	if len(co.Exception.Sites) > 0 {
+		p.Exception.Sites = make([]core.ActiveSSASite, 0, len(co.Exception.Sites))
+	}
 	for _, s := range co.Exception.Sites {
 		if err := counter.Charge(uint64(len(s.Coverage) + len(s.Moves) + len(s.Spills))); err != nil {
 			return nil, err
 		}
 		site := core.ActiveSSASite{PC: s.PC, Coverage: activeCoverage(s.Coverage), Moves: activeMoves(s.Moves)}
-		for _, sp := range s.Spills {
-			site.Spills = append(site.Spills, core.ActiveSSASpill{Handler: uint32(sp.Handler), Destination: int(sp.Destination), Source: int(sp.Source), LocalSlot: sp.LocalSlot, Type: sp.Type.String()})
+		if len(s.Spills) > 0 {
+			site.Spills = make([]core.ActiveSSASpill, len(s.Spills))
+			for i, sp := range s.Spills {
+				site.Spills[i] = core.ActiveSSASpill{Handler: uint32(sp.Handler), Destination: int(sp.Destination), Source: int(sp.Source), LocalSlot: sp.LocalSlot, Type: sp.Type.String()}
+			}
 		}
 		p.Exception.Sites = append(p.Exception.Sites, site)
 		p.SitesByPC[s.PC] = site
+	}
+	if len(co.Exception.Catch) > 0 {
+		p.Exception.Catch = make([]core.ActiveSSACatch, 0, len(co.Exception.Catch))
 	}
 	for _, b := range co.Exception.Catch {
 		cb := core.ActiveSSACatch{Handler: uint32(b.Handler), Destination: int(b.Destination), Type: b.Type.String()}
@@ -529,7 +561,7 @@ func indexPhiStores(fn *ssabuild.Function, co *ssalower.CoalescedPlan, out map[u
 	if len(pending) == 0 {
 		return nil
 	}
-	preds := map[methodir.InstrID][]point{}
+	preds := make(map[methodir.InstrID][]point, len(fn.IR.Instrs))
 	for _, b := range fn.IR.Blocks {
 		if err := counter.Charge(uint64(len(b.InstrIDs))); err != nil {
 			return err
@@ -543,7 +575,7 @@ func indexPhiStores(fn *ssabuild.Function, co *ssalower.CoalescedPlan, out map[u
 			preds[e.To] = append(preds[e.To], point{e.From, e.Kind == core.EdgeException})
 		}
 	}
-	seen := map[demand]bool{}
+	seen := make(map[demand]bool, len(pending)*2)
 	for len(pending) > 0 {
 		d := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
@@ -577,9 +609,9 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 		block methodir.BlockID
 		slot  int
 	}
-	blocks := map[methodir.InstrID]methodir.BlockID{}
-	writes := map[blockSlot][]uint16{}
-	incoming := map[methodir.BlockID][]methodir.EdgeID{}
+	blocks := make(map[methodir.InstrID]methodir.BlockID, len(fn.IR.Instrs))
+	writes := make(map[blockSlot][]uint16, len(p.StoreWebByPC))
+	incoming := make(map[methodir.BlockID][]methodir.EdgeID, len(fn.IR.Blocks))
 	for _, b := range fn.IR.Blocks {
 		for _, pc := range b.InstrIDs {
 			blocks[pc] = b.ID
@@ -598,7 +630,7 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 			incoming[b] = append(incoming[b], edge.ID)
 		}
 	}
-	var sets []int
+	sets := make([]int, 0, len(p.StoreWebByPC)+len(p.LoadWebByPC))
 	newID := func() int {
 		id := len(sets)
 		sets = append(sets, id)
@@ -611,7 +643,7 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 		}
 		return i
 	}
-	owners := map[uint16]int{}
+	owners := make(map[uint16]int, len(p.StoreWebByPC)+len(p.LoadWebByPC))
 	for _, rec := range fn.Instructions {
 		if _, ok := p.StoreWebByPC[rec.PC]; ok {
 			owners[rec.PC] = newID()

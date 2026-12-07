@@ -58,10 +58,12 @@ func CatchEntryType(classes []string, superclass func(string) (string, bool)) Ty
 func Transfer(in Frame, instr Instr) (out Frame, exceptionFrame *Frame, err error) {
 	out, exceptionFrame, err = TransferStepped(&in, instr, true, false)
 	// The value API returns independently writable frames, including when
-	// callers retain the input and write its public Locals slice directly.
+	// callers retain the input and write its public slices directly.
 	out.unshareLocals()
+	out.unshareStack()
 	if exceptionFrame != nil {
 		exceptionFrame.unshareLocals()
+		exceptionFrame.unshareStack()
 	}
 	return
 }
@@ -81,7 +83,7 @@ func TransferStepped(in *Frame, instr Instr, wantException, trustedIn bool) (out
 			return Frame{}, nil, err
 		}
 	}
-	out = in.ShareClone()
+	out = in.ShareCloneAll()
 	op := instr.Op
 	if op == core.OP_JSR || op == core.OP_JSR_W || op == core.OP_RET {
 		return Frame{}, nil, unsupportedf("jsr/ret not inlined")
@@ -90,7 +92,7 @@ func TransferStepped(in *Frame, instr Instr, wantException, trustedIn bool) (out
 	mayThrow := core.MayThrowOpcode(op)
 	var constructorSite *Type
 	mkEx := func() *Frame {
-		ef := in.ShareClone()
+		ef := in.shareLocalsOnly()
 		// JVMS 4.9.2: a throwing constructor makes every local copy of
 		// its target unusable. Preserve the incoming initialization flag.
 		if constructorSite != nil {
@@ -105,6 +107,7 @@ func TransferStepped(in *Frame, instr Instr, wantException, trustedIn bool) (out
 		// legally have max_stack == 0 if it has no handler. The solver
 		// validates this frame only when propagating it to a handler.
 		ef.Stack = []Type{RefOf("java/lang/Throwable")}
+		ef.stackShared = false
 		return &ef
 	}
 
@@ -357,6 +360,7 @@ func TransferStepped(in *Frame, instr Instr, wantException, trustedIn bool) (out
 			break
 		}
 		out.Stack = []Type{v}
+		out.stackShared = false
 	case core.OP_CHECKCAST:
 		v, err := out.popKind(Ref)
 		if err != nil {

@@ -3,6 +3,8 @@ package ssabuild
 import (
 	"fmt"
 	"sort"
+
+	"github.com/yaklang/javajive/classparser/decompiler/core"
 )
 
 // bindValues assigns IDs only after convergence. Phi identities are structural;
@@ -71,7 +73,7 @@ func bindValues(fn *Function, ctr WorkCounter) error {
 	for o := range all {
 		origins = append(origins, o)
 	}
-	sort.Slice(origins, func(i, j int) bool { return origins[i].Key() < origins[j].Key() })
+	sort.Slice(origins, func(i, j int) bool { return core.CompareOriginKeyLex(origins[i], origins[j]) < 0 })
 	next := ValueID(len(fn.Phis) + 1)
 	for _, o := range origins {
 		if _, ok := ids[o]; ok {

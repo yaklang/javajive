@@ -63,18 +63,56 @@ func declaresIdentifierException(code string) bool {
 	return false
 }
 
+func isSentinelPreByte(b byte) bool {
+	switch b {
+	case '=', '/', ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
+}
+
+func isSentinelPostByte(b byte) bool {
+	switch b {
+	case ';', '/', ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
+}
+
+// hasPossibleLeakedExceptionSentinel checks the exact boundary characters
+// required immediately before and after the literal token "Exception" by both
+// leakedExceptionAssignSentinel and leakedExceptionReturnThrowSentinel. Because
+// rewriteJavaCode preserves quote/comment delimiter bytes, any match after
+// shielding must already satisfy this boundary test in the raw source.
+func hasPossibleLeakedExceptionSentinel(src string) bool {
+	const needle = "Exception"
+	for off := 0; off < len(src); {
+		rel := strings.Index(src[off:], needle)
+		if rel < 0 {
+			return false
+		}
+		idx := off + rel
+		end := idx + len(needle)
+		if idx > 0 && end < len(src) && isSentinelPreByte(src[idx-1]) && isSentinelPostByte(src[end]) {
+			return true
+		}
+		off = idx + 1
+	}
+	return false
+}
+
 // Inspect only code tokens. The bare value indicates an unbound handler entry
 // unless the method explicitly declared a local or parameter named Exception.
 func hasLeakedExceptionSentinel(src string) bool {
-	if !strings.Contains(src, "Exception") {
+	if !hasPossibleLeakedExceptionSentinel(src) {
 		return false
 	}
 	found := false
 	rewriteJavaCode(src, func(code string) string {
-		if declaresIdentifierException(code) {
-			return code
+		if (leakedExceptionAssignSentinel.MatchString(code) || leakedExceptionReturnThrowSentinel.MatchString(code)) &&
+			!declaresIdentifierException(code) {
+			found = true
 		}
-		found = leakedExceptionAssignSentinel.MatchString(code) || leakedExceptionReturnThrowSentinel.MatchString(code)
 		return code
 	})
 	return found

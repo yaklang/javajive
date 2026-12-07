@@ -129,6 +129,9 @@ func (s *solver) genericSite(rec ssabuild.InstructionValues) bool {
 			invalid("capture needs a reference result")
 		}
 		s.add(v, bound{token: token})
+		if s.captures == nil {
+			s.captures = make(map[int]*captureBounds)
+		}
 		if s.captures[token] == nil {
 			s.captures[token] = &captureBounds{}
 		}
@@ -214,14 +217,14 @@ func (s *solver) finishReference(v *variable, t *WebType) {
 			t.RefConflict = true
 		}
 	}
-	ordinary := v.seen[bound{ordinary: true}]
+	ordinary := v.hasSeen(bound{ordinary: true})
 	if len(v.tokens) == 1 && !ordinary {
 		t.CaptureTokenID = v.tokens[0]
 		c := s.captures[t.CaptureTokenID]
 		t.CaptureUpperSignature, t.CaptureLowerSignature = c.upperSignature, c.lowerSignature
 	}
 	for _, expected := range v.sinks {
-		if t.CaptureTokenID == expected || (len(v.tokens) == 0 && !ordinary && v.seen[bound{null: true}]) {
+		if t.CaptureTokenID == expected || (len(v.tokens) == 0 && !ordinary && v.hasSeen(bound{null: true})) {
 			continue
 		}
 		if sc := s.captures[expected]; sc != nil && sc.lowerSignature != "" && !strings.ContainsAny(sc.lowerSignature, "<>") && len(groups) > 0 {

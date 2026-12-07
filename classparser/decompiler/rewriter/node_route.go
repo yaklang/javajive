@@ -21,15 +21,14 @@ func (s *NodeRoute) Add(node *core.Node) {
 	s.NodeMap.Add(node)
 }
 func (s *NodeRoute) getMapList() []*NodeRoute {
-	list := []*NodeRoute{}
-	stack := utils.NewStack[*NodeRoute]()
-	stack.Push(s)
-	for stack.Len() > 0 {
-		current := stack.Pop()
+	var list []*NodeRoute
+	var buf [16]*NodeRoute
+	stack := append(buf[:0], s)
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 		list = append(list, current)
-		for _, n := range current.Parent {
-			stack.Push(n)
-		}
+		stack = append(stack, current.Parent...)
 	}
 	return list
 }
@@ -50,19 +49,17 @@ func (s *NodeRoute) GetFirstSameParentCondition(m *NodeRoute) *core.Node {
 	return nil
 }
 func (s *NodeRoute) HasPre(node *core.Node) (*utils.Set[*core.Node], bool) {
-	stack := utils.NewStack[[]*NodeRoute]()
-	stack.Push([]*NodeRoute{nil, s})
-	allRoutes := []*NodeRoute{}
-	for stack.Len() > 0 {
-		l := stack.Pop()
-		current := l[1]
+	var buf [16]*NodeRoute
+	stack := append(buf[:0], s)
+	var allRoutes []*NodeRoute
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 		if current.NodeMap.Has(node) {
 			continue
 		}
 		allRoutes = append(allRoutes, current)
-		for _, n := range current.Parent {
-			stack.Push([]*NodeRoute{current, n})
-		}
+		stack = append(stack, current.Parent...)
 	}
 	res := utils.NewSet[*core.Node]()
 	for _, route := range allRoutes {
@@ -71,10 +68,11 @@ func (s *NodeRoute) HasPre(node *core.Node) (*utils.Set[*core.Node], bool) {
 	return res, false
 }
 func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
-	stack := utils.NewStack[*NodeRoute]()
-	stack.Push(s)
-	for stack.Len() > 0 {
-		current := stack.Pop()
+	var buf [16]*NodeRoute
+	stack := append(buf[:0], s)
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 		if current == nil {
 			continue
 		}
@@ -84,23 +82,20 @@ func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
 		if current.NodeMap.Has(node) {
 			return true
 		}
-		for _, n := range current.Children {
-			stack.Push(n)
-		}
+		stack = append(stack, current.Children...)
 	}
 	return false
 }
 func (s *NodeRoute) Has(node *core.Node) (*NodeRoute, bool) {
-	stack := utils.NewStack[*NodeRoute]()
-	stack.Push(s)
-	for stack.Len() > 0 {
-		current := stack.Pop()
+	var buf [16]*NodeRoute
+	stack := append(buf[:0], s)
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
 		if current.NodeMap.Has(node) {
 			return current, true
 		}
-		for _, n := range current.Parent {
-			stack.Push(n)
-		}
+		stack = append(stack, current.Parent...)
 	}
 	return nil, false
 }

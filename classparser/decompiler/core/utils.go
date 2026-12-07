@@ -184,26 +184,44 @@ func WalkGraph[T comparable](node T, next func(T) ([]T, error)) error {
 	if reflect.ValueOf(node).IsNil() {
 		return nil
 	}
-	// A plain slice is used as the DFS stack instead of utils.Stack[T]: the linked-list
-	// stack heap-allocates a node struct on every Push, which (because WalkGraph runs on
-	// essentially every opcode/CFG traversal) was ~6% of all decompiler-core bytes. The
-	// slice amortizes growth and keeps the exact same LIFO pop order, so traversal order
-	// (and therefore decompiled output) is byte-for-byte identical. A small initial cap
-	// covers the common shallow graph without an early regrow.
-	stack := make([]T, 0, 16)
-	// A local map keyed by the concrete (comparable) node type avoids both the
-	// per-element interface boxing of Set[any] (the single largest allocator in the
-	// decompiler core, ~19% of all bytes) and the unnecessary RWMutex of the
-	// thread-safe Set -- WalkGraph traverses a single graph on one goroutine.
-	visited := make(map[T]struct{}, 16)
-	stack = append(stack, node)
+	// Stack-backed LIFO DFS stack and inline small visited array avoid heap
+	// allocations on the common small graphs while preserving exact LIFO
+	// traversal order and promoting seamlessly to a map above 8 distinct nodes.
+	var stackBuf [16]T
+	stack := append(stackBuf[:0], node)
+	var smallVisited [8]T
+	smallN := 0
+	var visited map[T]struct{}
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if _, ok := visited[current]; ok {
-			continue
+		if visited != nil {
+			if _, ok := visited[current]; ok {
+				continue
+			}
+			visited[current] = struct{}{}
+		} else {
+			seen := false
+			for i := 0; i < smallN; i++ {
+				if smallVisited[i] == current {
+					seen = true
+					break
+				}
+			}
+			if seen {
+				continue
+			}
+			if smallN < len(smallVisited) {
+				smallVisited[smallN] = current
+				smallN++
+			} else {
+				visited = make(map[T]struct{}, 16)
+				for i := 0; i < smallN; i++ {
+					visited[smallVisited[i]] = struct{}{}
+				}
+				visited[current] = struct{}{}
+			}
 		}
-		visited[current] = struct{}{}
 		n, err := next(current)
 		if err != nil {
 			return err
