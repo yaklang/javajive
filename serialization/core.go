@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"github.com/yaklang/javajive/internal/codec"
 	"github.com/yaklang/javajive/internal/log"
+	"github.com/yaklang/javajive/internal/mutf8"
 	"github.com/yaklang/javajive/internal/utils"
 	"io"
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // https://docs.oracle.com/javase/7/docs/platform/serialization/spec/protocol.html
@@ -826,22 +828,51 @@ func (p *JavaSerializationParser) readPrevObject(r io.Reader) (*JavaReference, e
 	return &JavaReference{Value: Uint64To4Bytes(handle), Handle: handle}, nil
 }
 
+// decodeMUTF8String decodes JVM Modified UTF-8 wire bytes into a clean Go
+// (standard UTF-8) string. The bool is false when the bytes are not valid
+// MUTF-8, in which case callers should use a permissive fallback.
+func decodeMUTF8String(wire []byte) (string, bool) {
+	units, err := mutf8.Decode(wire)
+	if err != nil {
+		return "", false
+	}
+	return string(utf16.Decode(units)), true
+}
+
 func (p *JavaSerializationParser) readTC_STRING(r io.Reader) (*JavaString, error) {
 	p.debug("TC_STRING - 0x%02x", TC_STRING)
 	p.increaseIndent()
 	defer p.decreaseIndent()
 
 	handler := p.newHandler()
-	raw, err := p.readStringUTF(r)
+	stringLen, err := Read2ByteToInt(r)
 	if err != nil {
 		return nil, err
 	}
-	obj := &JavaString{
-		IsLong: false,
-		Size:   uint64(len(raw)),
-		Raw:    []byte(raw),
-		Value:  raw,
+	wire, err := ReadBytesLength(r, uint64(stringLen))
+	if err != nil {
+		return nil, err
 	}
+
+	obj := &JavaString{IsLong: false, Size: uint64(len(wire))}
+	if value, ok := decodeMUTF8String(wire); ok {
+		// Keep the exact MUTF-8 wire bytes so re-marshaling is lossless,
+		// including for NUL and supplementary/surrogate content.
+		obj.Raw = wire
+		obj.Value = value
+	} else {
+		// Legacy / non-MUTF-8 bytes (overlong UTF-8, truncated input, ...)
+		// retain the historical normalization behavior.
+		simplified, err := utils.SimplifyUtf8(wire)
+		if err != nil {
+			return nil, err
+		}
+		obj.Raw = simplified
+		obj.Value = string(simplified)
+		obj.Size = uint64(len(simplified))
+	}
+	p.debug("Length - %v", stringLen)
+	p.debug("Value  - %v", strconv.Quote(obj.Value))
 	p.ClassDetails[handler] = obj
 	return obj, nil
 }
@@ -852,15 +883,26 @@ func (p *JavaSerializationParser) readTC_LONGSTRING(r io.Reader) (*JavaString, e
 	defer p.decreaseIndent()
 
 	handler := p.newHandler()
-	raw, err := p.readLongStringUTF(r)
+	stringLen, err := Read8BytesToUint64(r)
 	if err != nil {
 		return nil, err
 	}
+	wire, err := ReadBytesLength(r, stringLen)
+	if err != nil {
+		return nil, err
+	}
+
 	obj := &JavaString{
 		IsLong: true,
-		Size:   uint64(len(raw)),
-		Raw:    []byte(raw),
-		Value:  raw,
+		Size:   uint64(len(wire)),
+		Raw:    wire,
+	}
+	if value, ok := decodeMUTF8String(wire); ok {
+		obj.Value = value
+	} else {
+		// Preserve the historical permissive behavior for long strings that
+		// are not valid MUTF-8.
+		obj.Value = string(wire)
 	}
 	p.ClassDetails[handler] = obj
 	return obj, nil
@@ -881,28 +923,18 @@ func (p *JavaSerializationParser) readStringUTF(r io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err = utils.SimplifyUtf8(raw)
-	if err != nil {
-		return "", err
+	value, ok := decodeMUTF8String(raw)
+	if !ok {
+		simplified, err := utils.SimplifyUtf8(raw)
+		if err != nil {
+			return "", err
+		}
+		value = string(simplified)
 	}
 	p.debug("Length - %v", stringLen)
-	p.debug("Value  - %v", strconv.Quote(string(raw)))
+	p.debug("Value  - %v", strconv.Quote(value))
 	// https://github.com/NickstaDB/SerializationDumper/blob/49dbece69f0b8230aaed4a0c50ca56fecc9376c0/src/nb/deser/SerializationDumper.java#L1295
-	return string(raw), nil
-}
-func (p *JavaSerializationParser) readLongStringUTF(r io.Reader) (string, error) {
-	stringLen, err := Read8BytesToUint64(r)
-	if err != nil {
-		return "", err
-	}
-
-	raw, err := ReadBytesLength(r, stringLen)
-	if err != nil {
-		return "", err
-	}
-
-	// https://github.com/NickstaDB/SerializationDumper/blob/49dbece69f0b8230aaed4a0c50ca56fecc9376c0/src/nb/deser/SerializationDumper.java#L1295
-	return string(raw), nil
+	return value, nil
 }
 
 /*******************
