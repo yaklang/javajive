@@ -78,9 +78,18 @@ func originGroup(v []originValue, slots int) (int, error) {
 	return i, nil
 }
 
+type originFrontier struct {
+	high     map[*Origin]int
+	maxStack int
+}
+
 // TransferOrigins propagates operand identities through a verified instruction.
 // The returned origins can share an immutable prefix with before.
 func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr) ([]Origin, InstructionValues, error) {
+	return transferOrigins(before, beforeF, afterF, ins, nil)
+}
+
+func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr, frontier *originFrontier) ([]Origin, InstructionValues, error) {
 	record := InstructionValues{PC: ins.PC}
 	fail := func(err error) ([]Origin, InstructionValues, error) { return nil, record, err }
 	if len(before) != len(beforeF.Locals)+len(beforeF.Stack) {
@@ -218,7 +227,30 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	if unchanged && write.width == 0 && len(encoded) <= len(beforeF.Stack) && slices.Equal(encoded, before[n:n+len(encoded)]) {
 		return before[:n+len(encoded)], record, nil
 	}
-	out := make([]Origin, n+len(encoded))
+	// A pure monotonic push into a Build-owned backing array writes strictly
+	// past its high-water mark, so every existing view (len <= high) stays an
+	// exact immutable prefix. Branches or revisits see len < high and allocate.
+	if frontier != nil && unchanged && write.width == 0 &&
+		len(before) > 0 && len(encoded) > len(beforeF.Stack) && n+len(encoded) <= cap(before) {
+		base := &before[0]
+		if h, ok := frontier.high[base]; ok && len(before) == h &&
+			slices.Equal(encoded[:len(beforeF.Stack)], before[n:]) {
+			out := before[:n+len(encoded)]
+			copy(out[len(before):], encoded[len(beforeF.Stack):])
+			frontier.high[base] = len(out)
+			return out, record, nil
+		}
+	}
+	outLen := n + len(encoded)
+	outCap := outLen
+	if frontier != nil && frontier.maxStack > len(encoded) {
+		extra := frontier.maxStack - len(encoded)
+		if extra > 8 {
+			extra = 8
+		}
+		outCap = outLen + extra
+	}
+	out := make([]Origin, outLen, outCap)
 	copy(out, before[:len(beforeF.Locals)])
 	if !unchanged {
 		for i, t := range afterF.Locals {
@@ -233,6 +265,9 @@ func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 		out[loc+j] = write.origin
 	}
 	copy(out[n:], encoded)
+	if frontier != nil && len(out) > 0 && cap(out) > len(out) {
+		frontier.high[&out[0]] = len(out)
+	}
 	return out, record, nil
 }
 

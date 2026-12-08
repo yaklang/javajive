@@ -108,6 +108,10 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	for pc, classes := range ir.CaughtClasses() {
 		catchTypes[pc] = frametransfer.CatchEntryType(classes, opt.Superclass)
 	}
+	frontier := originFrontier{high: make(map[*Origin]int, len(ir.Blocks)), maxStack: 4}
+	if ir.Limits.Present {
+		frontier.maxStack = ir.Limits.MaxStack
+	}
 	for len(pending) > 0 {
 		if err := charge(ctr, 1); err != nil {
 			return nil, err
@@ -142,14 +146,12 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 				origins = og
 				continue
 			}
-			j, err := frametransfer.JoinFramesShared(&joined, &fr)
-			if err != nil {
+			if err := joined.JoinInPlaceShared(&fr); err != nil {
 				return nil, err
 			}
 			if len(origins) != len(og) {
 				return nil, fmt.Errorf("invalid_input: origin join shape mismatch")
 			}
-			joined = j
 		}
 		if contributors == 0 {
 			continue
@@ -194,7 +196,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if err != nil {
 				return nil, err
 			}
-			afterOrig, record, err := TransferOrigins(beforeOrig, cur, after, ins)
+			afterOrig, record, err := transferOrigins(beforeOrig, cur, after, ins, &frontier)
 			if err != nil {
 				return nil, err
 			}

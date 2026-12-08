@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"unicode/utf16"
 )
 
 const maxArrayDimensions = 255
@@ -195,8 +194,30 @@ func parseFieldType(descriptor string, at int, array bool) (end, words int, err 
 	}
 }
 
+func modifiedUTF8StringLen(value string) int {
+	if isPureModifiedUTF8ASCII(value) {
+		return len(value)
+	}
+	n := 0
+	for _, r := range value {
+		switch {
+		case r == 0:
+			n += 2
+		case r <= 0x7f:
+			n++
+		case r <= 0x7ff:
+			n += 2
+		case r <= 0xffff:
+			n += 3
+		default:
+			n += 6
+		}
+	}
+	return n
+}
+
 func validateUTF8Constant(value, kind string) error {
-	if len(modifiedUTF8(utf16.Encode([]rune(value)))) > math.MaxUint16 {
+	if modifiedUTF8StringLen(value) > math.MaxUint16 {
 		return fmt.Errorf("%s modified UTF-8 payload exceeds 65535 bytes", kind)
 	}
 	return nil

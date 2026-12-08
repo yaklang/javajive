@@ -40,13 +40,22 @@ const (
 	RefInvokeInterface  byte = 9
 )
 
+type cpRefKey struct {
+	tag  byte
+	a, b uint16
+}
+
+type cpNumKey struct {
+	tag  byte
+	bits uint64
+}
+
 type cpEntry struct {
 	tag   byte
 	a, b  uint16
 	i32   int32
 	i64   int64
 	bytes []byte
-	key   string
 	text  string
 }
 
@@ -54,19 +63,24 @@ type cpEntry struct {
 // is never returned. Its methods are deterministic for a deterministic call
 // order.
 type ConstantPool struct {
-	entries []cpEntry
-	index   map[string]uint16
+	entries   []cpEntry
+	utf8Index map[string]uint16
+	refIndex  map[cpRefKey]uint16
+	numIndex  map[cpNumKey]uint16
 }
 
 func newConstantPool() *ConstantPool {
-	return &ConstantPool{index: make(map[string]uint16)}
+	return &ConstantPool{
+		utf8Index: make(map[string]uint16),
+		refIndex:  make(map[cpRefKey]uint16),
+	}
 }
 
 // Count returns constant_pool_count, including the unusable zero entry.
 func (p *ConstantPool) Count() int { return len(p.entries) + 1 }
 
-func (p *ConstantPool) add(e cpEntry) (uint16, error) {
-	if index, ok := p.index[e.key]; ok {
+func (p *ConstantPool) addRef(e cpEntry, key cpRefKey) (uint16, error) {
+	if index, ok := p.refIndex[key]; ok {
 		return index, nil
 	}
 	if len(p.entries) >= math.MaxUint16-1 {
@@ -74,28 +88,76 @@ func (p *ConstantPool) add(e cpEntry) (uint16, error) {
 	}
 	p.entries = append(p.entries, e)
 	index := uint16(len(p.entries))
-	p.index[e.key] = index
+	p.refIndex[key] = index
 	return index, nil
 }
 
-// addWide adds a two-slot constant. A long or double occupies index n and the
-// unusable index n+1, so the pool keeps a padding entry for the second slot.
-func (p *ConstantPool) addWide(e cpEntry) (uint16, error) {
-	if index, ok := p.index[e.key]; ok {
-		return index, nil
+func (p *ConstantPool) addNum(e cpEntry, key cpNumKey) (uint16, error) {
+	if p.numIndex != nil {
+		if index, ok := p.numIndex[key]; ok {
+			return index, nil
+		}
+	}
+	if len(p.entries) >= math.MaxUint16-1 {
+		return 0, fmt.Errorf("constant pool limit exceeded: constant_pool_count would exceed 65535")
+	}
+	if p.numIndex == nil {
+		p.numIndex = make(map[cpNumKey]uint16)
+	}
+	p.entries = append(p.entries, e)
+	index := uint16(len(p.entries))
+	p.numIndex[key] = index
+	return index, nil
+}
+
+// addWideNum adds a two-slot numeric constant. A long or double occupies index
+// n and the unusable index n+1, so the pool keeps a padding entry for the
+// second slot.
+func (p *ConstantPool) addWideNum(e cpEntry, key cpNumKey) (uint16, error) {
+	if p.numIndex != nil {
+		if index, ok := p.numIndex[key]; ok {
+			return index, nil
+		}
 	}
 	if len(p.entries)+2 > math.MaxUint16-1 {
 		return 0, fmt.Errorf("constant pool limit exceeded: constant_pool_count would exceed 65535")
 	}
+	if p.numIndex == nil {
+		p.numIndex = make(map[cpNumKey]uint16)
+	}
 	p.entries = append(p.entries, e)
 	index := uint16(len(p.entries))
 	p.entries = append(p.entries, cpEntry{tag: cpPadding})
-	p.index[e.key] = index
+	p.numIndex[key] = index
 	return index, nil
+}
+
+func isPureModifiedUTF8ASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0 || s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // UTF8 adds a CONSTANT_Utf8 encoded as JVM modified UTF-8.
 func (p *ConstantPool) UTF8(value string) (uint16, error) {
+	if isPureModifiedUTF8ASCII(value) {
+		if len(value) > math.MaxUint16 {
+			return 0, fmt.Errorf("modified UTF-8 payload length %d exceeds 65535", len(value))
+		}
+		if index, ok := p.utf8Index[value]; ok {
+			return index, nil
+		}
+		if len(p.entries) >= math.MaxUint16-1 {
+			return 0, fmt.Errorf("constant pool limit exceeded: constant_pool_count would exceed 65535")
+		}
+		p.entries = append(p.entries, cpEntry{tag: cpUTF8, bytes: []byte(value)})
+		index := uint16(len(p.entries))
+		p.utf8Index[value] = index
+		return index, nil
+	}
 	return p.UTF16(utf16.Encode([]rune(value)))
 }
 
@@ -106,8 +168,16 @@ func (p *ConstantPool) UTF16(units []uint16) (uint16, error) {
 	if len(payload) > math.MaxUint16 {
 		return 0, fmt.Errorf("modified UTF-8 payload length %d exceeds 65535", len(payload))
 	}
-	key := "u:" + string(payload)
-	return p.add(cpEntry{tag: cpUTF8, bytes: payload, key: key})
+	if index, ok := p.utf8Index[string(payload)]; ok {
+		return index, nil
+	}
+	if len(p.entries) >= math.MaxUint16-1 {
+		return 0, fmt.Errorf("constant pool limit exceeded: constant_pool_count would exceed 65535")
+	}
+	p.entries = append(p.entries, cpEntry{tag: cpUTF8, bytes: payload})
+	index := uint16(len(p.entries))
+	p.utf8Index[string(payload)] = index
+	return index, nil
 }
 
 // Class adds a CONSTANT_Class. Names use JVM internal form, such as
@@ -120,7 +190,7 @@ func (p *ConstantPool) Class(name string) (uint16, error) {
 	if err != nil {
 		return 0, err
 	}
-	return p.add(cpEntry{tag: cpClass, a: nameIndex, key: "c:" + name, text: name})
+	return p.addRef(cpEntry{tag: cpClass, a: nameIndex, text: name}, cpRefKey{tag: cpClass, a: nameIndex})
 }
 
 // String adds a CONSTANT_String.
@@ -129,7 +199,7 @@ func (p *ConstantPool) String(value string) (uint16, error) {
 	if err != nil {
 		return 0, err
 	}
-	return p.add(cpEntry{tag: cpString, a: utf8Index, key: "s:" + value, text: value})
+	return p.addRef(cpEntry{tag: cpString, a: utf8Index, text: value}, cpRefKey{tag: cpString, a: utf8Index})
 }
 
 // StringUTF16 adds a CONSTANT_String from lossless UTF-16 code units, preserving
@@ -139,28 +209,27 @@ func (p *ConstantPool) StringUTF16(units []uint16) (uint16, error) {
 	if err != nil {
 		return 0, err
 	}
-	key := "su:" + string(p.entries[utf8Index-1].bytes)
-	return p.add(cpEntry{tag: cpString, a: utf8Index, key: key})
+	return p.addRef(cpEntry{tag: cpString, a: utf8Index}, cpRefKey{tag: cpString | 0x80, a: utf8Index})
 }
 
 // Integer adds a CONSTANT_Integer.
 func (p *ConstantPool) Integer(value int32) (uint16, error) {
-	return p.add(cpEntry{tag: cpInteger, i32: value, key: fmt.Sprintf("i:%d", value)})
+	return p.addNum(cpEntry{tag: cpInteger, i32: value}, cpNumKey{tag: cpInteger, bits: uint64(uint32(value))})
 }
 
 // Long adds a CONSTANT_Long.
 func (p *ConstantPool) Long(value int64) (uint16, error) {
-	return p.addWide(cpEntry{tag: cpLong, i64: value, key: fmt.Sprintf("j:%d", value)})
+	return p.addWideNum(cpEntry{tag: cpLong, i64: value}, cpNumKey{tag: cpLong, bits: uint64(value)})
 }
 
 // Float adds a CONSTANT_Float from its IEEE-754 bit pattern.
 func (p *ConstantPool) Float(bits uint32) (uint16, error) {
-	return p.add(cpEntry{tag: cpFloat, i32: int32(bits), key: fmt.Sprintf("f:%08x", bits)})
+	return p.addNum(cpEntry{tag: cpFloat, i32: int32(bits)}, cpNumKey{tag: cpFloat, bits: uint64(bits)})
 }
 
 // Double adds a CONSTANT_Double from its IEEE-754 bit pattern.
 func (p *ConstantPool) Double(bits uint64) (uint16, error) {
-	return p.addWide(cpEntry{tag: cpDouble, i64: int64(bits), key: fmt.Sprintf("d:%016x", bits)})
+	return p.addWideNum(cpEntry{tag: cpDouble, i64: int64(bits)}, cpNumKey{tag: cpDouble, bits: bits})
 }
 
 // NameAndType adds a CONSTANT_NameAndType.
@@ -180,7 +249,7 @@ func (p *ConstantPool) NameAndType(name, descriptor string) (uint16, error) {
 	if err != nil {
 		return 0, err
 	}
-	return p.add(cpEntry{tag: cpNameAndType, a: nameIndex, b: descriptorIndex, key: "n:" + name + "\x00" + descriptor})
+	return p.addRef(cpEntry{tag: cpNameAndType, a: nameIndex, b: descriptorIndex}, cpRefKey{tag: cpNameAndType, a: nameIndex, b: descriptorIndex})
 }
 
 func (p *ConstantPool) member(tag byte, kind, owner, name, descriptor string) (uint16, error) {
@@ -221,7 +290,7 @@ func (p *ConstantPool) member(tag byte, kind, owner, name, descriptor string) (u
 	if err != nil {
 		return 0, err
 	}
-	return p.add(cpEntry{tag: tag, a: classIndex, b: nameTypeIndex, key: kind + ":" + owner + "\x00" + name + "\x00" + descriptor, text: descriptor})
+	return p.addRef(cpEntry{tag: tag, a: classIndex, b: nameTypeIndex, text: descriptor}, cpRefKey{tag: tag, a: classIndex, b: nameTypeIndex})
 }
 
 // Fieldref adds a CONSTANT_Fieldref.
@@ -261,7 +330,7 @@ func (p *ConstantPool) MethodHandle(kind byte, refIndex uint16) (uint16, error) 
 	if !valid {
 		return 0, fmt.Errorf("method handle kind %d does not accept constant pool index %d (tag %d)", kind, refIndex, entry.tag)
 	}
-	return p.add(cpEntry{tag: cpMethodHandle, a: uint16(kind), b: refIndex, key: fmt.Sprintf("mh:%d:%d", kind, refIndex)})
+	return p.addRef(cpEntry{tag: cpMethodHandle, a: uint16(kind), b: refIndex}, cpRefKey{tag: cpMethodHandle, a: uint16(kind), b: refIndex})
 }
 
 // MethodType adds a CONSTANT_MethodType.
@@ -276,7 +345,7 @@ func (p *ConstantPool) MethodType(descriptor string) (uint16, error) {
 	if err != nil {
 		return 0, err
 	}
-	return p.add(cpEntry{tag: cpMethodType, a: descIndex, key: "mt:" + descriptor, text: descriptor})
+	return p.addRef(cpEntry{tag: cpMethodType, a: descIndex, text: descriptor}, cpRefKey{tag: cpMethodType, a: descIndex})
 }
 
 // InvokeDynamic adds a CONSTANT_InvokeDynamic referencing an entry in the
@@ -292,13 +361,12 @@ func (p *ConstantPool) InvokeDynamic(bootstrapMethodAttrIndex uint16, name, desc
 	if err != nil {
 		return 0, err
 	}
-	return p.add(cpEntry{
+	return p.addRef(cpEntry{
 		tag:  cpInvokeDynamic,
 		a:    bootstrapMethodAttrIndex,
 		b:    natIndex,
-		key:  fmt.Sprintf("idy:%d:%s\x00%s", bootstrapMethodAttrIndex, name, descriptor),
 		text: descriptor,
-	})
+	}, cpRefKey{tag: cpInvokeDynamic, a: bootstrapMethodAttrIndex, b: natIndex})
 }
 
 func (p *ConstantPool) entry(index uint16) (cpEntry, error) {
@@ -347,7 +415,26 @@ func (p *ConstantPool) write(dst *byteWriter) error {
 }
 
 func modifiedUTF8(units []uint16) []byte {
-	out := make([]byte, 0, len(units)*3)
+	exactLen := 0
+	for _, unit := range units {
+		switch {
+		case unit == 0:
+			exactLen += 2
+		case unit <= 0x7f:
+			exactLen++
+		case unit <= 0x7ff:
+			exactLen += 2
+		default:
+			exactLen += 3
+		}
+	}
+	out := make([]byte, 0, exactLen)
+	if exactLen == len(units) {
+		for _, unit := range units {
+			out = append(out, byte(unit))
+		}
+		return out
+	}
 	for _, unit := range units {
 		switch {
 		case unit == 0:

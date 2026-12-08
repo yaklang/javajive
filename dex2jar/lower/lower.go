@@ -195,51 +195,61 @@ func classMinVersion(file *model.File, class *model.Class, hierarchy map[string]
 		if method.Code == nil {
 			continue
 		}
-		instructions, err := ir.Decode(method.Code, methodContext(file, class, &method))
-		if err != nil {
-			// Let lowerMethod surface malformed code under the active FailurePolicy.
-			continue
+		methodVersion := version
+		raiseMethod := func(candidate uint16) {
+			if candidate > methodVersion {
+				methodVersion = candidate
+			}
 		}
-		for _, instruction := range instructions {
-			if instruction.Opcode == 0x6f || instruction.Opcode == 0x75 {
-				if int(instruction.Index) < len(file.Methods) {
+		err := ir.ScanOpcodeIndices(method.Code, methodContext(file, class, &method), func(_ uint32, opcode byte, insIndex uint32) bool {
+			if opcode == 0x6f || opcode == 0x75 {
+				if int(insIndex) < len(file.Methods) {
 					if index == nil {
 						index = classHierarchy(file)
 					}
-					if _, isIface, ok := resolveInvokeSuperTarget(class, file.Methods[instruction.Index].Class, index); ok && isIface {
-						raise(classfilebuilder.VersionJava8)
+					if _, isIface, ok := resolveInvokeSuperTarget(class, file.Methods[insIndex].Class, index); ok && isIface {
+						raiseMethod(classfilebuilder.VersionJava8)
 					}
 				}
-				continue
+				return true
 			}
-			if (instruction.Opcode == 0x71 || instruction.Opcode == 0x77) && int(instruction.Index) < len(file.Methods) {
-				if isInterfaceTarget(file.Methods[instruction.Index].Class) {
-					raise(classfilebuilder.VersionJava8)
+			if (opcode == 0x71 || opcode == 0x77) && int(insIndex) < len(file.Methods) {
+				if isInterfaceTarget(file.Methods[insIndex].Class) {
+					raiseMethod(classfilebuilder.VersionJava8)
 				}
-				continue
+				return true
 			}
-			if instruction.Opcode < 0xfa {
-				continue
+			if opcode < 0xfa {
+				return true
 			}
-			raise(classfilebuilder.VersionJava7)
-			switch instruction.Opcode {
+			raiseMethod(classfilebuilder.VersionJava7)
+			switch opcode {
 			case 0xfe:
-				if needsJava8Handle(uint64(instruction.Index)) {
-					raise(classfilebuilder.VersionJava8)
+				if needsJava8Handle(uint64(insIndex)) {
+					raiseMethod(classfilebuilder.VersionJava8)
 				}
 			case 0xfc, 0xfd:
-				if int(instruction.Index) < len(file.CallSites) {
-					cs := file.CallSites[instruction.Index]
+				if int(insIndex) < len(file.CallSites) {
+					cs := file.CallSites[insIndex]
 					if needsJava8Handle(uint64(cs.BootstrapMethodHandle)) {
-						raise(classfilebuilder.VersionJava8)
+						raiseMethod(classfilebuilder.VersionJava8)
 					}
 					for _, arg := range cs.Arguments {
 						if arg.Type == model.ValueMethodHandle && needsJava8Handle(arg.Unsigned) {
-							raise(classfilebuilder.VersionJava8)
+							raiseMethod(classfilebuilder.VersionJava8)
 						}
 					}
 				}
 			}
+			return true
+		})
+		if err != nil {
+			// Let lowerMethod surface malformed code under the active FailurePolicy.
+			continue
+		}
+		raise(methodVersion)
+		if version >= classfilebuilder.VersionJava8 {
+			break
 		}
 	}
 	return version

@@ -670,6 +670,76 @@ func JoinFramesShared(a, b *Frame) (Frame, error) {
 	return joinFrames(a, b, true, true)
 }
 
+// JoinInPlaceShared merges verified frame b into caller-owned frame f in place,
+// unsharing f.Locals / f.Stack at most once across repeated predecessor joins.
+func (f *Frame) JoinInPlaceShared(b *Frame) error {
+	if len(f.Stack) != len(b.Stack) {
+		return invalidf("stack height mismatch %d vs %d", len(f.Stack), len(b.Stack))
+	}
+	if len(f.Locals) != len(b.Locals) || f.stackLimit() != b.stackLimit() || f.ThisClass != b.ThisClass || f.DirectSuperClass != b.DirectSuperClass {
+		return invalidf("frame shape/context mismatch")
+	}
+	f.ThisUninitialized = f.ThisUninitialized || b.ThisUninitialized
+	modifiedLocals := false
+	if len(f.Locals) > 0 && &f.Locals[0] != &b.Locals[0] {
+		for i, t := range f.Locals {
+			bt := b.Locals[i]
+			if t == bt || t.Kind == Top {
+				continue
+			}
+			j, ok := JoinTypes(t, bt)
+			if !ok {
+				j = T(Top)
+			}
+			if j != t {
+				f.unshareLocals()
+				f.Locals[i] = j
+				modifiedLocals = true
+			}
+		}
+	}
+	// A merge may kill one half of a pair; its other half is also unusable.
+	if modifiedLocals {
+		for i, t := range f.Locals {
+			if t.Kind.IsCat2Head() && (i+1 >= len(f.Locals) || !f.Locals[i+1].Equal(TailOf(t))) {
+				f.Locals[i] = T(Top)
+			}
+			if t.Kind.IsTail() && (i == 0 || !t.Equal(TailOf(f.Locals[i-1]))) {
+				f.Locals[i] = T(Top)
+			}
+		}
+	}
+	if len(f.Stack) > 0 && &f.Stack[0] != &b.Stack[0] {
+		for i := 0; i < len(f.Stack); i++ {
+			st := f.Stack[i]
+			bt := b.Stack[i]
+			if st == bt {
+				if st.Kind.IsCat2Head() {
+					i++
+				}
+				continue
+			}
+			j, ok := JoinTypes(st, bt)
+			if !ok || !j.Computational() {
+				return invalidf("incompatible computational stack at %d: %s vs %s", i, st, bt)
+			}
+			if j != st {
+				f.unshareStack()
+				f.Stack[i] = j
+			}
+			if j.Kind.IsCat2Head() {
+				i++
+				tail := TailOf(j)
+				if tail != f.Stack[i] {
+					f.unshareStack()
+					f.Stack[i] = tail
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func joinFrames(a, b *Frame, trusted, shareStack bool) (Frame, error) {
 	if len(a.Stack) != len(b.Stack) {
 		return Frame{}, invalidf("stack height mismatch %d vs %d", len(a.Stack), len(b.Stack))
@@ -691,45 +761,8 @@ func joinFrames(a, b *Frame, trusted, shareStack bool) (Frame, error) {
 	} else {
 		out = a.ShareClone()
 	}
-	out.ThisUninitialized = a.ThisUninitialized || b.ThisUninitialized
-	for i, t := range a.Locals {
-		j, ok := JoinTypes(t, b.Locals[i])
-		if !ok {
-			j = T(Top)
-		}
-		if j != t {
-			out.unshareLocals()
-			out.Locals[i] = j
-		}
-	}
-	// A merge may kill one half of a pair; its other half is also unusable.
-	if !out.localsShared {
-		for i, t := range out.Locals {
-			if t.Kind.IsCat2Head() && (i+1 >= len(out.Locals) || !out.Locals[i+1].Equal(TailOf(t))) {
-				out.Locals[i] = T(Top)
-			}
-			if t.Kind.IsTail() && (i == 0 || !t.Equal(TailOf(out.Locals[i-1]))) {
-				out.Locals[i] = T(Top)
-			}
-		}
-	}
-	for i := 0; i < len(a.Stack); i++ {
-		j, ok := JoinTypes(a.Stack[i], b.Stack[i])
-		if !ok || !j.Computational() {
-			return Frame{}, invalidf("incompatible computational stack at %d: %s vs %s", i, a.Stack[i], b.Stack[i])
-		}
-		if j != a.Stack[i] {
-			out.unshareStack()
-			out.Stack[i] = j
-		}
-		if j.Kind.IsCat2Head() {
-			i++
-			tail := TailOf(j)
-			if tail != a.Stack[i] {
-				out.unshareStack()
-				out.Stack[i] = tail
-			}
-		}
+	if err := out.JoinInPlaceShared(b); err != nil {
+		return Frame{}, err
 	}
 	return out, nil
 }

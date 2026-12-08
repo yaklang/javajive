@@ -169,7 +169,7 @@ func (f *ClassContext) staticImportCallPrefix(owner, member, descriptor, bound s
 			matches++
 		}
 	}
-	if matches != 1 || !f.staticImportScopeClear(member) {
+	if matches != 1 || !f.staticImportScopeClear(member) || member == "yield" {
 		// The method name is already a member here, so a static import is
 		// ambiguous (JLS 6.4.1 / 15.12). When the owner's package root is a type
 		// in scope, the qualified name is also illegal (JLS 6.5.5.1). The single

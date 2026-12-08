@@ -5173,13 +5173,15 @@ func (f *FunctionCallExpression) String(funcCtx *class_context.ClassContext) (so
 func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext) (source string) {
 	if funcCtx.SourceLexicalInvocationReceiver != nil {
 		if receiver, known := funcCtx.SourceLexicalInvocationReceiver(f); known {
-			if args, valid := f.DescriptorArgumentStrings(funcCtx); valid {
-				receiver, events := funcCtx.InvocationReceiverSource(receiver)
-				// A certified empty receiver denotes an unqualified lexical call.
-				if receiver != "" {
-					receiver += "."
+			if receiver != "" || class_context.SafeIdentifier(f.FunctionName) != "yield" {
+				if args, valid := f.DescriptorArgumentStrings(funcCtx); valid {
+					receiver, events := funcCtx.InvocationReceiverSource(receiver)
+					// A certified empty receiver denotes an unqualified lexical call.
+					if receiver != "" {
+						receiver += "."
+					}
+					return receiver + class_context.SafeIdentifier(f.FunctionName) + "(" + strings.Join(args, ",") + ")" + events
 				}
-				return receiver + class_context.SafeIdentifier(f.FunctionName) + "(" + strings.Join(args, ",") + ")" + events
 			}
 		}
 	}
@@ -5268,10 +5270,12 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 	}
 
 	if v, ok := f.Object.(*JavaClassValue); ok {
-		if classType, ok2 := v.Type().RawType().(*types.JavaClass); ok2 && classType.Name == funcCtx.ClassName && f.IsStatic {
+		if classType, ok2 := v.Type().RawType().(*types.JavaClass); ok2 && classType.Name == funcCtx.ClassName && f.IsStatic && functionName != "yield" {
 			// Unqualified static call to a method of the current class (foo() instead of Foo.foo()).
 			// Only valid for static dispatch; an instance call on the current class's own class
 			// literal (Foo.class.getName()) must keep the `Foo.class` receiver, so it falls through.
+			// Never omit the qualifier for 'yield', which is a Java 14+ restricted identifier
+			// (JLS §15.12 forbids unqualified `yield(...)` method invocations).
 			return fmt.Sprintf("%s(%s)", functionName, strings.Join(paramStrs, ","))
 		}
 		if f.IsStatic {

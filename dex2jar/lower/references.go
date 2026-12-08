@@ -598,10 +598,17 @@ func (l *methodLowerer) provablyAssignable(actual, expected string) bool {
 	index := l.classIndex()
 	expectedClass, ok := index[expected]
 	if !ok {
-		// The expected type lives outside the application. Proving the relation
-		// needs the platform classpath the input was verified against, which the
-		// DEX file does not carry; rejecting here would refuse valid code such as
-		// String to CharSequence or IllegalArgumentException to Throwable.
+		// The expected type lives outside the application. When expected is a
+		// known non-interface platform class and actual's complete superclass
+		// chain resolves all the way to java.lang.Object without passing through
+		// expected, JVMS §4.10.1.2 verification rejects the assignment (for
+		// example, an optimizer-pruned uninstantiated class reduced to extending
+		// Object). Unknown external types and platform interfaces stay accepted.
+		if len(expected) > 2 && expected[0] == 'L' && expected[len(expected)-1] == ';' {
+			if _, expectedKnownClass := knownPlatformSuperclass[expected[1:len(expected)-1]]; expectedKnownClass {
+				return l.provablyAssignableToKnownPlatformClass(actual, expected, index)
+			}
+		}
 		return true
 	}
 	if expectedClass.AccessFlags&dexInterface != 0 {
@@ -649,6 +656,33 @@ func (l *methodLowerer) provablyAssignable(actual, expected string) bool {
 		queue = next
 	}
 	return false
+}
+
+func (l *methodLowerer) provablyAssignableToKnownPlatformClass(actual, expected string, index map[string]*model.Class) bool {
+	cur := actual
+	for depth := 0; depth < maxAssignabilityDepth; depth++ {
+		if cur == expected {
+			return true
+		}
+		if cur == "Ljava/lang/Object;" {
+			return false
+		}
+		if appClass, ok := index[cur]; ok {
+			if appClass.Superclass == "" {
+				return false
+			}
+			cur = appClass.Superclass
+			continue
+		}
+		if len(cur) > 2 && cur[0] == 'L' && cur[len(cur)-1] == ';' {
+			if sup, ok := knownPlatformSuperclass[cur[1:len(cur)-1]]; ok {
+				cur = "L" + sup + ";"
+				continue
+			}
+		}
+		return true
+	}
+	return true
 }
 
 func newReferenceState(registers int) referenceState {
