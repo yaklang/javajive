@@ -23,7 +23,7 @@ func TestShippedAnnotationTemplates(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				checkAnnotationRoundTrip(t, raw)
+				checkAnnotationRoundTripWithOptions(t, raw, c3p0FixtureOptions())
 			})
 		}
 	}
