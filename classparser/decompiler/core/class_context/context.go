@@ -1072,7 +1072,8 @@ func (f *ClassContext) ShortTypeName(name string) string {
 }
 
 // binaryNestedNameToSource converts eligible dollar-delimited member names to dotted source
-// names. Empty components and digit-leading components are ineligible.
+// names. Empty components, digit-leading components, and Java keywords or otherwise
+// non-identifier components are ineligible because dotting them yields invalid Java syntax.
 // isAnonymousOrLocalBinaryName identifies the digit-leading components that prevent import.
 func isAnonymousOrLocalBinaryName(className string) bool {
 	for _, p := range strings.Split(className, "$") {
@@ -1089,7 +1090,7 @@ func binaryNestedNameToSource(className string) (string, bool) {
 	}
 	parts := strings.Split(className, "$")
 	for _, p := range parts {
-		if p == "" || (p[0] >= '0' && p[0] <= '9') {
+		if p == "" || SafeIdentifier(p) != p {
 			return className, false
 		}
 	}

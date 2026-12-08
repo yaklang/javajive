@@ -413,6 +413,17 @@ func (f *Frame) storeLocal(idx int, t Type) error {
 	if err := f.ensureLocal(idx + width - 1); err != nil {
 		return err
 	}
+	if (idx == 0 || !f.Locals[idx-1].Kind.IsCat2Head()) && f.Locals[idx].Equal(t) {
+		if width == 1 && (idx+1 >= len(f.Locals) || !f.Locals[idx+1].Kind.IsTail()) {
+			if t.Kind == UninitThis {
+				f.ThisUninitialized = true
+			}
+			return nil
+		}
+		if width == 2 && f.Locals[idx+1].Equal(TailOf(t)) {
+			return nil
+		}
+	}
 	f.unshareLocals()
 	f.invalidatePairAt(idx)
 	if width == 2 {

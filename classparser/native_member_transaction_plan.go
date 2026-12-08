@@ -374,6 +374,9 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 		if name == owner || p.children[name] != nil || p.anonymousUnits[name] != nil || p.enumConstants[name] != nil || p.methodLocals[name] != nil {
 			continue
 		}
+		if !externalCallerNeedsNativeMemberDump(p, object) {
+			continue
+		}
 		reader := z.nativeMemberReader(object)
 		reader.nativeMemberRoot = p
 		if _, err := reader.DumpClass(); err != nil || p.failed {
@@ -410,4 +413,67 @@ func (z *JarFS) finishNativeMemberFamily(prepared *nativeMemberPrepared, lookup 
 	}
 
 	return &nativeMemberCacheEntry{family: p, source: src}
+}
+
+// externalCallerNeedsNativeMemberDump reports whether an external class outside
+// p's lexical ownership can trigger any source-rewrite or family-validation hook
+// when rendered with reader.nativeMemberRoot = p. External callers that only
+// instantiate plain static nested classes (no enclosing receiver rewrite, no
+// constructor access bridges, no private accessor/enum-switch/anonymous-named
+// hook) have zero callbacks wired against p during DumpClass, so re-decompiling
+// them from scratch for each referenced static member family is redundant O(N*M)
+// work.
+func externalCallerNeedsNativeMemberDump(p *nativeMemberFamily, obj *ClassObject) bool {
+	if p == nil || obj == nil {
+		return true
+	}
+	if len(p.getters) > 0 || len(p.retainedAccessors) > 0 || len(p.enumSwitchTables) > 0 || len(p.rootAccessBridges) > 0 {
+		return true
+	}
+	var nonStaticTargets map[string]bool
+	for name, child := range p.children {
+		if child == nil {
+			return true
+		}
+		if len(child.accessBridges) > 0 || p.anonymousNamedAnchor(name) != "" {
+			return true
+		}
+		if !child.static {
+			if nonStaticTargets == nil {
+				nonStaticTargets = map[string]bool{}
+			}
+			nonStaticTargets[name] = true
+		}
+	}
+	for name, dep := range p.allocationDependencies {
+		if dep == nil {
+			return true
+		}
+		if len(dep.accessBridges) > 0 {
+			return true
+		}
+		if !dep.static {
+			if nonStaticTargets == nil {
+				nonStaticTargets = map[string]bool{}
+			}
+			nonStaticTargets[name] = true
+		}
+	}
+	if len(nonStaticTargets) == 0 {
+		return false
+	}
+	for _, constant := range obj.ConstantPool {
+		cls, ok := constant.(*ConstantClassInfo)
+		if !ok || cls == nil {
+			continue
+		}
+		name, known := sourceBridgeUTF8(obj, cls.NameIndex)
+		if !known {
+			return true
+		}
+		if nonStaticTargets[name] {
+			return true
+		}
+	}
+	return false
 }

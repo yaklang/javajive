@@ -5632,7 +5632,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		code = "\n" + c.GetTabString() + "\tthis(" + packCall + ");\n"
 	}
 	writeArguments := func(buffer io.Writer) {
-		methodSourceBuffer.Write([]byte(fmt.Sprintf("(%s)%s", paramsNewStr, exceptions)))
+		dumped.sourceParamsStart = methodSourceBuffer.Len()
+		methodSourceBuffer.WriteByte('(')
+		methodSourceBuffer.WriteString(paramsNewStr)
+		methodSourceBuffer.WriteByte(')')
+		dumped.sourceParamsEnd = methodSourceBuffer.Len()
+		methodSourceBuffer.WriteString(exceptions)
+		dumped.hasSourceHeaderRange = true
 	}
 	// A synthetic access-bridge constructor `C(C$N marker)` whose body decompiled to empty bridges the
 	// PRIVATE no-arg ctor `C()` via `this()` (the trailing anonymous marker only disambiguates the
@@ -5658,11 +5664,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			methodSourceBuffer.Write([]byte(fmt.Sprintf(" {\n%sthis();\n%s}",
 				strings.Repeat("\t", c.TabNumber()+1), strings.Repeat("\t", c.TabNumber()))))
 		} else if code == "" {
+			dumped.sourceBlockStart = methodSourceBuffer.Len() + 1
 			dumped.sourceBodyStart = methodSourceBuffer.Len() + 2
 			dumped.sourceBodyEnd = dumped.sourceBodyStart
 			dumped.hasSourceBodyRange = true
 			methodSourceBuffer.Write([]byte(" {}"))
 		} else {
+			dumped.sourceBlockStart = methodSourceBuffer.Len() + 1
 			methodSourceBuffer.WriteString(" {")
 			dumped.sourceBodyStart = methodSourceBuffer.Len()
 			methodSourceBuffer.WriteString(code)
@@ -5733,8 +5741,14 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		c.UnTab()
 		originCode := annoStr + "\n" + c.GetTabString() + methodSource
 		dumped.code = originCode
+		prefix := len(annoStr) + 1 + len(c.GetTabString())
+		dumped.sourceHeaderStart = prefix
+		if dumped.hasSourceHeaderRange {
+			dumped.sourceParamsStart += prefix
+			dumped.sourceParamsEnd += prefix
+		}
 		if dumped.hasSourceBodyRange {
-			prefix := len(annoStr) + 1 + len(c.GetTabString())
+			dumped.sourceBlockStart += prefix
 			dumped.sourceBodyStart += prefix
 			dumped.sourceBodyEnd += prefix
 		}
@@ -5802,20 +5816,23 @@ type dumpedMethods struct {
 	enumLambdaInitializer        *enumLambdaInitializerReceipt
 	// Only the concrete declaration writer sets these offsets. Class recovery
 	// may edit an unsealed body without parsing or reinterpreting its header.
-	sourceBodyStart, sourceBodyEnd int
-	hasSourceBodyRange             bool
-	parameterNameStamp             *methodParameterNameCacheStamp
-	lambdaParameterBinding         *lambdaParameterBinding
-	sourceRequest                  methodSourceRequest
-	sourceDumper                   *ClassObjectDumper
-	sourceObject                   *ClassObject
-	sourceCacheKey                 string
-	incompleteValue                bool
-	malformedTry                   bool
-	isStub                         bool
-	initializerCode                string
-	checkedEscape                  bool
-	checkedEscapeTemporary         bool
+	sourceHeaderStart, sourceBlockStart int
+	sourceParamsStart, sourceParamsEnd  int
+	hasSourceHeaderRange                bool
+	sourceBodyStart, sourceBodyEnd      int
+	hasSourceBodyRange                  bool
+	parameterNameStamp                  *methodParameterNameCacheStamp
+	lambdaParameterBinding              *lambdaParameterBinding
+	sourceRequest                       methodSourceRequest
+	sourceDumper                        *ClassObjectDumper
+	sourceObject                        *ClassObject
+	sourceCacheKey                      string
+	incompleteValue                     bool
+	malformedTry                        bool
+	isStub                              bool
+	initializerCode                     string
+	checkedEscape                       bool
+	checkedEscapeTemporary              bool
 	// A typed ordinary-NEW throws receipt was consumed by this method's final
 	// publisher. Class recovery must preserve the complete bound declaration.
 	ordinaryConstructorSource *ordinaryConstructorThrowsScope
