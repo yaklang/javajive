@@ -85,13 +85,8 @@ func newValueRegistryImpl(keys []ValueKey, aliases map[ValueKey]ValueKey, counte
 				}
 			}
 		}
-		for range sorted {
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
 		}
 		if err := chargeWork(counter, uint64(len(sorted))); err != nil {
 			return nil, err
@@ -104,20 +99,15 @@ func newValueRegistryImpl(keys []ValueKey, aliases map[ValueKey]ValueKey, counte
 			return nil, err
 		}
 		r := &ValueRegistry{ids: make(map[ValueKey]VarID, len(sorted)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
+		if err := chargeWork(counter, uint64(len(sorted))); err != nil {
+			return nil, err
+		}
 		for _, k := range sorted {
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
 			r.ids[k] = r.next
 			r.next++
 		}
-		for range sorted {
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
 		}
 		return r, nil
 	}
@@ -230,73 +220,129 @@ func registryFor(fn *ssabuild.Function) (*ValueRegistry, error) {
 	return registryForWithCounter(fn, nil)
 }
 
+// packValueKey losslessly packs ValueKey coordinates into a uint64 key when
+// all fields lie within their disjoint bit ranges, avoiding generic struct
+// map hashing on the common path. Out-of-range coordinates fall back to a
+// map[ValueKey]int.
+func packValueKey(k ValueKey) (uint64, bool) {
+	slot := k.Slot + 1
+	aux := k.Aux + 1
+	if k.Domain < 0 || k.Domain > 3 || k.Kind < 0 || k.Kind > 15 || k.PC < 0 || k.PC > 0xffff ||
+		slot < 0 || slot > 0x1fffff || aux < 0 || aux > 0x1fffff {
+		return 0, false
+	}
+	return (uint64(k.Domain) << 62) | (uint64(k.Kind) << 58) | (uint64(k.PC) << 42) | (uint64(slot) << 21) | uint64(aux), true
+}
+
 func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter) (*ValueRegistry, error) {
 	est := len(fn.Instructions) + len(fn.Phis) + 8
 	keys := make([]ValueKey, 0, est)
 	infos := make([]ValueInfo, 0, est)
 	hasInfo := make([]bool, 0, est)
-	keyIdx := make(map[ValueKey]int, est)
+	keyIdxFast := make(map[uint64]int, est)
+	var keyIdxSlow map[ValueKey]int
+	lookupKeyIdx := func(k ValueKey) (int, bool) {
+		if pk, ok := packValueKey(k); ok {
+			idx, found := keyIdxFast[pk]
+			return idx, found
+		}
+		if keyIdxSlow == nil {
+			return 0, false
+		}
+		idx, found := keyIdxSlow[k]
+		return idx, found
+	}
+	setKeyIdx := func(k ValueKey, idx int) {
+		if pk, ok := packValueKey(k); ok {
+			keyIdxFast[pk] = idx
+			return
+		}
+		if keyIdxSlow == nil {
+			keyIdxSlow = make(map[ValueKey]int, 8)
+		}
+		keyIdxSlow[k] = idx
+	}
+	var mutateEpoch uint64
 	addKey := func(k ValueKey) int {
-		if idx, ok := keyIdx[k]; ok {
+		if idx, ok := lookupKeyIdx(k); ok {
 			return idx
 		}
 		idx := len(keys)
-		keyIdx[k] = idx
+		setKeyIdx(k, idx)
 		keys = append(keys, k)
 		infos = append(infos, ValueInfo{})
 		hasInfo = append(hasInfo, false)
+		mutateEpoch++
 		return idx
 	}
 	var aliases map[ValueKey]ValueKey
-	register := func(o ssabuild.Origin, t frametransfer.Type) error {
-		if err := chargeWork(counter, 1); err != nil {
-			return err
-		}
+	register := func(o ssabuild.Origin, t frametransfer.Type) {
 		if !t.Computational() {
-			return nil
+			return
 		}
 		k := OriginKey(o)
-		idx, ok := keyIdx[k]
+		idx, ok := lookupKeyIdx(k)
 		if !ok {
 			idx = len(keys)
-			keyIdx[k] = idx
+			setKeyIdx(k, idx)
 			keys = append(keys, k)
 			infos = append(infos, ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o})
 			hasInfo = append(hasInfo, true)
-			return nil
+			mutateEpoch++
+			return
 		}
 		if hasInfo[idx] {
 			prev := &infos[idx]
 			if prev.Type.Kind == frametransfer.Ref && (t.Kind == frametransfer.UninitNew || t.Kind == frametransfer.UninitThis) {
-				return nil
+				return
 			}
 			if prev.Type.Kind == t.Kind && prev.Type.Class == t.Class && prev.Type.NewPC == t.NewPC && prev.Origin == o {
-				return nil
+				return
 			}
 		}
 		infos[idx] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
 		hasInfo[idx] = true
-		return nil
+		mutateEpoch++
 	}
+	var prevLocals []frametransfer.Type
+	var prevOrig []ssabuild.Origin
+	var prevLocalsEpoch uint64
+	hasPrevLocals := false
 	registerFrame := func(f frametransfer.Frame, o []ssabuild.Origin) error {
-		for i, t := range f.Locals {
-			if i < len(o) {
-				if err := register(o[i], t); err != nil {
-					return err
+		if err := chargeWork(counter, uint64(len(f.Locals)+len(f.Stack))); err != nil {
+			return err
+		}
+		startEpoch := mutateEpoch
+		nLoc := len(f.Locals)
+		canReusePrev := hasPrevLocals && mutateEpoch == prevLocalsEpoch && nLoc == len(prevLocals) && len(o) >= nLoc && len(prevOrig) >= nLoc
+		if canReusePrev && nLoc > 0 && &f.Locals[0] == &prevLocals[0] && &o[0] == &prevOrig[0] {
+			// Exact same backing locals and origins as the previous clean frame,
+			// and infos has not mutated since; every local registration is a no-op.
+		} else if canReusePrev {
+			for i, t := range f.Locals {
+				if mutateEpoch == prevLocalsEpoch && o[i] == prevOrig[i] && t.Equal(prevLocals[i]) {
+					continue
 				}
-			} else if err := chargeWork(counter, 1); err != nil {
-				return err
+				register(o[i], t)
+			}
+		} else {
+			for i, t := range f.Locals {
+				if i < len(o) {
+					register(o[i], t)
+				}
 			}
 		}
 		for i, t := range f.Stack {
-			j := len(f.Locals) + i
+			j := nLoc + i
 			if j < len(o) {
-				if err := register(o[j], t); err != nil {
-					return err
-				}
-			} else if err := chargeWork(counter, 1); err != nil {
-				return err
+				register(o[j], t)
 			}
+		}
+		if mutateEpoch == startEpoch && len(o) >= nLoc {
+			prevLocals = f.Locals
+			prevOrig = o
+			prevLocalsEpoch = mutateEpoch
+			hasPrevLocals = true
 		}
 		return nil
 	}
@@ -328,20 +374,24 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		if err := registerFrame(v.Before, v.BeforeOrigins); err != nil {
 			return nil, err
 		}
-		for _, o := range v.Uses {
-			if err := chargeWork(counter, 1); err != nil {
+		if len(v.Uses) > 0 {
+			if err := chargeWork(counter, uint64(len(v.Uses))); err != nil {
 				return nil, err
 			}
-			if o.Kind != ssabuild.OriginTop {
-				addKey(OriginKey(o))
+			for _, o := range v.Uses {
+				if o.Kind != ssabuild.OriginTop {
+					addKey(OriginKey(o))
+				}
 			}
 		}
-		for _, o := range v.Results {
-			if err := chargeWork(counter, 1); err != nil {
+		if len(v.Results) > 0 {
+			if err := chargeWork(counter, uint64(len(v.Results))); err != nil {
 				return nil, err
 			}
-			if o.Kind != ssabuild.OriginTop {
-				addKey(OriginKey(o))
+			for _, o := range v.Results {
+				if o.Kind != ssabuild.OriginTop {
+					addKey(OriginKey(o))
+				}
 			}
 		}
 	}
@@ -349,19 +399,17 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		return nil, err
 	}
 	if len(fn.Phis) == 0 {
-		for range fn.Blocks {
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
+		if err := chargeWork(counter, uint64(len(fn.Blocks))); err != nil {
+			return nil, err
 		}
 	} else {
 		seenPhi := make(map[ssabuild.ValueID]struct{}, len(fn.Phis))
 		aliases = make(map[ValueKey]ValueKey, len(fn.Phis))
 		blockByID := make(map[methodir.BlockID]*ssabuild.BlockFrame, len(fn.Blocks))
+		if err := chargeWork(counter, uint64(len(fn.Blocks))); err != nil {
+			return nil, err
+		}
 		for i := range fn.Blocks {
-			if err := chargeWork(counter, 1); err != nil {
-				return nil, err
-			}
 			b := &fn.Blocks[i]
 			if _, found := blockByID[b.ID]; !found {
 				blockByID[b.ID] = b
@@ -397,26 +445,28 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			pIdx := addKey(pk)
 			infos[pIdx] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width()}
 			hasInfo[pIdx] = true
-			for _, op := range p.Operands {
-				if err := chargeWork(counter, 1); err != nil {
+			if len(p.Operands) > 0 {
+				if err := chargeWork(counter, uint64(len(p.Operands))); err != nil {
 					return nil, err
 				}
-				if op.Origin.Kind == ssabuild.OriginTop {
-					return nil, fmt.Errorf("invalid_input: phi %d has top operand", p.ID)
-				}
-				k := OriginKey(op.Origin)
-				oIdx := addKey(k)
-				if !hasInfo[oIdx] {
-					infos[oIdx] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width(), Origin: op.Origin}
-					hasInfo[oIdx] = true
+				for _, op := range p.Operands {
+					if op.Origin.Kind == ssabuild.OriginTop {
+						return nil, fmt.Errorf("invalid_input: phi %d has top operand", p.ID)
+					}
+					k := OriginKey(op.Origin)
+					oIdx := addKey(k)
+					if !hasInfo[oIdx] {
+						infos[oIdx] = ValueInfo{Type: p.Type.DropValue(), Width: p.Type.Width(), Origin: op.Origin}
+						hasInfo[oIdx] = true
+					}
 				}
 			}
 		}
 	}
+	if err := chargeWork(counter, uint64(len(keys))); err != nil {
+		return nil, err
+	}
 	for _, k := range keys {
-		if err := chargeWork(counter, 1); err != nil {
-			return nil, err
-		}
 		if k.Domain == 0 && k.Kind == int(ssabuild.OriginPhi) {
 			if _, ok := aliases[k]; !ok {
 				return nil, fmt.Errorf("invalid_input: phi use has no definition %+v", k)
@@ -428,21 +478,22 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		return nil, err
 	}
 	// Definition metadata wins over aliased incoming/use metadata.
+	if err := chargeWork(counter, uint64(len(keys))); err != nil {
+		return nil, err
+	}
 	for i, k := range keys {
-		if err := chargeWork(counter, 1); err != nil {
-			return nil, err
-		}
 		if hasInfo[i] {
 			id, _ := r.Lookup(k)
 			r.Info[id] = infos[i]
 		}
 	}
+	if err := chargeWork(counter, uint64(len(fn.Phis))); err != nil {
+		return nil, err
+	}
 	for _, p := range fn.Phis {
-		if err := chargeWork(counter, 1); err != nil {
-			return nil, err
-		}
 		id, _ := r.Phi(p)
-		r.Info[id] = infos[keyIdx[PhiKey(p)]]
+		idx, _ := lookupKeyIdx(PhiKey(p))
+		r.Info[id] = infos[idx]
 	}
 	return r, nil
 }

@@ -202,10 +202,18 @@ type Method struct {
 	// and the receiver). Per-instruction categories live in Categories.
 	RegisterTypes []Category
 	// Categories is a flat table of value categories, indexed by
-	// instruction*CategoryStride + register. It is the category of that register
-	// immediately before the instruction executes.
+	// instruction*CategoryStride + register. When compact interned tables
+	// (categoryPool + categoryIDs16/categoryIDs32) are populated, CategoryAt
+	// reads from those pointer-free tables instead of retaining a dense
+	// []Category slice.
 	Categories     []Category
 	CategoryStride int
+	categoryPool   []Category
+	categoryIDs16  []uint16
+	categoryIDs32  []uint32
+	// WideRegisters reports whether register r ever held a 2-word category at
+	// any instruction in the method.
+	WideRegisters []bool
 	// Definitions records the category each instruction writes, if any.
 	Definitions []Definition
 	Allocations []Allocation
@@ -218,8 +226,10 @@ type Method struct {
 	// exceptionTypes maps a handler address to the catch type DEX dispatches to
 	// it. move-exception binds the caught value with that type.
 	exceptionTypes map[uint32]string
-	// demands records the categories each instruction requires of its operands.
-	demands [][]demand
+	// demands records the categories each instruction requires of its operands,
+	// backed by demandSlab to avoid per-instruction slice allocations.
+	demands    [][]demand
+	demandSlab []demand
 	// blockByInstruction provides constant-time instruction-to-block lookup for
 	// allocation shape checks.
 	blockByInstruction []int

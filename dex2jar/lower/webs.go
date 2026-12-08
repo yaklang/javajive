@@ -199,7 +199,13 @@ func (l *methodLowerer) assignWebs() bool {
 			widths[r] = 2
 		}
 	}
-	if stride := l.method.CategoryStride; stride > 0 {
+	if len(l.method.WideRegisters) > 0 {
+		for r, wide := range l.method.WideRegisters {
+			if wide && r < registerCount {
+				widths[r] = 2
+			}
+		}
+	} else if stride := l.method.CategoryStride; stride > 0 {
 		for offset, cat := range l.method.Categories {
 			if cat.Kind.Words() == 2 {
 				if r := offset % stride; r < registerCount {
@@ -211,10 +217,14 @@ func (l *methodLowerer) assignWebs() bool {
 
 	pinned := make([]bool, registerCount)
 	unreachableTouched := make([]bool, registerCount)
-	constructors := make(map[int]ir.Allocation)
-	for _, alloc := range l.method.Allocations {
-		for _, site := range alloc.Constructors {
-			constructors[site] = alloc
+	var constructors map[int]*ir.Allocation
+	if len(l.method.Allocations) > 0 {
+		constructors = make(map[int]*ir.Allocation, len(l.method.Allocations))
+		for ai := range l.method.Allocations {
+			alloc := &l.method.Allocations[ai]
+			for _, site := range alloc.Constructors {
+				constructors[site] = alloc
+			}
 		}
 	}
 
@@ -283,17 +293,22 @@ func (l *methodLowerer) assignWebs() bool {
 		entryDefByReg[p.reg] = id
 	}
 
-	instDefID := make(map[regUseKey]int)
-	defByInsn := make(map[int]int)
+	instDefID := make(map[regUseKey]int, len(l.method.Instructions))
+	defByInsn := make([]int, len(l.method.Instructions))
+	for i := range defByInsn {
+		defByInsn[i] = -1
+	}
 	for _, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
 		}
 		for _, idx := range block.Instructions {
-			if _, initializes := constructors[idx]; initializes {
-				// Initialization changes the verifier type in place. Every
-				// alias retains the reaching definition of its own register.
-				continue
+			if constructors != nil {
+				if _, initializes := constructors[idx]; initializes {
+					// Initialization changes the verifier type in place. Every
+					// alias retains the reaching definition of its own register.
+					continue
+				}
 			}
 			_, effDefs := l.method.EffectsAt(idx)
 			var r uint16
@@ -374,8 +389,8 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 	transferBits := func(idx int, state []uint64) {
-		d, ok := defByInsn[idx]
-		if !ok {
+		d := defByInsn[idx]
+		if d < 0 {
 			return
 		}
 		base := defs[d].reg
@@ -400,8 +415,8 @@ func (l *methodLowerer) assignWebs() bool {
 		pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
 		gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
 		for _, idx := range block.Instructions {
-			d, ok := defByInsn[idx]
-			if !ok {
+			d := defByInsn[idx]
+			if d < 0 {
 				continue
 			}
 			base := defs[d].reg
@@ -504,7 +519,7 @@ func (l *methodLowerer) assignWebs() bool {
 						}
 					}
 				}
-				if d, ok := defByInsn[insnIdx]; ok {
+				if d := defByInsn[insnIdx]; d >= 0 {
 					base := defs[d].reg
 					if base > 0 {
 						if tmpPass[base-1] == passAll {
@@ -723,7 +738,7 @@ func (l *methodLowerer) assignWebs() bool {
 		return ra
 	}
 
-	useWebDef := make(map[regUseKey]int)
+	useWebDef := make(map[regUseKey]int, len(l.method.Instructions))
 	st := make([]uint64, totalWords)
 	for blockIdx, block := range l.method.Blocks {
 		if !block.Reachable {

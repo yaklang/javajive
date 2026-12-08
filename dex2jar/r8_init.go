@@ -45,22 +45,44 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 	synthesized := make(map[string]bool)
 	fileIndexes := make(map[*model.File]*r8FileIndex, len(app.Files))
 
+	type r8MethodSlot struct {
+		fileIdx   int
+		classIdx  int
+		methodIdx int
+		virtual   bool
+	}
+	noSites := make(map[r8MethodSlot]struct{})
+
 	for pass := 0; pass < 4; pass++ {
 		changedInPass := false
-		for _, f := range app.Files {
+		for fi, f := range app.Files {
 			if f == nil {
 				continue
 			}
 			for ci := range f.Classes {
 				c := &f.Classes[ci]
-				for mi := range c.DirectMethods {
-					if r8PatchMethod(f, c, &c.DirectMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags) {
+				for mi := 0; mi < len(c.DirectMethods); mi++ {
+					slot := r8MethodSlot{fileIdx: fi, classIdx: ci, methodIdx: mi}
+					if _, skip := noSites[slot]; skip {
+						continue
+					}
+					changed, hasSites := r8PatchMethod(f, c, &c.DirectMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags)
+					if changed {
 						changedInPass = true
+					} else if !hasSites {
+						noSites[slot] = struct{}{}
 					}
 				}
-				for mi := range c.VirtualMethods {
-					if r8PatchMethod(f, c, &c.VirtualMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags) {
+				for mi := 0; mi < len(c.VirtualMethods); mi++ {
+					slot := r8MethodSlot{fileIdx: fi, classIdx: ci, methodIdx: mi, virtual: true}
+					if _, skip := noSites[slot]; skip {
+						continue
+					}
+					changed, hasSites := r8PatchMethod(f, c, &c.VirtualMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags)
+					if changed {
 						changedInPass = true
+					} else if !hasSites {
+						noSites[slot] = struct{}{}
 					}
 				}
 			}
@@ -142,6 +164,89 @@ func hasRawInitInvoke(code *model.Code, methods []model.MethodID) bool {
 	return false
 }
 
+// hasPotentialR8InitCandidate is a sound, zero-allocation raw code-unit filter:
+// it returns false only when no <init> invocation in code can target a proper
+// ancestor of either c.Superclass (for instance constructors) or any new-instance
+// type allocated in the method.
+func hasPotentialR8InitCandidate(
+	f *model.File,
+	c *model.Class,
+	code *model.Code,
+	isCtor bool,
+	hierarchy map[string]*model.Class,
+) bool {
+	if len(code.PatchedMethods) > 0 {
+		return true
+	}
+	words := code.Instructions
+	limit := len(words) - 1
+	var calleeBuf [16]string
+	callees := calleeBuf[:0]
+	for i := 0; i < limit; i++ {
+		op := words[i] & 0xff
+		if op != 0x70 && op != 0x76 {
+			continue
+		}
+		mIdx := int(words[i+1])
+		if mIdx >= len(f.Methods) {
+			continue
+		}
+		callee := f.Methods[mIdx]
+		if callee.Name != "<init>" || int(callee.ProtoIndex) >= len(f.Protos) {
+			continue
+		}
+		cls := callee.Class
+		if isCtor && cls != c.Descriptor && cls != c.Superclass && isProperAncestor(c.Superclass, cls, hierarchy) {
+			return true
+		}
+		seen := false
+		for _, prev := range callees {
+			if prev == cls {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			callees = append(callees, cls)
+		}
+	}
+	if len(callees) == 0 {
+		return false
+	}
+	var newBuf [16]string
+	seenNew := newBuf[:0]
+	for i := 0; i < limit; i++ {
+		if words[i]&0xff != 0x22 {
+			continue
+		}
+		tIdx := int(words[i+1])
+		if tIdx >= len(f.Types) {
+			continue
+		}
+		desc := f.Types[tIdx].Descriptor
+		if desc == "" {
+			continue
+		}
+		dup := false
+		for _, prev := range seenNew {
+			if prev == desc {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		seenNew = append(seenNew, desc)
+		for _, calleeClass := range callees {
+			if desc != calleeClass && isProperAncestor(desc, calleeClass, hierarchy) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type r8PatchSite struct {
 	offset        uint32
 	desiredTarget string
@@ -159,19 +264,19 @@ func r8PatchMethod(
 	fileIndexes map[*model.File]*r8FileIndex,
 	synthesized map[string]bool,
 	diags *[]ConversionDiagnostic,
-) bool {
+) (bool, bool) {
 	if m == nil || m.Code == nil {
-		return false
+		return false, false
 	}
-	if !hasRawInitInvoke(m.Code, f.Methods) {
-		return false
+	isCtor := m.Method.Name == "<init>" && m.AccessFlags&r8DexStatic == 0 && m.Code.InsSize <= m.Code.RegistersSize
+	if !hasPotentialR8InitCandidate(f, c, m.Code, isCtor, hierarchy) {
+		return false, false
 	}
 	ctx := ir.Context{Entry: f.Entry, Class: c.Descriptor, Method: m.Method.Name}
 	insns, err := ir.Decode(m.Code, ctx)
 	if err != nil || len(insns) == 0 {
-		return false
+		return false, false
 	}
-	isCtor := m.Method.Name == "<init>" && m.AccessFlags&r8DexStatic == 0 && m.Code.InsSize <= m.Code.RegistersSize
 	hasCandidate := false
 	for i := range insns {
 		op := insns[i].Opcode
@@ -184,12 +289,12 @@ func r8PatchMethod(
 		}
 	}
 	if !hasCandidate {
-		return false
+		return false, false
 	}
 
 	sites := findR8PatchSites(f, c, m, insns, isCtor, hierarchy)
 	if len(sites) == 0 {
-		return false
+		return false, false
 	}
 
 	clonedCode := false
@@ -233,7 +338,7 @@ func r8PatchMethod(
 		}
 		changed = true
 	}
-	return changed
+	return changed, true
 }
 
 func findR8PatchSites(
@@ -602,10 +707,9 @@ func isProperAncestor(subDesc, ancDesc string, hierarchy map[string]*model.Class
 	if ancDesc == "Ljava/lang/Object;" {
 		return true
 	}
-	visited := make(map[string]bool, 8)
 	cur := subDesc
-	for cur != "" && !visited[cur] && len(visited) < 128 {
-		visited[cur] = true
+	slow := subDesc
+	for steps := 0; cur != "" && steps < 128; steps++ {
 		sup, ok := superclassOf(cur, hierarchy)
 		if !ok {
 			return false
@@ -614,6 +718,12 @@ func isProperAncestor(subDesc, ancDesc string, hierarchy map[string]*model.Class
 			return true
 		}
 		cur = sup
+		if steps&1 == 1 {
+			slow, _ = superclassOf(slow, hierarchy)
+			if cur == slow {
+				return false
+			}
+		}
 	}
 	return false
 }

@@ -29,8 +29,8 @@ type methodLowerer struct {
 	addressLabels      map[uint32]*classfilebuilder.Label
 	index              int
 	endLabel           *classfilebuilder.Label
-	allocationByNew    map[int]ir.Allocation
-	allocationByCtor   map[int]ir.Allocation
+	allocationByNew    map[int]*ir.Allocation
+	allocationByCtor   map[int]*ir.Allocation
 	allocationAliasOps map[int]bool
 	registerDescriptor []string
 	// homeSlots maps a DEX register to the JVM local where its value starts.
@@ -115,15 +115,35 @@ func (l *methodLowerer) lower() error {
 		return methodDiagnostic(l.method.Context, nil, "locals", err)
 	}
 	l.index = -1
-	l.labelOp = make(map[*classfilebuilder.Label]int, len(l.method.Instructions)*3+len(l.method.Blocks)+16)
-	l.insnStartLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
-	l.insnThrowEndLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
-	l.insnEndLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
+	var needsTryLabel []bool
+	tryLabelCount := 0
+	if len(l.method.Code.Tries) > 0 {
+		needsTryLabel = make([]bool, len(l.method.Instructions))
+		for i := range l.method.Instructions {
+			insn := &l.method.Instructions[i]
+			if !ir.MayThrow(insn.Opcode) && insn.Opcode != 0x0d {
+				continue
+			}
+			off := insn.Offset
+			for ti := range l.method.Code.Tries {
+				tr := &l.method.Code.Tries[ti]
+				if off >= tr.StartAddress && off < tr.StartAddress+uint32(tr.InstructionCount) {
+					needsTryLabel[i] = true
+					tryLabelCount++
+					break
+				}
+			}
+		}
+		if tryLabelCount > 0 {
+			l.insnStartLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
+			l.insnThrowEndLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
+			l.insnEndLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
+		}
+	}
 	l.labels = make(map[uint32]*classfilebuilder.Label, len(l.method.Blocks))
 	for _, block := range l.method.Blocks {
 		l.labels[block.Start] = l.code.NewLabel()
 	}
-	l.allocationNewLabels = make(map[uint32]*classfilebuilder.Label)
 	l.registerDescriptor = make([]string, len(l.method.RegisterTypes))
 	for register, category := range l.method.RegisterTypes {
 		l.registerDescriptor[register] = category.Descriptor
@@ -131,21 +151,33 @@ func (l *methodLowerer) lower() error {
 	l.delegationIndex = -1
 	l.delegationSites = nil
 	l.deferredByDelegation = nil
-	l.allocationAliasOps = make(map[int]bool)
-	for _, allocation := range l.method.Allocations {
-		l.allocationByNew[allocation.NewInstruction] = allocation
-		for _, site := range allocation.Constructors {
-			l.allocationByCtor[site] = allocation
-		}
-		if allocation.Fused {
-			for index := allocation.NewInstruction + 1; index < allocation.Constructor; index++ {
-				l.allocationAliasOps[index] = true
+	if len(l.method.Allocations) > 0 {
+		l.allocationByNew = make(map[int]*ir.Allocation, len(l.method.Allocations))
+		l.allocationByCtor = make(map[int]*ir.Allocation, len(l.method.Allocations))
+		for ai := range l.method.Allocations {
+			allocation := &l.method.Allocations[ai]
+			l.allocationByNew[allocation.NewInstruction] = allocation
+			for _, site := range allocation.Constructors {
+				l.allocationByCtor[site] = allocation
 			}
-		} else {
-			l.allocationNewLabels[allocation.ID] = l.code.NewLabel()
-		}
-		if err := l.validateAllocationCFG(allocation); err != nil {
-			return err
+			if allocation.Fused {
+				if allocation.NewInstruction+1 < allocation.Constructor {
+					if l.allocationAliasOps == nil {
+						l.allocationAliasOps = make(map[int]bool)
+					}
+					for index := allocation.NewInstruction + 1; index < allocation.Constructor; index++ {
+						l.allocationAliasOps[index] = true
+					}
+				}
+			} else {
+				if l.allocationNewLabels == nil {
+					l.allocationNewLabels = make(map[uint32]*classfilebuilder.Label)
+				}
+				l.allocationNewLabels[allocation.ID] = l.code.NewLabel()
+			}
+			if err := l.validateAllocationCFG(*allocation); err != nil {
+				return err
+			}
 		}
 	}
 	if err := l.validateMoveResults(); err != nil {
@@ -166,14 +198,18 @@ func (l *methodLowerer) lower() error {
 		return nil
 	}
 	l.prepareAddressLabels()
+	l.labelOp = make(map[*classfilebuilder.Label]int, len(l.method.Blocks)+len(l.addressLabels)+tryLabelCount*2+16)
 	if err := l.assignDeferredTemps(); err != nil {
 		return err
 	}
-	deferred := make(map[int]*deferredStore, len(l.deferredStores))
-	l.deferredInsn = make(map[int]bool, len(l.deferredStores))
-	for index := range l.deferredStores {
-		deferred[l.deferredStores[index].index] = &l.deferredStores[index]
-		l.deferredInsn[l.deferredStores[index].index] = true
+	var deferred map[int]*deferredStore
+	if len(l.deferredStores) > 0 {
+		deferred = make(map[int]*deferredStore, len(l.deferredStores))
+		l.deferredInsn = make(map[int]bool, len(l.deferredStores))
+		for index := range l.deferredStores {
+			deferred[l.deferredStores[index].index] = &l.deferredStores[index]
+			l.deferredInsn[l.deferredStores[index].index] = true
+		}
 	}
 	l.canonicalClinit = l.detectCanonicalEnumClinitBacking()
 	l.detectCanonicalEnumClinitConstSpans()
@@ -213,27 +249,33 @@ func (l *methodLowerer) lower() error {
 				startLabel := l.addressLabels[instruction.Offset]
 				if startLabel != nil && startLabel != l.labels[block.Start] {
 					l.markLabel(startLabel)
-				} else if startLabel == nil {
-					startLabel = l.code.NewLabel()
-					l.markLabel(startLabel)
 				}
-				l.insnStartLabel[index] = startLabel
-				l.insnEndLabel[index] = startLabel
+				if needsTryLabel != nil && needsTryLabel[index] {
+					if startLabel == nil {
+						startLabel = l.code.NewLabel()
+						l.markLabel(startLabel)
+					}
+					l.insnStartLabel[index] = startLabel
+					l.insnEndLabel[index] = startLabel
+				}
 			}
 			continue
 		}
 		for _, index := range block.Instructions {
 			instruction := &l.method.Instructions[index]
+			wantTry := needsTryLabel != nil && needsTryLabel[index]
 			// A deferred store still owns its address: debug data may reference
 			// it, and an unmarked label would fail class assembly.
 			startLabel := l.addressLabels[instruction.Offset]
 			if startLabel != nil && startLabel != l.labels[block.Start] {
 				l.markLabel(startLabel)
-			} else if startLabel == nil {
+			} else if startLabel == nil && wantTry {
 				startLabel = l.code.NewLabel()
 				l.markLabel(startLabel)
 			}
-			l.insnStartLabel[index] = startLabel
+			if wantTry {
+				l.insnStartLabel[index] = startLabel
+			}
 			if span := l.canonicalClinitConsts[index]; span != nil {
 				if err := l.emitCanonicalEnumConstSpan(span); err != nil {
 					return err
@@ -269,9 +311,11 @@ func (l *methodLowerer) lower() error {
 					}
 				}
 			}
-			endLabel := l.code.NewLabel()
-			l.markLabel(endLabel)
-			l.insnEndLabel[index] = endLabel
+			if wantTry {
+				endLabel := l.code.NewLabel()
+				l.markLabel(endLabel)
+				l.insnEndLabel[index] = endLabel
+			}
 		}
 	}
 	l.index = -1
@@ -345,7 +389,13 @@ func (l *methodLowerer) assignHomesLegacy() error {
 			widths[register] = 2
 		}
 	}
-	if stride := l.method.CategoryStride; stride > 0 {
+	if len(l.method.WideRegisters) > 0 {
+		for register, wide := range l.method.WideRegisters {
+			if wide && register < registerCount {
+				widths[register] = 2
+			}
+		}
+	} else if stride := l.method.CategoryStride; stride > 0 {
 		for offset, category := range l.method.Categories {
 			if category.Kind.Words() == 2 {
 				if register := offset % stride; register < registerCount {
@@ -1062,16 +1112,16 @@ func (l *methodLowerer) emitInstruction(index int) error {
 		if allocation.Fused {
 			return nil
 		}
-		return l.emitAllocationNew(instruction, allocation)
+		return l.emitAllocationNew(instruction, *allocation)
 	}
 	if l.allocationAliasOps[index] {
 		return nil
 	}
 	if allocation, ok := l.allocationByCtor[index]; ok {
 		if allocation.Fused {
-			return l.emitAllocationFused(instruction, allocation)
+			return l.emitAllocationFused(instruction, *allocation)
 		}
-		return l.emitAllocationCtor(instruction, allocation)
+		return l.emitAllocationCtor(instruction, *allocation)
 	}
 	switch {
 	case instruction.Opcode == 0x00:

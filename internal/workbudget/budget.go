@@ -39,6 +39,92 @@ const (
 	CounterIntermediateBytes Counter = "intermediate_bytes"
 )
 
+const (
+	idxInputBytes = iota
+	idxReadBytes
+	idxReadOps
+	idxParseItems
+	idxGraphScans
+	idxGraphEdges
+	idxSetElementWork
+	idxAnalysisUpdates
+	idxRequestWork
+	idxOutputBytes
+	idxDiagnostics
+	idxASTDepth
+	idxArchiveEntries
+	idxArchiveEntryBytes
+	idxArchiveTotalBytes
+	idxArchiveDepth
+	idxNodeCopies
+	idxIntermediateBytes
+	numKnownCounters
+)
+
+var knownCounterNames = [numKnownCounters]Counter{
+	idxInputBytes:        CounterInputBytes,
+	idxReadBytes:         CounterReadBytes,
+	idxReadOps:           CounterReadOps,
+	idxParseItems:        CounterParseItems,
+	idxGraphScans:        CounterGraphScans,
+	idxGraphEdges:        CounterGraphEdges,
+	idxSetElementWork:    CounterSetElementWork,
+	idxAnalysisUpdates:   CounterAnalysisUpdates,
+	idxRequestWork:       CounterRequestWork,
+	idxOutputBytes:       CounterOutputBytes,
+	idxDiagnostics:       CounterDiagnostics,
+	idxASTDepth:          CounterASTDepth,
+	idxArchiveEntries:    CounterArchiveEntries,
+	idxArchiveEntryBytes: CounterArchiveEntryBytes,
+	idxArchiveTotalBytes: CounterArchiveTotalBytes,
+	idxArchiveDepth:      CounterArchiveDepth,
+	idxNodeCopies:        CounterNodeCopies,
+	idxIntermediateBytes: CounterIntermediateBytes,
+}
+
+func knownCounterIndex(c Counter) int {
+	switch c {
+	case CounterInputBytes:
+		return idxInputBytes
+	case CounterReadBytes:
+		return idxReadBytes
+	case CounterReadOps:
+		return idxReadOps
+	case CounterParseItems:
+		return idxParseItems
+	case CounterGraphScans:
+		return idxGraphScans
+	case CounterGraphEdges:
+		return idxGraphEdges
+	case CounterSetElementWork:
+		return idxSetElementWork
+	case CounterAnalysisUpdates:
+		return idxAnalysisUpdates
+	case CounterRequestWork:
+		return idxRequestWork
+	case CounterOutputBytes:
+		return idxOutputBytes
+	case CounterDiagnostics:
+		return idxDiagnostics
+	case CounterASTDepth:
+		return idxASTDepth
+	case CounterArchiveEntries:
+		return idxArchiveEntries
+	case CounterArchiveEntryBytes:
+		return idxArchiveEntryBytes
+	case CounterArchiveTotalBytes:
+		return idxArchiveTotalBytes
+	case CounterArchiveDepth:
+		return idxArchiveDepth
+	case CounterNodeCopies:
+		return idxNodeCopies
+	case CounterIntermediateBytes:
+		return idxIntermediateBytes
+	default:
+		return -1
+	}
+}
+
 const intermediateOutputFactor int64 = 8
 
 func intermediateLimit(l Limits) int64 {
@@ -167,22 +253,72 @@ func Is(err error) bool {
 
 // Budget is request-scoped, concurrency-safe, and not reset per method.
 type Budget struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	limits  Limits
-	used    map[Counter]int64
-	nesting map[Counter]int64
-	err     error
-	failed  atomic.Bool
+	mu            sync.Mutex
+	ctx           context.Context
+	limits        Limits
+	knownUsed     [numKnownCounters]int64
+	knownUsedMask uint32
+	knownNesting  [numKnownCounters]int64
+	extraUsed     map[Counter]int64
+	extraNesting  map[Counter]int64
+	err           error
+	failed        atomic.Bool
 }
 
 func New(ctx context.Context, limits Limits) *Budget {
 	return &Budget{
-		ctx:     ctx,
-		limits:  limits,
-		used:    make(map[Counter]int64, 8),
-		nesting: map[Counter]int64{},
+		ctx:    ctx,
+		limits: limits,
 	}
+}
+
+func (b *Budget) getUsedLocked(c Counter) int64 {
+	if idx := knownCounterIndex(c); idx >= 0 {
+		return b.knownUsed[idx]
+	}
+	return b.extraUsed[c]
+}
+
+func (b *Budget) setUsedLocked(c Counter, v int64) {
+	if idx := knownCounterIndex(c); idx >= 0 {
+		b.knownUsed[idx] = v
+		b.knownUsedMask |= uint32(1) << uint(idx)
+		return
+	}
+	if b.extraUsed == nil {
+		b.extraUsed = make(map[Counter]int64, 4)
+	}
+	b.extraUsed[c] = v
+}
+
+func (b *Budget) addUsedLocked(c Counter, delta int64) {
+	if idx := knownCounterIndex(c); idx >= 0 {
+		b.knownUsed[idx] += delta
+		b.knownUsedMask |= uint32(1) << uint(idx)
+		return
+	}
+	if b.extraUsed == nil {
+		b.extraUsed = make(map[Counter]int64, 4)
+	}
+	b.extraUsed[c] += delta
+}
+
+func (b *Budget) getNestingLocked(c Counter) int64 {
+	if idx := knownCounterIndex(c); idx >= 0 {
+		return b.knownNesting[idx]
+	}
+	return b.extraNesting[c]
+}
+
+func (b *Budget) setNestingLocked(c Counter, v int64) {
+	if idx := knownCounterIndex(c); idx >= 0 {
+		b.knownNesting[idx] = v
+		return
+	}
+	if b.extraNesting == nil {
+		b.extraNesting = make(map[Counter]int64, 4)
+	}
+	b.extraNesting[c] = v
 }
 
 // HasReadLimits reports whether this budget enforces any classfile read/parse
@@ -234,7 +370,7 @@ func (b *Budget) Used(c Counter) int64 {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.used[c]
+	return b.getUsedLocked(c)
 }
 
 func (b *Budget) Snapshot() map[Counter]int64 {
@@ -243,8 +379,14 @@ func (b *Budget) Snapshot() map[Counter]int64 {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make(map[Counter]int64, len(b.used))
-	for k, v := range b.used {
+	out := make(map[Counter]int64, len(b.extraUsed)+8)
+	mask := b.knownUsedMask
+	for i := 0; i < numKnownCounters; i++ {
+		if mask&(uint32(1)<<uint(i)) != 0 {
+			out[knownCounterNames[i]] = b.knownUsed[i]
+		}
+	}
+	for k, v := range b.extraUsed {
 		out[k] = v
 	}
 	return out
@@ -359,31 +501,34 @@ func (b *Budget) ChargeRead(readBytes, readOps int64) error {
 	}
 	total := int64(0)
 	if readBytes > 0 {
-		if overflowOrExceed(b.used[CounterReadBytes], readBytes, b.limits.MaxReadBytes) {
-			return b.setErrLocked(exceedError(CounterReadBytes, b.used[CounterReadBytes], readBytes, b.limits.MaxReadBytes))
+		if overflowOrExceed(b.knownUsed[idxReadBytes], readBytes, b.limits.MaxReadBytes) {
+			return b.setErrLocked(exceedError(CounterReadBytes, b.knownUsed[idxReadBytes], readBytes, b.limits.MaxReadBytes))
 		}
 		total = readBytes
 	}
 	if readOps > 0 {
-		if overflowOrExceed(b.used[CounterReadOps], readOps, 0) {
-			return b.setErrLocked(exceedError(CounterReadOps, b.used[CounterReadOps], readOps, 0))
+		if overflowOrExceed(b.knownUsed[idxReadOps], readOps, 0) {
+			return b.setErrLocked(exceedError(CounterReadOps, b.knownUsed[idxReadOps], readOps, 0))
 		}
 		if total > math.MaxInt64-readOps {
 			return b.setErrLocked(exceedError(CounterRequestWork, total, readOps, b.limits.MaxRequestWork))
 		}
 		total += readOps
 	}
-	if total > 0 && overflowOrExceed(b.used[CounterRequestWork], total, b.limits.MaxRequestWork) {
-		return b.setErrLocked(exceedError(CounterRequestWork, b.used[CounterRequestWork], total, b.limits.MaxRequestWork))
+	if total > 0 && overflowOrExceed(b.knownUsed[idxRequestWork], total, b.limits.MaxRequestWork) {
+		return b.setErrLocked(exceedError(CounterRequestWork, b.knownUsed[idxRequestWork], total, b.limits.MaxRequestWork))
 	}
 	if readBytes > 0 {
-		b.used[CounterReadBytes] += readBytes
+		b.knownUsed[idxReadBytes] += readBytes
+		b.knownUsedMask |= uint32(1) << idxReadBytes
 	}
 	if readOps > 0 {
-		b.used[CounterReadOps] += readOps
+		b.knownUsed[idxReadOps] += readOps
+		b.knownUsedMask |= uint32(1) << idxReadOps
 	}
 	if total > 0 {
-		b.used[CounterRequestWork] += total
+		b.knownUsed[idxRequestWork] += total
+		b.knownUsedMask |= uint32(1) << idxRequestWork
 	}
 	return nil
 }
@@ -408,17 +553,33 @@ func (b *Budget) chargeLocked(c Counter, n int64, aggregate bool) error {
 		return nil
 	}
 	limit := b.limits.limitFor(c)
-	if overflowOrExceed(b.used[c], n, limit) {
-		return b.setErrLocked(exceedError(c, b.used[c], n, limit))
+	idx := knownCounterIndex(c)
+	var cur int64
+	if idx >= 0 {
+		cur = b.knownUsed[idx]
+	} else {
+		cur = b.extraUsed[c]
 	}
-	if aggregate && overflowOrExceed(b.used[CounterRequestWork], n, b.limits.MaxRequestWork) {
-		return b.setErrLocked(exceedError(CounterRequestWork, b.used[CounterRequestWork], n, b.limits.MaxRequestWork))
+	if overflowOrExceed(cur, n, limit) {
+		return b.setErrLocked(exceedError(c, cur, n, limit))
+	}
+	if aggregate && overflowOrExceed(b.knownUsed[idxRequestWork], n, b.limits.MaxRequestWork) {
+		return b.setErrLocked(exceedError(CounterRequestWork, b.knownUsed[idxRequestWork], n, b.limits.MaxRequestWork))
 	}
 	if !aggregate || c != CounterRequestWork {
-		b.used[c] += n
+		if idx >= 0 {
+			b.knownUsed[idx] += n
+			b.knownUsedMask |= uint32(1) << uint(idx)
+		} else {
+			if b.extraUsed == nil {
+				b.extraUsed = make(map[Counter]int64, 4)
+			}
+			b.extraUsed[c] += n
+		}
 	}
 	if aggregate {
-		b.used[CounterRequestWork] += n
+		b.knownUsed[idxRequestWork] += n
+		b.knownUsedMask |= uint32(1) << idxRequestWork
 	}
 	return nil
 }
@@ -447,8 +608,9 @@ func (b *Budget) chargeManyLocked(cost map[Counter]int64, aggregate bool) error 
 	total := int64(0)
 	for _, c := range keys {
 		n := cost[c]
-		if overflowOrExceed(b.used[c], n, b.limits.limitFor(c)) {
-			return b.setErrLocked(exceedError(c, b.used[c], n, b.limits.limitFor(c)))
+		cur := b.getUsedLocked(c)
+		if overflowOrExceed(cur, n, b.limits.limitFor(c)) {
+			return b.setErrLocked(exceedError(c, cur, n, b.limits.limitFor(c)))
 		}
 		if aggregate {
 			if total > math.MaxInt64-n {
@@ -457,16 +619,17 @@ func (b *Budget) chargeManyLocked(cost map[Counter]int64, aggregate bool) error 
 			total += n
 		}
 	}
-	if aggregate && overflowOrExceed(b.used[CounterRequestWork], total, b.limits.MaxRequestWork) {
-		return b.setErrLocked(exceedError(CounterRequestWork, b.used[CounterRequestWork], total, b.limits.MaxRequestWork))
+	if aggregate && overflowOrExceed(b.knownUsed[idxRequestWork], total, b.limits.MaxRequestWork) {
+		return b.setErrLocked(exceedError(CounterRequestWork, b.knownUsed[idxRequestWork], total, b.limits.MaxRequestWork))
 	}
 	for _, c := range keys {
 		if !aggregate || c != CounterRequestWork {
-			b.used[c] += cost[c]
+			b.addUsedLocked(c, cost[c])
 		}
 	}
 	if aggregate {
-		b.used[CounterRequestWork] += total
+		b.knownUsed[idxRequestWork] += total
+		b.knownUsedMask |= uint32(1) << idxRequestWork
 	}
 	return nil
 }
@@ -525,7 +688,7 @@ func (b *Budget) EnsureOutput(total int64) error {
 	if total < 0 {
 		total = 0
 	}
-	used := b.used[CounterOutputBytes]
+	used := b.knownUsed[idxOutputBytes]
 	if total <= used {
 		return nil
 	}
@@ -556,8 +719,9 @@ func (b *Budget) CheckAlloc(n int64) error {
 		b.setErrLocked(fail)
 		return fail
 	}
-	if n > b.used[CounterIntermediateBytes] {
-		b.used[CounterIntermediateBytes] = n
+	if n > b.knownUsed[idxIntermediateBytes] {
+		b.knownUsed[idxIntermediateBytes] = n
+		b.knownUsedMask |= uint32(1) << idxIntermediateBytes
 	}
 	return nil
 }
@@ -588,7 +752,7 @@ func (b *Budget) RemainingOutput() int64 {
 	if limit <= 0 {
 		return math.MaxInt64
 	}
-	used := b.used[CounterOutputBytes]
+	used := b.knownUsed[idxOutputBytes]
 	if used >= limit {
 		return 0
 	}
@@ -621,7 +785,7 @@ func (b *Budget) RejectUnboundedRender() error {
 	fail := &Error{
 		Kind:    KindResource,
 		Counter: CounterOutputBytes,
-		Used:    b.used[CounterOutputBytes],
+		Used:    b.knownUsed[idxOutputBytes],
 		Limit:   b.limits.MaxOutputBytes,
 		Err:     errors.New("opaque renderer has no pre-allocation output bound"),
 	}
@@ -650,7 +814,7 @@ func (b *Budget) FailRender(err error) error {
 	fail := &Error{
 		Kind:    KindResource,
 		Counter: CounterOutputBytes,
-		Used:    b.used[CounterOutputBytes],
+		Used:    b.knownUsed[idxOutputBytes],
 		Limit:   b.limits.MaxOutputBytes,
 		Err:     fmt.Errorf("bounded renderer failed: %w", err),
 	}
@@ -768,8 +932,8 @@ func (b *Budget) CheckDepth(c Counter, depth int64) error {
 		b.setErrLocked(fail)
 		return fail
 	}
-	if depth > b.used[c] {
-		b.used[c] = depth
+	if depth > b.getUsedLocked(c) {
+		b.setUsedLocked(c, depth)
 	}
 	return nil
 }
@@ -787,16 +951,16 @@ func (b *Budget) Enter(c Counter) error {
 	if b.err != nil {
 		return b.err
 	}
-	next := b.nesting[c] + 1
+	next := b.getNestingLocked(c) + 1
 	limit := b.limits.limitFor(c)
 	if limit > 0 && next > limit {
 		fail := &Error{Kind: KindResource, Counter: c, Used: next, Limit: limit}
 		b.setErrLocked(fail)
 		return fail
 	}
-	b.nesting[c] = next
-	if next > b.used[c] {
-		b.used[c] = next
+	b.setNestingLocked(c, next)
+	if next > b.getUsedLocked(c) {
+		b.setUsedLocked(c, next)
 	}
 	return nil
 }
@@ -807,8 +971,8 @@ func (b *Budget) Leave(c Counter) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.nesting[c] > 0 {
-		b.nesting[c]--
+	if cur := b.getNestingLocked(c); cur > 0 {
+		b.setNestingLocked(c, cur-1)
 	}
 }
 
@@ -841,8 +1005,9 @@ func (b *Budget) CheckArchiveEntryBytes(n int64) error {
 		b.setErrLocked(fail)
 		return fail
 	}
-	if n > b.used[CounterArchiveEntryBytes] {
-		b.used[CounterArchiveEntryBytes] = n
+	if n > b.knownUsed[idxArchiveEntryBytes] {
+		b.knownUsed[idxArchiveEntryBytes] = n
+		b.knownUsedMask |= uint32(1) << idxArchiveEntryBytes
 	}
 	return nil
 }

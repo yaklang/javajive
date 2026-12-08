@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"math"
 	"math/bits"
 
 	"github.com/yaklang/javajive/dex2jar/model"
@@ -135,10 +136,82 @@ func (m *Method) CategoryAt(index int, register uint16) Category {
 		return Category{}
 	}
 	offset := index*m.CategoryStride + int(register)
-	if offset < 0 || offset >= len(m.Categories) {
+	if offset < 0 {
+		return Category{}
+	}
+	if len(m.categoryIDs16) > 0 {
+		if offset >= len(m.categoryIDs16) {
+			return Category{}
+		}
+		return m.categoryPool[m.categoryIDs16[offset]]
+	}
+	if len(m.categoryIDs32) > 0 {
+		if offset >= len(m.categoryIDs32) {
+			return Category{}
+		}
+		return m.categoryPool[m.categoryIDs32[offset]]
+	}
+	if offset >= len(m.Categories) {
 		return Category{}
 	}
 	return m.Categories[offset]
+}
+
+func (m *Method) resetCategoryTable(totalCells, registerCount int) {
+	m.Categories = nil
+	if len(m.categoryPool) == 0 {
+		m.categoryPool = make([]Category, 1, 32)
+	} else {
+		clear(m.categoryPool)
+		m.categoryPool = m.categoryPool[:1]
+		m.categoryPool[0] = Category{}
+	}
+	m.categoryIDs32 = nil
+	if cap(m.categoryIDs16) >= totalCells {
+		m.categoryIDs16 = m.categoryIDs16[:totalCells]
+		clear(m.categoryIDs16)
+	} else {
+		m.categoryIDs16 = make([]uint16, totalCells)
+	}
+	if cap(m.WideRegisters) >= registerCount {
+		m.WideRegisters = m.WideRegisters[:registerCount]
+		clear(m.WideRegisters)
+	} else {
+		m.WideRegisters = make([]bool, registerCount)
+	}
+}
+
+func (m *Method) internCategory(cat Category, intern map[Category]uint32) uint32 {
+	if cat == (Category{}) {
+		return 0
+	}
+	if id, ok := intern[cat]; ok {
+		return id
+	}
+	id := uint32(len(m.categoryPool))
+	m.categoryPool = append(m.categoryPool, cat)
+	intern[cat] = id
+	if id > math.MaxUint16 && len(m.categoryIDs32) == 0 && len(m.categoryIDs16) > 0 {
+		m.promoteCategoryIDsTo32()
+	}
+	return id
+}
+
+func (m *Method) promoteCategoryIDsTo32() {
+	ids32 := make([]uint32, len(m.categoryIDs16))
+	for i, id := range m.categoryIDs16 {
+		ids32[i] = uint32(id)
+	}
+	m.categoryIDs32 = ids32
+	m.categoryIDs16 = nil
+}
+
+func (m *Method) setCategoryCell(offset int, id uint32) {
+	if len(m.categoryIDs32) > 0 {
+		m.categoryIDs32[offset] = id
+	} else {
+		m.categoryIDs16[offset] = uint16(id)
+	}
 }
 
 // DefinitionAt returns the category instruction index writes, if any.
@@ -170,6 +243,9 @@ type walkScratch struct {
 	usesBuf    []demand
 	defsBuf    []defBinding
 	stateBuf   []Category
+	stateIDs   []uint32
+	stateIDs16 []uint16
+	catIntern  map[Category]uint32
 	untypedPos []int
 	touched    []uint16
 }
@@ -183,6 +259,9 @@ func newWalkScratch(registerCount int) *walkScratch {
 		usesBuf:    make([]demand, 0, 8),
 		defsBuf:    make([]defBinding, 0, 4),
 		stateBuf:   make([]Category, registerCount),
+		stateIDs:   make([]uint32, registerCount),
+		stateIDs16: make([]uint16, registerCount),
+		catIntern:  make(map[Category]uint32, 8),
 		untypedPos: untyped,
 		touched:    make([]uint16, 0, 8),
 	}
@@ -207,22 +286,58 @@ func (s *walkScratch) setUntyped(r uint16, pos int) {
 // the category already established for that register. When materialize is true,
 // per-instruction states, definitions, and demands are written directly into
 // method to avoid duplicating the full category table.
-func walkBlock(method *Method, file *model.File, allocations []Allocation, blockIndex int, entryState []Category, final bool, needStates bool, materialize bool, scratch *walkScratch) (*blockRun, error) {
+func walkBlock(method *Method, file *model.File, allocations []Allocation, blockIndex int, entryState []Category, final bool, needStates bool, materialize bool, scratch *walkScratch, reuseRun *blockRun, exitBuf []Category) (*blockRun, error) {
 	block := method.Blocks[blockIndex]
 	stride := len(entryState)
 	var run *blockRun
 	var stateSlab []Category
 	var state []Category
+	var stateIDs []uint32
+	var stateIDs16 []uint16
 	if materialize {
 		state = scratch.stateBuf[:stride]
 		copy(state, entryState)
-	} else {
-		run = &blockRun{}
-		if needStates {
-			run.states = make([][]Category, len(block.Instructions))
-			stateSlab = make([]Category, len(block.Instructions)*stride)
+		stateIDs = scratch.stateIDs[:stride]
+		stateIDs16 = scratch.stateIDs16[:stride]
+		for r, cat := range entryState {
+			id := method.internCategory(cat, scratch.catIntern)
+			stateIDs[r] = id
+			stateIDs16[r] = uint16(id)
+			if cat.Kind.Words() == 2 {
+				method.WideRegisters[r] = true
+			}
 		}
-		state = append([]Category(nil), entryState...)
+	} else {
+		run = reuseRun
+		if run == nil {
+			run = &blockRun{}
+		}
+		if needStates {
+			needed := len(block.Instructions) * stride
+			if cap(run.states) >= len(block.Instructions) {
+				run.states = run.states[:len(block.Instructions)]
+			} else {
+				run.states = make([][]Category, len(block.Instructions))
+			}
+			stateSlab = make([]Category, needed)
+		}
+		if len(exitBuf) == stride {
+			state = exitBuf
+			copy(state, entryState)
+		} else {
+			state = append([]Category(nil), entryState...)
+		}
+	}
+	setState := func(reg uint16, cat Category) {
+		state[reg] = cat
+		if materialize {
+			id := method.internCategory(cat, scratch.catIntern)
+			stateIDs[reg] = id
+			stateIDs16[reg] = uint16(id)
+			if cat.Kind.Words() == 2 {
+				method.WideRegisters[reg] = true
+			}
+		}
 	}
 	// A constant has no intrinsic type; it adopts the type of its first use.
 	// Track where the current untyped lifetime started so the definition and
@@ -235,7 +350,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 		if int(register)+1 >= len(state) {
 			return diagnostic(method.Context, instruction, "", fmt.Errorf("wide value in v%d requires register v%d", register, register+1))
 		}
-		state[register+1] = Category{Kind: WideUpper}
+		setState(register+1, Category{Kind: WideUpper})
 		if trackUntyped {
 			scratch.untypedPos[register+1] = -1
 		}
@@ -243,7 +358,11 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 	}
 	for position, instructionIndex := range block.Instructions {
 		if materialize {
-			copy(method.Categories[instructionIndex*stride:(instructionIndex+1)*stride], state)
+			if len(method.categoryIDs32) > 0 {
+				copy(method.categoryIDs32[instructionIndex*stride:(instructionIndex+1)*stride], stateIDs)
+			} else {
+				copy(method.categoryIDs16[instructionIndex*stride:(instructionIndex+1)*stride], stateIDs16)
+			}
 		} else if needStates {
 			row := stateSlab[position*stride : (position+1)*stride]
 			copy(row, state)
@@ -256,10 +375,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 		}
 		scratch.usesBuf = uses
 		scratch.defsBuf = defs
-		var record []demand
-		if materialize && final && len(uses) > 0 {
-			record = make([]demand, 0, len(uses))
-		}
+		demandStart := len(method.demandSlab)
 		// Operand requirements first: they constrain the values read at this
 		// point, including a destination register that is also an operand.
 		for _, item := range uses {
@@ -268,7 +384,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				continue
 			}
 			if materialize && final {
-				record = append(record, item)
+				method.demandSlab = append(method.demandSlab, item)
 			}
 			// A reference use does not define the register. Preserve the
 			// descriptor from its definitions and wait for unresolved loop edges.
@@ -281,7 +397,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 					// A conflicting use during the fixpoint usually means a
 					// predecessor entry is still unresolved. Drop the stale value
 					// and let the final walk judge the converged state.
-					state[register] = Category{}
+					setState(register, Category{})
 					if trackUntyped {
 						scratch.untypedPos[register] = -1
 					}
@@ -298,8 +414,12 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			if trackUntyped && state[register].Kind.isUntyped() && merged.Kind != state[register].Kind {
 				if start := scratch.untypedPos[register]; start >= 0 && start < position {
 					if materialize {
+						mergedID := method.internCategory(merged, scratch.catIntern)
+						if merged.Kind.Words() == 2 {
+							method.WideRegisters[register] = true
+						}
 						for index := start + 1; index <= position; index++ {
-							method.Categories[block.Instructions[index]*stride+int(register)] = merged
+							method.setCategoryCell(block.Instructions[index]*stride+int(register), mergedID)
 						}
 						method.Definitions[block.Instructions[start]].Category = merged
 					} else {
@@ -310,15 +430,15 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 					scratch.untypedPos[register] = -1
 				}
 			}
-			state[register] = merged
+			setState(register, merged)
 			if merged.Kind.Words() == 2 {
 				if err := wideHigh(register, instruction); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if materialize && final {
-			method.demands[instructionIndex] = record
+		if materialize && final && len(method.demandSlab) > demandStart {
+			method.demands[instructionIndex] = method.demandSlab[demandStart:len(method.demandSlab)]
 		}
 		definition := Definition{Register: -1}
 		for _, def := range defs {
@@ -328,7 +448,7 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 				// type the new value yet (for example a move from an unresolved
 				// source). The previous lifetime no longer describes it, so clear
 				// it instead of keeping a stale category.
-				state[register] = Category{}
+				setState(register, Category{})
 				if trackUntyped {
 					scratch.untypedPos[register] = -1
 				}
@@ -338,10 +458,10 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			// high-half marker must not survive into later joins.
 			if previous := state[register]; previous.Kind.Words() == 2 && category.Kind.Words() == 1 {
 				if int(register)+1 < len(state) && state[register+1].Kind == WideUpper {
-					state[register+1] = Category{}
+					setState(register+1, Category{})
 				}
 			}
-			state[register] = category
+			setState(register, category)
 			definition = Definition{Register: int32(register), Category: category}
 			if trackUntyped {
 				if category.Kind.isUntyped() {
@@ -496,14 +616,16 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 	}
 
 	scratch := newWalkScratch(registerCount)
+	solverScratch := newCategorySolverScratch(method, registerCount)
+	constScratch := newConstantRefineScratch(method, registerCount)
 	// Constants are raw bit patterns, so a const instruction only knows its
 	// width; the backward refinement pass resolves its interpretation and the
 	// forward solution is recomputed until no constant changes kind.
 	for pass := 0; pass <= len(method.Instructions)+2; pass++ {
-		if _, err := solveCategories(method, file, allocations, entry, registerCount, propagatedRegs, scratch); err != nil {
+		if _, err := solveCategories(method, file, allocations, entry, registerCount, propagatedRegs, scratch, solverScratch); err != nil {
 			return nil, err
 		}
-		changed, err := refineConstants(method, file)
+		changed, err := refineConstants(method, file, constScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -514,9 +636,21 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 	return nil, diagnostic(method.Context, nil, "categories", fmt.Errorf("constant category inference did not converge"))
 }
 
-// solveCategories runs the forward category fixpoint and materializes the
-// per-instruction states, definitions and operand demands.
-func solveCategories(method *Method, file *model.File, allocations []Allocation, entry []Category, registerCount int, propagatedRegs [][]uint16, scratch *walkScratch) ([][]Category, error) {
+type categorySolverScratch struct {
+	protected        []map[int]bool
+	blockNeedsStates []bool
+	entries          [][]Category
+	entrySlab        []Category
+	exitSlab         []Category
+	blockRuns        []*blockRun
+	blockRunValid    []bool
+	blockJoinErr     []error
+	inQueue          []bool
+	worklist         []int
+	next             []Category
+}
+
+func newCategorySolverScratch(method *Method, registerCount int) *categorySolverScratch {
 	numBlocks := len(method.Blocks)
 	protected := make([]map[int]bool, numBlocks)
 	blockNeedsStates := make([]bool, numBlocks)
@@ -540,6 +674,37 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 	for index := range entries {
 		entries[index] = entrySlab[index*registerCount : (index+1)*registerCount]
 	}
+	if numBlocks <= 1 {
+		return &categorySolverScratch{
+			protected:        protected,
+			blockNeedsStates: blockNeedsStates,
+			entries:          entries,
+			entrySlab:        entrySlab,
+		}
+	}
+	return &categorySolverScratch{
+		protected:        protected,
+		blockNeedsStates: blockNeedsStates,
+		entries:          entries,
+		entrySlab:        entrySlab,
+		exitSlab:         make([]Category, numBlocks*registerCount),
+		blockRuns:        make([]*blockRun, numBlocks),
+		blockRunValid:    make([]bool, numBlocks),
+		blockJoinErr:     make([]error, numBlocks),
+		inQueue:          make([]bool, numBlocks),
+		worklist:         make([]int, 0, numBlocks),
+		next:             make([]Category, registerCount),
+	}
+}
+
+// solveCategories runs the forward category fixpoint and materializes the
+// per-instruction states, definitions and operand demands.
+func solveCategories(method *Method, file *model.File, allocations []Allocation, entry []Category, registerCount int, propagatedRegs [][]uint16, scratch *walkScratch, solver *categorySolverScratch) ([][]Category, error) {
+	numBlocks := len(method.Blocks)
+	protected := solver.protected
+	blockNeedsStates := solver.blockNeedsStates
+	entries := solver.entries
+	clear(solver.entrySlab)
 	if numBlocks > 0 {
 		copy(entries[0], entry)
 	}
@@ -547,13 +712,16 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 	// Cache walkBlock results per predecessor so each block is re-walked only
 	// when its entry state actually changes, and drive convergence via a dirty
 	// worklist instead of sweeping all blocks on every pass.
-	blockRuns := make([]*blockRun, numBlocks)
-	blockRunValid := make([]bool, numBlocks)
+	blockRuns := solver.blockRuns
+	blockRunValid := solver.blockRunValid
+	clear(blockRunValid)
+	exitSlab := solver.exitSlab
 	getBlockRun := func(p int) (*blockRun, error) {
 		if blockRunValid[p] {
 			return blockRuns[p], nil
 		}
-		run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p], false, scratch)
+		exitBuf := exitSlab[p*registerCount : (p+1)*registerCount]
+		run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p], false, scratch, blockRuns[p], exitBuf)
 		if err != nil {
 			return nil, err
 		}
@@ -562,14 +730,16 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		return run, nil
 	}
 
-	blockJoinErr := make([]error, numBlocks)
-	inQueue := make([]bool, numBlocks)
-	worklist := make([]int, 0, numBlocks)
+	blockJoinErr := solver.blockJoinErr
+	clear(blockJoinErr)
+	inQueue := solver.inQueue
+	clear(inQueue)
+	worklist := solver.worklist[:0]
 	for i := 1; i < numBlocks; i++ {
 		inQueue[i] = true
 		worklist = append(worklist, i)
 	}
-	next := make([]Category, registerCount)
+	next := solver.next
 	type predecessorRun struct {
 		index     int
 		run       *blockRun
@@ -660,6 +830,7 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 			}
 		}
 	}
+	solver.worklist = worklist[:0]
 	for _, err := range blockJoinErr {
 		if err != nil {
 			return nil, err
@@ -667,15 +838,12 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 	}
 
 	// Materialize per-instruction states, definitions and demands directly into
-	// method, reusing buffers across constant/allocation refinement passes.
+	// method, reusing compact pointer-free buffers across refinement passes.
 	stride := registerCount
 	method.CategoryStride = stride
 	totalCells := len(method.Instructions) * stride
-	if len(method.Categories) == totalCells {
-		clear(method.Categories)
-	} else {
-		method.Categories = make([]Category, totalCells)
-	}
+	method.resetCategoryTable(totalCells, registerCount)
+	clear(scratch.catIntern)
 	if len(method.Definitions) != len(method.Instructions) {
 		method.Definitions = make([]Definition, len(method.Instructions))
 	}
@@ -684,11 +852,16 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 	} else {
 		method.demands = make([][]demand, len(method.Instructions))
 	}
+	if cap(method.demandSlab) < len(method.Instructions)*2 {
+		method.demandSlab = make([]demand, 0, len(method.Instructions)*2)
+	} else {
+		method.demandSlab = method.demandSlab[:0]
+	}
 	for index := range method.Definitions {
 		method.Definitions[index] = Definition{Register: -1}
 	}
 	for blockIndex := range method.Blocks {
-		if _, err := walkBlock(method, file, allocations, blockIndex, entries[blockIndex], method.Blocks[blockIndex].Reachable, true, true, scratch); err != nil {
+		if _, err := walkBlock(method, file, allocations, blockIndex, entries[blockIndex], method.Blocks[blockIndex].Reachable, true, true, scratch, nil, nil); err != nil {
 			return nil, err
 		}
 		method.Blocks[blockIndex].Entry = entries[blockIndex]

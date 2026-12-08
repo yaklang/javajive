@@ -872,16 +872,14 @@ func addMethod(file *model.File, class *model.Class, method *model.EncodedMethod
 		return stub, recovery, recoveryCause
 	}
 	lowerer := methodLowerer{
-		file:             file,
-		class:            class,
-		encoded:          method,
-		method:           built,
-		builder:          builder,
-		code:             member.Code(),
-		homeBase:         incomingWords(proto, method.AccessFlags),
-		allocationByNew:  make(map[int]ir.Allocation),
-		allocationByCtor: make(map[int]ir.Allocation),
-		hierarchy:        options.Hierarchy,
+		file:      file,
+		class:     class,
+		encoded:   method,
+		method:    built,
+		builder:   builder,
+		code:      member.Code(),
+		homeBase:  incomingWords(proto, method.AccessFlags),
+		hierarchy: options.Hierarchy,
 	}
 	if err := lowerer.lower(); err != nil {
 		if policy == Recover {

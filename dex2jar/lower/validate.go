@@ -31,7 +31,7 @@ func (l *methodLowerer) validateInvokes() error {
 			}
 			if allocation, ok := l.allocationByCtor[index]; ok {
 				if allocation.Fused {
-					if err := l.validateFusedConstructor(instruction, allocation); err != nil {
+					if err := l.validateFusedConstructor(instruction, *allocation); err != nil {
 						return err
 					}
 				}

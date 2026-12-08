@@ -125,7 +125,23 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 		groups = append(groups, members)
 	}
 	aliases := map[Origin]Origin{}
+	var aliasesFast map[uint64]Origin
+	var aliasesSlow map[Origin]Origin
+	lookupAlias := func(o Origin) (Origin, bool) {
+		if o.Kind != OriginPhi {
+			return Origin{}, false
+		}
+		if pk, ok := packOrigin(o); ok {
+			r, found := aliasesFast[pk]
+			return r, found
+		}
+		r, found := aliasesSlow[o]
+		return r, found
+	}
 	resolve := func(o Origin) Origin {
+		if o.Kind != OriginPhi {
+			return o
+		}
 		if replacement, known := aliases[o]; known {
 			return replacement // dependency components were already resolved
 		}
@@ -142,10 +158,12 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 					return err
 				}
 				o := operand.Origin
-				if j, known := index[o]; known && component[j] == id {
-					continue
+				if o.Kind == OriginPhi {
+					if j, known := index[o]; known && component[j] == id {
+						continue
+					}
+					o = resolve(o)
 				}
-				o = resolve(o)
 				if !have {
 					external, have = o, true
 				} else if o != external {
@@ -158,7 +176,19 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 		}
 		if !different {
 			for _, n := range groups[id] {
-				aliases[origins[n]] = external
+				orig := origins[n]
+				aliases[orig] = external
+				if pk, ok := packOrigin(orig); ok {
+					if aliasesFast == nil {
+						aliasesFast = make(map[uint64]Origin, len(fn.Phis))
+					}
+					aliasesFast[pk] = external
+				} else {
+					if aliasesSlow == nil {
+						aliasesSlow = make(map[Origin]Origin, 4)
+					}
+					aliasesSlow[orig] = external
+				}
 			}
 		}
 	}
@@ -181,7 +211,10 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 		if len(out) < len(list) {
 			out = nil
 			for i, o := range list {
-				if replacement, ok := aliases[o]; ok {
+				if o.Kind != OriginPhi {
+					continue
+				}
+				if replacement, ok := lookupAlias(o); ok {
 					if out == nil {
 						out = slices.Clone(list)
 					}
