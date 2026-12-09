@@ -419,15 +419,16 @@ func DecodeOpcodesReadOnly(bytecodes []byte) ([]*OpCode, error) {
 	return opcodes, err
 }
 
-// ScanBytecodeMotion validates and streams every non-NOP JVM instruction in
-// bytecodes without allocating OpCode descriptors or operand copies. The data
-// slice passed to fn aliases bytecodes and must not be mutated or retained.
-func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc uint16, isWide bool, data []byte)) (int, error) {
+// ScanBytecode validates and streams every JVM instruction (including OP_NOP)
+// in bytecodes without allocating OpCode descriptors or operand copies. The
+// data slice passed to fn aliases bytecodes and must not be mutated or
+// retained. If fn returns false, scanning stops early and ScanBytecode returns
+// nil.
+func ScanBytecode(bytecodes []byte, fn func(opcode int, pc uint16, isWide bool, data []byte) bool) error {
 	if len(bytecodes) == 0 || len(bytecodes) > 65535 {
-		return 0, fmt.Errorf("invalid Code length %d", len(bytecodes))
+		return fmt.Errorf("invalid Code length %d", len(bytecodes))
 	}
 	pos := 0
-	motionCount := 0
 	isWide := false
 	var wideOffset uint16
 	for pos < len(bytecodes) {
@@ -436,10 +437,10 @@ func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc ui
 		pos++
 		instr := instrInfoByByte[b]
 		if instr == nil {
-			return 0, fmt.Errorf("unknow op: %x", b)
+			return fmt.Errorf("unknow op: %x", b)
 		}
 		if isWide && !LocalAccessOf(instr.OpCode).Wide {
-			return 0, fmt.Errorf("invalid wide opcode %#x at PC %d", instr.OpCode, wideOffset)
+			return fmt.Errorf("invalid wide opcode %#x at PC %d", instr.OpCode, wideOffset)
 		}
 		if instr.OpCode == OP_WIDE {
 			isWide = true
@@ -461,7 +462,7 @@ func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc ui
 				pad = int(4 - overflow)
 			}
 			if pos+pad+12 > len(bytecodes) {
-				return 0, io.ErrUnexpectedEOF
+				return io.ErrUnexpectedEOF
 			}
 			pos += pad
 			startVal := int32(binary.BigEndian.Uint32(bytecodes[pos+4 : pos+8]))
@@ -469,7 +470,7 @@ func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc ui
 			pos += 12
 			targetN := int64(highVal) - int64(startVal) + 1
 			if targetN <= 0 || targetN*4 > int64(len(bytecodes)-pos) {
-				return 0, fmt.Errorf("invalid tableswitch range %d..%d at PC %d", startVal, highVal, pc)
+				return fmt.Errorf("invalid tableswitch range %d..%d at PC %d", startVal, highVal, pc)
 			}
 			pos += int(targetN * 4)
 		case "OperationFactoryLookupSwitch":
@@ -478,19 +479,19 @@ func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc ui
 				pad = int(4 - overflow)
 			}
 			if pos+pad+8 > len(bytecodes) {
-				return 0, io.ErrUnexpectedEOF
+				return io.ErrUnexpectedEOF
 			}
 			pos += pad
 			pairN := int32(binary.BigEndian.Uint32(bytecodes[pos+4 : pos+8]))
 			pos += 8
 			if pairN < 0 || int64(pairN)*8 > int64(len(bytecodes)-pos) {
-				return 0, fmt.Errorf("invalid lookupswitch pair count %d at PC %d", pairN, pc)
+				return fmt.Errorf("invalid lookupswitch pair count %d at PC %d", pairN, pc)
 			}
 			var previous int32
 			for i := 0; i < int(pairN); i++ {
 				key := int32(binary.BigEndian.Uint32(bytecodes[pos : pos+4]))
 				if i > 0 && key <= previous {
-					return 0, fmt.Errorf("unsorted lookupswitch keys at PC %d", pc)
+					return fmt.Errorf("unsorted lookupswitch keys at PC %d", pc)
 				}
 				previous = key
 				pos += 8
@@ -502,21 +503,38 @@ func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc ui
 			}
 			if length > 0 {
 				if pos+length > len(bytecodes) {
-					return 0, io.ErrUnexpectedEOF
+					return io.ErrUnexpectedEOF
 				}
 				data = bytecodes[pos : pos+length]
 				pos += length
 			}
 		}
-		if instr.OpCode != OP_NOP {
-			if fn != nil {
-				fn(motionCount, instr.OpCode, pc, wasWide, data)
-			}
-			motionCount++
+		if fn != nil && !fn(instr.OpCode, pc, wasWide, data) {
+			return nil
 		}
 	}
 	if isWide {
-		return 0, fmt.Errorf("truncated wide at PC %d", wideOffset)
+		return fmt.Errorf("truncated wide at PC %d", wideOffset)
+	}
+	return nil
+}
+
+// ScanBytecodeMotion validates and streams every non-NOP JVM instruction in
+// bytecodes without allocating OpCode descriptors or operand copies. The data
+// slice passed to fn aliases bytecodes and must not be mutated or retained.
+func ScanBytecodeMotion(bytecodes []byte, fn func(opIndex int, opcode int, pc uint16, isWide bool, data []byte)) (int, error) {
+	motionCount := 0
+	err := ScanBytecode(bytecodes, func(opcode int, pc uint16, isWide bool, data []byte) bool {
+		if opcode != OP_NOP {
+			if fn != nil {
+				fn(motionCount, opcode, pc, isWide, data)
+			}
+			motionCount++
+		}
+		return true
+	})
+	if err != nil {
+		return 0, err
 	}
 	return motionCount, nil
 }

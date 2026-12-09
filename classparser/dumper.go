@@ -6445,10 +6445,20 @@ func (c *ClassObjectDumper) constructorFieldStoreTotals() map[string]int {
 		}
 		func() {
 			defer func() { recover() }()
-			parser := core.NewDecompiler(codeAttr.Code, func(id int) values.JavaValue {
-				return GetValueFromCP(c.ConstantPool, id)
+			var counts map[string]int
+			err := core.ScanBytecode(codeAttr.Code, func(opcode int, pc uint16, isWide bool, data []byte) bool {
+				if (opcode != core.OP_PUTFIELD && opcode != core.OP_PUTSTATIC) || len(data) < 2 {
+					return true
+				}
+				idx := int(core.Convert2bytesToInt(data[:2]))
+				if m, ok := GetValueFromCP(c.ConstantPool, idx).(*values.JavaClassMember); ok && m != nil {
+					if counts == nil {
+						counts = make(map[string]int, 4)
+					}
+					counts[m.Member]++
+				}
+				return true
 			})
-			counts, err := parser.CountFieldStores()
 			if err != nil {
 				return
 			}

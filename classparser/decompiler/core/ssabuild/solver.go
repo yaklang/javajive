@@ -43,15 +43,52 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	if len(ir.Blocks) == 0 {
 		return fn, nil
 	}
-	index := make(map[methodir.BlockID]int, len(ir.Blocks))
-	blockOf := make(map[uint16]methodir.BlockID, len(ir.Blocks))
+	maxPC := int(ir.EntryPC)
 	for i, b := range ir.Blocks {
 		fn.Blocks[i] = BlockFrame{ID: b.ID, First: b.FirstPC}
-		index[b.ID] = i
-		blockOf[b.FirstPC] = b.ID
+		if int(b.FirstPC) > maxPC {
+			maxPC = int(b.FirstPC)
+		}
 	}
-	entryID, ok := blockOf[ir.EntryPC]
-	if !ok {
+	denseInstrIDs := true
+	for _, ins := range ir.Instrs {
+		if ins.ID != methodir.InstrID(ins.PC) {
+			denseInstrIDs = false
+		}
+		if int(ins.PC) > maxPC {
+			maxPC = int(ins.PC)
+		}
+	}
+	for _, e := range ir.Edges {
+		if int(e.From) > maxPC {
+			maxPC = int(e.From)
+		}
+		if int(e.To) > maxPC {
+			maxPC = int(e.To)
+		}
+	}
+
+	var blockIdxByPC []int32
+	var blockIdxMap map[uint16]int
+	if maxPC+1 <= len(ir.Blocks)*8+512 {
+		blockIdxByPC = make([]int32, maxPC+1)
+		for i := range blockIdxByPC {
+			blockIdxByPC[i] = -1
+		}
+		for i, b := range ir.Blocks {
+			blockIdxByPC[b.FirstPC] = int32(i)
+		}
+	} else {
+		blockIdxMap = make(map[uint16]int, len(ir.Blocks))
+		for i, b := range ir.Blocks {
+			blockIdxMap[b.FirstPC] = i
+		}
+	}
+	fn.blockIdxByPC = blockIdxByPC
+	fn.blockIdxMap = blockIdxMap
+
+	entryBI := fn.blockIndexAtPC(ir.EntryPC)
+	if entryBI < 0 {
 		return nil, fmt.Errorf("invalid_input: missing entry block")
 	}
 	entry, err := initialFrame(ir)
@@ -64,74 +101,174 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	// A distinct edge kind retains method entry independently of all backedges.
 	entryEdge := methodir.Edge{ID: methodir.EdgeID{From: methodir.InstrID(ir.EntryPC), To: methodir.InstrID(ir.EntryPC), Kind: EntryEdgeKind}, From: methodir.InstrID(ir.EntryPC), To: methodir.InstrID(ir.EntryPC), Kind: EntryEdgeKind}
 	fn.entryEdge = &entryEdge
-	incoming := make(map[uint16][]methodir.Edge, len(ir.Blocks))
-	incoming[ir.EntryPC] = []methodir.Edge{entryEdge}
-	fn.incoming = incoming
-	outgoing := make(map[methodir.InstrID][]methodir.Edge, len(ir.Blocks))
-	hasExEdge := map[methodir.InstrID]bool{}
-	for _, e := range ir.Edges {
-		pc := uint16(e.To)
-		if _, ok := blockOf[pc]; !ok {
-			return nil, fmt.Errorf("invalid_input: edge target is not a block entry")
+
+	var instrIdxByPC []int32
+	var recordIndexMap map[uint16]int
+	if denseInstrIDs && maxPC+1 <= len(ir.Instrs)*8+512 {
+		instrIdxByPC = make([]int32, maxPC+1)
+		for i := range instrIdxByPC {
+			instrIdxByPC[i] = -1
 		}
-		incoming[pc] = append(incoming[pc], e)
-		outgoing[e.From] = append(outgoing[e.From], e)
-		if e.Kind == core.EdgeException {
-			hasExEdge[e.From] = true
+		for i, ins := range ir.Instrs {
+			if instrIdxByPC[ins.PC] != -1 {
+				denseInstrIDs = false
+			}
+			instrIdxByPC[ins.PC] = int32(i)
+		}
+		if !denseInstrIDs {
+			instrIdxByPC = nil
+		}
+	} else {
+		denseInstrIDs = false
+	}
+	if !denseInstrIDs {
+		recordIndexMap = make(map[uint16]int, len(ir.Instrs))
+		for i, ins := range ir.Instrs {
+			recordIndexMap[ins.PC] = i
 		}
 	}
-	for _, edges := range incoming {
-		if len(edges) > 1 {
+
+	inCount := make([]int32, len(ir.Blocks))
+	inCount[entryBI] = 1
+	var outCount []int32
+	var hasExDense []bool
+	var outgoingMap map[methodir.InstrID][]methodir.Edge
+	var hasExMap map[methodir.InstrID]bool
+	totalDenseOut := 0
+	if denseInstrIDs {
+		outCount = make([]int32, len(ir.Instrs))
+		hasExDense = make([]bool, len(ir.Instrs))
+	} else {
+		outgoingMap = make(map[methodir.InstrID][]methodir.Edge, len(ir.Blocks))
+		hasExMap = map[methodir.InstrID]bool{}
+	}
+	for _, e := range ir.Edges {
+		tbi := fn.blockIndexAtPC(uint16(e.To))
+		if tbi < 0 {
+			return nil, fmt.Errorf("invalid_input: edge target is not a block entry")
+		}
+		inCount[tbi]++
+		if denseInstrIDs {
+			if fi := instrIdxByPC[uint16(e.From)]; fi >= 0 {
+				outCount[fi]++
+				totalDenseOut++
+				if e.Kind == core.EdgeException {
+					hasExDense[fi] = true
+				}
+			}
+		} else {
+			outgoingMap[e.From] = append(outgoingMap[e.From], e)
+			if e.Kind == core.EdgeException {
+				hasExMap[e.From] = true
+			}
+		}
+	}
+	inOff := make([]int32, len(ir.Blocks)+1)
+	for i, c := range inCount {
+		inOff[i+1] = inOff[i] + c
+	}
+	inEdges := make([]methodir.Edge, int(inOff[len(ir.Blocks)]))
+	inCur := make([]int32, len(ir.Blocks))
+	copy(inCur, inOff[:len(ir.Blocks)])
+	inEdges[inCur[entryBI]] = entryEdge
+	inCur[entryBI]++
+
+	var outOff []int32
+	var outEdges []methodir.Edge
+	var outCur []int32
+	if denseInstrIDs {
+		outOff = make([]int32, len(ir.Instrs)+1)
+		for i, c := range outCount {
+			outOff[i+1] = outOff[i] + c
+		}
+		outEdges = make([]methodir.Edge, totalDenseOut)
+		outCur = make([]int32, len(ir.Instrs))
+		copy(outCur, outOff[:len(ir.Instrs)])
+	}
+	for _, e := range ir.Edges {
+		tbi := fn.blockIndexAtPC(uint16(e.To))
+		inEdges[inCur[tbi]] = e
+		inCur[tbi]++
+		if denseInstrIDs {
+			if fi := instrIdxByPC[uint16(e.From)]; fi >= 0 {
+				outEdges[outCur[fi]] = e
+				outCur[fi]++
+			}
+		}
+	}
+	for bi := range ir.Blocks {
+		start, end := inOff[bi], inOff[bi+1]
+		if end-start > 1 {
+			edges := inEdges[start:end]
 			sort.Slice(edges, func(i, j int) bool { return methodir.CompareEdgeIDLex(edges[i].ID, edges[j].ID) < 0 })
 		}
 	}
+	fn.inEdges = inEdges
+	fn.inOff = inOff
+
 	entryState := EdgeState{Frame: entry.ShareClone(), Origins: ParameterOrigins(entry)}
 	if err := mem.replaceState(frametransfer.Frame{}, entryState.Frame, nil, entryState.Origins); err != nil {
 		return nil, err
 	}
 	fn.EdgeStates[entryEdge.ID] = entryState
-	pending := make([]methodir.BlockID, 1, len(ir.Blocks))
-	pending[0] = entryID
+	pending := make([]int, 1, len(ir.Blocks))
+	pending[0] = entryBI
+	pendingHead := 0
 	inQ := make([]bool, len(ir.Blocks))
-	inQ[index[entryID]] = true
+	inQ[entryBI] = true
 	var rng *rand.Rand
 	if opt.Shuffle {
 		rng = rand.New(rand.NewSource(opt.ShuffleSeed))
 	}
 	records := make([]InstructionValues, len(ir.Instrs))
-	recordIndex := make(map[uint16]int, len(ir.Instrs))
 	recorded := make([]bool, len(records))
-	for i, ins := range ir.Instrs {
-		recordIndex[ins.PC] = i
-	}
-	catchTypes := map[uint16]frametransfer.Type{}
-	for pc, classes := range ir.CaughtClasses() {
-		catchTypes[pc] = frametransfer.CatchEntryType(classes, opt.Superclass)
+	var catchTypes map[uint16]frametransfer.Type
+	if caughtClasses := ir.CaughtClasses(); len(caughtClasses) > 0 {
+		catchTypes = make(map[uint16]frametransfer.Type, len(caughtClasses))
+		for pc, classes := range caughtClasses {
+			catchTypes[pc] = frametransfer.CatchEntryType(classes, opt.Superclass)
+		}
 	}
 	frontier := originFrontier{high: make(map[*Origin]int, len(ir.Blocks)), maxStack: 4}
 	if ir.Limits.Present {
 		frontier.maxStack = ir.Limits.MaxStack
 	}
-	for len(pending) > 0 {
+	for pendingHead < len(pending) {
 		if err := charge(ctr, 1); err != nil {
 			return nil, err
 		}
 		fn.Work++
-		qi := 0
+		var bi int
 		if opt.LIFO {
-			qi = len(pending) - 1
-		} else if opt.Shuffle && len(pending) > 1 {
-			qi = rng.Intn(len(pending))
+			last := len(pending) - 1
+			bi = pending[last]
+			pending = pending[:last]
+		} else if opt.Shuffle {
+			qi := 0
+			if len(pending) > 1 {
+				qi = rng.Intn(len(pending))
+			}
+			bi = pending[qi]
+			pending = append(pending[:qi], pending[qi+1:]...)
+		} else {
+			bi = pending[pendingHead]
+			pendingHead++
+			if pendingHead == len(pending) {
+				pending = pending[:0]
+				pendingHead = 0
+			} else if pendingHead >= 64 && pendingHead*2 >= len(pending) {
+				n := copy(pending, pending[pendingHead:])
+				pending = pending[:n]
+				pendingHead = 0
+			}
 		}
-		bid := pending[qi]
-		pending = append(pending[:qi], pending[qi+1:]...)
-		bi := index[bid]
 		inQ[bi] = false
 		b := ir.Blocks[bi]
 		var joined frametransfer.Frame
 		var origins []Origin
 		contributors := 0
-		for _, e := range incoming[b.FirstPC] {
+		inSlice, _ := fn.incomingSlice(b.FirstPC)
+		for _, e := range inSlice {
 			state, available := fn.EdgeStates[e.ID]
 			if !available {
 				continue
@@ -183,16 +320,34 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if err := charge(ctr, uint64(1+len(curOrig))); err != nil {
 				return nil, err
 			}
-			ins, ok := ir.InstrByID(iid)
-			if !ok {
-				return nil, fmt.Errorf("invalid_input: missing instr %d", iid)
+			var ins methodir.Instr
+			var ri int
+			var hasEx bool
+			var outSlice []methodir.Edge
+			if denseInstrIDs {
+				if int(iid) >= len(instrIdxByPC) || instrIdxByPC[iid] < 0 {
+					return nil, fmt.Errorf("invalid_input: missing instr %d", iid)
+				}
+				ri = int(instrIdxByPC[iid])
+				ins = ir.Instrs[ri]
+				hasEx = hasExDense[ri]
+				outSlice = outEdges[outOff[ri]:outOff[ri+1]]
+			} else {
+				var ok bool
+				ins, ok = ir.InstrByID(iid)
+				if !ok {
+					return nil, fmt.Errorf("invalid_input: missing instr %d", iid)
+				}
+				ri = recordIndexMap[ins.PC]
+				hasEx = hasExMap[iid]
+				outSlice = outgoingMap[iid]
 			}
 			beforeOrig := curOrig
 			ft := frametransfer.FromIR(ins)
 			if loc := effectiveLocal(ins); loc >= 0 {
 				ft.Local = loc
 			}
-			after, ex, err := frametransfer.TransferStepped(&cur, ft, hasExEdge[iid], true)
+			after, ex, err := frametransfer.TransferStepped(&cur, ft, hasEx, true)
 			if err != nil {
 				return nil, err
 			}
@@ -202,12 +357,11 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			}
 			record.Before = cur
 			record.BeforeOrigins = beforeOrig
-			ri := recordIndex[ins.PC]
 			if err := mem.replaceRecord(records[ri], record); err != nil {
 				return nil, err
 			}
 			records[ri], recorded[ri] = record, true
-			for _, e := range outgoing[iid] {
+			for _, e := range outSlice {
 				if err := charge(ctr, 1); err != nil {
 					return nil, err
 				}
@@ -241,11 +395,10 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 					return nil, err
 				}
 				fn.EdgeStates[e.ID] = EdgeState{Frame: fr, Origins: og}
-				tb := blockOf[uint16(e.To)]
-				tbi := index[tb]
+				tbi := fn.blockIndexAtPC(uint16(e.To))
 				if !inQ[tbi] {
 					inQ[tbi] = true
-					pending = append(pending, tb)
+					pending = append(pending, tbi)
 				}
 			}
 			cur = after
@@ -453,7 +606,7 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 		if err := charge(ctr, uint64(1+len(b.InOrig))); err != nil {
 			return err
 		}
-		preds := fn.incoming[b.First]
+		preds, _ := fn.incomingSlice(b.First)
 		if !b.Reachable || len(preds) < 2 {
 			continue
 		}

@@ -48,13 +48,62 @@ func (d *Decompiler) closedTryEntries(in *StructuringEvidence) (bool, error) {
 }
 
 func (d *Decompiler) privateCatchEntry(op *OpCode) bool {
-	if !isReferenceStoreOpcodeForDispatch(op) && op.Instr.OpCode != OP_POP {
+	if !isReferenceStoreOpcodeForDispatch(op) && op.Instr.OpCode != OP_POP && !d.isStackMonitorCleanupCatch(op) {
 		return false
 	}
 	for _, i := range d.semanticCFG.incoming[op] {
 		if d.semanticCFG.Edges[i].Kind != EdgeException {
 			return false
 		}
+	}
+	return true
+}
+
+// isStackMonitorCleanupCatch recognizes the catch-all monitor cleanup idiom
+// `aload lock; monitorexit; athrow` where the caught Throwable stays on the
+// operand stack across the lock release and is immediately rethrown.
+func (d *Decompiler) isStackMonitorCleanupCatch(op *OpCode) bool {
+	if op == nil || op.Instr == nil || !isReferenceLoadOpcode(op.Instr.OpCode) {
+		return false
+	}
+	g := d.semanticCFG
+	if g == nil {
+		return false
+	}
+	// Require every exception-table row targeting this handler to be catch-all.
+	sawRow := false
+	for _, row := range d.ExceptionTable {
+		if row != nil && row.HandlerPc == op.CurrentOffset {
+			if row.CatchType != 0 {
+				return false
+			}
+			sawRow = true
+		}
+	}
+	if !sawRow {
+		return false
+	}
+	singleFallthrough := func(from *OpCode) *OpCode {
+		var next *OpCode
+		for _, idx := range g.outgoing[from] {
+			e := g.Edges[idx]
+			if e.Kind == EdgeException {
+				continue
+			}
+			if e.Kind != EdgeFallthrough || next != nil {
+				return nil
+			}
+			next = e.To
+		}
+		return next
+	}
+	exitOp := singleFallthrough(op)
+	if exitOp == nil || exitOp.Instr == nil || exitOp.Instr.OpCode != OP_MONITOREXIT || len(g.incoming[exitOp]) != 1 {
+		return false
+	}
+	throwOp := singleFallthrough(exitOp)
+	if throwOp == nil || throwOp.Instr == nil || throwOp.Instr.OpCode != OP_ATHROW || len(g.incoming[throwOp]) != 1 {
+		return false
 	}
 	return true
 }
