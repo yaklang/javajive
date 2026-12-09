@@ -10,9 +10,14 @@ import (
 	"github.com/yaklang/javajive/dex2jar/ir"
 )
 
-type regUseKey struct {
-	index int
-	reg   uint16
+type useWebSpan struct {
+	start uint32
+	count uint16
+}
+
+type useWebEntry struct {
+	root int32
+	reg  uint16
 }
 
 type webPolyKey struct {
@@ -247,7 +252,6 @@ func (l *methodLowerer) assignWebs() bool {
 	}
 
 	// Collect definitions: entry parameter pseudo-defs first, then instruction defs.
-	var defs []defKindInfo
 	entryDefByReg := make([]int, registerCount)
 	for i := range entryDefByReg {
 		entryDefByReg[i] = -1
@@ -281,6 +285,7 @@ func (l *methodLowerer) assignWebs() bool {
 		pReg += words
 		jvmLocal += words
 	}
+	defs := make([]defKindInfo, 0, len(params)+len(l.method.Instructions))
 	for _, p := range params {
 		id := len(defs)
 		defs = append(defs, defKindInfo{
@@ -293,7 +298,6 @@ func (l *methodLowerer) assignWebs() bool {
 		entryDefByReg[p.reg] = id
 	}
 
-	instDefID := make(map[regUseKey]int, len(l.method.Instructions))
 	defByInsn := make([]int, len(l.method.Instructions))
 	for i := range defByInsn {
 		defByInsn[i] = -1
@@ -325,7 +329,6 @@ func (l *methodLowerer) assignWebs() bool {
 			}
 			id := len(defs)
 			defs = append(defs, defKindInfo{reg: r, width: w, instruction: idx})
-			instDefID[regUseKey{index: idx, reg: r}] = id
 			defByInsn[idx] = id
 		}
 	}
@@ -441,108 +444,121 @@ func (l *methodLowerer) assignWebs() bool {
 		block int
 		pass  []uint8
 	}
-	handlerStaticGen := make([][]uint64, numBlocks)
-	handlerNormalPreds := make([][]int, numBlocks)
-	handlerProtSources := make([][]handlerProtSource, numBlocks)
-	protectedHandlersByBlock := make([][]int, numBlocks)
-	protectedSeen := make([]map[int]bool, numBlocks)
-	addHandlerTarget := func(b, h int) {
-		if b < 0 || b >= numBlocks || !l.method.Blocks[b].Reachable {
-			return
-		}
-		if protectedSeen[b] == nil {
-			protectedSeen[b] = make(map[int]bool)
-		}
-		if !protectedSeen[b][h] {
-			protectedSeen[b][h] = true
-			protectedHandlersByBlock[b] = append(protectedHandlersByBlock[b], h)
+	hasHandlers := false
+	for _, block := range l.method.Blocks {
+		if block.Handler && block.Reachable {
+			hasHandlers = true
+			break
 		}
 	}
-	tmpPass := make([]uint8, registerCount)
-	tmpGen := make([]uint64, totalWords)
-	for blockIdx, block := range l.method.Blocks {
-		if !block.Handler || !block.Reachable {
-			continue
+	var handlerStaticGen [][]uint64
+	var handlerNormalPreds [][]int
+	var handlerProtSources [][]handlerProtSource
+	var protectedHandlersByBlock [][]int
+	if hasHandlers {
+		handlerStaticGen = make([][]uint64, numBlocks)
+		handlerNormalPreds = make([][]int, numBlocks)
+		handlerProtSources = make([][]handlerProtSource, numBlocks)
+		protectedHandlersByBlock = make([][]int, numBlocks)
+		protectedSeen := make([]map[int]bool, numBlocks)
+		addHandlerTarget := func(b, h int) {
+			if b < 0 || b >= numBlocks || !l.method.Blocks[b].Reachable {
+				return
+			}
+			if protectedSeen[b] == nil {
+				protectedSeen[b] = make(map[int]bool)
+			}
+			if !protectedSeen[b][h] {
+				protectedSeen[b][h] = true
+				protectedHandlersByBlock[b] = append(protectedHandlersByBlock[b], h)
+			}
 		}
-		for _, pred := range block.Predecessors {
-			addHandlerTarget(pred, blockIdx)
-		}
-		if len(block.Protected) == 0 {
+		tmpPass := make([]uint8, registerCount)
+		tmpGen := make([]uint64, totalWords)
+		for blockIdx, block := range l.method.Blocks {
+			if !block.Handler || !block.Reachable {
+				continue
+			}
 			for _, pred := range block.Predecessors {
-				if l.method.Blocks[pred].Reachable {
+				addHandlerTarget(pred, blockIdx)
+			}
+			if len(block.Protected) == 0 {
+				for _, pred := range block.Predecessors {
+					if l.method.Blocks[pred].Reachable {
+						handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
+					}
+				}
+				continue
+			}
+			byBlock := make(map[int]map[int]bool)
+			var protBlockOrder []int
+			for _, insnIdx := range block.Protected {
+				b := l.blockOfInstruction(insnIdx)
+				if b < 0 || !l.method.Blocks[b].Reachable {
+					continue
+				}
+				addHandlerTarget(b, blockIdx)
+				if byBlock[b] == nil {
+					byBlock[b] = make(map[int]bool)
+					protBlockOrder = append(protBlockOrder, b)
+				}
+				byBlock[b][insnIdx] = true
+			}
+			for _, pred := range block.Predecessors {
+				if !l.method.Blocks[pred].Reachable {
+					continue
+				}
+				if byBlock[pred] == nil || l.blockHasNormalEdgeTo(pred, blockIdx) {
 					handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
 				}
 			}
-			continue
-		}
-		byBlock := make(map[int]map[int]bool)
-		var protBlockOrder []int
-		for _, insnIdx := range block.Protected {
-			b := l.blockOfInstruction(insnIdx)
-			if b < 0 || !l.method.Blocks[b].Reachable {
-				continue
-			}
-			addHandlerTarget(b, blockIdx)
-			if byBlock[b] == nil {
-				byBlock[b] = make(map[int]bool)
-				protBlockOrder = append(protBlockOrder, b)
-			}
-			byBlock[b][insnIdx] = true
-		}
-		for _, pred := range block.Predecessors {
-			if !l.method.Blocks[pred].Reachable {
-				continue
-			}
-			if byBlock[pred] == nil || l.blockHasNormalEdgeTo(pred, blockIdx) {
-				handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
-			}
-		}
-		staticGen := make([]uint64, totalWords)
-		for _, b := range protBlockOrder {
-			wanted := byBlock[b]
-			clear(tmpPass)
-			clear(tmpGen)
-			accumPass := make([]uint8, registerCount)
-			for r := range accumPass {
-				accumPass[r] = passKill
-			}
-			hasInContrib := false
-			for _, insnIdx := range l.method.Blocks[b].Instructions {
-				if wanted[insnIdx] {
-					for w := 0; w < totalWords; w++ {
-						staticGen[w] |= tmpGen[w]
-					}
-					for r := 0; r < registerCount; r++ {
-						if tmpPass[r] < accumPass[r] {
-							accumPass[r] = tmpPass[r]
-							hasInContrib = true
+			staticGen := make([]uint64, totalWords)
+			for _, b := range protBlockOrder {
+				wanted := byBlock[b]
+				clear(tmpPass)
+				clear(tmpGen)
+				accumPass := make([]uint8, registerCount)
+				for r := range accumPass {
+					accumPass[r] = passKill
+				}
+				hasInContrib := false
+				for _, insnIdx := range l.method.Blocks[b].Instructions {
+					if wanted[insnIdx] {
+						for w := 0; w < totalWords; w++ {
+							staticGen[w] |= tmpGen[w]
+						}
+						for r := 0; r < registerCount; r++ {
+							if tmpPass[r] < accumPass[r] {
+								accumPass[r] = tmpPass[r]
+								hasInContrib = true
+							}
 						}
 					}
-				}
-				if d := defByInsn[insnIdx]; d >= 0 {
-					base := defs[d].reg
-					if base > 0 {
-						if tmpPass[base-1] == passAll {
-							tmpPass[base-1] = passNarrowOnly
+					if d := defByInsn[insnIdx]; d >= 0 {
+						base := defs[d].reg
+						if base > 0 {
+							if tmpPass[base-1] == passAll {
+								tmpPass[base-1] = passNarrowOnly
+							}
+							clearWideBits(tmpGen, base-1)
 						}
-						clearWideBits(tmpGen, base-1)
+						if defs[d].width == 2 && int(base)+1 < registerCount {
+							tmpPass[base+1] = passKill
+							clearRegBits(tmpGen, base+1)
+						}
+						tmpPass[base] = passKill
+						setSingleDef(tmpGen, base, d)
 					}
-					if defs[d].width == 2 && int(base)+1 < registerCount {
-						tmpPass[base+1] = passKill
-						clearRegBits(tmpGen, base+1)
-					}
-					tmpPass[base] = passKill
-					setSingleDef(tmpGen, base, d)
+				}
+				if hasInContrib {
+					handlerProtSources[blockIdx] = append(handlerProtSources[blockIdx], handlerProtSource{
+						block: b,
+						pass:  accumPass,
+					})
 				}
 			}
-			if hasInContrib {
-				handlerProtSources[blockIdx] = append(handlerProtSources[blockIdx], handlerProtSource{
-					block: b,
-					pass:  accumPass,
-				})
-			}
+			handlerStaticGen[blockIdx] = staticGen
 		}
-		handlerStaticGen[blockIdx] = staticGen
 	}
 
 	reachInSlab := make([]uint64, numBlocks*totalWords)
@@ -567,15 +583,14 @@ func (l *methodLowerer) assignWebs() bool {
 	outBuf := make([]uint64, totalWords)
 	maxSteps := numBlocks*32 + 512
 	steps := 0
-	for len(worklist) > 0 {
+	for head := 0; head < len(worklist); head++ {
 		steps++
 		if steps > maxSteps {
 			return false
 		}
-		b := worklist[0]
-		worklist = worklist[1:]
+		b := worklist[head]
 		inQueue[b] = false
-		if l.method.Blocks[b].Handler {
+		if hasHandlers && l.method.Blocks[b].Handler {
 			if sg := handlerStaticGen[b]; sg != nil {
 				copy(merged, sg)
 			} else {
@@ -665,7 +680,7 @@ func (l *methodLowerer) assignWebs() bool {
 				}
 			}
 		}
-		if inChanged || outChanged {
+		if hasHandlers && (inChanged || outChanged) {
 			for _, h := range protectedHandlersByBlock[b] {
 				if !inQueue[h] {
 					inQueue[h] = true
@@ -738,7 +753,18 @@ func (l *methodLowerer) assignWebs() bool {
 		return ra
 	}
 
-	useWebDef := make(map[regUseKey]int, len(l.method.Instructions))
+	useSpans := make([]useWebSpan, len(l.method.Instructions))
+	useEntries := make([]useWebEntry, 0, len(l.method.Instructions)*2)
+	lookupLocalUse := func(index int, reg uint16) (int, bool) {
+		sp := useSpans[index]
+		end := int(sp.start) + int(sp.count)
+		for i := end - 1; i >= int(sp.start); i-- {
+			if useEntries[i].reg == reg {
+				return int(useEntries[i].root), true
+			}
+		}
+		return 0, false
+	}
 	st := make([]uint64, totalWords)
 	for blockIdx, block := range l.method.Blocks {
 		if !block.Reachable {
@@ -750,6 +776,7 @@ func (l *methodLowerer) assignWebs() bool {
 			if alloc, ok := constructors[idx]; ok && alloc.Fused {
 				uses = append(uses, alloc.AliasRegisters...)
 			}
+			spanStart := len(useEntries)
 			prevWide := false
 			var prevReg uint16
 			for _, u := range uses {
@@ -794,7 +821,10 @@ func (l *methodLowerer) assignWebs() bool {
 				if w := cat.Kind.Words(); w > webWidth[root] {
 					webWidth[root] = w
 				}
-				useWebDef[regUseKey{index: idx, reg: u}] = root
+				useEntries = append(useEntries, useWebEntry{root: int32(root), reg: u})
+			}
+			if n := len(useEntries) - spanStart; n > 0 {
+				useSpans[idx] = useWebSpan{start: uint32(spanStart), count: uint16(n)}
 			}
 			transferBits(idx, st)
 		}
@@ -807,7 +837,7 @@ func (l *methodLowerer) assignWebs() bool {
 	for idx, mask := range l.method.PolyZeroDefinitions {
 		def, ok := l.method.DefinitionAt(idx)
 		if ok {
-			if d, exists := instDefID[regUseKey{index: idx, reg: uint16(def.Register)}]; exists {
+			if d := defByInsn[idx]; d >= 0 && defs[d].reg == uint16(def.Register) {
 				webKindMask[ufFind(d)] |= mask
 			}
 		}
@@ -877,7 +907,7 @@ func (l *methodLowerer) assignWebs() bool {
 			if defReg >= 0 && defReg < registerCount {
 				cat := l.definitionCategoryAt(idx, uint16(defReg))
 				if !pinned[defReg] {
-					if d, ok := instDefID[regUseKey{index: idx, reg: uint16(defReg)}]; ok {
+					if d := defByInsn[idx]; d >= 0 && defs[d].reg == uint16(defReg) {
 						recordCat(-1, d, true, cat)
 					}
 				} else {
@@ -894,7 +924,7 @@ func (l *methodLowerer) assignWebs() bool {
 					continue
 				}
 				if !pinned[u] {
-					if d, ok := useWebDef[regUseKey{index: idx, reg: u}]; ok {
+					if d, ok := lookupLocalUse(idx, u); ok {
 						recordCat(-1, d, true, cat)
 					}
 				} else {
@@ -1230,7 +1260,7 @@ func (l *methodLowerer) assignWebs() bool {
 			}
 			var k ir.CategoryKind
 			if !pinned[r] {
-				if d, ok := instDefID[regUseKey{index: idx, reg: r}]; ok {
+				if d := defByInsn[idx]; d >= 0 && defs[d].reg == r {
 					k = l.webSingleZeroKind[ufFind(d)]
 				}
 			} else {
@@ -1256,11 +1286,34 @@ func (l *methodLowerer) assignWebs() bool {
 	l.ufParent = ufParent
 	l.webSlots = webSlots
 	l.webAssigned = webAssigned
-	l.instDefID = instDefID
-	l.useWebDef = useWebDef
+	l.defByInsn = defByInsn
+	l.useSpans = useSpans
+	l.useEntries = useEntries
 	l.entryDefByReg = entryDefByReg
 	l.homeLimit = uint16(next)
 	return true
+}
+
+func (l *methodLowerer) lookupInstDef(index int, register uint16) (int, bool) {
+	if index >= 0 && index < len(l.defByInsn) {
+		if d := l.defByInsn[index]; d >= 0 && l.webDefs[d].reg == register {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
+func (l *methodLowerer) lookupUseWeb(index int, register uint16) (int, bool) {
+	if index >= 0 && index < len(l.useSpans) {
+		sp := l.useSpans[index]
+		end := int(sp.start) + int(sp.count)
+		for i := end - 1; i >= int(sp.start); i-- {
+			if l.useEntries[i].reg == register {
+				return int(l.useEntries[i].root), true
+			}
+		}
+	}
+	return 0, false
 }
 
 func (l *methodLowerer) ufFindRoot(x int) int {
@@ -1273,7 +1326,7 @@ func (l *methodLowerer) ufFindRoot(x int) int {
 
 func (l *methodLowerer) loadSlotAt(index int, register uint16, kind classfilebuilder.LocalKind) uint16 {
 	if l.webSplitting && int(register) < len(l.webPinned) && !l.webPinned[register] {
-		if d, ok := l.useWebDef[regUseKey{index: index, reg: register}]; ok {
+		if d, ok := l.lookupUseWeb(index, register); ok {
 			root := l.ufFindRoot(d)
 			if kind != classfilebuilder.LongLocal && kind != classfilebuilder.DoubleLocal {
 				if slot, exists := l.webPolySlots[webPolyKey{root: root, kind: kind}]; exists {
@@ -1290,7 +1343,7 @@ func (l *methodLowerer) loadSlotAt(index int, register uint16, kind classfilebui
 
 func (l *methodLowerer) storeSlotAt(index int, register uint16, kind classfilebuilder.LocalKind) uint16 {
 	if l.webSplitting && int(register) < len(l.webPinned) && !l.webPinned[register] {
-		if d, ok := l.instDefID[regUseKey{index: index, reg: register}]; ok {
+		if d, ok := l.lookupInstDef(index, register); ok {
 			root := l.ufFindRoot(d)
 			if kind != classfilebuilder.LongLocal && kind != classfilebuilder.DoubleLocal {
 				if slot, exists := l.webPolySlots[webPolyKey{root: root, kind: kind}]; exists {
@@ -1328,7 +1381,7 @@ func (l *methodLowerer) debugWebSlot(register uint16, start, end uint32, kind ir
 	})
 	for i := firstIdx; i < len(insns) && insns[i].Offset < end; i++ {
 		if insns[i].End() == start || (insns[i].Offset >= start && insns[i].Offset < end) {
-			if d, ok := l.instDefID[regUseKey{index: i, reg: register}]; ok {
+			if d, ok := l.lookupInstDef(i, register); ok {
 				root := l.ufFindRoot(d)
 				if l.webAssigned[root] {
 					return l.webSlots[root], true
@@ -1336,7 +1389,7 @@ func (l *methodLowerer) debugWebSlot(register uint16, start, end uint32, kind ir
 			}
 		}
 		if insns[i].Offset >= start && insns[i].Offset < end {
-			if d, ok := l.useWebDef[regUseKey{index: i, reg: register}]; ok {
+			if d, ok := l.lookupUseWeb(i, register); ok {
 				root := l.ufFindRoot(d)
 				if l.webAssigned[root] {
 					return l.webSlots[root], true

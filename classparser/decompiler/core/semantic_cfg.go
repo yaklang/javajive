@@ -900,24 +900,25 @@ func (g *SemanticCFG) sparseSolveToSlotDefs(slot int) *slotDefinitions {
 		}
 		g.reachableOK = true
 	}
-	indexed := make([]defSet, len(g.Nodes))
-	for i, set := range arr {
-		if err := g.Work.Check(); err != nil {
-			g.Err = err
-			return facts
+	if g.Work != nil {
+		for i, set := range arr {
+			if err := g.Work.Check(); err != nil {
+				g.Err = err
+				return facts
+			}
+			if i >= len(g.reachable) || !g.reachable[i] {
+				arr[i] = defSet{}
+				continue
+			}
+			// Preserve the old pointer-map conversion's logical billing even though
+			// no pointer maps are allocated.
+			if err := g.Work.Charge(workbudget.CounterSetElementWork, int64(len(set.ids))); err != nil {
+				g.Err = err
+				return facts
+			}
 		}
-		if i >= len(g.reachable) || !g.reachable[i] {
-			continue
-		}
-		// Preserve the old pointer-map conversion's logical billing even though
-		// no pointer maps are allocated.
-		if err := g.Work.Charge(workbudget.CounterSetElementWork, int64(len(set.ids))); err != nil {
-			g.Err = err
-			return facts
-		}
-		indexed[i] = set
 	}
-	facts.indexed = indexed
+	facts.indexed = arr
 	facts.reachableIndexed = g.reachable
 	return facts
 }

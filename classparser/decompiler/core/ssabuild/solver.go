@@ -498,7 +498,9 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 			if b.InOrig[i] != (Origin{Kind: OriginPhi, PC: b.First, Slot: i, Aux: int(b.ID)}) {
 				continue
 			}
-			sort.Slice(ops, func(i, j int) bool { return ops[i].Edge.String() < ops[j].Edge.String() })
+			if len(ops) > 1 {
+				sort.Slice(ops, func(i, j int) bool { return methodir.CompareEdgeIDLex(ops[i].Edge, ops[j].Edge) < 0 })
+			}
 			p := Phi{ID: next, Block: b.ID, Slot: sk, Type: t.DropValue(), Operands: ops}
 			next++
 			phis = append(phis, p)

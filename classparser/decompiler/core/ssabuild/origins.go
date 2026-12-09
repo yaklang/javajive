@@ -333,11 +333,10 @@ func originEffect(ins methodir.Instr) (pop int, push bool, err error) {
 		if ins.Desc == "" {
 			return 0, false, fmt.Errorf("unsupported_feature: invocation without descriptor at pc %d", ins.PC)
 		}
-		args, _, ret, e := frametransfer.ParseDescriptor(ins.Desc)
+		n, ret, e := frametransfer.CountDescriptor(ins.Desc)
 		if e != nil {
 			return 0, false, e
 		}
-		n := len(args)
 		if op != core.OP_INVOKESTATIC && op != core.OP_INVOKEDYNAMIC {
 			n++
 		}

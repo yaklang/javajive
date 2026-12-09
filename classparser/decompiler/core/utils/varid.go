@@ -1,11 +1,10 @@
 package utils
 
 import (
-	"fmt"
+	"strconv"
 
 	"github.com/samber/lo"
 	"github.com/yaklang/javajive/internal/log"
-	"github.com/yaklang/javajive/internal/utils"
 )
 
 type VariableId struct {
@@ -22,27 +21,47 @@ func NewRootVariableId() *VariableId {
 //		return fmt.Sprintf("var%d", v.Uid())
 //	}
 func (v *VariableId) Id() int {
-	return v._id(utils.NewSet[*VariableId]()) - 1
+	cur := v
+	slow := v
+	depth := 0
+	for cur.parent != nil {
+		cur = cur.parent
+		depth++
+		if depth&1 == 0 {
+			slow = slow.parent
+		}
+		if cur == slow {
+			return v.idWithCycle()
+		}
+	}
+	return depth - 1
 }
+
+func (v *VariableId) idWithCycle() int {
+	seen := make(map[*VariableId]struct{})
+	depth := 0
+	for cur := v; cur != nil; cur = cur.parent {
+		if _, ok := seen[cur]; ok {
+			log.Errorf("cycle detected in variable id")
+			return depth - 1
+		}
+		seen[cur] = struct{}{}
+		if cur.parent == nil {
+			return depth - 1
+		}
+		depth++
+	}
+	return depth - 1
+}
+
 func (v *VariableId) SetName(name string) {
 	v.Name = name
-}
-func (v *VariableId) _id(set *utils.Set[*VariableId]) int {
-	if set.Has(v) {
-		log.Errorf("cycle detected in variable id")
-		return 0
-	}
-	set.Add(v)
-	if v.parent == nil {
-		return 0
-	}
-	return v.parent._id(set) + 1
 }
 func (v *VariableId) String() string {
 	if v.Name != "" {
 		return v.Name
 	}
-	return fmt.Sprintf("var%d", v.Id())
+	return "var" + strconv.Itoa(v.Id())
 }
 
 func (v *VariableId) Delete() {

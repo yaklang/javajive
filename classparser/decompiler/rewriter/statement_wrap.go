@@ -1145,7 +1145,7 @@ func (s *RewriteManager) Rewrite() error {
 		}
 		s.refreshDominatorsShared()
 	}
-	order := protectedSiblingRewriteOrder(s, s.TopologicalSortReverse(keyNodes))
+	order := forwardSiblingRewriteOrder(s, protectedSiblingRewriteOrder(s, s.TopologicalSortReverse(keyNodes)))
 	// Membership tests below run inside the per-node rewrite loop. The old linear
 	// slices.Contains calls made a large method O(nodes²) before any rewriting
 	// work; index the four manager node classes once instead.

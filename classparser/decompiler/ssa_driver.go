@@ -606,31 +606,95 @@ func indexPhiStores(fn *ssabuild.Function, co *ssalower.CoalescedPlan, out map[u
 // exceptional edges carry the storage state before the throwing instruction.
 func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter ssabuild.WorkCounter) (map[uint16]int, map[int]bool, error) {
 	type blockSlot struct {
-		block methodir.BlockID
+		block int32
 		slot  int
 	}
-	blocks := make(map[methodir.InstrID]methodir.BlockID, len(fn.IR.Instrs))
-	writes := make(map[blockSlot][]uint16, len(p.StoreWebByPC))
-	incoming := make(map[methodir.BlockID][]methodir.EdgeID, len(fn.IR.Blocks))
+	numBlocks := len(fn.IR.Blocks)
+	maxPC := int(fn.IR.EntryPC)
 	for _, b := range fn.IR.Blocks {
 		for _, pc := range b.InstrIDs {
-			blocks[pc] = b.ID
-			if _, ok := p.StoreWebByPC[uint16(pc)]; ok {
-				ins, _ := fn.IR.InstrByID(pc)
-				for i := 0; i < core.LocalAccessOf(ins.Opcode).Width; i++ {
-					key := blockSlot{b.ID, ins.Local + i}
-					writes[key] = append(writes[key], uint16(pc))
-				}
+			if int(pc) > maxPC {
+				maxPC = int(pc)
 			}
 		}
 	}
 	for _, edge := range fn.IR.Edges {
 		if _, live := fn.EdgeStates[edge.ID]; live {
-			b := blocks[edge.To]
-			incoming[b] = append(incoming[b], edge.ID)
+			if int(edge.From) > maxPC {
+				maxPC = int(edge.From)
+			}
+			if int(edge.To) > maxPC {
+				maxPC = int(edge.To)
+			}
 		}
 	}
-	sets := make([]int, 0, len(p.StoreWebByPC)+len(p.LoadWebByPC))
+	// blockIdxOfPC maps PC -> dense block index + 1 (0 means absent).
+	blockIdxOfPC := make([]int32, maxPC+1)
+	writes := make(map[blockSlot][]uint16, len(p.StoreWebByPC))
+	maxSlot := -1
+	for bi, b := range fn.IR.Blocks {
+		bIdx := int32(bi)
+		for _, pc := range b.InstrIDs {
+			blockIdxOfPC[pc] = bIdx + 1
+			if _, ok := p.StoreWebByPC[uint16(pc)]; ok {
+				ins, _ := fn.IR.InstrByID(pc)
+				w := core.LocalAccessOf(ins.Opcode).Width
+				for i := 0; i < w; i++ {
+					s := ins.Local + i
+					if s > maxSlot {
+						maxSlot = s
+					}
+					key := blockSlot{bIdx, s}
+					writes[key] = append(writes[key], uint16(pc))
+				}
+			}
+		}
+	}
+	// Build dense CSR incoming edges indexed by dense block index.
+	inDeg := make([]int32, numBlocks)
+	liveEdges := 0
+	for _, edge := range fn.IR.Edges {
+		if _, live := fn.EdgeStates[edge.ID]; live {
+			if b1 := blockIdxOfPC[edge.To]; b1 > 0 {
+				inDeg[b1-1]++
+				liveEdges++
+			}
+		}
+	}
+	incomingSlab := make([]methodir.EdgeID, liveEdges)
+	incoming := make([][]methodir.EdgeID, numBlocks)
+	off := 0
+	for bi, deg := range inDeg {
+		d := int(deg)
+		if d > 0 {
+			incoming[bi] = incomingSlab[off : off : off+d]
+			off += d
+		}
+	}
+	for _, edge := range fn.IR.Edges {
+		if _, live := fn.EdgeStates[edge.ID]; live {
+			if b1 := blockIdxOfPC[edge.To]; b1 > 0 {
+				bi := b1 - 1
+				incoming[bi] = append(incoming[bi], edge.ID)
+			}
+		}
+	}
+	// Include load slots in maxSlot bound so dense block*slot indexing covers all demands.
+	for _, rec := range fn.Instructions {
+		if _, ok := p.LoadWebByPC[rec.PC]; ok {
+			ins, _ := fn.IR.InstrByID(methodir.InstrID(rec.PC))
+			if ins.Local > maxSlot {
+				maxSlot = ins.Local
+			}
+		}
+	}
+	initSetsCap := len(p.StoreWebByPC) + len(p.LoadWebByPC)
+	if extra := numBlocks * 2; extra < 256 {
+		initSetsCap += extra
+	} else {
+		initSetsCap += 256
+	}
+	sets := make([]int, 0, initSetsCap)
 	newID := func() int {
 		id := len(sets)
 		sets = append(sets, id)
@@ -652,9 +716,17 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 	// A demanded entry represents a local phi, including the trivial
 	// one-predecessor case. Memoizing before tracing its inputs closes loops.
 	var pending []blockSlot
-	input := map[blockSlot]int{}
+	slotStride := maxSlot + 1
+	var inputDense []int32
+	var inputMap map[blockSlot]int
+	if numBlocks > 0 && slotStride > 0 && int64(numBlocks)*int64(slotStride) <= 262144 {
+		inputDense = make([]int32, numBlocks*slotStride)
+	} else {
+		inputMap = map[blockSlot]int{}
+	}
 	at := func(pc methodir.InstrID, slot int, before bool) int {
-		key := blockSlot{blocks[pc], slot}
+		bIdx := blockIdxOfPC[pc] - 1
+		key := blockSlot{bIdx, slot}
 		stores := writes[key]
 		i, equal := slices.BinarySearch(stores, uint16(pc))
 		if equal && !before {
@@ -663,10 +735,23 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 		if i > 0 {
 			return owners[stores[i-1]]
 		}
-		id, ok := input[key]
+		if inputDense != nil && bIdx >= 0 && slot >= 0 && slot < slotStride {
+			idx := int(bIdx)*slotStride + slot
+			if v := inputDense[idx]; v != 0 {
+				return int(v - 1)
+			}
+			id := newID()
+			inputDense[idx] = int32(id + 1)
+			pending = append(pending, key)
+			return id
+		}
+		if inputMap == nil {
+			inputMap = map[blockSlot]int{}
+		}
+		id, ok := inputMap[key]
 		if !ok {
 			id = newID()
-			input[key] = id
+			inputMap[key] = id
 			pending = append(pending, key)
 		}
 		return id
@@ -683,19 +768,28 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 			owners[rec.PC] = id
 		}
 	}
-	entryBlock := blocks[methodir.InstrID(fn.IR.EntryPC)]
+	entryBlock := blockIdxOfPC[fn.IR.EntryPC] - 1
 	var parameters []int
 	for len(pending) > 0 {
 		key := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		if err := counter.Charge(uint64(1 + len(incoming[key.block]))); err != nil {
+		var edges []methodir.EdgeID
+		if key.block >= 0 && int(key.block) < numBlocks {
+			edges = incoming[key.block]
+		}
+		if err := counter.Charge(uint64(1 + len(edges))); err != nil {
 			return nil, nil, err
 		}
-		id := input[key]
+		var id int
+		if inputDense != nil && key.block >= 0 && key.slot >= 0 && key.slot < slotStride {
+			id = int(inputDense[int(key.block)*slotStride+key.slot] - 1)
+		} else {
+			id = inputMap[key]
+		}
 		if key.block == entryBlock {
 			parameters = append(parameters, id)
 		}
-		for _, edge := range incoming[key.block] {
+		for _, edge := range edges {
 			from := at(edge.From, key.slot, edge.Kind == core.EdgeException)
 			sets[root(from)] = root(id)
 		}

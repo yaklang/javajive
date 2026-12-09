@@ -951,9 +951,12 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	}
 
 	numBlocks := len(l.method.Blocks)
+	frameLen := len(entryFrame)
 	in := make([]slotFrame, numBlocks)
+	inSlab := make([]slotEntry, numBlocks*frameLen)
 	visited := make([]bool, numBlocks)
-	in[0] = cloneSlotFrame(entryFrame)
+	in[0] = inSlab[0:frameLen:frameLen]
+	copy(in[0], entryFrame)
 	visited[0] = true
 
 	inQueue := make([]bool, numBlocks)
@@ -961,18 +964,17 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	worklist = append(worklist, 0)
 	inQueue[0] = true
 
-	st := make(slotFrame, len(entryFrame))
-	exBuf := make(slotFrame, len(entryFrame))
+	st := make(slotFrame, frameLen)
+	exBuf := make(slotFrame, frameLen)
 
 	maxSteps := numBlocks*64 + 1024
 	steps := 0
-	for len(worklist) > 0 {
+	for head := 0; head < len(worklist); head++ {
 		steps++
 		if steps > maxSteps {
 			return nil, methodDiagnostic(l.method.Context, nil, "stackmap", fmt.Errorf("stack map frame analysis did not converge"))
 		}
-		b := worklist[0]
-		worklist = worklist[1:]
+		b := worklist[head]
 		inQueue[b] = false
 
 		copy(st, in[b])
@@ -1000,7 +1002,9 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 				for _, hb := range handlers {
 					var changed bool
 					if !visited[hb] {
-						in[hb] = cloneSlotFrame(exState)
+						base := hb * frameLen
+						in[hb] = inSlab[base : base+frameLen : base+frameLen]
+						copy(in[hb], exState)
 						visited[hb] = true
 						changed = true
 					} else {
@@ -1020,7 +1024,9 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 			}
 			var changed bool
 			if !visited[succ] {
-				in[succ] = cloneSlotFrame(st)
+				base := succ * frameLen
+				in[succ] = inSlab[base : base+frameLen : base+frameLen]
+				copy(in[succ], st)
 				visited[succ] = true
 				changed = true
 			} else {

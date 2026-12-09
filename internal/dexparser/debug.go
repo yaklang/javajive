@@ -72,23 +72,19 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 	if recordBudget < 0 {
 		recordBudget = 0
 	}
-	// Pre-size the common debug tables without trusting the stream length.
-	// Local restarts append additional ranges, so registers is only a lower
-	// bound; the cap avoids reserving a large table for a method with little
-	// debug data. The old append-only growth dominated DEX debug allocations.
+	// Pre-size position tables modestly; local tables and tracking maps are
+	// allocated lazily on the first DBG_START_LOCAL so stripped/line-only debug
+	// streams incur zero local-table or map allocations.
 	localHint := int(registers)
-	if localHint > 256 {
-		localHint = 256
+	if localHint > 64 {
+		localHint = 64
 	}
 	if maxByBytes := recordBudget / 3; localHint > maxByBytes {
 		localHint = maxByBytes
 	}
-	if localHint > 0 {
-		info.Locals = make([]model.DebugLocal, 0, localHint)
-	}
 	positionHint := int(insnsSize) / 2
-	if positionHint > 256 {
-		positionHint = 256
+	if positionHint > 32 {
+		positionHint = 32
 	}
 	if maxByBytes := recordBudget / 2; positionHint > maxByBytes {
 		positionHint = maxByBytes
@@ -109,8 +105,8 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 	line := lineStart
 	// open holds the currently live local for each register. latest makes
 	// DBG_RESTART_LOCAL constant-time instead of scanning all prior declarations.
-	open := make(map[uint16]int)
-	latest := make(map[uint16]int)
+	var open map[uint16]int
+	var latest map[uint16]int
 	var file string
 
 	for {
@@ -121,7 +117,9 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 		cur++
 		switch {
 		case opcode == dbgEndSequence:
-			p.closeDebugLocals(info, open, address, insnsSize)
+			if len(open) > 0 {
+				p.closeDebugLocals(info, open, address, insnsSize)
+			}
 			return info, nil
 		case opcode == dbgAdvancePC:
 			delta, err := p.uleb(&cur)
@@ -168,6 +166,13 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 			name := p.stringIndexOrEmpty(nameIndex)
 			typeName := p.typeIndexOrEmpty(typeIndex)
 			register16 := uint16(register)
+			if open == nil {
+				open = make(map[uint16]int)
+				latest = make(map[uint16]int)
+				if localHint > 0 {
+					info.Locals = make([]model.DebugLocal, 0, localHint)
+				}
+			}
 			if index, live := open[register16]; live {
 				p.endDebugLocal(info, index, address, insnsSize)
 				delete(open, register16)

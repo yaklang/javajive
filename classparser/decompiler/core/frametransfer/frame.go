@@ -67,15 +67,15 @@ func (k Kind) Category() int {
 }
 
 type Type struct {
-	Kind    Kind
 	Class   string
-	NewPC   uint16
-	HasBits bool
 	Bits    uint64
-	HasInt  bool
-	Int     int32
-	HasLong bool
 	Long    int64
+	Int     int32
+	NewPC   uint16
+	Kind    Kind
+	HasBits bool
+	HasInt  bool
+	HasLong bool
 }
 
 func T(k Kind) Type { return Type{Kind: k} }

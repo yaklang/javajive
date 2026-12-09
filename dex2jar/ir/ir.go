@@ -127,30 +127,26 @@ type Category struct {
 
 // Instruction is one decoded DEX instruction.
 type Instruction struct {
-	Offset     uint32
-	Opcode     byte
-	Name       string
-	Format     string
-	Width      uint16
-	Regs       []uint16
-	Index      uint32
-	ProtoIndex uint32
-	Literal    int64
-	Target     int64
-	// Targets holds the absolute case addresses of a switch; the instruction
-	// that follows the switch is its default case.
-	Targets []int64
-	// Keys holds the case keys of a sparse switch, in ascending order.
-	Keys []int32
-	// FirstKey is the lowest case value of a packed switch.
-	FirstKey int32
-	// Data holds the raw element bytes of a fill-array-data payload, and
-	// DataWidth the element width the payload declares.
-	Data      []byte
-	DataWidth uint16
+	// Fields are ordered by descending alignment to eliminate interior padding
+	// across dense decoded instruction slices.
+	Name    string
+	Format  string
+	Regs    []uint16
+	Targets []int64 // absolute case addresses of a switch; following insn is default
+	Keys    []int32 // case keys of a sparse switch, in ascending order
+	Data    []byte  // raw element bytes of a fill-array-data payload
+	Literal int64
+	Target  int64
 	// ExtraNullArgs records trailing null arguments added to disambiguate forwarding constructors
 	// during JVM lowering.
 	ExtraNullArgs int
+	Offset        uint32
+	Index         uint32
+	ProtoIndex    uint32
+	FirstKey      int32 // lowest case value of a packed switch
+	Width         uint16
+	DataWidth     uint16 // element width declared by fill-array-data payload
+	Opcode        byte
 }
 
 func (i Instruction) End() uint32 { return i.Offset + uint32(i.Width) }

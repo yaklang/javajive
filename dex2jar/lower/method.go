@@ -50,8 +50,9 @@ type methodLowerer struct {
 	ufParent          []int
 	webSlots          []uint16
 	webAssigned       []bool
-	instDefID         map[regUseKey]int
-	useWebDef         map[regUseKey]int
+	defByInsn         []int
+	useSpans          []useWebSpan
+	useEntries        []useWebEntry
 	entryDefByReg     []int
 	webPolySlots      map[webPolyKey]uint16
 	webPolyMask       map[int]uint8
@@ -2632,9 +2633,9 @@ func (l *methodLowerer) resolvedZeroKindForUse(index int, register uint16, isDef
 		var d int
 		var ok bool
 		if isDef {
-			d, ok = l.instDefID[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupInstDef(index, register)
 		} else {
-			d, ok = l.useWebDef[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupUseWeb(index, register)
 		}
 		if ok {
 			if k, exists := l.webSingleZeroKind[l.ufFindRoot(d)]; exists {
@@ -2655,9 +2656,9 @@ func (l *methodLowerer) slotIfCompanion(index int, register uint16, lk classfile
 		var d int
 		var ok bool
 		if isDef {
-			d, ok = l.instDefID[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupInstDef(index, register)
 		} else {
-			d, ok = l.useWebDef[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupUseWeb(index, register)
 		}
 		if ok {
 			slot, exists := l.webPolySlots[webPolyKey{root: l.ufFindRoot(d), kind: lk}]

@@ -610,7 +610,8 @@ func invoke(f *Frame, instr Instr) (*Type, error) {
 	if instr.Desc == "" {
 		return nil, unsupportedf("invoke without descriptor")
 	}
-	args, ret, hasRet, err := ParseDescriptor(instr.Desc)
+	var kindBuf [16]Kind
+	args, ret, hasRet, err := ParseDescriptorKinds(kindBuf[:0], instr.Desc)
 	if err != nil {
 		return nil, err
 	}
@@ -619,7 +620,7 @@ func invoke(f *Frame, instr Instr) (*Type, error) {
 		return nil, invalidf("invalid initializer invocation")
 	}
 	for i := len(args) - 1; i >= 0; i-- {
-		if _, err := f.popKind(args[i].Kind); err != nil {
+		if _, err := f.popKind(args[i]); err != nil {
 			return nil, err
 		}
 	}

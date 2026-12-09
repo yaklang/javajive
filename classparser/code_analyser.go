@@ -396,30 +396,53 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 			break
 		}
 	}
-	for bmIdx, method := range bootstrapMethod {
-		if method == nil {
-			return nil, nil, fmt.Errorf("invalid bootstrap method #%d: nil entry", bmIdx)
+	if len(bootstrapMethod) > 0 {
+		var poolPtr *ConstantInfo
+		if len(pool) > 0 {
+			poolPtr = &pool[0]
 		}
-		bmRef, bmArgs, bmErr := func() (ref values.JavaValue, args []values.JavaValue, err error) {
-			defer func() {
-				if r := recover(); r != nil {
-					err = fmt.Errorf("invalid bootstrap method #%d constant pool reference: %v", bmIdx, r)
+		bsmPtr := &bootstrapMethod[0]
+		if cache := dumper.dumpClassCache; cache != nil && cache.bsmValid &&
+			cache.bsmPoolPtr == poolPtr && cache.bsmPoolLen == len(pool) &&
+			cache.bsmRawPtr == bsmPtr && cache.bsmRawLen == len(bootstrapMethod) {
+			parser.BootstrapMethods = cache.bsmDecoded
+		} else {
+			decodedBSM := make([]*core.BootstrapMethod, 0, len(bootstrapMethod))
+			for bmIdx, method := range bootstrapMethod {
+				if method == nil {
+					return nil, nil, fmt.Errorf("invalid bootstrap method #%d: nil entry", bmIdx)
 				}
-			}()
-			ref = GetValueFromCP(pool, int(method.BootstrapMethodRef))
-			args = make([]values.JavaValue, len(method.BootstrapArguments))
-			for i, arg := range method.BootstrapArguments {
-				args[i] = GetLiteralFromCP(pool, int(arg))
+				bmRef, bmArgs, bmErr := func() (ref values.JavaValue, args []values.JavaValue, err error) {
+					defer func() {
+						if r := recover(); r != nil {
+							err = fmt.Errorf("invalid bootstrap method #%d constant pool reference: %v", bmIdx, r)
+						}
+					}()
+					ref = GetValueFromCP(pool, int(method.BootstrapMethodRef))
+					args = make([]values.JavaValue, len(method.BootstrapArguments))
+					for i, arg := range method.BootstrapArguments {
+						args[i] = GetLiteralFromCP(pool, int(arg))
+					}
+					return ref, args, nil
+				}()
+				if bmErr != nil {
+					return nil, nil, bmErr
+				}
+				decodedBSM = append(decodedBSM, &core.BootstrapMethod{
+					Ref:       bmRef,
+					Arguments: bmArgs,
+				})
 			}
-			return ref, args, nil
-		}()
-		if bmErr != nil {
-			return nil, nil, bmErr
+			parser.BootstrapMethods = decodedBSM
+			if cache := dumper.dumpClassCache; cache != nil {
+				cache.bsmValid = true
+				cache.bsmPoolPtr = poolPtr
+				cache.bsmPoolLen = len(pool)
+				cache.bsmRawPtr = bsmPtr
+				cache.bsmRawLen = len(bootstrapMethod)
+				cache.bsmDecoded = decodedBSM
+			}
 		}
-		parser.BootstrapMethods = append(parser.BootstrapMethods, &core.BootstrapMethod{
-			Ref:       bmRef,
-			Arguments: bmArgs,
-		})
 	}
 
 	parser.ConstantPoolInvokeDynamicInfo = func(index int) (uint16, string, string) {
