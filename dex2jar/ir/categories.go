@@ -4,9 +4,14 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sync"
 
 	"github.com/yaklang/javajive/dex2jar/model"
 )
+
+const maxPooledCategorySlab = 65536
+
+var catSlabPool = sync.Pool{}
 
 // Definition is the category one instruction writes into one register.
 type Definition struct {
@@ -617,6 +622,7 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 
 	scratch := newWalkScratch(registerCount)
 	solverScratch := newCategorySolverScratch(method, registerCount)
+	defer solverScratch.release()
 	constScratch := newConstantRefineScratch(method, registerCount)
 	// Constants are raw bit patterns, so a const instruction only knows its
 	// width; the backward refinement pass resolves its interpretation and the
@@ -640,6 +646,7 @@ type categorySolverScratch struct {
 	protected        []map[int]bool
 	blockNeedsStates []bool
 	entries          [][]Category
+	pooledSlab       []Category
 	entrySlab        []Category
 	exitSlab         []Category
 	blockRuns        []*blockRun
@@ -648,6 +655,20 @@ type categorySolverScratch struct {
 	inQueue          []bool
 	worklist         []int
 	next             []Category
+}
+
+func (s *categorySolverScratch) release() {
+	if s == nil || s.pooledSlab == nil {
+		return
+	}
+	slab := s.pooledSlab
+	s.pooledSlab = nil
+	s.entrySlab = nil
+	s.exitSlab = nil
+	if cap(slab) <= maxPooledCategorySlab {
+		clear(slab)
+		catSlabPool.Put(&slab)
+	}
 }
 
 func newCategorySolverScratch(method *Method, registerCount int) *categorySolverScratch {
@@ -670,7 +691,18 @@ func newCategorySolverScratch(method *Method, registerCount int) *categorySolver
 		}
 	}
 	entries := make([][]Category, numBlocks)
-	entrySlab := make([]Category, numBlocks*registerCount)
+	slabSize := numBlocks * registerCount
+	needTotal := slabSize
+	if numBlocks > 1 {
+		needTotal = slabSize * 2
+	}
+	var pooledSlab []Category
+	if pooled, ok := catSlabPool.Get().(*[]Category); ok && cap(*pooled) >= needTotal {
+		pooledSlab = (*pooled)[:needTotal]
+	} else {
+		pooledSlab = make([]Category, needTotal)
+	}
+	entrySlab := pooledSlab[:slabSize]
 	for index := range entries {
 		entries[index] = entrySlab[index*registerCount : (index+1)*registerCount]
 	}
@@ -679,6 +711,7 @@ func newCategorySolverScratch(method *Method, registerCount int) *categorySolver
 			protected:        protected,
 			blockNeedsStates: blockNeedsStates,
 			entries:          entries,
+			pooledSlab:       pooledSlab,
 			entrySlab:        entrySlab,
 		}
 	}
@@ -686,8 +719,9 @@ func newCategorySolverScratch(method *Method, registerCount int) *categorySolver
 		protected:        protected,
 		blockNeedsStates: blockNeedsStates,
 		entries:          entries,
+		pooledSlab:       pooledSlab,
 		entrySlab:        entrySlab,
-		exitSlab:         make([]Category, numBlocks*registerCount),
+		exitSlab:         pooledSlab[slabSize:needTotal],
 		blockRuns:        make([]*blockRun, numBlocks),
 		blockRunValid:    make([]bool, numBlocks),
 		blockJoinErr:     make([]error, numBlocks),

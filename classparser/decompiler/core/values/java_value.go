@@ -1224,15 +1224,13 @@ func (s *SlotValue) ResetValue(val JavaValue) {
 		return
 	}
 	// Folding changes the expression represented by this slot, not the JVM
-	// descriptor of a call, checkcast or allocation. A provisional branch type
-	// must not overwrite the instruction's reference type through a shared wrapper.
+	// descriptor of a call, cast/conversion, or allocation. A provisional slot
+	// or branch type must not overwrite the instruction's declared type through
+	// a shared wrapper (for example, a reused int slot overwriting a boolean
+	// method call's return type).
 	switch leaf.(type) {
 	case *FunctionCallExpression, *CastExpression, *NewExpression:
-		if typ := leaf.Type(); typ != nil {
-			if _, primitive := typ.RawType().(*types.JavaPrimer); !primitive {
-				return
-			}
-		}
+		return
 	}
 	// Both the value's type and the slot's temp type can be nil under incomplete stack
 	// simulation (e.g. a reused slot whose type was never committed). ResetTypeRef

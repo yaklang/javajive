@@ -1,8 +1,17 @@
 package dexparser
 
 import (
+	"math"
+	"sort"
+
 	"github.com/yaklang/javajive/dex2jar/model"
 )
+
+type cachedDebugPositions struct {
+	lineStart      uint32
+	parameterNames []string
+	positions      []model.DebugPosition
+}
 
 // DEX debug state-machine opcodes. Opcodes 0x0a..0xff are special opcodes that
 // encode an address advance and a line advance in one byte.
@@ -36,6 +45,153 @@ func (p *parser) parseDebugInfo(off uint32, insnsSize uint32, registers uint16, 
 }
 
 func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16, declaredParameters uint32) (*model.DebugInfo, error) {
+	if cached, ok := p.debugPosCache[off]; ok {
+		return p.materializeCachedDebugPositions(cached, off, insnsSize, registers, declaredParameters)
+	}
+	if !p.debugNonPosCache[off] {
+		cached, posOnly, err := p.tryDecodePurePositionDebug(off, registers, declaredParameters)
+		if err != nil {
+			return nil, err
+		}
+		if posOnly {
+			if p.debugPosCache == nil {
+				p.debugPosCache = make(map[uint32]*cachedDebugPositions)
+			}
+			p.debugPosCache[off] = cached
+			return p.materializeCachedDebugPositions(cached, off, insnsSize, registers, declaredParameters)
+		}
+		if p.debugNonPosCache == nil {
+			p.debugNonPosCache = make(map[uint32]bool)
+		}
+		p.debugNonPosCache[off] = true
+	}
+	return p.parseDebugStreamDirect(off, insnsSize, registers, declaredParameters)
+}
+
+func (p *parser) materializeCachedDebugPositions(cached *cachedDebugPositions, off, insnsSize uint32, registers uint16, declaredParameters uint32) (*model.DebugInfo, error) {
+	parameterCount := uint32(len(cached.parameterNames))
+	if parameterCount > declaredParameters || parameterCount > uint32(registers) {
+		return nil, p.fail(int(off), "debug_info", "parameters_size=%d exceeds declared parameters=%d or registers=%d", parameterCount, declaredParameters, registers)
+	}
+	n := sort.Search(len(cached.positions), func(i int) bool {
+		return cached.positions[i].Address > insnsSize
+	})
+	var positions []model.DebugPosition
+	if n > 0 {
+		positions = cached.positions[:n:n]
+	}
+	return &model.DebugInfo{
+		LineStart:      cached.lineStart,
+		ParameterNames: cached.parameterNames,
+		Positions:      positions,
+	}, nil
+}
+
+// tryDecodePurePositionDebug decodes a debug_info_item once when it contains no
+// local-variable opcodes (the common shape for shared pc-to-pc line tables).
+// Returns posOnly=false as soon as any local opcode appears so callers fall
+// back to per-method decoding without redundant work.
+func (p *parser) tryDecodePurePositionDebug(off uint32, registers uint16, declaredParameters uint32) (*cachedDebugPositions, bool, error) {
+	if err := p.rangeCheck(off, 4, "debug_info"); err != nil {
+		return nil, false, err
+	}
+	cur := int(off)
+	lineStart, err := p.uleb(&cur)
+	if err != nil {
+		return nil, false, p.fail(cur, "debug_info", "line_start: %v", err)
+	}
+	parameterCount, err := p.uleb(&cur)
+	if err != nil {
+		return nil, false, p.fail(cur, "debug_info", "parameters_size: %v", err)
+	}
+	remaining := len(p.data) - cur
+	if parameterCount > declaredParameters || parameterCount > uint32(remaining) || parameterCount > uint32(registers) {
+		return nil, false, p.fail(cur, "debug_info", "parameters_size=%d exceeds declared parameters=%d, remaining bytes=%d, or registers=%d", parameterCount, declaredParameters, remaining, registers)
+	}
+	cached := &cachedDebugPositions{lineStart: lineStart}
+	if parameterCount > 0 {
+		cached.parameterNames = make([]string, parameterCount)
+		for i := range cached.parameterNames {
+			nameIndex, err := p.uleb(&cur)
+			if err != nil {
+				return cached, true, nil
+			}
+			cached.parameterNames[i] = p.stringIndexOrEmpty(nameIndex)
+		}
+	}
+	recordBudget := len(p.data) - cur
+	if recordBudget < 0 {
+		recordBudget = 0
+	}
+	decodedRecords := 0
+	var address uint32
+	line := lineStart
+	var file string
+	pastMaxAddr := false
+	for cur < len(p.data) {
+		opcode := p.data[cur]
+		cur++
+		switch {
+		case opcode == dbgEndSequence:
+			return cached, true, nil
+		case opcode == dbgStartLocal || opcode == dbgStartLocalExt || opcode == dbgEndLocal || opcode == dbgRestartLocal:
+			return nil, false, nil
+		case opcode == dbgAdvancePC:
+			delta, err := p.uleb(&cur)
+			if err != nil {
+				return nil, false, p.fail(cur, "debug_info", "DBG_ADVANCE_PC: %v", err)
+			}
+			if !pastMaxAddr {
+				if next, ok := addDebugAddress(address, delta, math.MaxUint32); ok {
+					address = next
+				} else {
+					pastMaxAddr = true
+				}
+			}
+		case opcode == dbgAdvanceLine:
+			delta, err := p.sleb(&cur)
+			if err != nil {
+				return nil, false, p.fail(cur, "debug_info", "DBG_ADVANCE_LINE: %v", err)
+			}
+			if next, ok := addDebugLine(line, delta); ok {
+				line = next
+			}
+		case opcode == dbgSetPrologueEnd || opcode == dbgSetEpilogueBegin:
+		case opcode == dbgSetFile:
+			fileIndex, err := p.uleb(&cur)
+			if err != nil {
+				return nil, false, p.fail(cur, "debug_info", "DBG_SET_FILE: %v", err)
+			}
+			file = p.stringIndexOrEmpty(fileIndex)
+		default:
+			if pastMaxAddr {
+				continue
+			}
+			adjusted := uint32(opcode - dbgFirstSpecial)
+			addressDelta := adjusted / 15
+			lineDelta := int32(adjusted%15) - 4
+			next, ok := addDebugAddress(address, addressDelta, math.MaxUint32)
+			if !ok {
+				pastMaxAddr = true
+				continue
+			}
+			address = next
+			nextLine, ok := addDebugLine(line, lineDelta)
+			if !ok {
+				continue
+			}
+			line = nextLine
+			if decodedRecords >= recordBudget {
+				return nil, false, p.fail(cur, "debug_info", "decoded record count exceeds remaining stream bytes")
+			}
+			decodedRecords++
+			cached.positions = append(cached.positions, model.DebugPosition{Address: address, Line: line, File: file})
+		}
+	}
+	return cached, true, nil
+}
+
+func (p *parser) parseDebugStreamDirect(off uint32, insnsSize uint32, registers uint16, declaredParameters uint32) (*model.DebugInfo, error) {
 	if err := p.rangeCheck(off, 4, "debug_info"); err != nil {
 		return nil, err
 	}
@@ -103,6 +259,7 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 
 	var address uint32
 	line := lineStart
+	pastEnd := false
 	// open holds the currently live local for each register. latest makes
 	// DBG_RESTART_LOCAL constant-time instead of scanning all prior declarations.
 	var open map[uint16]int
@@ -126,11 +283,14 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 			if err != nil {
 				return nil, p.fail(cur, "debug_info", "DBG_ADVANCE_PC: %v", err)
 			}
-			next, ok := addDebugAddress(address, delta, insnsSize)
-			if !ok {
-				break
+			if !pastEnd {
+				next, ok := addDebugAddress(address, delta, insnsSize)
+				if !ok {
+					pastEnd = true
+					break
+				}
+				address = next
 			}
-			address = next
 		case opcode == dbgAdvanceLine:
 			delta, err := p.sleb(&cur)
 			if err != nil {
@@ -235,18 +395,22 @@ func (p *parser) parseDebugStream(off uint32, insnsSize uint32, registers uint16
 			}
 			file = p.stringIndexOrEmpty(fileIndex)
 		default:
+			if pastEnd {
+				continue
+			}
 			adjusted := uint32(opcode - dbgFirstSpecial)
 			addressDelta := adjusted / 15
 			lineDelta := int32(adjusted%15) - 4
 			next, ok := addDebugAddress(address, addressDelta, insnsSize)
 			if !ok {
-				break
+				pastEnd = true
+				continue
 			}
 			address = next
 			if nextLine, ok := addDebugLine(line, lineDelta); ok {
 				line = nextLine
 			} else {
-				break
+				continue
 			}
 		}
 		if opcode < dbgFirstSpecial {

@@ -218,6 +218,12 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 	if target, raw := conditionalGenericReturnBridge(funcCtx, r.JavaValue); target != "" {
 		return fmt.Sprintf("return (%s) (%s) (%s)", target, raw, expr)
 	}
+	// Convert boolean-typed values returned from integral methods (int/byte/short/char).
+	// JVM/DEX bytecode represents boolean and int identically on the operand stack, so
+	// optimizers frequently emit `invokevirtual ()Z; ireturn` without a branch.
+	if converted := booleanToIntegralReturn(funcCtx, value, expr); converted != "" {
+		return "return " + converted
+	}
 	// Narrowing cast for char/byte/short return types: bytecode stores char/byte/short
 	// literals as ints (bipush/sipush/iconst), so a method returning char whose body
 	// returns `cond ? 102 : 101` renders int literals that javac rejects ("possible
@@ -2127,6 +2133,46 @@ func narrowingReturnCast(funcCtx *class_context.ClassContext, v values.JavaValue
 	switch retStr {
 	case "char", "byte", "short":
 		return retStr
+	}
+	return ""
+}
+
+// booleanToIntegralReturn converts a boolean-typed expression returned from an
+// integral method (int/byte/short/char) into a conditional 1/0 expression.
+func booleanToIntegralReturn(funcCtx *class_context.ClassContext, v values.JavaValue, expr string) string {
+	if funcCtx == nil || v == nil || v.Type() == nil {
+		return ""
+	}
+	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
+	if !ok || ft == nil || ft.ReturnType == nil {
+		return ""
+	}
+	vp, ok := v.Type().RawType().(*types.JavaPrimer)
+	if !ok || vp == nil || vp.Name != types.JavaBoolean {
+		return ""
+	}
+	rp, ok := ft.ReturnType.RawType().(*types.JavaPrimer)
+	if !ok || rp == nil {
+		return ""
+	}
+	var conv string
+	if _, isLit := values.UnpackSoltValue(v).(*values.JavaLiteral); isLit {
+		switch expr {
+		case "true":
+			conv = "1"
+		case "false":
+			conv = "0"
+		default:
+			return ""
+		}
+	} else {
+		conv = fmt.Sprintf("((%s) ? 1 : 0)", expr)
+	}
+	switch rp.Name {
+	case types.JavaInteger:
+		return conv
+	case types.JavaByte, types.JavaShort, types.JavaChar:
+		return fmt.Sprintf("(%s) %s", rp.Name, conv)
 	}
 	return ""
 }

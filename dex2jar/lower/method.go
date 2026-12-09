@@ -59,7 +59,6 @@ type methodLowerer struct {
 	webZeroKind       map[int]ir.CategoryKind
 	webSingleZeroKind map[int]ir.CategoryKind
 	pinnedZeroKind    map[uint16]ir.CategoryKind
-	refIn             []referenceState
 	// allocationNewLabels maps an Allocation.ID to the JVM bytecode label right
 	// before NEW so StackMapTable frames can emit ITEM_Uninitialized offsets.
 	allocationNewLabels map[uint32]*classfilebuilder.Label
@@ -215,7 +214,10 @@ func (l *methodLowerer) lower() error {
 	l.canonicalClinit = l.detectCanonicalEnumClinitBacking()
 	l.detectCanonicalEnumClinitConstSpans()
 	var smState *stackMapState
-	if len(l.method.Code.Tries) > 0 || l.builder.Version() >= classfilebuilder.VersionJava7 {
+	defer func() {
+		smState.release()
+	}()
+	if l.needsStackMapFrames() && (len(l.method.Code.Tries) > 0 || l.builder.Version() >= classfilebuilder.VersionJava7) {
 		state, err := l.computeStackMapFrames()
 		if err != nil {
 			if l.builder.Version() >= classfilebuilder.VersionJava7 {
@@ -232,8 +234,10 @@ func (l *methodLowerer) lower() error {
 					if l.builder.Version() >= classfilebuilder.VersionJava7 {
 						return err
 					}
+					smState.release()
 					smState = nil
 				} else {
+					smState.release()
 					smState = state
 				}
 			}
@@ -2307,18 +2311,8 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 			useInterfaceRef = isIface
 		}
 	} else if !isStaticInvoke(instruction.Opcode) && !isInterfaceInvoke(instruction.Opcode) && !isSpecialInvoke(instruction.Opcode) &&
-		callee.Class == "Ljava/lang/Object;" && callee.Name == "clone" && descriptor == "()Ljava/lang/Object;" &&
 		len(instruction.Regs) > 0 {
-		recvCat := l.resolvedUseCategoryAt(l.index, instruction.Regs[0])
-		if recvCat.Kind == ir.Reference && recvCat.Descriptor != "" && recvCat.Descriptor != "Ljava/lang/Object;" {
-			if strings.HasPrefix(recvCat.Descriptor, "[") {
-				targetDesc = recvCat.Descriptor
-			} else if strings.HasPrefix(recvCat.Descriptor, "L") {
-				if target, ok := l.classIndex()[recvCat.Descriptor]; !ok || target.AccessFlags&dexInterface == 0 {
-					targetDesc = recvCat.Descriptor
-				}
-			}
-		}
+		targetDesc = l.retargetVirtualInvokeTarget(callee, descriptor, instruction.Regs[0])
 	} else if (instruction.Opcode == 0x70 || instruction.Opcode == 0x76) && callee.Name != "<init>" && l.class.AccessFlags&dexInterface != 0 {
 		useInterfaceRef = true
 	} else if isStaticInvoke(instruction.Opcode) {
@@ -2368,6 +2362,178 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 		l.code.CP(opcode, constant)
 	}
 	return l.emitInvokeResult(index, instruction, proto.ReturnType)
+}
+
+// retargetVirtualInvokeTarget picks the constant-pool owner class for an
+// invoke-virtual instruction. Under JVMS §4.10.1.8, invoking a protected
+// superclass method from a subclass in another package fails verification
+// ("Bad access to protected data") unless the receiver on the stack is
+// assignable to the current class. When bytecode canonicalizes a call to a
+// subclass's public override upward onto the protected base declaration,
+// retargeting to an accessible strict subclass on the receiver's class chain
+// preserves identical virtual dispatch while resolving the public override.
+func (l *methodLowerer) retargetVirtualInvokeTarget(callee model.MethodID, methodDesc string, recvReg uint16) string {
+	recvCat := l.resolvedUseCategoryAt(l.index, recvReg)
+	if recvCat.Kind != ir.Reference || recvCat.Descriptor == "" || recvCat.Descriptor == "Ljava/lang/Object;" {
+		return callee.Class
+	}
+	recvDesc := recvCat.Descriptor
+	if callee.Class == "Ljava/lang/Object;" {
+		if callee.Name == "clone" && methodDesc == "()Ljava/lang/Object;" {
+			if strings.HasPrefix(recvDesc, "[") {
+				return recvDesc
+			}
+			if strings.HasPrefix(recvDesc, "L") {
+				if target, ok := l.classIndex()[recvDesc]; !ok || target.AccessFlags&dexInterface == 0 {
+					return recvDesc
+				}
+			}
+			return callee.Class
+		}
+		if callee.Name != "finalize" || methodDesc != "()V" {
+			return callee.Class
+		}
+	}
+	return l.retargetCrossPackageProtectedInvoke(callee, recvDesc)
+}
+
+func (l *methodLowerer) retargetCrossPackageProtectedInvoke(callee model.MethodID, recvDesc string) string {
+	ownerDesc := callee.Class
+	if len(ownerDesc) <= 2 || ownerDesc[0] != 'L' || ownerDesc[len(ownerDesc)-1] != ';' ||
+		len(recvDesc) <= 2 || recvDesc[0] != 'L' || recvDesc[len(recvDesc)-1] != ';' ||
+		recvDesc == ownerDesc {
+		return ownerDesc
+	}
+	currentDesc := l.class.Descriptor
+	currentPkg := descriptorPackage(currentDesc)
+	if descriptorPackage(ownerDesc) == currentPkg {
+		return ownerDesc
+	}
+	if recvDesc == currentDesc || len(l.strictSuperclassChain(recvDesc, currentDesc)) > 0 {
+		return ownerDesc
+	}
+	if !l.ownerMayHaveProtectedMethod(ownerDesc, callee.Name, currentPkg) {
+		return ownerDesc
+	}
+	chain := l.strictSuperclassChain(recvDesc, ownerDesc)
+	if len(chain) == 0 {
+		return ownerDesc
+	}
+	index := l.classIndex()
+	minIdx := 0
+	for i, desc := range chain {
+		if c, ok := index[desc]; ok && classHasInaccessibleMethodShadow(c, callee.Name, currentPkg) {
+			minIdx = i + 1
+		}
+	}
+	for i := minIdx; i < len(chain); i++ {
+		if c, ok := index[chain[i]]; ok {
+			if c.AccessFlags&dexPublic != 0 || descriptorPackage(chain[i]) == currentPkg {
+				return chain[i]
+			}
+			continue
+		}
+		// Entries in chain outside index came from knownPlatformSuperclass,
+		// which exclusively records public non-interface platform classes.
+		return chain[i]
+	}
+	return ownerDesc
+}
+
+func (l *methodLowerer) ownerMayHaveProtectedMethod(ownerDesc, methodName, currentPkg string) bool {
+	index := l.classIndex()
+	cur := ownerDesc
+	for depth := 0; depth < maxAssignabilityDepth; depth++ {
+		c, ok := index[cur]
+		if !ok {
+			if cur == "Ljava/lang/Object;" {
+				return methodName == "clone" || methodName == "finalize"
+			}
+			return len(l.strictSuperclassChain(l.class.Descriptor, ownerDesc)) > 0
+		}
+		sawMatch := false
+		for i := range c.VirtualMethods {
+			m := &c.VirtualMethods[i]
+			if m.Method.Name != methodName {
+				continue
+			}
+			sawMatch = true
+			if m.AccessFlags&dexProtected != 0 && descriptorPackage(cur) != currentPkg {
+				return true
+			}
+		}
+		if sawMatch {
+			return false
+		}
+		if c.Superclass == "" || c.Superclass == cur {
+			return false
+		}
+		cur = c.Superclass
+	}
+	return false
+}
+
+// strictSuperclassChain returns the non-empty class chain [subDesc, ..., childOfSuper]
+// strictly below superDesc when subDesc is proven to be a non-interface strict
+// subclass of superDesc via the DEX hierarchy and known public platform classes.
+func (l *methodLowerer) strictSuperclassChain(subDesc, superDesc string) []string {
+	if subDesc == superDesc {
+		return nil
+	}
+	index := l.classIndex()
+	cur := subDesc
+	var chain []string
+	for depth := 0; depth < maxAssignabilityDepth; depth++ {
+		if cur == superDesc {
+			return chain
+		}
+		if c, ok := index[cur]; ok {
+			if c.AccessFlags&dexInterface != 0 || c.Superclass == "" || c.Superclass == cur {
+				return nil
+			}
+			chain = append(chain, cur)
+			cur = c.Superclass
+			continue
+		}
+		if len(cur) > 2 && cur[0] == 'L' && cur[len(cur)-1] == ';' {
+			if sup, ok := knownPlatformSuperclass[cur[1:len(cur)-1]]; ok {
+				chain = append(chain, cur)
+				cur = "L" + sup + ";"
+				continue
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+func classHasInaccessibleMethodShadow(c *model.Class, methodName, currentPkg string) bool {
+	for i := range c.DirectMethods {
+		m := &c.DirectMethods[i]
+		if m.Method.Name == methodName && m.AccessFlags&(dexStatic|dexPrivate) != 0 {
+			return true
+		}
+	}
+	if descriptorPackage(c.Descriptor) != currentPkg {
+		for i := range c.VirtualMethods {
+			m := &c.VirtualMethods[i]
+			if m.Method.Name == methodName && m.AccessFlags&(dexPublic|dexProtected) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func descriptorPackage(desc string) string {
+	if len(desc) <= 2 || desc[0] != 'L' || desc[len(desc)-1] != ';' {
+		return ""
+	}
+	internal := desc[1 : len(desc)-1]
+	if slash := strings.LastIndexByte(internal, '/'); slash >= 0 {
+		return internal[:slash]
+	}
+	return ""
 }
 
 func (l *methodLowerer) emitInvokeResult(index int, instruction *ir.Instruction, returnType string) error {

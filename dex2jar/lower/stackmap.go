@@ -3,10 +3,15 @@ package lower
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 	"github.com/yaklang/javajive/dex2jar/ir"
 )
+
+const maxPooledStackMapSlots = 65536
+
+var stackMapSlotPool = sync.Pool{}
 
 type slotEntry struct {
 	vt        classfilebuilder.VerificationType
@@ -19,10 +24,34 @@ type slotFrame []slotEntry
 type stackMapState struct {
 	entryFrame       slotFrame
 	in               []slotFrame
+	inSlab           []slotEntry
 	visited          []bool
 	blockByStart     map[uint32]int
 	catchClassByAddr map[uint32]string
 	deferred         map[int]*deferredStore
+}
+
+func (s *stackMapState) release() {
+	if s == nil || s.inSlab == nil {
+		return
+	}
+	slab := s.inSlab
+	s.inSlab = nil
+	s.in = nil
+	if cap(slab) <= maxPooledStackMapSlots {
+		clear(slab)
+		stackMapSlotPool.Put(&slab)
+	}
+}
+
+func (l *methodLowerer) needsStackMapFrames() bool {
+	if len(l.method.Blocks) == 0 {
+		return false
+	}
+	if len(l.method.Code.Tries) > 0 {
+		return true
+	}
+	return len(l.method.Blocks) > 1 || len(l.method.Blocks[0].Predecessors) > 0 || len(l.method.Blocks[0].Successors) > 0
 }
 
 func topSlotEntry() slotEntry {
@@ -953,7 +982,13 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	numBlocks := len(l.method.Blocks)
 	frameLen := len(entryFrame)
 	in := make([]slotFrame, numBlocks)
-	inSlab := make([]slotEntry, numBlocks*frameLen)
+	needSlots := numBlocks * frameLen
+	var inSlab []slotEntry
+	if pooled, ok := stackMapSlotPool.Get().(*[]slotEntry); ok && cap(*pooled) >= needSlots {
+		inSlab = (*pooled)[:needSlots]
+	} else {
+		inSlab = make([]slotEntry, needSlots)
+	}
 	visited := make([]bool, numBlocks)
 	in[0] = inSlab[0:frameLen:frameLen]
 	copy(in[0], entryFrame)
@@ -972,6 +1007,7 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	for head := 0; head < len(worklist); head++ {
 		steps++
 		if steps > maxSteps {
+			(&stackMapState{inSlab: inSlab}).release()
 			return nil, methodDiagnostic(l.method.Context, nil, "stackmap", fmt.Errorf("stack map frame analysis did not converge"))
 		}
 		b := worklist[head]
@@ -1042,6 +1078,7 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	return &stackMapState{
 		entryFrame:       entryFrame,
 		in:               in,
+		inSlab:           inSlab,
 		visited:          visited,
 		blockByStart:     blockByStart,
 		catchClassByAddr: catchClassByAddr,
@@ -1195,7 +1232,7 @@ func (l *methodLowerer) findUninitReadSlots(state *stackMapState) []prologueZero
 }
 
 func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
-	if len(l.method.Blocks) == 0 {
+	if !l.needsStackMapFrames() {
 		return nil
 	}
 	if state == nil {
@@ -1204,6 +1241,7 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 		if err != nil {
 			return err
 		}
+		defer state.release()
 	}
 	entryFrame := state.entryFrame
 	in := state.in

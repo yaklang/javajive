@@ -1542,6 +1542,17 @@ func (f *FunctionCallExpression) sameClassMethodParamType(i int, funcCtx *class_
 			return params[i]
 		}
 	}
+	// A bare class-scope type-variable array formal (e.g. `T[]`) is denotable and
+	// castable when the argument already has the matching erased array descriptor.
+	if arr, ok := raw.(*types.JavaArrayType); ok && arr != nil && arr.JavaType != nil && i < len(f.Arguments) && f.Arguments[i] != nil {
+		if elem, isJC := arr.JavaType.RawType().(*types.JavaClass); isJC && elem != nil && funcCtx.IsTypeParam(elem.Name) {
+			if at := UnpackSoltValue(f.Arguments[i]).Type(); at != nil && at.IsArray() && at.ArrayDim() == arr.Dimension {
+				if f.FuncType == nil || i >= len(f.FuncType.ParamTypes) || rawDescriptorTypeEqual(at, f.FuncType.ParamTypes[i], 0) {
+					return params[i]
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -4623,7 +4634,7 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 		// Pinning a shared slot (e.g. `removeAll(C, Iterable)` vs `removeAll(C, T)`
 		// where slot 0 is `Traversable` in every overload) erases the receiver's
 		// type arguments and induces overload ambiguity on the differing slot.
-		if !f.overloadSlotDiffers(i, funcCtx) || f.inapplicableOverloads(funcCtx) {
+		if !f.overloadSlotDiffersForArg(i, argType, funcCtx) || f.inapplicableOverloads(funcCtx) {
 			return ""
 		}
 	case overloadUnknown:
@@ -4658,6 +4669,13 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 // Fails closed (returns true) whenever metadata is incomplete so no necessary
 // overload pin is ever omitted.
 func (f *FunctionCallExpression) overloadSlotDiffers(i int, funcCtx *class_context.ClassContext) bool {
+	return f.overloadSlotDiffersForArg(i, nil, funcCtx)
+}
+
+// overloadSlotDiffersForArg reports whether parameter slot `i` differs across
+// same-arity overloads of `(f.ClassName, f.FunctionName)` that can compete for
+// argType (skipping inapplicable varargs array overloads for non-array args).
+func (f *FunctionCallExpression) overloadSlotDiffersForArg(i int, argType types.JavaType, funcCtx *class_context.ClassContext) bool {
 	if f == nil || funcCtx == nil || funcCtx.InvocationMetadata == nil || f.Descriptor == "" || f.ClassName == "" {
 		return true
 	}
@@ -4665,6 +4683,8 @@ func (f *FunctionCallExpression) overloadSlotDiffers(i int, funcCtx *class_conte
 	if err != nil || i < 0 || i >= len(myParams) {
 		return true
 	}
+	nonArrayArg := argType != nil && !argType.IsArray() && !strings.HasPrefix(myParams[i], "[")
+	targetFound, myVarargs, sawArrayOnlyDiff := false, false, false
 	start := strings.ReplaceAll(f.ClassName, ".", "/")
 	visited := map[string]bool{start: true}
 	queue := []string{start}
@@ -4679,13 +4699,26 @@ func (f *FunctionCallExpression) overloadSlotDiffers(i int, funcCtx *class_conte
 			if m.Name != f.FunctionName || m.Static != f.IsStatic {
 				continue
 			}
-			candParams, _, cerr := callbinding.Descriptor(m.Desc)
-			if cerr != nil || len(candParams) != len(myParams) {
+			if m.Desc == f.Descriptor {
+				targetFound = true
+				if m.Varargs {
+					myVarargs = true
+				}
 				continue
 			}
-			if candParams[i] != myParams[i] {
-				return true
+			candParams, _, cerr := callbinding.Descriptor(m.Desc)
+			if cerr != nil || len(candParams) != len(myParams) || candParams[i] == myParams[i] {
+				continue
 			}
+			// Under JLS §15.12.2, a non-null, non-array reference argument cannot
+			// match an array parameter in fixed-arity Phases 1-2, and a fixed-arity
+			// target always precedes a Phase 3 varargs overload (such as
+			// Set.of(E) vs Set.of(E...) or List.of(E) vs List.of(E...)).
+			if nonArrayArg && strings.HasPrefix(candParams[i], "[") {
+				sawArrayOnlyDiff = true
+				continue
+			}
+			return true
 		}
 		if !meta.ParentsComplete {
 			return true
@@ -4697,6 +4730,9 @@ func (f *FunctionCallExpression) overloadSlotDiffers(i int, funcCtx *class_conte
 			visited[parent] = true
 			queue = append(queue, parent)
 		}
+	}
+	if sawArrayOnlyDiff && (!targetFound || myVarargs) {
+		return true
 	}
 	return false
 }

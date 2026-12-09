@@ -5,10 +5,15 @@ import (
 	"math/bits"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 	"github.com/yaklang/javajive/dex2jar/ir"
 )
+
+const maxPooledWebBitWords = 131072
+
+var webBitsSlabPool = sync.Pool{}
 
 type useWebSpan struct {
 	start uint32
@@ -410,7 +415,21 @@ func (l *methodLowerer) assignWebs() bool {
 	// Precompute exact per-block GEN/PASS transfer functions once before the
 	// worklist: out[b][r] = blockGen[b][r] | (in[b][r] & passMask(blockPass[b][r])).
 	blockPassSlab := make([]uint8, numBlocks*registerCount)
-	blockGenSlab := make([]uint64, numBlocks*totalWords)
+	slabWords := numBlocks * totalWords
+	needWords := slabWords * 3
+	var bitsSlab []uint64
+	if pooled, ok := webBitsSlabPool.Get().(*[]uint64); ok && cap(*pooled) >= needWords {
+		bitsSlab = (*pooled)[:needWords]
+	} else {
+		bitsSlab = make([]uint64, needWords)
+	}
+	defer func() {
+		if cap(bitsSlab) <= maxPooledWebBitWords {
+			clear(bitsSlab)
+			webBitsSlabPool.Put(&bitsSlab)
+		}
+	}()
+	blockGenSlab := bitsSlab[:slabWords]
 	for b, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
@@ -561,8 +580,8 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 
-	reachInSlab := make([]uint64, numBlocks*totalWords)
-	reachOutSlab := make([]uint64, numBlocks*totalWords)
+	reachInSlab := bitsSlab[slabWords : slabWords*2]
+	reachOutSlab := bitsSlab[slabWords*2 : needWords]
 	entryState := make([]uint64, totalWords)
 	for _, p := range params {
 		if id := entryDefByReg[p.reg]; id >= 0 {

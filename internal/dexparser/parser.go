@@ -53,6 +53,8 @@ type parser struct {
 	methodHandleOff  uint32
 	methodHandleSize uint32
 	unpairedStrings  map[uint32]unpairedStringInfo
+	debugPosCache    map[uint32]*cachedDebugPositions
+	debugNonPosCache map[uint32]bool
 }
 
 func Parse(data []byte, entry string) (*model.File, error) {

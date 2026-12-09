@@ -64,16 +64,27 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		return captured
 	}
 	for i, token := range implTokens {
+		if token == actualTokens[i] {
+			continue
+		}
+		// LambdaMetafactory autoboxes primitive SAM parameters (e.g. int/long
+		// on a primitive-specialized FI) when adapting a generic impl whose
+		// erased parameter is Object or the corresponding boxed wrapper.
+		if i < len(implTokens)-1 && isPrimitiveDescriptor(actualTokens[i]) &&
+			(token == "Ljava/lang/Object;" || primitiveBoxesTo(actualTokens[i], token)) {
+			continue
+		}
 		// A void SAM intentionally discards the implementation's result.
 		// Keep the method reference intact: no result CHECKCAST is introduced.
 		// In RetainUnprovedSource mode, an erased Object return from the impl
 		// (e.g. Function<? super T, ? extends Future<U>>::apply bound to a raw
 		// functional interface whose instantiated return is Future) is adapted by
 		// LambdaMetafactory regardless of whether the receiver is viewed raw.
-		if token != actualTokens[i] && !(i == len(implTokens)-1 && (actualTokens[i] == "V" ||
-			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) || (token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L")))))) {
-			return captured
+		if i == len(implTokens)-1 && (actualTokens[i] == "V" ||
+			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) || (token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L"))))) {
+			continue
 		}
+		return captured
 	}
 	if !known || len(formals) == 0 || len(formals) != len(receiver.TypeArgs) {
 		if ctx.RetainUnprovedSource && methodRefRetainedWildcardOrBoundedReceiverNeedsErase(receiver, implTokens) {
@@ -118,6 +129,12 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		// Only an input mismatch needs this view; erasing an unconstrained return
 		// alone is unnecessary. Wildcards are checked before RawType (nil embed).
 		if i < len(declared)-1 {
+			if isPrimitiveDescriptor(actualTokens[i]) {
+				if !boxedPrimitiveFitsTypeArg(actualTokens[i], arg) {
+					conflict = true
+				}
+				continue
+			}
 			typ, err := types.ParseDescriptor(erased[i])
 			if err != nil {
 				return captured
@@ -228,6 +245,42 @@ func primitiveBoxesTo(prim, boxed string) bool {
 		return boxed == "Ljava/lang/Character;"
 	}
 	return false
+}
+
+func isPrimitiveDescriptor(desc string) bool {
+	switch desc {
+	case "I", "J", "D", "F", "Z", "B", "S", "C":
+		return true
+	}
+	return false
+}
+
+func boxedPrimitiveFitsTypeArg(prim string, arg types.JavaType) bool {
+	if arg == nil {
+		return false
+	}
+	target := arg
+	if wc, ok := arg.(*types.JavaWildcardType); ok {
+		if wc.Variant != "super" || wc.Bound == nil {
+			return false
+		}
+		target = wc.Bound
+	}
+	raw, ok := types.RawClassFQN(target)
+	if !ok || raw == "" {
+		return false
+	}
+	if raw == "java.lang.Object" {
+		return true
+	}
+	if raw == "java.lang.Number" {
+		switch prim {
+		case "I", "J", "D", "F", "B", "S":
+			return true
+		}
+		return false
+	}
+	return primitiveBoxesTo(prim, "L"+strings.ReplaceAll(raw, ".", "/")+";")
 }
 
 // Nested parameterizations erase to their class head. They constrain Java

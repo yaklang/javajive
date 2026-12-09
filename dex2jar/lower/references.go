@@ -11,7 +11,12 @@ import (
 	"github.com/yaklang/javajive/dex2jar/model"
 )
 
-const nullDescriptor = "<null>"
+const (
+	nullDescriptor        = "<null>"
+	maxPooledRefStateSets = 65536
+)
+
+var refStateSlabPool = sync.Pool{}
 
 // descriptorSet is an immutable sorted set. States share these slices, so a
 // fixpoint copy is shallow and a merge allocates only when the union grows.
@@ -105,17 +110,43 @@ func (l *methodLowerer) validateReferenceUses() error {
 		parameter += kind.Words()
 	}
 	numBlocks := len(l.method.Blocks)
-	inSlab := make([]descriptorSet, numBlocks*registerCount)
-	outSlab := make([]descriptorSet, numBlocks*registerCount)
+	if numBlocks == 0 {
+		return nil
+	}
+	if numBlocks == 1 && len(l.method.Blocks[0].Predecessors) == 0 {
+		if l.method.Blocks[0].Reachable {
+			for _, instructionIndex := range l.method.Blocks[0].Instructions {
+				if err := l.checkReferenceInstruction(instructionIndex, entry); err != nil {
+					return err
+				}
+				l.transferReferences(instructionIndex, entry)
+			}
+		}
+		return nil
+	}
+	slabSize := numBlocks * registerCount
+	needTotal := slabSize * 2
+	var slab []descriptorSet
+	if pooled, ok := refStateSlabPool.Get().(*[]descriptorSet); ok && cap(*pooled) >= needTotal {
+		slab = (*pooled)[:needTotal]
+	} else {
+		slab = make([]descriptorSet, needTotal)
+	}
+	defer func() {
+		if cap(slab) <= maxPooledRefStateSets {
+			clear(slab)
+			refStateSlabPool.Put(&slab)
+		}
+	}()
+	inSlab := slab[:slabSize]
+	outSlab := slab[slabSize:needTotal]
 	in := make([]referenceState, numBlocks)
 	out := make([]referenceState, numBlocks)
 	for index := range l.method.Blocks {
 		in[index] = referenceState(inSlab[index*registerCount : (index+1)*registerCount])
 		out[index] = referenceState(outSlab[index*registerCount : (index+1)*registerCount])
 	}
-	if numBlocks > 0 {
-		copy(in[0], entry)
-	}
+	copy(in[0], entry)
 
 	// Precompute handler protected-block indices and reverse notifications once
 	// so the dirty worklist never rescans protected lists or unchanged blocks.
@@ -257,7 +288,6 @@ func (l *methodLowerer) validateReferenceUses() error {
 			l.transferReferences(instructionIndex, state)
 		}
 	}
-	l.refIn = in
 	return nil
 }
 
