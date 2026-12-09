@@ -2,6 +2,7 @@ package ssalower
 
 import (
 	"fmt"
+	"math/bits"
 	"slices"
 	"sort"
 
@@ -115,15 +116,21 @@ func CoalesceWithWorkCounter(low *Lowered, opt CoalesceOptions, counter ssabuild
 	if low == nil || low.IR == nil || low.SSA == nil || low.SSA.IR != low.IR || low.Values == nil {
 		invalid("missing or mismatched lowering input")
 	}
+	nBlocks := len(low.SSA.Blocks)
+	nInstrs := len(low.SSA.Instructions)
+	nEdges := len(low.SSA.EdgeStates)
+	nVars := len(low.Values.Info)
+	var livePhis map[ssabuild.ValueID]bool
+	if len(low.SSA.Phis) > 0 {
+		livePhis = make(map[ssabuild.ValueID]bool, len(low.SSA.Phis))
+	}
 	a := coalescer{
 		low: low, counter: counter,
-		points:   map[uint16]*flowPoint{},
-		byBlock:  map[methodir.BlockID]*flowBlock{},
-		edges:    map[methodir.EdgeID]*flowEdge{},
-		vars:     map[VarID]*webNode{},
-		realUsed: varSet{},
-		deadPhis: varSet{},
-		plan:     &CoalescedPlan{Lowered: low, WebOf: map[VarID]WebID{}, deadStores: map[uint16]bool{}, livePhis: map[ssabuild.ValueID]bool{}},
+		points:  make(map[uint16]*flowPoint, nInstrs),
+		byBlock: make(map[methodir.BlockID]*flowBlock, nBlocks),
+		edges:   make(map[methodir.EdgeID]*flowEdge, nEdges),
+		vars:    make(map[VarID]*webNode, nVars),
+		plan:    &CoalescedPlan{Lowered: low, WebOf: make(map[VarID]WebID, nVars), livePhis: livePhis},
 	}
 	a.buildCFG()
 	a.dominators()
@@ -140,11 +147,13 @@ type varSet map[VarID]bool
 type flowBlock struct {
 	id         methodir.BlockID
 	first      uint16
+	idx        int
 	points     []*flowPoint
 	pred, succ []*flowBlock
 	incoming   int // includes synthetic entry
 	catch      VarID
-	live       varSet // immediately after phi and catch definitions
+	live       []uint64 // immediately after phi and catch definitions
+	liveCount  int
 	idom       *flowBlock
 	up         []*flowBlock // binary-lifting ancestors for O(log N) LCA on large CFGs
 	rpo, depth int
@@ -152,11 +161,13 @@ type flowBlock struct {
 
 type flowPoint struct {
 	block             *flowBlock
-	ins               methodir.Instr
+	ins               *methodir.Instr
+	idx               int
 	uses, defs        []VarID
 	normal, exception []*flowEdge
 	spills            []Copy
 	spillSlots        []int
+	seen              bool
 }
 
 type flowEdge struct {
@@ -164,14 +175,21 @@ type flowEdge struct {
 	to         *flowBlock
 	copies     []Copy
 	localSlots []int
+	seen       bool
+	isEx       bool
 }
 
 type webNode struct {
 	WebInfo
 	root        VarID
 	neighbors   varSet
+	copyBit     int
 	written     bool
 	copyRelated bool
+	hasResult   bool
+	realUsed    bool
+	deadPhi     bool
+	liveVal     bool
 	scope       *flowBlock
 }
 
@@ -191,9 +209,18 @@ type coalescer struct {
 	entry         *flowEdge
 	ids, params   []VarID
 	vars          map[VarID]*webNode
-	realUsed      varSet
-	deadPhis      varSet
 	affinities    []affinity
+	copyVars      []VarID
+	copyCount     int
+	copyWords     int
+	copyLastMask  uint64
+	slotOffset    int
+	maxSlot       int
+	slotDense     bool
+	slotBitMap    map[int]int
+	liveWords     int
+	liveScratch   []uint64
+	pathScratch   []uint64
 }
 
 func (a *coalescer) work(n int)    { checked(chargeWork(a.counter, uint64(n))) }
@@ -202,21 +229,47 @@ func (a *coalescer) sorting(n int) { checked(chargeWork(a.counter, sortWork(n)))
 func (a *coalescer) buildCFG() {
 	fn := a.low.SSA
 	a.work(len(fn.Blocks))
-	for _, b := range fn.Blocks {
+	nReachable := 0
+	for i := range fn.Blocks {
+		if fn.Blocks[i].Reachable {
+			nReachable++
+		}
+	}
+	blockSlab := make([]flowBlock, nReachable)
+	a.blocks = make([]*flowBlock, 0, nReachable)
+	bi := 0
+	for i := range fn.Blocks {
+		b := &fn.Blocks[i]
 		if !b.Reachable {
 			continue
 		}
 		if a.byBlock[b.ID] != nil {
 			invalid("duplicate block %d", b.ID)
 		}
-		block := &flowBlock{id: b.ID, first: b.First}
+		block := &blockSlab[bi]
+		bi++
+		block.id = b.ID
+		block.first = b.First
 		a.byBlock[b.ID] = block
 		a.blocks = append(a.blocks, block)
 	}
 	a.sorting(len(a.blocks))
 	sort.Slice(a.blocks, func(i, j int) bool { return a.blocks[i].id < a.blocks[j].id })
+	for i, b := range a.blocks {
+		b.idx = i
+	}
+	nPoints := 0
+	for i := range fn.IR.Blocks {
+		if a.byBlock[fn.IR.Blocks[i].ID] != nil {
+			nPoints += len(fn.IR.Blocks[i].InstrIDs)
+		}
+	}
+	pointSlab := make([]flowPoint, nPoints)
+	pointPtrSlab := make([]*flowPoint, nPoints)
+	pIdx := 0
 	a.work(len(fn.IR.Blocks))
-	for _, irBlock := range fn.IR.Blocks {
+	for i := range fn.IR.Blocks {
+		irBlock := &fn.IR.Blocks[i]
 		b := a.byBlock[irBlock.ID]
 		if b == nil {
 			continue
@@ -225,15 +278,31 @@ func (a *coalescer) buildCFG() {
 			invalid("bad entry for block %d", b.id)
 		}
 		a.work(len(irBlock.InstrIDs))
+		pStart := pIdx
+		b.points = pointPtrSlab[pStart : pStart : pStart+len(irBlock.InstrIDs)]
 		for _, id := range irBlock.InstrIDs {
-			ins, ok := fn.IR.InstrByID(id)
+			ins, ok := fn.IR.InstrPtrByID(id)
 			if !ok || ins.PC != uint16(id) || a.points[ins.PC] != nil {
 				invalid("invalid instruction %d", id)
 			}
-			point := &flowPoint{block: b, ins: ins}
+			point := &pointSlab[pIdx]
+			point.idx = pIdx
+			pIdx++
+			point.block = b
+			point.ins = ins
 			a.points[ins.PC] = point
 			b.points = append(b.points, point)
 		}
+	}
+	edgeSlab := make([]flowEdge, len(fn.EdgeStates))
+	edgeIdx := 0
+	allocEdge := func() *flowEdge {
+		if edgeIdx < len(edgeSlab) {
+			e := &edgeSlab[edgeIdx]
+			edgeIdx++
+			return e
+		}
+		return &flowEdge{}
 	}
 	entryID := methodir.InstrID(fn.IR.EntryPC)
 	entryKey := methodir.EdgeID{From: entryID, To: entryID, Kind: ssabuild.EntryEdgeKind}
@@ -241,14 +310,17 @@ func (a *coalescer) buildCFG() {
 		if _, ok := fn.EdgeStates[entryKey]; !ok {
 			invalid("missing method-entry edge state")
 		}
-		a.entry = &flowEdge{to: p.block}
+		a.entry = allocEdge()
+		a.entry.to = p.block
 		a.edges[entryKey] = a.entry
 		p.block.incoming++
 	} else if len(fn.IR.Blocks) > 0 {
 		invalid("missing reachable entry")
 	}
 	a.work(len(fn.IR.Edges))
-	for _, e := range fn.IR.Edges {
+	nLiveEdges := 0
+	for i := range fn.IR.Edges {
+		e := &fn.IR.Edges[i]
 		if _, ok := fn.EdgeStates[e.ID]; !ok {
 			continue
 		}
@@ -257,19 +329,72 @@ func (a *coalescer) buildCFG() {
 			e.From != e.ID.From || e.To != e.ID.To || e.Kind != e.ID.Kind {
 			invalid("invalid reachable edge %s", e.ID)
 		}
-		edge := &flowEdge{from: p, to: q.block}
+		edge := allocEdge()
+		edge.from = p
+		edge.to = q.block
+		edge.isEx = e.Kind == core.EdgeException
 		a.edges[e.ID] = edge
-		p.block.succ = append(p.block.succ, q.block)
-		q.block.pred = append(q.block.pred, p.block)
 		q.block.incoming++
-		if e.Kind == core.EdgeException {
-			p.exception = append(p.exception, edge)
-		} else {
-			p.normal = append(p.normal, edge)
-		}
+		nLiveEdges++
 	}
 	if len(a.edges) != len(fn.EdgeStates) {
 		invalid("unrecognized reachable edge state")
+	}
+	if nLiveEdges > 0 {
+		edgeStart := 0
+		if a.entry != nil {
+			edgeStart = 1
+		}
+		liveEdges := edgeSlab[edgeStart : edgeStart+nLiveEdges]
+		succCounts := make([]int, len(a.blocks))
+		predCounts := make([]int, len(a.blocks))
+		normalCounts := make([]int, nPoints)
+		exCounts := make([]int, nPoints)
+		for i := range liveEdges {
+			edge := &liveEdges[i]
+			succCounts[edge.from.block.idx]++
+			predCounts[edge.to.idx]++
+			if edge.isEx {
+				exCounts[edge.from.idx]++
+			} else {
+				normalCounts[edge.from.idx]++
+			}
+		}
+		blkPtrSlab := make([]*flowBlock, nLiveEdges*2)
+		off := 0
+		for i, b := range a.blocks {
+			if c := succCounts[i]; c > 0 {
+				b.succ = blkPtrSlab[off : off : off+c]
+				off += c
+			}
+			if c := predCounts[i]; c > 0 {
+				b.pred = blkPtrSlab[off : off : off+c]
+				off += c
+			}
+		}
+		edgePtrSlab := make([]*flowEdge, nLiveEdges)
+		eOff := 0
+		for i := 0; i < nPoints; i++ {
+			if c := normalCounts[i]; c > 0 {
+				pointSlab[i].normal = edgePtrSlab[eOff : eOff : eOff+c]
+				eOff += c
+			}
+			if c := exCounts[i]; c > 0 {
+				pointSlab[i].exception = edgePtrSlab[eOff : eOff : eOff+c]
+				eOff += c
+			}
+		}
+		for i := range liveEdges {
+			edge := &liveEdges[i]
+			p := edge.from
+			p.block.succ = append(p.block.succ, edge.to)
+			edge.to.pred = append(edge.to.pred, p.block)
+			if edge.isEx {
+				p.exception = append(p.exception, edge)
+			} else {
+				p.normal = append(p.normal, edge)
+			}
+		}
 	}
 }
 
@@ -277,14 +402,20 @@ func (a *coalescer) dominators() {
 	if a.entry == nil {
 		return
 	}
+	for i, b := range a.blocks {
+		b.idx = i
+	}
 	root := a.entry.to
 	// Iterative DFS gives CHK its reverse postorder, including exceptional arcs.
 	type visit struct {
 		b    *flowBlock
 		next int
 	}
-	stack := []visit{{b: root}}
-	seen := map[*flowBlock]bool{root: true}
+	a.order = make([]*flowBlock, 0, len(a.blocks))
+	stack := make([]visit, 1, len(a.blocks))
+	stack[0] = visit{b: root}
+	seen := make([]bool, len(a.blocks))
+	seen[root.idx] = true
 	for len(stack) > 0 {
 		a.work(1)
 		top := &stack[len(stack)-1]
@@ -295,8 +426,8 @@ func (a *coalescer) dominators() {
 		}
 		b := top.b.succ[top.next]
 		top.next++
-		if !seen[b] {
-			seen[b] = true
+		if !seen[b.idx] {
+			seen[b.idx] = true
 			stack = append(stack, visit{b: b})
 		}
 	}
@@ -443,6 +574,7 @@ func combineSlots(x, y int) int {
 func (a *coalescer) indexValues() {
 	fn := a.low.SSA
 	a.work(len(a.low.Values.Info))
+	a.ids = make([]VarID, 0, len(a.low.Values.Info))
 	for id, info := range a.low.Values.Info {
 		if !info.Temporary {
 			a.ids = append(a.ids, id)
@@ -451,12 +583,16 @@ func (a *coalescer) indexValues() {
 	a.sorting(len(a.ids))
 	sort.Slice(a.ids, func(i, j int) bool { return a.ids[i] < a.ids[j] })
 	a.work(len(a.ids))
-	for _, id := range a.ids {
+	webSlab := make([]webNode, len(a.ids))
+	for i, id := range a.ids {
 		info := a.low.Values.Info[id]
 		if id <= 0 || !info.Type.Computational() || info.Width != info.Type.Width() {
 			invalid("bad metadata for variable %d", id)
 		}
-		n := &webNode{root: id, neighbors: varSet{}, WebInfo: WebInfo{CanonicalVar: id, Type: info.Type.DropValue(), Width: info.Width, ParamSlot: -1, PreferredSlot: -1}}
+		n := &webSlab[i]
+		n.root = id
+		n.copyBit = -1
+		n.WebInfo = WebInfo{CanonicalVar: id, Type: info.Type.DropValue(), Width: info.Width, ParamSlot: -1, PreferredSlot: -1}
 		a.vars[id] = n
 		switch info.Origin.Kind {
 		case ssabuild.OriginParam:
@@ -486,15 +622,16 @@ func (a *coalescer) indexValues() {
 			}
 		}
 	}
-	seen := map[uint16]bool{}
-	results := varSet{}
+	seenCount := 0
 	a.work(len(fn.Instructions))
-	for _, rec := range fn.Instructions {
+	for i := range fn.Instructions {
+		rec := &fn.Instructions[i]
 		p := a.points[rec.PC]
-		if p == nil || seen[rec.PC] {
+		if p == nil || p.seen {
 			invalid("unexpected instruction record at %d", rec.PC)
 		}
-		seen[rec.PC] = true
+		p.seen = true
+		seenCount++
 		acc := core.LocalAccessOf(p.ins.Opcode)
 		if (acc.Read || acc.Write) && (p.ins.Local < 0 || p.ins.Local > len(rec.Before.Locals)-acc.Width || len(rec.Uses) != 1) {
 			invalid("invalid local access at %d", rec.PC)
@@ -507,7 +644,7 @@ func (a *coalescer) indexValues() {
 			n.scope = a.ncd(n.scope, p.block)
 			if !acc.Write || acc.Read {
 				n.UseCount++
-				a.realUsed[id] = true
+				n.realUsed = true
 			}
 			if acc.Write && !acc.Read && (o.Kind == ssabuild.OriginConst ||
 				o.Kind == ssabuild.OriginInstr && o.Slot >= 0 && a.points[o.PC].ins.Opcode != core.OP_IINC) {
@@ -516,22 +653,26 @@ func (a *coalescer) indexValues() {
 		}
 		for _, o := range rec.Results {
 			id := a.origin(o)
+			n := a.vars[id]
 			if o.PC != rec.PC || (o.Kind != ssabuild.OriginInstr && o.Kind != ssabuild.OriginConst) ||
-				a.low.Values.Info[id].Origin != o || results[id] {
+				a.low.Values.Info[id].Origin != o || n.hasResult {
 				invalid("misplaced result at %d", rec.PC)
 			}
-			results[id] = true
+			n.hasResult = true
 		}
 	}
-	if len(seen) != len(a.points) {
+	if seenCount != len(a.points) {
 		invalid("missing instruction records")
 	}
 }
 
 func (a *coalescer) indexCopies() {
 	fn := a.low.SSA
-	expected := map[uint16]map[VarID]Spill{}
-	hasCatch := map[methodir.BlockID]bool{}
+	var expected map[uint16]map[VarID]Spill
+	var hasCatch map[methodir.BlockID]bool
+	if len(a.low.Exception.Catch) > 0 {
+		hasCatch = make(map[methodir.BlockID]bool, len(a.low.Exception.Catch))
+	}
 	a.work(len(a.low.Exception.Catch))
 	for _, c := range a.low.Exception.Catch {
 		b := a.byBlock[c.Handler]
@@ -545,18 +686,26 @@ func (a *coalescer) indexCopies() {
 		hasCatch[c.Handler] = true
 	}
 	a.work(len(fn.Blocks))
-	for _, frame := range fn.Blocks {
-		if hasCatch[frame.ID] {
-			i := len(frame.In.Locals)
-			if len(frame.In.Stack) != 1 || len(frame.InOrig) != i+1 || a.origin(frame.InOrig[i]) != a.byBlock[frame.ID].catch {
-				invalid("incorrect catch value at block %d", frame.ID)
+	if len(hasCatch) > 0 {
+		for i := range fn.Blocks {
+			frame := &fn.Blocks[i]
+			if hasCatch[frame.ID] {
+				k := len(frame.In.Locals)
+				if len(frame.In.Stack) != 1 || len(frame.InOrig) != k+1 || a.origin(frame.InOrig[k]) != a.byBlock[frame.ID].catch {
+					invalid("incorrect catch value at block %d", frame.ID)
+				}
 			}
 		}
 	}
 	a.work(len(fn.Phis))
-	phiOps := map[VarID][]VarID{}
-	localPhiByVar := map[VarID]ssabuild.ValueID{}
-	localPhiSlot := map[VarID]int{}
+	var phiOps map[VarID][]VarID
+	var localPhiByVar map[VarID]ssabuild.ValueID
+	var localPhiSlot map[VarID]int
+	if len(fn.Phis) > 0 {
+		phiOps = make(map[VarID][]VarID, len(fn.Phis))
+		localPhiByVar = make(map[VarID]ssabuild.ValueID, len(fn.Phis))
+		localPhiSlot = make(map[VarID]int, len(fn.Phis))
+	}
 	for _, phi := range fn.Phis {
 		b := a.byBlock[phi.Block]
 		if b == nil || phi.Slot.Index < 0 || len(phi.Operands) != b.incoming {
@@ -576,16 +725,17 @@ func (a *coalescer) indexCopies() {
 			localPhiSlot[dst] = phi.Slot.Index
 		} else {
 			a.plan.livePhis[phi.ID] = true
-			a.realUsed[dst] = true
+			n.realUsed = true
 		}
-		seen := map[methodir.EdgeID]bool{}
+		seen := make(map[methodir.EdgeID]struct{}, len(phi.Operands))
 		a.work(len(phi.Operands))
+		ops := make([]VarID, 0, len(phi.Operands))
 		for _, op := range phi.Operands {
 			e := a.edges[op.Edge]
-			if e == nil || e.to != b || seen[op.Edge] {
+			if _, dup := seen[op.Edge]; e == nil || e.to != b || dup {
 				invalid("invalid operand of phi %d", phi.ID)
 			}
-			seen[op.Edge] = true
+			seen[op.Edge] = struct{}{}
 			state := fn.EdgeStates[op.Edge]
 			index := phi.Slot.Index
 			if !phi.Slot.Local {
@@ -595,7 +745,7 @@ func (a *coalescer) indexCopies() {
 				invalid("incorrect operand of phi %d", phi.ID)
 			}
 			src := a.origin(op.Origin)
-			phiOps[dst] = append(phiOps[dst], src)
+			ops = append(ops, src)
 			if op.Edge.Kind == core.EdgeException {
 				if !phi.Slot.Local {
 					if b.catch != dst {
@@ -606,6 +756,9 @@ func (a *coalescer) indexCopies() {
 					continue
 				}
 				pc := e.from.ins.PC
+				if expected == nil {
+					expected = map[uint16]map[VarID]Spill{}
+				}
 				if expected[pc] == nil {
 					expected[pc] = map[VarID]Spill{}
 				}
@@ -614,42 +767,50 @@ func (a *coalescer) indexCopies() {
 			}
 			e.copies = append(e.copies, Copy{Dst: dst, Src: src})
 		}
+		phiOps[dst] = ops
 	}
-	liveVal := varSet{}
-	var queue []VarID
 	a.work(len(a.ids))
-	for _, id := range a.ids {
-		if a.realUsed[id] {
-			liveVal[id] = true
-			queue = append(queue, id)
+	if len(fn.Phis) > 0 {
+		queue := make([]VarID, 0, len(a.ids))
+		for _, id := range a.ids {
+			n := a.vars[id]
+			if n.realUsed {
+				n.liveVal = true
+				queue = append(queue, id)
+			}
 		}
-	}
-	for len(queue) > 0 {
-		v := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		ops := phiOps[v]
-		a.work(len(ops))
-		for _, src := range ops {
-			if !liveVal[src] {
-				liveVal[src] = true
-				queue = append(queue, src)
+		for len(queue) > 0 {
+			v := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			ops := phiOps[v]
+			a.work(len(ops))
+			for _, src := range ops {
+				sn := a.vars[src]
+				if !sn.liveVal {
+					sn.liveVal = true
+					queue = append(queue, src)
+				}
+			}
+		}
+		a.work(len(localPhiByVar))
+		for dst, pid := range localPhiByVar {
+			n := a.vars[dst]
+			if n.liveVal {
+				a.plan.livePhis[pid] = true
+			} else {
+				n.deadPhi = true
 			}
 		}
 	}
-	a.work(len(localPhiByVar))
-	for dst, pid := range localPhiByVar {
-		if liveVal[dst] {
-			a.plan.livePhis[pid] = true
-		} else {
-			a.deadPhis[dst] = true
-		}
-	}
 	pruneEdge := func(e *flowEdge) {
+		if len(e.copies) == 0 {
+			return
+		}
 		a.work(len(e.copies))
 		kept := e.copies[:0]
 		e.localSlots = e.localSlots[:0]
 		for _, c := range e.copies {
-			if a.deadPhis[c.Dst] {
+			if a.vars[c.Dst].deadPhi {
 				continue
 			}
 			kept = append(kept, c)
@@ -675,7 +836,7 @@ func (a *coalescer) indexCopies() {
 			delete(want, sp.Destination)
 			c := Copy{Dst: sp.Destination, Src: sp.Source}
 			rawSpills = append(rawSpills, c)
-			if a.deadPhis[c.Dst] {
+			if a.vars[c.Dst].deadPhi {
 				continue
 			}
 			p.spills = append(p.spills, c)
@@ -699,7 +860,10 @@ func (a *coalescer) indexCopies() {
 	} else if len(a.low.EntryMoves) != 0 {
 		invalid("moves without a method entry")
 	}
-	splits := map[methodir.EdgeID]SplitBlock{}
+	var splits map[methodir.EdgeID]SplitBlock
+	if len(a.low.Splits) > 0 {
+		splits = make(map[methodir.EdgeID]SplitBlock, len(a.low.Splits))
+	}
 	a.work(len(a.low.Splits))
 	for _, s := range a.low.Splits {
 		if _, ok := splits[s.Edge]; ok {
@@ -707,15 +871,20 @@ func (a *coalescer) indexCopies() {
 		}
 		splits[s.Edge] = s
 	}
-	seenEdges := map[methodir.EdgeID]bool{}
-	catchEntries := map[methodir.BlockID]bool{}
+	seenEdgeCount := 0
+	var catchEntries map[methodir.BlockID]bool
+	if len(hasCatch) > 0 {
+		catchEntries = make(map[methodir.BlockID]bool, len(hasCatch))
+	}
 	a.work(len(a.low.Assigns))
-	for _, ea := range a.low.Assigns {
+	for i := range a.low.Assigns {
+		ea := &a.low.Assigns[i]
 		e := a.edges[ea.Edge]
-		if e == nil || e.from == nil || seenEdges[ea.Edge] || ea.From != ea.Edge.From || ea.To != ea.Edge.To || ea.Kind != ea.Edge.Kind {
+		if e == nil || e.from == nil || e.seen || ea.From != ea.Edge.From || ea.To != ea.Edge.To || ea.Kind != ea.Edge.Kind {
 			invalid("invalid assignment edge %s", ea.Edge)
 		}
-		seenEdges[ea.Edge] = true
+		e.seen = true
+		seenEdgeCount++
 		if ea.Kind == core.EdgeException {
 			if !hasCatch[e.to.id] {
 				invalid("handler entry mismatch for %s", ea.Edge)
@@ -742,7 +911,7 @@ func (a *coalescer) indexCopies() {
 	if a.entry != nil {
 		expectedEdges--
 	}
-	if len(splits) != 0 || len(seenEdges) != expectedEdges {
+	if len(splits) != 0 || seenEdgeCount != expectedEdges {
 		invalid("incomplete edge assignments")
 	}
 	if len(catchEntries) != len(hasCatch) {
@@ -751,6 +920,9 @@ func (a *coalescer) indexCopies() {
 }
 
 func (a *coalescer) recordPacket(e *flowEdge, rank int) {
+	if len(e.copies) == 0 {
+		return
+	}
 	b := e.to
 	if e.from != nil {
 		b = e.from.block
@@ -781,8 +953,11 @@ func (a *coalescer) recordCopy(c Copy, b *flowBlock, rank int) {
 // Symbolically execute the Phase I schedule. Its scratch values are local to
 // this packet and must never enter the union-find universe.
 func (a *coalescer) checkSchedule(packet []Copy, moves []Move) {
-	state := map[VarID]VarID{}
-	dest := varSet{}
+	if len(packet) == 0 && len(moves) == 0 {
+		return
+	}
+	state := make(map[VarID]VarID, len(moves))
+	dest := make(varSet, len(packet))
 	a.work(len(packet)*2 + len(moves))
 	for _, c := range packet {
 		if dest[c.Dst] {
@@ -822,42 +997,191 @@ func joinWebTypes(x, y *webNode) (frametransfer.Type, bool) {
 	return t, ok && t.Computational()
 }
 
-// Local-slot demands use negative keys. They follow the same control flow as
-// value liveness but have independent kills, even for stores of the same SSA
-// value. Only positive keys participate in interference.
-func localDemand(slot int) VarID { return -1 - VarID(slot) }
+func bitsetCount(bs []uint64) int {
+	n := 0
+	for _, w := range bs {
+		n += bits.OnesCount64(w)
+	}
+	return n
+}
 
-func (a *coalescer) include(dst, src varSet) {
-	a.work(len(src))
-	for v := range src {
-		dst[v] = true
+func (a *coalescer) slotBit(slot int) int {
+	if slot < 0 {
+		return -1
+	}
+	if a.slotDense {
+		if slot <= a.maxSlot {
+			return a.slotOffset + slot
+		}
+		return -1
+	}
+	if bit, ok := a.slotBitMap[slot]; ok {
+		return bit
+	}
+	return -1
+}
+
+func (a *coalescer) initLivenessBits() {
+	a.copyVars = nil
+	for _, id := range a.ids {
+		n := a.vars[id]
+		if n.copyRelated {
+			n.copyBit = len(a.copyVars)
+			a.copyVars = append(a.copyVars, id)
+		} else {
+			n.copyBit = -1
+		}
+	}
+	a.copyCount = len(a.copyVars)
+	a.copyWords = (a.copyCount + 63) / 64
+	if a.copyCount > 0 {
+		if rem := a.copyCount & 63; rem != 0 {
+			a.copyLastMask = (uint64(1) << uint(rem)) - 1
+		} else {
+			a.copyLastMask = ^uint64(0)
+		}
+	}
+	maxSlot := -1
+	for _, b := range a.blocks {
+		for _, p := range b.points {
+			acc := core.LocalAccessOf(p.ins.Opcode)
+			if acc.Write {
+				if s := p.ins.Local + acc.Width - 1; s > maxSlot {
+					maxSlot = s
+				}
+			} else if acc.Read {
+				if p.ins.Local > maxSlot {
+					maxSlot = p.ins.Local
+				}
+			}
+			for _, e := range p.normal {
+				for _, slot := range e.localSlots {
+					if slot > maxSlot {
+						maxSlot = slot
+					}
+				}
+			}
+			for _, slot := range p.spillSlots {
+				if slot > maxSlot {
+					maxSlot = slot
+				}
+			}
+		}
+	}
+	a.slotOffset = a.copyCount
+	a.maxSlot = maxSlot
+	nSlots := 0
+	if maxSlot >= 0 && maxSlot <= 512 {
+		a.slotDense = true
+		nSlots = maxSlot + 1
+	} else if maxSlot > 512 {
+		a.slotDense = false
+		a.slotBitMap = map[int]int{}
+		addSlot := func(slot int) {
+			if slot < 0 {
+				return
+			}
+			if _, ok := a.slotBitMap[slot]; !ok {
+				a.slotBitMap[slot] = a.slotOffset + nSlots
+				nSlots++
+			}
+		}
+		for _, b := range a.blocks {
+			for _, p := range b.points {
+				acc := core.LocalAccessOf(p.ins.Opcode)
+				if acc.Write {
+					for j := 0; j < acc.Width; j++ {
+						addSlot(p.ins.Local + j)
+					}
+				}
+				if acc.Read {
+					addSlot(p.ins.Local)
+				}
+				for _, e := range p.normal {
+					for _, slot := range e.localSlots {
+						addSlot(slot)
+					}
+				}
+				for _, slot := range p.spillSlots {
+					addSlot(slot)
+				}
+			}
+		}
+	}
+	totalBits := a.copyCount + nSlots
+	a.liveWords = (totalBits + 63) / 64
+	if a.liveWords > 0 {
+		slab := make([]uint64, (len(a.blocks)+2)*a.liveWords)
+		w := a.liveWords
+		for i, b := range a.blocks {
+			b.live = slab[i*w : (i+1)*w]
+		}
+		a.liveScratch = slab[len(a.blocks)*w : (len(a.blocks)+1)*w]
+		a.pathScratch = slab[(len(a.blocks)+1)*w : (len(a.blocks)+2)*w]
+	}
+}
+
+func (a *coalescer) include(dst, src []uint64) {
+	if len(src) == 0 {
+		return
+	}
+	a.work(bitsetCount(src))
+	for i := range dst {
+		dst[i] |= src[i]
 	}
 }
 
 func (a *coalescer) conflict(x, y VarID) {
-	if x == y || y <= 0 || !a.vars[x].copyRelated || !a.vars[y].copyRelated {
+	if x == y || y <= 0 {
 		return
 	}
-	a.vars[x].neighbors[y] = true
-	a.vars[y].neighbors[x] = true
+	nx, ny := a.vars[x], a.vars[y]
+	if !nx.copyRelated || !ny.copyRelated {
+		return
+	}
+	if nx.neighbors == nil {
+		nx.neighbors = varSet{}
+	}
+	if ny.neighbors == nil {
+		ny.neighbors = varSet{}
+	}
+	nx.neighbors[y] = true
+	ny.neighbors[x] = true
+}
+
+func (a *coalescer) conflictLive(dst VarID, live []uint64, skip VarID) {
+	for wi := 0; wi < a.copyWords; wi++ {
+		w := live[wi]
+		if wi == a.copyWords-1 {
+			w &= a.copyLastMask
+		}
+		for w != 0 {
+			tz := bits.TrailingZeros64(w)
+			y := a.copyVars[wi*64+tz]
+			if y != skip {
+				a.conflict(dst, y)
+			}
+			w &= w - 1
+		}
+	}
 }
 
 // Walk a simultaneous definition backwards. All old sources are read before
 // any destination is written. A copy preserves the value of its source even
 // when that source stays live. Distinct destinations still need distinct homes.
-func (a *coalescer) packet(live varSet, copies []Copy, graph bool) {
+func (a *coalescer) packet(live []uint64, copies []Copy, graph bool) {
+	if len(copies) == 0 {
+		return
+	}
 	if graph {
 		a.work(len(copies))
+		liveN := bitsetCount(live)
 		for i, c := range copies {
 			if !a.vars[c.Dst].copyRelated {
 				continue
 			}
-			a.work(len(live) + i)
-			for y := range live {
-				if y != c.Src {
-					a.conflict(c.Dst, y)
-				}
-			}
+			a.work(liveN + i)
+			a.conflictLive(c.Dst, live, c.Src)
 			for _, d := range copies[:i] {
 				a.conflict(c.Dst, d.Dst)
 			}
@@ -865,26 +1189,30 @@ func (a *coalescer) packet(live varSet, copies []Copy, graph bool) {
 	}
 	a.work(2 * len(copies))
 	for _, c := range copies {
-		delete(live, c.Dst)
+		if bit := a.vars[c.Dst].copyBit; bit >= 0 {
+			live[bit>>6] &^= 1 << uint(bit&63)
+		}
 	}
 	for _, c := range copies {
-		if a.vars[c.Src].copyRelated {
-			live[c.Src] = true
+		if bit := a.vars[c.Src].copyBit; bit >= 0 {
+			live[bit>>6] |= 1 << uint(bit&63)
 		}
 	}
 }
 
-func (a *coalescer) definitions(live varSet, defs []VarID, graph bool) {
+func (a *coalescer) definitions(live []uint64, defs []VarID, graph bool) {
+	if len(defs) == 0 {
+		return
+	}
 	if graph {
 		a.work(len(defs))
+		liveN := bitsetCount(live)
 		for i, d := range defs {
 			if !a.vars[d].copyRelated {
 				continue
 			}
-			a.work(i + len(live))
-			for y := range live {
-				a.conflict(d, y)
-			}
+			a.work(i + liveN)
+			a.conflictLive(d, live, 0)
 			for _, other := range defs[:i] {
 				a.conflict(d, other)
 			}
@@ -892,12 +1220,14 @@ func (a *coalescer) definitions(live varSet, defs []VarID, graph bool) {
 	}
 	a.work(len(defs))
 	for _, d := range defs {
-		delete(live, d)
+		if bit := a.vars[d].copyBit; bit >= 0 {
+			live[bit>>6] &^= 1 << uint(bit&63)
+		}
 	}
 }
 
-func (a *coalescer) scanBlock(b *flowBlock, graph bool) varSet {
-	live := varSet{}
+func (a *coalescer) scanBlock(b *flowBlock, graph bool, live []uint64) {
+	clear(live)
 	a.work(len(b.points))
 	for i := len(b.points) - 1; i >= 0; i-- {
 		p := b.points[i]
@@ -907,33 +1237,46 @@ func (a *coalescer) scanBlock(b *flowBlock, graph bool) varSet {
 				a.include(live, e.to.live)
 				continue
 			}
-			path := varSet{}
+			path := a.pathScratch
+			clear(path)
 			a.include(path, e.to.live)
 			a.packet(path, e.copies, graph)
 			a.work(len(e.localSlots))
 			for _, slot := range e.localSlots {
-				path[localDemand(slot)] = true
+				if bit := a.slotBit(slot); bit >= 0 {
+					path[bit>>6] |= 1 << uint(bit&63)
+				}
 			}
 			a.include(live, path)
 		}
 		a.definitions(live, p.defs, graph)
 		acc := core.LocalAccessOf(p.ins.Opcode)
 		if acc.Write {
-			if graph && !acc.Read && !live[localDemand(p.ins.Local)] {
-				a.plan.deadStores[p.ins.PC] = true
+			if graph && !acc.Read {
+				bit := a.slotBit(p.ins.Local)
+				if bit < 0 || (live[bit>>6]&(1<<uint(bit&63))) == 0 {
+					if a.plan.deadStores == nil {
+						a.plan.deadStores = map[uint16]bool{}
+					}
+					a.plan.deadStores[p.ins.PC] = true
+				}
 			}
 			for j := 0; j < acc.Width; j++ {
 				a.work(1)
-				delete(live, localDemand(p.ins.Local+j))
+				if bit := a.slotBit(p.ins.Local + j); bit >= 0 {
+					live[bit>>6] &^= 1 << uint(bit&63)
+				}
 			}
 		}
 		if acc.Read {
-			live[localDemand(p.ins.Local)] = true
+			if bit := a.slotBit(p.ins.Local); bit >= 0 {
+				live[bit>>6] |= 1 << uint(bit&63)
+			}
 		}
 		a.work(len(p.uses))
 		for _, v := range p.uses {
-			if a.vars[v].copyRelated {
-				live[v] = true
+			if bit := a.vars[v].copyBit; bit >= 0 {
+				live[bit>>6] |= 1 << uint(bit&63)
 			}
 		}
 
@@ -941,23 +1284,37 @@ func (a *coalescer) scanBlock(b *flowBlock, graph bool) varSet {
 		// spill packet, however, executes on both outcomes, before its uses.
 		a.work(len(p.exception))
 		for _, e := range p.exception {
-			a.work(len(e.to.live))
-			for v := range e.to.live {
-				if v != e.to.catch {
-					live[v] = true
-				}
+			a.work(bitsetCount(e.to.live))
+			if len(live) == 0 {
+				continue
+			}
+			cb := -1
+			if e.to.catch != 0 {
+				cb = a.vars[e.to.catch].copyBit
+			}
+			var hadCatch bool
+			if cb >= 0 {
+				hadCatch = (live[cb>>6] & (1 << uint(cb&63))) != 0
+			}
+			for wi := range live {
+				live[wi] |= e.to.live[wi]
+			}
+			if cb >= 0 && !hadCatch {
+				live[cb>>6] &^= 1 << uint(cb&63)
 			}
 		}
 		a.packet(live, p.spills, graph)
 		a.work(len(p.spillSlots))
 		for _, slot := range p.spillSlots {
-			live[localDemand(slot)] = true
+			if bit := a.slotBit(slot); bit >= 0 {
+				live[bit>>6] |= 1 << uint(bit&63)
+			}
 		}
 	}
-	return live
 }
 
 func (a *coalescer) solveLiveness() {
+	a.initLivenessBits()
 	// Monotone gen/kill functions grow sets from empty. Equal cardinality
 	// suffices to detect convergence, including on self-loops.
 	for changed := true; changed; {
@@ -965,25 +1322,28 @@ func (a *coalescer) solveLiveness() {
 		a.work(len(a.order))
 		for i := len(a.order) - 1; i >= 0; i-- {
 			b := a.order[i]
-			in := a.scanBlock(b, false)
-			if len(in) != len(b.live) {
+			a.scanBlock(b, false, a.liveScratch)
+			n := bitsetCount(a.liveScratch)
+			if n != b.liveCount {
 				changed = true
+				b.liveCount = n
 			}
-			b.live = in
+			copy(b.live, a.liveScratch)
 		}
 	}
 	a.work(len(a.blocks))
 	for _, b := range a.blocks {
-		live := a.scanBlock(b, true)
+		a.scanBlock(b, true, a.liveScratch)
 		if b.catch != 0 {
-			a.definitions(live, []VarID{b.catch}, true)
+			catchBuf := [1]VarID{b.catch}
+			a.definitions(a.liveScratch, catchBuf[:], true)
 		}
 	}
 	if a.entry != nil {
-		live := varSet{}
-		a.include(live, a.entry.to.live)
-		a.packet(live, a.entry.copies, true)
-		a.definitions(live, a.params, true)
+		clear(a.liveScratch)
+		a.include(a.liveScratch, a.entry.to.live)
+		a.packet(a.liveScratch, a.entry.copies, true)
+		a.definitions(a.liveScratch, a.params, true)
 	}
 }
 
@@ -1028,14 +1388,19 @@ func (a *coalescer) mergeWebs(opt CoalesceOptions) {
 		}
 		// Contract both ends of every incident edge. Future checks always
 		// consult representatives, including conflicts inherited transitively.
-		a.work(len(right.neighbors))
-		for id := range right.neighbors {
-			adj := a.vars[id].neighbors
-			delete(adj, y)
-			adj[x] = true
-			left.neighbors[id] = true
+		if len(right.neighbors) > 0 {
+			if left.neighbors == nil {
+				left.neighbors = make(varSet, len(right.neighbors))
+			}
+			a.work(len(right.neighbors))
+			for id := range right.neighbors {
+				adj := a.vars[id].neighbors
+				delete(adj, y)
+				adj[x] = true
+				left.neighbors[id] = true
+			}
+			right.neighbors = nil
 		}
-		right.neighbors = nil
 		right.root = x
 		left.Type = t
 		left.IsThis = left.IsThis || right.IsThis
@@ -1048,6 +1413,8 @@ func (a *coalescer) mergeWebs(opt CoalesceOptions) {
 		}
 	}
 	a.work(len(a.ids))
+	a.plan.Webs = make([]WebInfo, 0, len(a.ids))
+	memberCounts := make([]int, 0, len(a.ids))
 	for _, id := range a.ids {
 		root := a.root(id)
 		if root == id {
@@ -1062,23 +1429,44 @@ func (a *coalescer) mergeWebs(opt CoalesceOptions) {
 				w.PreferredSlot = -1
 			}
 			a.plan.Webs = append(a.plan.Webs, w)
+			memberCounts = append(memberCounts, 0)
 			a.plan.WebOf[id] = w.ID
 		}
 		wid := a.plan.WebOf[root]
 		a.plan.WebOf[id] = wid
-		w := &a.plan.Webs[wid-1]
-		w.Members = append(w.Members, id)
+		memberCounts[wid-1]++
+	}
+	if len(a.ids) > 0 {
+		memberSlab := make([]VarID, len(a.ids))
+		off := 0
+		for i, cnt := range memberCounts {
+			a.plan.Webs[i].Members = memberSlab[off : off : off+cnt]
+			off += cnt
+		}
+		for _, id := range a.ids {
+			w := &a.plan.Webs[a.plan.WebOf[id]-1]
+			w.Members = append(w.Members, id)
+		}
 	}
 }
 
 func (a *coalescer) schedule(packet []Copy, b *flowBlock) []Move {
+	if len(packet) == 0 {
+		return nil
+	}
 	a.work(len(packet))
 	var copies []Copy
 	for _, c := range packet {
 		d, s := a.plan.WebOf[c.Dst], a.plan.WebOf[c.Src]
 		if d != s {
+			if copies == nil {
+				copies = make([]Copy, 0, len(packet))
+			}
 			copies = append(copies, Copy{VarID(d), VarID(s)})
 		}
+	}
+	if len(copies) == 0 {
+		return nil
 	}
 	next := len(a.plan.Webs)
 	moves, err := sequentializeChecked(copies, func() VarID { next++; return VarID(next) }, a.counter)
@@ -1109,6 +1497,12 @@ func (a *coalescer) emit() {
 		p.EntryMoves = a.schedule(a.entry.copies, a.entry.to)
 	}
 	a.work(len(a.low.Assigns))
+	if len(a.low.Assigns) > 0 {
+		p.Assigns = make([]EdgeAssign, 0, len(a.low.Assigns))
+	}
+	if len(a.low.Splits) > 0 {
+		p.Splits = make([]SplitBlock, 0, len(a.low.Splits))
+	}
 	for _, ea := range a.low.Assigns {
 		e := a.edges[ea.Edge]
 		moves := a.schedule(e.copies, e.from.block)
@@ -1126,6 +1520,9 @@ func (a *coalescer) emit() {
 		p.Assigns = append(p.Assigns, ea)
 	}
 	a.work(len(a.low.Exception.Sites) + len(a.low.Exception.Catch))
+	if len(a.low.Exception.Sites) > 0 {
+		p.Exception.Sites = make([]SpillSite, 0, len(a.low.Exception.Sites))
+	}
 	for _, site := range a.low.Exception.Sites {
 		point := a.points[site.PC]
 		if len(point.spills) == 0 {
@@ -1134,8 +1531,9 @@ func (a *coalescer) emit() {
 		out := SpillSite{PC: site.PC, Moves: a.schedule(point.spills, point.block)}
 		a.work(len(site.Coverage) + len(site.Spills))
 		out.Coverage = append([]Range(nil), site.Coverage...)
+		out.Spills = make([]Spill, 0, len(site.Spills))
 		for _, sp := range site.Spills {
-			if a.deadPhis[sp.Destination] {
+			if a.vars[sp.Destination].deadPhi {
 				continue
 			}
 			sp.Source = VarID(p.WebOf[sp.Source])
@@ -1143,6 +1541,9 @@ func (a *coalescer) emit() {
 			out.Spills = append(out.Spills, sp)
 		}
 		p.Exception.Sites = append(p.Exception.Sites, out)
+	}
+	if len(a.low.Exception.Catch) > 0 {
+		p.Exception.Catch = make([]CatchBinding, 0, len(a.low.Exception.Catch))
 	}
 	for _, c := range a.low.Exception.Catch {
 		c.Destination = VarID(p.WebOf[c.Destination])

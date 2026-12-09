@@ -227,7 +227,7 @@ func applyRecordSkips(c *ClassObjectDumper, layout *RecordLayout, comps []record
 			continue
 		}
 		if name == "<init>" && desc == canonical && !isDefaultCanonicalCtor(c.obj, m, comps) {
-			dumped.code = rewriteCompactCtor(dumped.code, comps, c.recordTypeSourcePublic())
+			dumped.code = rewriteRecordCanonicalCtor(dumped, m, comps, c.recordTypeSourcePublic())
 			dumped.bodyCode = dumped.code
 			continue
 		}
@@ -362,30 +362,75 @@ func isDefaultCanonicalCtor(obj *ClassObject, m *MemberInfo, comps []recordCompo
 	return other == 0 && putfields == len(comps)
 }
 
-func rewriteCompactCtor(code string, comps []recordComponent, forcePublic bool) string {
-	// public RecordCustom(int var1, String var2) { body } → public RecordCustom { body without this.x=... }
-	open := strings.Index(code, "(")
-	blk := strings.Index(code, "{")
-	if open < 0 || blk < 0 || blk < open {
-		return code
+var (
+	reRecordSuperCall  = regexp.MustCompile(`(?m)^\s*super\s*\(\s*\)\s*;\s*\n?`)
+	reRecordReturnStmt = regexp.MustCompile(`(?m)^\s*return\s*;\s*$`)
+)
+
+func methodHasParameterAnnotations(m *MemberInfo) bool {
+	if m == nil {
+		return false
 	}
-	header := strings.TrimSpace(code[:open])
-	if forcePublic {
-		header = ensurePublicCompactHeader(header)
+	for _, a := range m.Attributes {
+		pa, ok := a.(*RuntimeVisibleParameterAnnotationsAttribute)
+		if !ok || pa == nil {
+			continue
+		}
+		for _, list := range pa.ParameterAnnotations {
+			if len(list) > 0 {
+				return true
+			}
+		}
 	}
-	body := code[blk:]
-	originalBody := body
-	paramsPart := code[open+1 : blk]
-	if i := strings.LastIndex(paramsPart, ")"); i >= 0 {
-		paramsPart = paramsPart[:i]
+	return false
+}
+
+func bodyAssignsRecordComponent(body string, comps []recordComponent) bool {
+	for _, c := range comps {
+		re := regexp.MustCompile(`\bthis\s*\.\s*` + regexp.QuoteMeta(c.Name) + `\s*=(?:[^=]|$)`)
+		if re.MatchString(body) {
+			return true
+		}
 	}
+	return false
+}
+
+func rewriteRecordCanonicalCtor(dumped *dumpedMethods, m *MemberInfo, comps []recordComponent, forcePublic bool) string {
+	if dumped == nil {
+		return ""
+	}
+	code := dumped.code
+	var annoPrefix, declPrefix, paramsPart, afterParams, originalBody string
+	if dumped.hasSourceHeaderRange && dumped.hasSourceBodyRange &&
+		dumped.sourceHeaderStart >= 0 &&
+		dumped.sourceHeaderStart <= dumped.sourceParamsStart &&
+		dumped.sourceParamsStart+1 <= dumped.sourceParamsEnd-1 &&
+		dumped.sourceParamsEnd <= dumped.sourceBlockStart &&
+		dumped.sourceBlockStart < len(code) &&
+		code[dumped.sourceParamsStart] == '(' &&
+		code[dumped.sourceParamsEnd-1] == ')' &&
+		code[dumped.sourceBlockStart] == '{' {
+		annoPrefix = code[:dumped.sourceHeaderStart]
+		declPrefix = code[dumped.sourceHeaderStart:dumped.sourceParamsStart]
+		paramsPart = code[dumped.sourceParamsStart+1 : dumped.sourceParamsEnd-1]
+		afterParams = code[dumped.sourceParamsEnd:dumped.sourceBlockStart]
+		originalBody = code[dumped.sourceBlockStart:]
+	} else {
+		var ok bool
+		annoPrefix, declPrefix, paramsPart, afterParams, originalBody, ok = splitCtorHeaderFallback(code)
+		if !ok {
+			return code
+		}
+	}
+
 	params := splitParams(paramsPart)
+	body := originalBody
 	for i, p := range params {
 		if i >= len(comps) {
 			break
 		}
 		name := paramIdent(p)
-		if name == "" {
+		if name == "" || name == comps[i].Name {
 			continue
 		}
 		body = wordReplace(body, name, comps[i].Name)
@@ -394,46 +439,145 @@ func rewriteCompactCtor(code string, comps []recordComponent, forcePublic bool) 
 		re := regexp.MustCompile(`(?m)^\s*this\.` + regexp.QuoteMeta(c.Name) + `\s*=\s*` + regexp.QuoteMeta(c.Name) + `\s*;\s*\n?`)
 		body = re.ReplaceAllString(body, "")
 	}
-	reSuper := regexp.MustCompile(`(?m)^\s*super\s*\(\s*\)\s*;\s*\n?`)
-	body = reSuper.ReplaceAllString(body, "")
-	if regexp.MustCompile(`(?m)^\s*return\s*;\s*$`).MatchString(body) {
-		// A compact constructor body may not contain a return statement (JLS
-		// 8.10.4.2), but the decompiler emits one for the terminal constructor
-		// return on some branches. Fall back to an explicit canonical
-		// constructor: it keeps the original parameter list (code[:blk]),
-		// component assignments and legal return. Canonical constructor
-		// parameter names must match the record component names, so rename the
-		// header and body parameters exactly as the compact path does. Only the
-		// implicit super() call is removed.
-		explicit := reSuper.ReplaceAllString(originalBody, "")
-		explicitHeader := code[:blk]
+	body = reRecordSuperCall.ReplaceAllString(body, "")
+
+	// JLS 8.10.4.2 forbids compact constructors from carrying parameter
+	// annotations, throws clauses, return statements, or explicit assignments
+	// to this.<component>. Fall back to an explicit canonical constructor in
+	// those cases, preserving constructor/parameter annotations and component
+	// field assignments while removing only the implicit super() call.
+	needsExplicit := methodHasParameterAnnotations(m) ||
+		strings.TrimSpace(afterParams) != "" ||
+		reRecordReturnStmt.MatchString(body) ||
+		bodyAssignsRecordComponent(body, comps)
+
+	if forcePublic {
+		declPrefix = ensurePublicDeclPrefix(declPrefix)
+	}
+
+	if needsExplicit {
+		explicit := reRecordSuperCall.ReplaceAllString(originalBody, "")
+		rebuiltParams := make([]string, len(params))
+		copy(rebuiltParams, params)
 		for i, p := range params {
 			if i >= len(comps) {
 				break
 			}
 			name := paramIdent(p)
-			if name == "" {
+			if name == "" || name == comps[i].Name {
 				continue
 			}
-			explicitHeader = wordReplace(explicitHeader, name, comps[i].Name)
+			rebuiltParams[i] = replaceTrailingIdent(p, name, comps[i].Name)
 			explicit = wordReplace(explicit, name, comps[i].Name)
 		}
-		if forcePublic {
-			explicitHeader = ensurePublicExplicitHeader(explicitHeader)
+		throwsPart := strings.TrimSpace(afterParams)
+		if throwsPart != "" {
+			throwsPart = " " + throwsPart
 		}
-		return strings.TrimSpace(explicitHeader) + " " + strings.TrimSpace(explicit)
+		return annoPrefix + strings.TrimSpace(declPrefix) + "(" + strings.Join(rebuiltParams, ", ") + ")" + throwsPart + " " + strings.TrimSpace(explicit)
 	}
-	return header + " " + strings.TrimSpace(body)
+	return annoPrefix + strings.TrimSpace(declPrefix) + " " + strings.TrimSpace(body)
 }
 
-func ensurePublicCompactHeader(header string) string {
-	re := regexp.MustCompile(`(?m)^(\s*)(?:(?:public|protected|private)\s+)?([A-Za-z_$][\w$]*)\s*$`)
-	return re.ReplaceAllString(header, "${1}public ${2}")
+func rewriteCompactCtor(code string, comps []recordComponent, forcePublic bool) string {
+	return rewriteRecordCanonicalCtor(&dumpedMethods{code: code}, nil, comps, forcePublic)
 }
 
-func ensurePublicExplicitHeader(header string) string {
-	re := regexp.MustCompile(`(?m)^(\s*)(?:(?:public|protected|private)\s+)?([A-Za-z_$][\w$]*)\s*\(`)
-	return re.ReplaceAllString(header, "${1}public ${2}(")
+func splitCtorHeaderFallback(code string) (annoPrefix, declPrefix, paramsPart, afterParams, body string, ok bool) {
+	// Skip leading annotations (which may contain parenthesized arguments or
+	// array braces) before locating the constructor's parameter list and body.
+	i := 0
+	for i < len(code) {
+		for i < len(code) && (code[i] == ' ' || code[i] == '\t' || code[i] == '\n' || code[i] == '\r') {
+			i++
+		}
+		if i >= len(code) || code[i] != '@' {
+			break
+		}
+		i++
+		for i < len(code) && (code[i] != '(' && code[i] != ' ' && code[i] != '\t' && code[i] != '\n' && code[i] != '\r') {
+			i++
+		}
+		if i < len(code) && code[i] == '(' {
+			end := matchBalancedJava(code, i, '(', ')')
+			if end < 0 {
+				return "", "", "", "", "", false
+			}
+			i = end + 1
+		}
+	}
+	headerStart := i
+	openRel := strings.IndexByte(code[headerStart:], '(')
+	if openRel < 0 {
+		return "", "", "", "", "", false
+	}
+	open := headerStart + openRel
+	closeIdx := matchBalancedJava(code, open, '(', ')')
+	if closeIdx < 0 {
+		return "", "", "", "", "", false
+	}
+	blkRel := strings.IndexByte(code[closeIdx+1:], '{')
+	if blkRel < 0 {
+		return "", "", "", "", "", false
+	}
+	blk := closeIdx + 1 + blkRel
+	return code[:headerStart], code[headerStart:open], code[open+1 : closeIdx], code[closeIdx+1 : blk], code[blk:], true
+}
+
+func matchBalancedJava(s string, start int, openCh, closeCh byte) int {
+	depth := 0
+	inStr := byte(0)
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inStr != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == inStr {
+				inStr = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inStr = c
+			continue
+		}
+		if c == openCh {
+			depth++
+		} else if c == closeCh {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func ensurePublicDeclPrefix(declPrefix string) string {
+	trimmed := strings.TrimSpace(declPrefix)
+	if trimmed == "" {
+		return trimmed
+	}
+	fields := strings.Fields(trimmed)
+	switch fields[0] {
+	case "public":
+		return trimmed
+	case "protected", "private":
+		fields[0] = "public"
+		return strings.Join(fields, " ")
+	default:
+		return "public " + trimmed
+	}
+}
+
+func replaceTrailingIdent(param, oldName, newName string) string {
+	trimmed := strings.TrimRight(param, " \t\r\n")
+	if strings.HasSuffix(trimmed, oldName) {
+		return trimmed[:len(trimmed)-len(oldName)] + newName
+	}
+	return wordReplace(param, oldName, newName)
 }
 
 // recordTypeSourcePublic reports the visibility the record declaration will
@@ -467,13 +611,54 @@ func splitParams(s string) []string {
 	if s == "" {
 		return nil
 	}
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			out = append(out, p)
+	var out []string
+	paren, angle, brace := 0, 0, 0
+	inStr := byte(0)
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == inStr {
+				inStr = 0
+			}
+			continue
 		}
+		switch c {
+		case '"', '\'':
+			inStr = c
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 {
+				angle--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case ',':
+			if paren == 0 && angle == 0 && brace == 0 {
+				if p := strings.TrimSpace(s[start:i]); p != "" {
+					out = append(out, p)
+				}
+				start = i + 1
+			}
+		}
+	}
+	if p := strings.TrimSpace(s[start:]); p != "" {
+		out = append(out, p)
 	}
 	return out
 }

@@ -7,7 +7,7 @@ import (
 
 type stackEffect struct{ pop, push int }
 
-func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Label]int, pcs []int) (uint16, uint16, error) {
+func (c *Code) calculateFrames(descriptor string, access uint16, labelPC []int, pcs []int, scratch *codeAssembleScratch) (uint16, uint16, error) {
 	args, _, err := methodDescriptorWords(descriptor)
 	if err != nil {
 		return 0, 0, err
@@ -16,39 +16,101 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 	if access&ACC_STATIC == 0 {
 		locals++
 	}
-	instructions := make([]*instruction, 0, len(pcs))
-	pcIndex := make(map[int]int, len(pcs))
-	for _, node := range c.nodes {
-		if node.insn != nil {
-			pcIndex[pcs[len(instructions)]] = len(instructions)
-			instructions = append(instructions, node.insn)
+	if len(pcs) == 0 {
+		if locals > math.MaxUint16 {
+			return 0, 0, fmt.Errorf("max_locals %d exceeds 65535", locals)
 		}
+		return 0, uint16(locals), nil
 	}
-	for _, insn := range instructions {
+
+	hasControl := len(c.handlers) > 0
+	for ni := range c.nodes {
+		if c.nodes[ni].label != nil {
+			continue
+		}
+		insn := &c.nodes[ni].insn
 		switch insn.kind {
 		case kindLocal:
-			if insn.arg+insn.arg2 > locals {
-				locals = insn.arg + insn.arg2
+			if int(insn.arg)+int(insn.arg2) > locals {
+				locals = int(insn.arg) + int(insn.arg2)
 			}
 		case kindIInc:
-			if insn.arg+1 > locals {
-				locals = insn.arg + 1
+			if int(insn.arg)+1 > locals {
+				locals = int(insn.arg) + 1
 			}
+		case kindBranch, kindTableSwitch, kindLookupSwitch:
+			hasControl = true
 		}
 	}
 	if locals > math.MaxUint16 {
 		return 0, 0, fmt.Errorf("max_locals %d exceeds 65535", locals)
 	}
-	if len(instructions) == 0 {
-		return 0, uint16(locals), nil
+
+	// Fast path for straight-line methods (no branches, switches, or handlers):
+	// single linear pass computing maxStack with zero scratch allocations.
+	if !hasControl {
+		maxStack := 0
+		depth := 0
+		insnIdx := 0
+		terminated := false
+		for ni := range c.nodes {
+			if c.nodes[ni].label != nil {
+				continue
+			}
+			insn := &c.nodes[ni].insn
+			effect, err := c.instructionEffect(insn)
+			if err != nil {
+				return 0, 0, fmt.Errorf("bytecode offset %d: %w", pcs[insnIdx], err)
+			}
+			if depth < effect.pop {
+				return 0, 0, fmt.Errorf("stack underflow at bytecode offset %d: need %d words, have %d", pcs[insnIdx], effect.pop, depth)
+			}
+			after := depth - effect.pop + effect.push
+			if depth > maxStack {
+				maxStack = depth
+			}
+			if after > maxStack {
+				maxStack = after
+			}
+			if after > math.MaxUint16 {
+				return 0, 0, fmt.Errorf("max_stack %d exceeds 65535", after)
+			}
+			if isTerminal(insn.op) {
+				terminated = true
+				break
+			}
+			depth = after
+			insnIdx++
+		}
+		if !terminated {
+			return 0, 0, fmt.Errorf("reachable execution falls off end of Code after offset %d", pcs[len(pcs)-1])
+		}
+		return uint16(maxStack), uint16(locals), nil
 	}
-	depths := make([]int, len(instructions))
+
+	if cap(scratch.insnNodeIdx) < len(pcs) {
+		scratch.insnNodeIdx = make([]int, len(pcs))
+	}
+	insnNodeIdx := scratch.insnNodeIdx[:0]
+	for ni := range c.nodes {
+		if c.nodes[ni].label == nil {
+			insnNodeIdx = append(insnNodeIdx, ni)
+		}
+	}
+
+	if cap(scratch.depths) < len(insnNodeIdx) {
+		scratch.depths = make([]int, len(insnNodeIdx))
+	}
+	depths := scratch.depths[:len(insnNodeIdx)]
 	for i := range depths {
 		depths[i] = -1
 	}
-	queue := make([]int, 0, len(instructions))
+	if cap(scratch.queue) < len(insnNodeIdx) {
+		scratch.queue = make([]int, 0, len(insnNodeIdx))
+	}
+	queue := scratch.queue[:0]
 	enqueue := func(index, depth int) error {
-		if index < 0 || index >= len(instructions) {
+		if index < 0 || index >= len(insnNodeIdx) {
 			return fmt.Errorf("control flow target is not an instruction")
 		}
 		if depths[index] < 0 {
@@ -65,11 +127,11 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 		return 0, 0, err
 	}
 	for i, handler := range c.handlers {
-		pc, ok := labels[handler.handler]
+		pc, ok := labelPCAt(labelPC, handler.handler)
 		if !ok {
 			return 0, 0, fmt.Errorf("exception handler %d has unbound handler label", i)
 		}
-		index, ok := pcIndex[pc]
+		index, ok := findInstructionIndex(pcs, pc)
 		if !ok {
 			return 0, 0, fmt.Errorf("exception handler %d does not start at an instruction", i)
 		}
@@ -78,10 +140,9 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 		}
 	}
 	maxStack := 0
-	for len(queue) > 0 {
-		index := queue[0]
-		queue = queue[1:]
-		insn := instructions[index]
+	for head := 0; head < len(queue); head++ {
+		index := queue[head]
+		insn := &c.nodes[insnNodeIdx[index]].insn
 		effect, err := c.instructionEffect(insn)
 		if err != nil {
 			return 0, 0, fmt.Errorf("bytecode offset %d: %w", pcs[index], err)
@@ -101,8 +162,8 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 			return 0, 0, fmt.Errorf("max_stack %d exceeds 65535", after)
 		}
 		if insn.kind == kindBranch {
-			targetPC := labels[insn.target]
-			targetIndex, ok := pcIndex[targetPC]
+			targetPC := labelPC[insn.target.id]
+			targetIndex, ok := findInstructionIndex(pcs, targetPC)
 			if !ok {
 				return 0, 0, fmt.Errorf("branch target at offset %d is not an instruction", targetPC)
 			}
@@ -113,10 +174,17 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 				continue
 			}
 		} else if insn.kind == kindTableSwitch || insn.kind == kindLookupSwitch {
-			targets := append([]*Label{insn.target}, insn.targets...)
-			for _, target := range targets {
-				targetPC := labels[target]
-				targetIndex, ok := pcIndex[targetPC]
+			targetPC := labelPC[insn.target.id]
+			targetIndex, ok := findInstructionIndex(pcs, targetPC)
+			if !ok {
+				return 0, 0, fmt.Errorf("switch target at offset %d is not an instruction", targetPC)
+			}
+			if err := enqueue(targetIndex, after); err != nil {
+				return 0, 0, err
+			}
+			for _, target := range insn.sw.targets {
+				targetPC := labelPC[target.id]
+				targetIndex, ok := findInstructionIndex(pcs, targetPC)
 				if !ok {
 					return 0, 0, fmt.Errorf("switch target at offset %d is not an instruction", targetPC)
 				}
@@ -129,7 +197,7 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 		if isTerminal(insn.op) {
 			continue
 		}
-		if index+1 >= len(instructions) {
+		if index+1 >= len(insnNodeIdx) {
 			return 0, 0, fmt.Errorf("reachable execution falls off end of Code after offset %d", pcs[index])
 		}
 		if err := enqueue(index+1, after); err != nil {
@@ -142,7 +210,7 @@ func (c *Code) calculateFrames(descriptor string, access uint16, labels map[*Lab
 func (c *Code) instructionEffect(i *instruction) (stackEffect, error) {
 	switch i.kind {
 	case kindLocal:
-		width := i.arg2
+		width := int(i.arg2)
 		if i.op >= ILOAD && i.op <= ALOAD {
 			return stackEffect{push: width}, nil
 		}

@@ -149,6 +149,7 @@ func classWithPolicyOnce(file *model.File, class *model.Class, options ClassOpti
 		return ClassResult{}, classDiagnostic(file, class, "class", fmt.Errorf("interface superclass must be java/lang/Object"))
 	}
 	builder := classfilebuilder.NewClass(className, superName, access)
+	defer builder.Release()
 	if version := classMinVersion(file, class, options.Hierarchy); version > classfilebuilder.VersionJava5 {
 		builder.SetVersion(version)
 	}
@@ -191,55 +192,73 @@ func classMinVersion(file *model.File, class *model.Class, hierarchy map[string]
 		}
 		return isInterfaceTarget(file.Methods[mh.TargetIndex].Class)
 	}
-	for _, method := range appendMethods(class.DirectMethods, class.VirtualMethods) {
+	scanMethod := func(method *model.EncodedMethod) bool {
 		if method.Code == nil {
-			continue
+			return false
 		}
-		instructions, err := ir.Decode(method.Code, methodContext(file, class, &method))
-		if err != nil {
-			// Let lowerMethod surface malformed code under the active FailurePolicy.
-			continue
+		methodVersion := version
+		raiseMethod := func(candidate uint16) {
+			if candidate > methodVersion {
+				methodVersion = candidate
+			}
 		}
-		for _, instruction := range instructions {
-			if instruction.Opcode == 0x6f || instruction.Opcode == 0x75 {
-				if int(instruction.Index) < len(file.Methods) {
+		err := ir.ScanOpcodeIndices(method.Code, methodContext(file, class, method), func(_ uint32, opcode byte, insIndex uint32) bool {
+			if opcode == 0x6f || opcode == 0x75 {
+				if int(insIndex) < len(file.Methods) {
 					if index == nil {
 						index = classHierarchy(file)
 					}
-					if _, isIface, ok := resolveInvokeSuperTarget(class, file.Methods[instruction.Index].Class, index); ok && isIface {
-						raise(classfilebuilder.VersionJava8)
+					if _, isIface, ok := resolveInvokeSuperTarget(class, file.Methods[insIndex].Class, index); ok && isIface {
+						raiseMethod(classfilebuilder.VersionJava8)
 					}
 				}
-				continue
+				return true
 			}
-			if (instruction.Opcode == 0x71 || instruction.Opcode == 0x77) && int(instruction.Index) < len(file.Methods) {
-				if isInterfaceTarget(file.Methods[instruction.Index].Class) {
-					raise(classfilebuilder.VersionJava8)
+			if (opcode == 0x71 || opcode == 0x77) && int(insIndex) < len(file.Methods) {
+				if isInterfaceTarget(file.Methods[insIndex].Class) {
+					raiseMethod(classfilebuilder.VersionJava8)
 				}
-				continue
+				return true
 			}
-			if instruction.Opcode < 0xfa {
-				continue
+			if opcode < 0xfa {
+				return true
 			}
-			raise(classfilebuilder.VersionJava7)
-			switch instruction.Opcode {
+			raiseMethod(classfilebuilder.VersionJava7)
+			switch opcode {
 			case 0xfe:
-				if needsJava8Handle(uint64(instruction.Index)) {
-					raise(classfilebuilder.VersionJava8)
+				if needsJava8Handle(uint64(insIndex)) {
+					raiseMethod(classfilebuilder.VersionJava8)
 				}
 			case 0xfc, 0xfd:
-				if int(instruction.Index) < len(file.CallSites) {
-					cs := file.CallSites[instruction.Index]
+				if int(insIndex) < len(file.CallSites) {
+					cs := file.CallSites[insIndex]
 					if needsJava8Handle(uint64(cs.BootstrapMethodHandle)) {
-						raise(classfilebuilder.VersionJava8)
+						raiseMethod(classfilebuilder.VersionJava8)
 					}
 					for _, arg := range cs.Arguments {
 						if arg.Type == model.ValueMethodHandle && needsJava8Handle(arg.Unsigned) {
-							raise(classfilebuilder.VersionJava8)
+							raiseMethod(classfilebuilder.VersionJava8)
 						}
 					}
 				}
 			}
+			return true
+		})
+		if err != nil {
+			// Let lowerMethod surface malformed code under the active FailurePolicy.
+			return false
+		}
+		raise(methodVersion)
+		return version >= classfilebuilder.VersionJava8
+	}
+	for i := range class.DirectMethods {
+		if scanMethod(&class.DirectMethods[i]) {
+			return version
+		}
+	}
+	for i := range class.VirtualMethods {
+		if scanMethod(&class.VirtualMethods[i]) {
+			return version
 		}
 	}
 	return version
@@ -253,17 +272,26 @@ func interfaceMinVersion(class *model.Class) uint16 {
 		return classfilebuilder.VersionJava5
 	}
 	version := classfilebuilder.VersionJava5
-	for _, method := range appendMethods(class.DirectMethods, class.VirtualMethods) {
-		if method.Method.Name == "<clinit>" {
-			continue
+	check := func(methods []model.EncodedMethod) bool {
+		for i := range methods {
+			method := &methods[i]
+			if method.Method.Name == "<clinit>" {
+				continue
+			}
+			if method.AccessFlags&dexPrivate != 0 {
+				version = classfilebuilder.VersionJava9
+				return true
+			}
+			if method.Code != nil || method.AccessFlags&dexStatic != 0 || method.AccessFlags&dexAbstract == 0 {
+				version = classfilebuilder.VersionJava8
+			}
 		}
-		if method.AccessFlags&dexPrivate != 0 {
-			return classfilebuilder.VersionJava9
-		}
-		if method.Code != nil || method.AccessFlags&dexStatic != 0 || method.AccessFlags&dexAbstract == 0 {
-			version = classfilebuilder.VersionJava8
-		}
+		return false
 	}
+	if check(class.DirectMethods) {
+		return version
+	}
+	check(class.VirtualMethods)
 	return version
 }
 
@@ -771,6 +799,9 @@ func addMethod(file *model.File, class *model.Class, method *model.EncodedMethod
 	var recoveryCause error
 	if !declarationOnly {
 		built, err = ir.Build(ir.Input{File: file, Class: class, Method: method, SkipFileValidation: options.FileValidated})
+		if built != nil {
+			defer built.Release()
+		}
 		if err != nil {
 			if report.IsUnsupported(err) && (policy == StubUnsupportedMethods || policy == Recover) {
 				var capability *report.CapabilityError
@@ -862,16 +893,14 @@ func addMethod(file *model.File, class *model.Class, method *model.EncodedMethod
 		return stub, recovery, recoveryCause
 	}
 	lowerer := methodLowerer{
-		file:             file,
-		class:            class,
-		encoded:          method,
-		method:           built,
-		builder:          builder,
-		code:             member.Code(),
-		homeBase:         incomingWords(proto, method.AccessFlags),
-		allocationByNew:  make(map[int]ir.Allocation),
-		allocationByCtor: make(map[int]ir.Allocation),
-		hierarchy:        options.Hierarchy,
+		file:      file,
+		class:     class,
+		encoded:   method,
+		method:    built,
+		builder:   builder,
+		code:      member.Code(),
+		homeBase:  incomingWords(proto, method.AccessFlags),
+		hierarchy: options.Hierarchy,
 	}
 	if err := lowerer.lower(); err != nil {
 		if policy == Recover {

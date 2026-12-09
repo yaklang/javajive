@@ -52,13 +52,13 @@ func TestReferenceStateSharingIsImmutable(t *testing.T) {
 	original.setOne(4, "Ltwo;")
 	copy := copyReferenceState(original)
 	copy.setOne(3, "Lchanged;")
-	if got := original[3]; len(got) != 1 || got[0] != "Lone;" {
+	if got := original[3]; got.len() != 1 || got.single != "Lone;" {
 		t.Fatalf("copy mutation changed the shared descriptor set: %v", got)
 	}
 	merged := newReferenceState(32)
 	mergeReferenceState(merged, original)
 	mergeReferenceState(merged, copy)
-	if got := merged[3]; len(got) != 2 {
+	if got := merged[3]; got.len() != 2 {
 		t.Fatalf("union descriptors = %v, want two", got)
 	}
 	if !referenceStatesEqual(original, copyReferenceState(original)) {

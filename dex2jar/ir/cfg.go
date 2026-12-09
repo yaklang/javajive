@@ -60,14 +60,30 @@ type handlerTarget struct {
 	catchType string
 }
 
+func findInsnByOffset(instructions []Instruction, offset uint32) (int, bool) {
+	idx := sort.Search(len(instructions), func(i int) bool {
+		return instructions[i].Offset >= offset
+	})
+	if idx < len(instructions) && instructions[idx].Offset == offset {
+		return idx, true
+	}
+	return -1, false
+}
+
+func findBlockByOffset(blocks []Block, offset uint32) (int, bool) {
+	idx := sort.Search(len(blocks), func(i int) bool {
+		return blocks[i].Start >= offset
+	})
+	if idx < len(blocks) && blocks[idx].Start == offset {
+		return idx, true
+	}
+	return -1, false
+}
+
 // handlerSites validates the try table and returns its protected ranges.
 func handlerSites(code *model.Code, instructions []Instruction, codeUnits uint32, ctx Context) ([]handlerSite, error) {
 	if code == nil || len(code.Tries) == 0 {
 		return nil, nil
-	}
-	boundary := make(map[uint32]bool, len(instructions))
-	for _, instruction := range instructions {
-		boundary[instruction.Offset] = true
 	}
 	sites := make([]handlerSite, 0, len(code.Tries))
 	for index, try := range code.Tries {
@@ -79,15 +95,17 @@ func handlerSites(code *model.Code, instructions []Instruction, codeUnits uint32
 		if end > uint64(codeUnits) {
 			return nil, diagnostic(ctx, nil, "try", fmt.Errorf("try item %d covers [%d,%d), outside code units [0,%d)", index, start, end, codeUnits))
 		}
-		if !boundary[start] {
+		if _, ok := findInsnByOffset(instructions, start); !ok {
 			return nil, diagnostic(ctx, nil, "try", fmt.Errorf("try item %d starts at %d, which is not an instruction boundary", index, start))
 		}
-		if uint32(end) != codeUnits && !boundary[uint32(end)] {
-			return nil, diagnostic(ctx, nil, "try", fmt.Errorf("try item %d ends at %d, which is not an instruction boundary", index, end))
+		if uint32(end) != codeUnits {
+			if _, ok := findInsnByOffset(instructions, uint32(end)); !ok {
+				return nil, diagnostic(ctx, nil, "try", fmt.Errorf("try item %d ends at %d, which is not an instruction boundary", index, end))
+			}
 		}
 		site := handlerSite{start: start, end: uint32(end)}
 		for _, handler := range try.Handler.Handlers {
-			if !boundary[handler.Address] {
+			if _, ok := findInsnByOffset(instructions, handler.Address); !ok {
 				return nil, diagnostic(ctx, nil, "try", fmt.Errorf("try item %d handler address %d is not an instruction boundary", index, handler.Address))
 			}
 			if handler.Type == "" || handler.Type[0] != 'L' || handler.Type[len(handler.Type)-1] != ';' {
@@ -97,7 +115,7 @@ func handlerSites(code *model.Code, instructions []Instruction, codeUnits uint32
 		}
 		if try.Handler.CatchAllAddress != nil {
 			address := *try.Handler.CatchAllAddress
-			if !boundary[address] {
+			if _, ok := findInsnByOffset(instructions, address); !ok {
 				return nil, diagnostic(ctx, nil, "try", fmt.Errorf("try item %d catch-all address %d is not an instruction boundary", index, address))
 			}
 			site.targets = append(site.targets, handlerTarget{address: address})
@@ -111,87 +129,123 @@ func handlerSites(code *model.Code, instructions []Instruction, codeUnits uint32
 }
 
 func buildBlocks(instructions []Instruction, codeUnits uint32, ctx Context, sites []handlerSite) ([]Block, error) {
+	blocks, _, err := buildBlocksInto(instructions, codeUnits, ctx, sites, nil, nil)
+	return blocks, err
+}
+
+func buildBlocksInto(instructions []Instruction, codeUnits uint32, ctx Context, sites []handlerSite, blocksBuf []Block, insnIndexBuf []int) ([]Block, []int, error) {
 	if len(instructions) == 0 {
-		return nil, diagnostic(ctx, nil, "code", fmt.Errorf("empty instruction stream"))
+		return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, nil, "code", fmt.Errorf("empty instruction stream"))
 	}
-	byOffset := make(map[uint32]int, len(instructions))
-	for index, instruction := range instructions {
-		byOffset[instruction.Offset] = index
+	n := len(instructions)
+	var isLeader []bool
+	var leaderStack [64]bool
+	if n <= len(leaderStack) {
+		isLeader = leaderStack[:n]
+	} else {
+		isLeader = make([]bool, n)
 	}
-	leaders := map[uint32]bool{0: true}
+	isLeader[0] = true
 	for _, site := range sites {
-		leaders[site.start] = true
+		if idx, ok := findInsnByOffset(instructions, site.start); ok {
+			isLeader[idx] = true
+		}
 		if site.end < codeUnits {
-			leaders[site.end] = true
+			if idx, ok := findInsnByOffset(instructions, site.end); ok {
+				isLeader[idx] = true
+			}
 		}
 		for _, target := range site.targets {
-			leaders[target.address] = true
+			if idx, ok := findInsnByOffset(instructions, target.address); ok {
+				isLeader[idx] = true
+			}
 		}
 	}
-	for index, instruction := range instructions {
+	for index := range instructions {
+		instruction := &instructions[index]
 		if isBranch(instruction.Opcode) {
 			if instruction.Target < 0 || instruction.Target >= int64(codeUnits) {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("branch target %d is outside code units [0,%d)", instruction.Target, codeUnits))
+				return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, instruction, "", fmt.Errorf("branch target %d is outside code units [0,%d)", instruction.Target, codeUnits))
 			}
 			target := uint32(instruction.Target)
-			if _, ok := byOffset[target]; !ok {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("branch target %d is not an instruction boundary", target))
+			targetIdx, ok := findInsnByOffset(instructions, target)
+			if !ok {
+				return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, instruction, "", fmt.Errorf("branch target %d is not an instruction boundary", target))
 			}
 			if target == instruction.Offset {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("zero-offset branch is invalid"))
+				return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, instruction, "", fmt.Errorf("zero-offset branch is invalid"))
 			}
-			leaders[target] = true
-			if index+1 < len(instructions) {
-				leaders[instructions[index+1].Offset] = true
+			isLeader[targetIdx] = true
+			if index+1 < n {
+				isLeader[index+1] = true
 			}
 		}
 		if isSwitch(instruction.Opcode) {
-			if index+1 >= len(instructions) {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("switch has no fall-through instruction"))
+			if index+1 >= n {
+				return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, instruction, "", fmt.Errorf("switch has no fall-through instruction"))
 			}
 			for _, target := range instruction.Targets {
 				if target < 0 || target >= int64(codeUnits) {
-					return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("switch target %d is outside code units [0,%d)", target, codeUnits))
+					return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, instruction, "", fmt.Errorf("switch target %d is outside code units [0,%d)", target, codeUnits))
 				}
-				if _, ok := byOffset[uint32(target)]; !ok {
-					return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("switch target %d is not an instruction boundary", target))
+				targetIdx, ok := findInsnByOffset(instructions, uint32(target))
+				if !ok {
+					return blocksBuf[:0], insnIndexBuf, diagnostic(ctx, instruction, "", fmt.Errorf("switch target %d is not an instruction boundary", target))
 				}
-				leaders[uint32(target)] = true
+				isLeader[targetIdx] = true
 			}
 			// The instruction after the switch is the default case.
-			leaders[instructions[index+1].Offset] = true
+			isLeader[index+1] = true
 		}
-		if isTerminal(instruction.Opcode) && index+1 < len(instructions) {
-			leaders[instructions[index+1].Offset] = true
+		if isTerminal(instruction.Opcode) && index+1 < n {
+			isLeader[index+1] = true
 		}
 	}
-	starts := make([]uint32, 0, len(leaders))
-	for start := range leaders {
-		starts = append(starts, start)
+	blockCount := 0
+	for _, flag := range isLeader {
+		if flag {
+			blockCount++
+		}
 	}
-	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
-	blocks := make([]Block, len(starts))
-	blockAt := make(map[uint32]int, len(starts))
-	instructionIndex := 0
-	for index, start := range starts {
+	if cap(insnIndexBuf) < n {
+		insnIndexBuf = make([]int, n)
+	}
+	insnIndexSlab := insnIndexBuf[:n]
+	for i := range insnIndexSlab {
+		insnIndexSlab[i] = i
+	}
+	var blocks []Block
+	if cap(blocksBuf) >= blockCount {
+		blocks = blocksBuf[:blockCount]
+		clear(blocks)
+	} else {
+		blocks = make([]Block, blockCount)
+	}
+	bIdx := 0
+	for first := 0; first < n; {
+		next := first + 1
+		for next < n && !isLeader[next] {
+			next++
+		}
+		start := instructions[first].Offset
 		end := codeUnits
-		if index+1 < len(starts) {
-			end = starts[index+1]
+		if next < n {
+			end = instructions[next].Offset
 		}
-		first := instructionIndex
-		for instructionIndex < len(instructions) && instructions[instructionIndex].Offset < end {
-			instructionIndex++
+		blocks[bIdx] = Block{
+			ID:           bIdx,
+			Start:        start,
+			End:          end,
+			Instructions: insnIndexSlab[first:next:next],
 		}
-		if first == instructionIndex || instructions[first].Offset < start {
-			return nil, diagnostic(ctx, nil, "cfg", fmt.Errorf("block at code-unit offset %d is empty", start))
-		}
-		indices := make([]int, instructionIndex-first)
-		for offset := range indices {
-			indices[offset] = first + offset
-		}
-		blocks[index] = Block{ID: index, Start: start, End: end, Instructions: indices}
-		blockAt[start] = index
+		bIdx++
+		first = next
 	}
+	if blockCount == 1 && len(sites) == 0 && isTerminal(instructions[n-1].Opcode) {
+		blocks[0].Reachable = true
+		return blocks, insnIndexSlab, nil
+	}
+
 	addSuccessor := func(block *Block, successor int) {
 		for _, existing := range block.Successors {
 			if existing == successor {
@@ -204,13 +258,15 @@ func buildBlocks(instructions []Instruction, codeUnits uint32, ctx Context, site
 		block := &blocks[index]
 		last := instructions[block.Instructions[len(block.Instructions)-1]]
 		if isBranch(last.Opcode) {
-			addSuccessor(block, blockAt[uint32(last.Target)])
+			targetBlock, _ := findBlockByOffset(blocks, uint32(last.Target))
+			addSuccessor(block, targetBlock)
 			if isIf(last.Opcode) && index+1 < len(blocks) {
 				addSuccessor(block, index+1)
 			}
 		} else if isSwitch(last.Opcode) {
 			for _, target := range last.Targets {
-				addSuccessor(block, blockAt[uint32(target)])
+				targetBlock, _ := findBlockByOffset(blocks, uint32(target))
+				addSuccessor(block, targetBlock)
 			}
 			if index+1 < len(blocks) {
 				addSuccessor(block, index+1)
@@ -222,67 +278,79 @@ func buildBlocks(instructions []Instruction, codeUnits uint32, ctx Context, site
 	// Exception dispatch is an edge from every protected block to each handler
 	// entry. Protected ranges align with block boundaries because their start
 	// and end offsets are leaders.
-	handlerBlock := make(map[uint32]int, len(sites))
-	for _, site := range sites {
-		for _, target := range site.targets {
-			blockIndex := blockAt[target.address]
-			handlerBlock[target.address] = blockIndex
-			blocks[blockIndex].Handler = true
-		}
-	}
-	recorded := make(map[int]map[int]bool, len(sites))
-	for _, site := range sites {
-		for index := range blocks {
-			if blocks[index].Start < site.start || blocks[index].Start >= site.end {
-				continue
-			}
-			// Only a block with a potentially throwing instruction can dispatch
-			// to the handler. A block of moves or returns inside the protected
-			// range does not create an exception edge.
-			throwing := false
-			for _, instructionIndex := range blocks[index].Instructions {
-				instruction := instructions[instructionIndex]
-				if instruction.Offset >= site.start && instruction.Offset < site.end && mayThrow(instruction.Opcode) {
-					throwing = true
-					break
-				}
-			}
-			if !throwing {
-				continue
-			}
+	if len(sites) > 0 {
+		for _, site := range sites {
 			for _, target := range site.targets {
-				handler := handlerBlock[target.address]
-				addSuccessor(&blocks[index], handler)
-				if recorded[handler] == nil {
-					recorded[handler] = make(map[int]bool)
+				blockIndex, _ := findBlockByOffset(blocks, target.address)
+				blocks[blockIndex].Handler = true
+			}
+		}
+		recorded := make(map[int]map[int]bool, len(sites))
+		for _, site := range sites {
+			for index := range blocks {
+				if blocks[index].Start < site.start || blocks[index].Start >= site.end {
+					continue
 				}
+				// Only a block with a potentially throwing instruction can dispatch
+				// to the handler. A block of moves or returns inside the protected
+				// range does not create an exception edge.
+				throwing := false
 				for _, instructionIndex := range blocks[index].Instructions {
 					instruction := instructions[instructionIndex]
-					// Only instructions that can throw dispatch to the handler.
-					// Merging the state of a return or a move would describe a
-					// register value the handler never observes.
 					if instruction.Offset >= site.start && instruction.Offset < site.end && mayThrow(instruction.Opcode) {
-						recorded[handler][instructionIndex] = true
+						throwing = true
+						break
+					}
+				}
+				if !throwing {
+					continue
+				}
+				for _, target := range site.targets {
+					handler, _ := findBlockByOffset(blocks, target.address)
+					addSuccessor(&blocks[index], handler)
+					if recorded[handler] == nil {
+						recorded[handler] = make(map[int]bool)
+					}
+					for _, instructionIndex := range blocks[index].Instructions {
+						instruction := instructions[instructionIndex]
+						// Only instructions that can throw dispatch to the handler.
+						// Merging the state of a return or a move would describe a
+						// register value the handler never observes.
+						if instruction.Offset >= site.start && instruction.Offset < site.end && mayThrow(instruction.Opcode) {
+							recorded[handler][instructionIndex] = true
+						}
 					}
 				}
 			}
 		}
-	}
-	for handler, set := range recorded {
-		for instructionIndex := range set {
-			blocks[handler].Protected = append(blocks[handler].Protected, instructionIndex)
+		for handler, set := range recorded {
+			for instructionIndex := range set {
+				blocks[handler].Protected = append(blocks[handler].Protected, instructionIndex)
+			}
+			sort.Ints(blocks[handler].Protected)
 		}
-		sort.Ints(blocks[handler].Protected)
 	}
 	// Reachability follows every edge, including exception dispatch, so handler
 	// blocks are live. Only reachable code must end in a terminator; a trailing
 	// dead block is emitted as unverifiable dead code rather than rejected.
-	reachable := make([]bool, len(blocks))
+	var reachable []bool
+	var reachStack [64]bool
+	if len(blocks) <= len(reachStack) {
+		reachable = reachStack[:len(blocks)]
+	} else {
+		reachable = make([]bool, len(blocks))
+	}
+	var queue []int
+	var queueStack [64]int
+	if len(blocks) <= len(queueStack) {
+		queue = queueStack[:0]
+	} else {
+		queue = make([]int, 0, len(blocks))
+	}
 	reachable[0] = true
-	queue := []int{0}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
+	queue = append(queue, 0)
+	for head := 0; head < len(queue); head++ {
+		current := queue[head]
 		for _, successor := range blocks[current].Successors {
 			if !reachable[successor] {
 				reachable[successor] = true
@@ -298,7 +366,7 @@ func buildBlocks(instructions []Instruction, codeUnits uint32, ctx Context, site
 		block := &blocks[index]
 		last := instructions[block.Instructions[len(block.Instructions)-1]]
 		if !isBranch(last.Opcode) && !isSwitch(last.Opcode) && !isTerminal(last.Opcode) && index+1 >= len(blocks) {
-			return nil, diagnostic(ctx, &last, "", fmt.Errorf("reachable execution may fall off end of code"))
+			return blocks, insnIndexSlab, diagnostic(ctx, &last, "", fmt.Errorf("reachable execution may fall off end of code"))
 		}
 	}
 	for index := range blocks {
@@ -306,5 +374,5 @@ func buildBlocks(instructions []Instruction, codeUnits uint32, ctx Context, site
 			blocks[successor].Predecessors = append(blocks[successor].Predecessors, index)
 		}
 	}
-	return blocks, nil
+	return blocks, insnIndexSlab, nil
 }

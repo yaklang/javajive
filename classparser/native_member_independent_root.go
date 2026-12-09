@@ -49,36 +49,48 @@ func (c *ClassObjectDumper) originalNativeMemberIndependentRoot() *nativeMemberI
 	if !found {
 		return nil
 	}
-	outer, err := c.parseResolved(raw)
+	outer, err := c.parseResolvedNamed(owner, raw)
 	if err != nil || outer.GetClassName() != owner {
 		return nil
 	}
 	rows := 0
-	for _, attr := range outer.Attributes {
-		table, ok := attr.(*InnerClassesAttribute)
-		if !ok {
-			continue
-		}
-		if table == nil {
+	if summary := c.parsedJar.cachedInnerSummary(outer); summary != nil && summary.validInnerTable {
+		if row, ok := summary.byBinary[obj.GetClassName()]; ok && row.count == 1 && row.metaOK && row.parent == owner && row.simple == name && row.flags == flags {
+			if !nativeProofWork(c.Work, summary.innerRowCount) {
+				return nil
+			}
+			rows = 1
+		} else if c.Work == nil || c.Work.Limit(workbudget.CounterGraphScans) <= 0 {
 			return nil
 		}
-		for _, row := range table.Classes {
-			if row == nil || !nativeProofWork(c.Work, 1) {
-				return nil
-			}
-			binary, known := sourceBridgeClassName(outer, row.InnerClassInfoIndex)
-			if !known {
-				return nil
-			}
-			if binary != obj.GetClassName() {
+	}
+	if rows == 0 {
+		for _, attr := range outer.Attributes {
+			table, ok := attr.(*InnerClassesAttribute)
+			if !ok {
 				continue
 			}
-			parent, pk := sourceBridgeClassName(outer, row.OuterClassInfoIndex)
-			simple, nk := sourceBridgeUTF8(outer, row.InnerNameIndex)
-			if !pk || !nk || parent != owner || simple != name || row.InnerClassAccessFlags != flags {
+			if table == nil {
 				return nil
 			}
-			rows++
+			for _, row := range table.Classes {
+				if row == nil || !nativeProofWork(c.Work, 1) {
+					return nil
+				}
+				binary, known := sourceBridgeClassName(outer, row.InnerClassInfoIndex)
+				if !known {
+					return nil
+				}
+				if binary != obj.GetClassName() {
+					continue
+				}
+				parent, pk := sourceBridgeClassName(outer, row.OuterClassInfoIndex)
+				simple, nk := sourceBridgeUTF8(outer, row.InnerNameIndex)
+				if !pk || !nk || parent != owner || simple != name || row.InnerClassAccessFlags != flags {
+					return nil
+				}
+				rows++
+			}
 		}
 	}
 	if rows != 1 {
@@ -237,7 +249,7 @@ func (z *JarFS) nativeMemberIndependentObject(obj *ClassObject) *ClassObject {
 			return nil
 		}
 		seen[binary] = true
-		owner, _, flags, known := originalMemberOwner(obj)
+		owner, _, flags, known := z.originalMemberOwnerCached(obj)
 		if !known {
 			// Anonymous children carry no named InnerClasses owner. Their original
 			// EnclosingMethod establishes the path; completed forest publication
@@ -247,7 +259,7 @@ func (z *JarFS) nativeMemberIndependentObject(obj *ClassObject) *ClassObject {
 			}
 		}
 		if !known {
-			if nativeMemberTopLevelEvidence(obj, reader.Work) {
+			if z.nativeMemberTopLevelEvidenceCached(obj, reader.Work) {
 				return boundary
 			}
 			return nil
@@ -269,19 +281,49 @@ func (z *JarFS) nativeMemberIndependentEntry(obj *ClassObject) *nativeMemberCach
 	if root == nil {
 		return nil
 	}
+	rootName := root.GetClassName()
+	key := "independent-static\x00" + rootName
 	reader := z.nativeMemberReader(root)
+	unbounded := reader.Work == nil || (reader.Work.Check() == nil && !reader.Work.HasReadLimits() &&
+		reader.Work.Limit(workbudget.CounterGraphScans) <= 0 && reader.Work.Limit(workbudget.CounterRequestWork) <= 0)
+	if unbounded {
+		z.nativeMembersMu.Lock()
+		existing := z.nativeMembersCache[key]
+		if existing == nil {
+			if len(z.nativeMembersCache)+len(z.nativeMemberTransactions) >= nativeMemberCacheLimit {
+				z.nativeMembersMu.Unlock()
+				return nil
+			}
+		} else {
+			if existing.standalone != nil {
+				res := existing.standalone
+				z.nativeMembersMu.Unlock()
+				return res
+			}
+			if existing.independentAcyclicDone {
+				z.nativeMembersMu.Unlock()
+				return existing
+			}
+			if tx := existing.transaction; tx != nil && tx.completed && tx.independent {
+				res := tx.entries[rootName]
+				z.nativeMembersMu.Unlock()
+				return res
+			}
+		}
+		z.nativeMembersMu.Unlock()
+	}
 	certificate := reader.originalNativeMemberIndependentRoot()
 	if certificate == nil {
 		return nil
 	}
-	entry := z.nativeMemberPolicyEntry("independent-static\x00" + root.GetClassName())
+	entry := z.nativeMemberPolicyEntry(key)
 	if entry == nil {
 		return nil
 	}
 	if result := z.nativeIndependentStandaloneEntry(entry, root, certificate); result != nil {
 		return result
 	}
-	participants, cyclic, known := z.nativeMemberDependencyAdmission(root.GetClassName(), reader.Work)
+	participants, cyclic, known := z.nativeMemberDependencyAdmission(rootName, reader.Work)
 	if !known {
 		return nil
 	}
@@ -314,6 +356,11 @@ func (z *JarFS) nativeMemberIndependentEntry(obj *ClassObject) *nativeMemberCach
 		entry.family = result.family
 		entry.source = src
 	})
+	if reader.Work == nil || reader.Work.Err() == nil {
+		z.nativeMembersMu.Lock()
+		entry.independentAcyclicDone = true
+		z.nativeMembersMu.Unlock()
+	}
 	return entry
 }
 

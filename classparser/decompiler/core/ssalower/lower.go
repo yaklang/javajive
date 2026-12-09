@@ -75,8 +75,8 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	if err != nil {
 		return nil, err
 	}
-	succN := map[methodir.InstrID]int{}
-	predN := map[methodir.InstrID]int{}
+	succN := make(map[methodir.InstrID]int, len(fn.Blocks))
+	predN := make(map[methodir.InstrID]int, len(fn.Blocks))
 	for _, e := range ir.Edges {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
@@ -96,7 +96,7 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	if err != nil {
 		return nil, err
 	}
-	out := &Lowered{IR: ir, SSA: fn, Coverage: cov, Values: values}
+	out := &Lowered{IR: ir, SSA: fn, Coverage: cov, Values: values, Assigns: make([]EdgeAssign, 0, len(fn.EdgeStates))}
 	plan, err := exceptionPlanWithPhis(fn, values, cov, opt.MaxSpills, phisByBlock, counter)
 	if err != nil {
 		return nil, err
@@ -196,16 +196,10 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	if err := chargeWork(counter, sortWork(len(out.Assigns))); err != nil {
 		return nil, err
 	}
-	edgeStr := make(map[methodir.EdgeID]string, len(out.Assigns))
-	for _, a := range out.Assigns {
-		if _, ok := edgeStr[a.Edge]; !ok {
-			edgeStr[a.Edge] = a.Edge.String()
-		}
-	}
 	sort.Slice(out.Assigns, func(i, j int) bool {
 		a, b := out.Assigns[i], out.Assigns[j]
-		if sa, sb := edgeStr[a.Edge], edgeStr[b.Edge]; sa != sb {
-			return sa < sb
+		if cmp := methodir.CompareEdgeIDLex(a.Edge, b.Edge); cmp != 0 {
+			return cmp < 0
 		}
 		if a.SplitID != b.SplitID {
 			return a.SplitID < b.SplitID
@@ -219,15 +213,17 @@ func DestroyWithWorkCounter(fn *ssabuild.Function, opt Options, counter ssabuild
 	return out, nil
 }
 
+var emptyPhisByBlock = map[methodir.BlockID][]ssabuild.Phi{}
+
 func indexPhisByBlock(fn *ssabuild.Function, counter ssabuild.WorkCounter) (map[methodir.BlockID][]ssabuild.Phi, error) {
-	out := make(map[methodir.BlockID][]ssabuild.Phi)
-	if fn == nil {
-		return out, nil
+	if fn == nil || len(fn.Phis) == 0 {
+		return emptyPhisByBlock, nil
 	}
 	if err := chargeWork(counter, uint64(len(fn.Phis))); err != nil {
 		return nil, err
 	}
-	var blocks []methodir.BlockID
+	out := make(map[methodir.BlockID][]ssabuild.Phi, len(fn.Phis))
+	blocks := make([]methodir.BlockID, 0, len(fn.Phis))
 	for _, p := range fn.Phis {
 		if _, seen := out[p.Block]; !seen {
 			blocks = append(blocks, p.Block)
@@ -350,11 +346,16 @@ func rangesForPC(cov map[uint16][]Range, pc uint16) []Range {
 
 func rangesForPCWithCounter(cov map[uint16][]Range, pc uint16, counter ssabuild.WorkCounter) ([]Range, error) {
 	rs := cov[pc]
+	if len(rs) == 0 {
+		return nil, nil
+	}
 	if err := chargeWork(counter, uint64(len(rs))+sortWork(len(rs))); err != nil {
 		return nil, err
 	}
 	out := append([]Range(nil), rs...)
-	sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool { return out[i].Order < out[j].Order })
+	}
 	return out, nil
 }
 

@@ -52,6 +52,7 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 	sum := sha256.Sum256(bc)
 	id := MethodID(meta.ClassName + "\x1f" + meta.Name + "\x1f" + meta.Descriptor + "\x1f" + hex.EncodeToString(sum[:]))
 
+	nodeCount := len(cfg.Nodes)
 	ir := &MethodIR{
 		Limits:     meta.Limits,
 		ID:         id,
@@ -61,10 +62,11 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 		Descriptor: meta.Descriptor,
 		IsStatic:   meta.IsStatic,
 		Bytecode:   bc,
-		instrIndex: map[InstrID]int{},
+		instrIndex: make(map[InstrID]int, nodeCount),
 	}
 
-	if dec != nil {
+	if dec != nil && len(dec.ExceptionTable) > 0 {
+		ir.Handlers = make([]Handler, 0, len(dec.ExceptionTable))
 		for i, h := range dec.ExceptionTable {
 			if h == nil {
 				continue
@@ -77,56 +79,77 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 		}
 	}
 
-	nodes := append([]*core.OpCode(nil), cfg.Nodes...)
+	nodes := make([]*core.OpCode, nodeCount)
+	copy(nodes, cfg.Nodes)
 	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].CurrentOffset < nodes[j].CurrentOffset })
 
-	leaders := map[uint16]bool{}
-	if len(nodes) > 0 {
-		leaders[nodes[0].CurrentOffset] = true
+	if nodeCount > 0 {
 		ir.EntryPC = nodes[0].CurrentOffset
-	}
-	for _, e := range cfg.Edges {
-		if e.To != nil {
-			leaders[e.To.CurrentOffset] = true
-		}
-	}
-	for i, n := range nodes {
-		if !fallsThrough(n) && i+1 < len(nodes) {
-			leaders[nodes[i+1].CurrentOffset] = true
-		}
-	}
-
-	type pendingBlock struct {
-		first uint16
-		pcs   []InstrID
-	}
-	var pending []pendingBlock
-	var cur pendingBlock
-	for i, n := range nodes {
-		pc := n.CurrentOffset
-		if i == 0 || leaders[pc] {
-			if i != 0 {
-				pending = append(pending, cur)
+		maxPC := int(nodes[nodeCount-1].CurrentOffset)
+		for _, e := range cfg.Edges {
+			if e.To != nil && int(e.To.CurrentOffset) > maxPC {
+				maxPC = int(e.To.CurrentOffset)
 			}
-			cur = pendingBlock{first: pc}
 		}
-		cur.pcs = append(cur.pcs, InstrID(pc))
-	}
-	if len(nodes) > 0 {
-		pending = append(pending, cur)
-	}
-	sort.Slice(pending, func(i, j int) bool { return pending[i].first < pending[j].first })
-	for i, p := range pending {
-		ids := append([]InstrID(nil), p.pcs...)
-		ir.Blocks = append(ir.Blocks, Block{ID: BlockID(i), FirstPC: p.first, InstrIDs: ids})
+		var leaderBuf [512]bool
+		var leaders []bool
+		if maxPC < len(leaderBuf) {
+			leaders = leaderBuf[:maxPC+1]
+		} else {
+			leaders = make([]bool, maxPC+1)
+		}
+		leaders[nodes[0].CurrentOffset] = true
+		for _, e := range cfg.Edges {
+			if e.To != nil {
+				leaders[e.To.CurrentOffset] = true
+			}
+		}
+		for i, n := range nodes {
+			if !fallsThrough(n) && i+1 < nodeCount {
+				leaders[nodes[i+1].CurrentOffset] = true
+			}
+		}
+
+		blockCount := 0
+		for i, n := range nodes {
+			if i == 0 || leaders[n.CurrentOffset] {
+				blockCount++
+			}
+		}
+		allPCs := make([]InstrID, nodeCount)
+		for i, n := range nodes {
+			allPCs[i] = InstrID(n.CurrentOffset)
+		}
+		ir.Blocks = make([]Block, 0, blockCount)
+		start := 0
+		for i := 1; i < nodeCount; i++ {
+			if leaders[nodes[i].CurrentOffset] {
+				ir.Blocks = append(ir.Blocks, Block{
+					ID:       BlockID(len(ir.Blocks)),
+					FirstPC:  nodes[start].CurrentOffset,
+					InstrIDs: allPCs[start:i:i],
+				})
+				start = i
+			}
+		}
+		ir.Blocks = append(ir.Blocks, Block{
+			ID:       BlockID(len(ir.Blocks)),
+			FirstPC:  nodes[start].CurrentOffset,
+			InstrIDs: allPCs[start:nodeCount:nodeCount],
+		})
 	}
 
+	paramSlots := descriptorParamSlots(meta.Descriptor)
+	valueCap := nodeCount + len(paramSlots)
+	if !meta.IsStatic {
+		valueCap++
+	}
+	ir.Values = make([]Value, 0, valueCap)
 	nextVal := ValueID(1)
 	if !meta.IsStatic {
 		ir.Values = append(ir.Values, Value{ID: nextVal, Kind: "param", Param: 0, Slot: 0})
 		nextVal++
 	}
-	paramSlots := descriptorParamSlots(meta.Descriptor)
 	slot := 0
 	if !meta.IsStatic {
 		slot = 1
@@ -137,6 +160,7 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 		slot += width
 	}
 
+	ir.Instrs = make([]Instr, 0, nodeCount)
 	for _, n := range nodes {
 		in, err := DecodeInstruction(n, dec)
 		if err != nil {
@@ -160,30 +184,33 @@ func BuildFromCFG(cfg *core.SemanticCFG, meta MethodMeta, d ...*core.Decompiler)
 		}
 	}
 
-	seen := map[EdgeID]int{}
-	for _, e := range cfg.Edges {
-		if e.From == nil || e.To == nil {
-			continue
+	if len(cfg.Edges) > 0 {
+		seen := make(map[EdgeID]struct{}, len(cfg.Edges))
+		ir.Edges = make([]Edge, 0, len(cfg.Edges))
+		for _, e := range cfg.Edges {
+			if e.From == nil || e.To == nil {
+				continue
+			}
+			id := EdgeID{
+				From:         InstrID(e.From.CurrentOffset),
+				To:           InstrID(e.To.CurrentOffset),
+				Kind:         e.Kind,
+				CaseValue:    e.CaseValue,
+				HandlerOrder: e.HandlerOrder,
+			}
+			catch := uint16(0)
+			if e.Kind == core.EdgeException && e.HandlerOrder >= 0 && e.HandlerOrder < len(ir.Handlers) {
+				catch = ir.Handlers[e.HandlerOrder].CatchType
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			ir.Edges = append(ir.Edges, Edge{
+				ID: id, From: id.From, To: id.To, Kind: e.Kind,
+				CaseValue: e.CaseValue, HandlerOrder: e.HandlerOrder, CatchType: catch,
+			})
 		}
-		id := EdgeID{
-			From:         InstrID(e.From.CurrentOffset),
-			To:           InstrID(e.To.CurrentOffset),
-			Kind:         e.Kind,
-			CaseValue:    e.CaseValue,
-			HandlerOrder: e.HandlerOrder,
-		}
-		catch := uint16(0)
-		if e.Kind == core.EdgeException && e.HandlerOrder >= 0 && e.HandlerOrder < len(ir.Handlers) {
-			catch = ir.Handlers[e.HandlerOrder].CatchType
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = len(ir.Edges)
-		ir.Edges = append(ir.Edges, Edge{
-			ID: id, From: id.From, To: id.To, Kind: e.Kind,
-			CaseValue: e.CaseValue, HandlerOrder: e.HandlerOrder, CatchType: catch,
-		})
 	}
 	sort.SliceStable(ir.Edges, func(i, j int) bool {
 		a, b := ir.Edges[i], ir.Edges[j]

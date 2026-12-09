@@ -82,59 +82,75 @@ func normalizeR8EnumDeclarations(app *model.Application, hierarchy map[string]*m
 	constantBodies := make(map[enumBody]bool)
 
 	scanMethods := func(f *model.File, cls *model.Class, methods []model.EncodedMethod) {
+		_, isCandidate := candidates[cls.Descriptor]
 		for mi := range methods {
 			m := &methods[mi]
 			if m.Code == nil {
 				continue
 			}
-			insns, err := ir.Decode(m.Code, ir.Context{Entry: f.Entry, Class: cls.Descriptor, Method: m.Method.Name})
-			if err != nil {
-				continue
-			}
 			isOwnValues := false
-			if _, ok := candidates[cls.Descriptor]; ok && m.Method.Name == "values" && int(m.Method.ProtoIndex) < len(f.Protos) {
+			if isCandidate && m.Method.Name == "values" && int(m.Method.ProtoIndex) < len(f.Protos) {
 				p := f.Protos[m.Method.ProtoIndex]
 				if len(p.Parameters) == 0 && p.ReturnType == "["+cls.Descriptor {
 					isOwnValues = true
 				}
 			}
-			for i := range insns {
-				ins := &insns[i]
-				op := ins.Opcode
+			isEnumClinit := isCandidate && m.Method.Name == "<clinit>"
+			var pendingBodies []enumBody
+			var pendingExtFields []string
+			var pendingValReads []string
+			var pendingExtCtors []string
+			err := ir.ScanOpcodeIndices(m.Code, ir.Context{Entry: f.Entry, Class: cls.Descriptor, Method: m.Method.Name}, func(_ uint32, op byte, insIndex uint32) bool {
 				switch {
-				case op == 0x22 && candidates[cls.Descriptor].cls != nil && m.Method.Name == "<clinit>":
-					if int(ins.Index) < len(f.Types) {
-						body := f.Types[ins.Index].Descriptor
+				case op == 0x22 && isEnumClinit:
+					if int(insIndex) < len(f.Types) {
+						body := f.Types[insIndex].Descriptor
 						// Only the declaring enum's initializer supplies evidence
 						// for a constant-specific body.
-						constantBodies[enumBody{cls.Descriptor, body}] = true
+						pendingBodies = append(pendingBodies, enumBody{cls.Descriptor, body})
 					}
 				case op >= 0x60 && op <= 0x6d:
-					if int(ins.Index) >= len(f.Fields) {
-						continue
+					if int(insIndex) >= len(f.Fields) {
+						return true
 					}
-					fld := f.Fields[ins.Index]
+					fld := f.Fields[insIndex]
 					if _, tracked := candidates[fld.Class]; !tracked {
-						continue
+						return true
 					}
 					key := fld.Class + "\x00" + fld.Name
 					if fld.Class != cls.Descriptor {
-						externalFieldRef[key] = true
+						pendingExtFields = append(pendingExtFields, key)
 					} else if isOwnValues && op <= 0x66 {
-						valuesReadsField[key] = true
+						pendingValReads = append(pendingValReads, key)
 					}
 				case (op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78):
-					if int(ins.Index) >= len(f.Methods) {
-						continue
+					if int(insIndex) >= len(f.Methods) {
+						return true
 					}
-					callee := f.Methods[ins.Index]
+					callee := f.Methods[insIndex]
 					if callee.Name != "<init>" {
-						continue
+						return true
 					}
 					if _, tracked := candidates[callee.Class]; tracked && callee.Class != cls.Descriptor {
-						externalCtorRef[callee.Class] = true
+						pendingExtCtors = append(pendingExtCtors, callee.Class)
 					}
 				}
+				return true
+			})
+			if err != nil {
+				continue
+			}
+			for _, b := range pendingBodies {
+				constantBodies[b] = true
+			}
+			for _, k := range pendingExtFields {
+				externalFieldRef[k] = true
+			}
+			for _, k := range pendingValReads {
+				valuesReadsField[k] = true
+			}
+			for _, k := range pendingExtCtors {
+				externalCtorRef[k] = true
 			}
 		}
 	}

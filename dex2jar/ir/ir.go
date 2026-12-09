@@ -5,6 +5,7 @@ package ir
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/yaklang/javajive/dex2jar/model"
 	"github.com/yaklang/javajive/dex2jar/report"
@@ -127,30 +128,26 @@ type Category struct {
 
 // Instruction is one decoded DEX instruction.
 type Instruction struct {
-	Offset     uint32
-	Opcode     byte
-	Name       string
-	Format     string
-	Width      uint16
-	Regs       []uint16
-	Index      uint32
-	ProtoIndex uint32
-	Literal    int64
-	Target     int64
-	// Targets holds the absolute case addresses of a switch; the instruction
-	// that follows the switch is its default case.
-	Targets []int64
-	// Keys holds the case keys of a sparse switch, in ascending order.
-	Keys []int32
-	// FirstKey is the lowest case value of a packed switch.
-	FirstKey int32
-	// Data holds the raw element bytes of a fill-array-data payload, and
-	// DataWidth the element width the payload declares.
-	Data      []byte
-	DataWidth uint16
+	// Fields are ordered by descending alignment to eliminate interior padding
+	// across dense decoded instruction slices.
+	Name    string
+	Format  string
+	Regs    []uint16
+	Targets []int64 // absolute case addresses of a switch; following insn is default
+	Keys    []int32 // case keys of a sparse switch, in ascending order
+	Data    []byte  // raw element bytes of a fill-array-data payload
+	Literal int64
+	Target  int64
 	// ExtraNullArgs records trailing null arguments added to disambiguate forwarding constructors
 	// during JVM lowering.
 	ExtraNullArgs int
+	Offset        uint32
+	Index         uint32
+	ProtoIndex    uint32
+	FirstKey      int32 // lowest case value of a packed switch
+	Width         uint16
+	DataWidth     uint16 // element width declared by fill-array-data payload
+	Opcode        byte
 }
 
 func (i Instruction) End() uint32 { return i.Offset + uint32(i.Width) }
@@ -202,10 +199,18 @@ type Method struct {
 	// and the receiver). Per-instruction categories live in Categories.
 	RegisterTypes []Category
 	// Categories is a flat table of value categories, indexed by
-	// instruction*CategoryStride + register. It is the category of that register
-	// immediately before the instruction executes.
+	// instruction*CategoryStride + register. When compact interned tables
+	// (categoryPool + categoryIDs16/categoryIDs32) are populated, CategoryAt
+	// reads from those pointer-free tables instead of retaining a dense
+	// []Category slice.
 	Categories     []Category
 	CategoryStride int
+	categoryPool   []Category
+	categoryIDs16  []uint16
+	categoryIDs32  []uint32
+	// WideRegisters reports whether register r ever held a 2-word category at
+	// any instruction in the method.
+	WideRegisters []bool
 	// Definitions records the category each instruction writes, if any.
 	Definitions []Definition
 	Allocations []Allocation
@@ -218,8 +223,10 @@ type Method struct {
 	// exceptionTypes maps a handler address to the catch type DEX dispatches to
 	// it. move-exception binds the caught value with that type.
 	exceptionTypes map[uint32]string
-	// demands records the categories each instruction requires of its operands.
-	demands [][]demand
+	// demands records the categories each instruction requires of its operands,
+	// backed by demandSlab to avoid per-instruction slice allocations.
+	demands    [][]demand
+	demandSlab []demand
 	// blockByInstruction provides constant-time instruction-to-block lookup for
 	// allocation shape checks.
 	blockByInstruction []int
@@ -231,6 +238,131 @@ type Method struct {
 	// PolyZeroDefinitions identifies the demanded local kinds for each zero
 	// definition or copying move, independently of other register lifetimes.
 	PolyZeroDefinitions map[int]uint8
+
+	// Reusable backing slabs owned by Method until Release is called.
+	regSlab        []uint16
+	insnIndexSlab  []int
+	blockEntrySlab []Category
+}
+
+const (
+	maxPooledIRInsns     = 4096
+	maxPooledIRRegs      = 8192
+	maxPooledIRBlocks    = 1024
+	maxPooledIRCatCells  = 65536
+	maxPooledIRDemands   = 8192
+	maxPooledIREntrySlab = 16384
+)
+
+var irMethodPool = sync.Pool{
+	New: func() any { return &Method{} },
+}
+
+func acquireMethod() *Method {
+	return irMethodPool.Get().(*Method)
+}
+
+// Release returns reusable slices owned by Method to internal pools.
+// Callers must not read from m or any slices derived from m after Release.
+func (m *Method) Release() {
+	if m == nil {
+		return
+	}
+	insns := m.Instructions
+	if cap(insns) > maxPooledIRInsns {
+		insns = nil
+	} else {
+		clear(insns)
+		insns = insns[:0]
+	}
+	regSlab := m.regSlab
+	if cap(regSlab) > maxPooledIRRegs {
+		regSlab = nil
+	} else {
+		regSlab = regSlab[:0]
+	}
+	blocks := m.Blocks
+	if cap(blocks) > maxPooledIRBlocks {
+		blocks = nil
+	} else {
+		clear(blocks)
+		blocks = blocks[:0]
+	}
+	insnIndexSlab := m.insnIndexSlab
+	if cap(insnIndexSlab) > maxPooledIRInsns {
+		insnIndexSlab = nil
+	} else {
+		insnIndexSlab = insnIndexSlab[:0]
+	}
+	blockByInsn := m.blockByInstruction
+	if cap(blockByInsn) > maxPooledIRInsns {
+		blockByInsn = nil
+	} else {
+		blockByInsn = blockByInsn[:0]
+	}
+	blockEntrySlab := m.blockEntrySlab
+	if cap(blockEntrySlab) > maxPooledIREntrySlab {
+		blockEntrySlab = nil
+	} else {
+		clear(blockEntrySlab)
+		blockEntrySlab = blockEntrySlab[:0]
+	}
+	defs := m.Definitions
+	if cap(defs) > maxPooledIRInsns {
+		defs = nil
+	} else {
+		clear(defs)
+		defs = defs[:0]
+	}
+	demands := m.demands
+	if cap(demands) > maxPooledIRInsns {
+		demands = nil
+	} else {
+		clear(demands)
+		demands = demands[:0]
+	}
+	demandSlab := m.demandSlab
+	if cap(demandSlab) > maxPooledIRDemands {
+		demandSlab = nil
+	} else {
+		clear(demandSlab)
+		demandSlab = demandSlab[:0]
+	}
+	catPool := m.categoryPool
+	if cap(catPool) > maxPooledIRBlocks {
+		catPool = nil
+	} else {
+		clear(catPool)
+		catPool = catPool[:0]
+	}
+	catIDs16 := m.categoryIDs16
+	if cap(catIDs16) > maxPooledIRCatCells {
+		catIDs16 = nil
+	} else {
+		catIDs16 = catIDs16[:0]
+	}
+	wideRegs := m.WideRegisters
+	if cap(wideRegs) > maxPooledIRBlocks {
+		wideRegs = nil
+	} else {
+		wideRegs = wideRegs[:0]
+	}
+
+	*m = Method{
+		Instructions:       insns,
+		regSlab:            regSlab,
+		Blocks:             blocks,
+		insnIndexSlab:      insnIndexSlab,
+		blockByInstruction: blockByInsn,
+		blockEntrySlab:     blockEntrySlab,
+		Definitions:        defs,
+		demands:            demands,
+		demandSlab:         demandSlab,
+		categoryPool:       catPool,
+		categoryIDs16:      catIDs16,
+		WideRegisters:      wideRegs,
+	}
+	irMethodPool.Put(m)
 }
 
 func contextFor(in Input) Context {

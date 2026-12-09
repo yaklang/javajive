@@ -75,39 +75,31 @@ func firstForwardCycle(forward [][]int) int {
 }
 
 func (g *SemanticCFG) validateDomainReducible(root *OpCode, analysis, methodContext *GraphAnalysis) error {
+	g.initAdjacency()
 	n := len(g.Nodes)
-	idx := g.nodeIndexMap()
 	inDomain := func(i int) bool {
 		return i >= 0 && i < len(analysis.IDom) && analysis.IDom[i] >= 0
 	}
 	forward := make([][]int, n)
-	seen := make([]map[int]struct{}, n)
-	for _, e := range g.Edges {
-		if e.Kind == EdgeException {
+	for u, succs := range g.successors[0] {
+		if !inDomain(u) || len(succs) == 0 {
 			continue
 		}
-		u, ok1 := idx[e.From]
-		v, ok2 := idx[e.To]
-		if !ok1 || !ok2 || !inDomain(u) || !inDomain(v) {
-			continue
+		for _, v := range succs {
+			if !inDomain(v) {
+				continue
+			}
+			if analysis.Dominates(v, u) {
+				continue
+			}
+			// All paths from method entry, INCLUDING exceptions, must pass
+			// through v before u. An external handler jumping into a loop body
+			// therefore cannot borrow that loop's header as a backedge proof.
+			if methodContext != nil && methodContext.Dominates(v, u) {
+				continue
+			}
+			forward[u] = append(forward[u], v)
 		}
-		if analysis.Dominates(v, u) {
-			continue
-		}
-		// All paths from method entry, INCLUDING exceptions, must pass
-		// through v before u. An external handler jumping into a loop body
-		// therefore cannot borrow that loop's header as a backedge proof.
-		if methodContext != nil && methodContext.Dominates(v, u) {
-			continue
-		}
-		if seen[u] == nil {
-			seen[u] = map[int]struct{}{}
-		}
-		if _, dup := seen[u][v]; dup {
-			continue
-		}
-		seen[u][v] = struct{}{}
-		forward[u] = append(forward[u], v)
 	}
 	if cycle := firstForwardCycle(forward); cycle >= 0 {
 		return irreducibleDiagnostic(g.Nodes[cycle].CurrentOffset, root.CurrentOffset, "")

@@ -103,6 +103,25 @@ func (c *Class) fail(format string, args ...any) {
 // another Class must not be used with this Class.
 func (c *Class) Pool() *ConstantPool { return c.pool }
 
+// Release returns reusable internal constant-pool and Code assembler buffers
+// to internal pools. Callers must not use the Class or any Method/Code/Label
+// obtained from it after calling Release.
+func (c *Class) Release() {
+	if c == nil {
+		return
+	}
+	for _, m := range c.methods {
+		if m != nil && m.code != nil {
+			m.code.release()
+			m.code = nil
+		}
+	}
+	if c.pool != nil {
+		c.pool.release()
+		c.pool = nil
+	}
+}
+
 // SetSourceFile records the original source file name in a SourceFile attribute.
 // Calling it again replaces the previous value.
 func (c *Class) SetSourceFile(name string) *Class {
@@ -667,7 +686,42 @@ func (c *Class) Bytes() ([]byte, error) {
 		return nil, err
 	}
 
-	out := &byteWriter{}
+	totalSize := 8 + c.pool.encodedSize() + 8 + 2*len(c.interfaces) + 2
+	for index, field := range c.fields {
+		totalSize += 8
+		if field.constantValue != 0 {
+			totalSize += 8
+		}
+		for _, attribute := range c.fieldAttrs[index] {
+			totalSize += 6 + len(attribute.payload)
+		}
+	}
+	totalSize += 2
+	for i := range c.methods {
+		totalSize += 8
+		if code := assembled[i]; code != nil {
+			nested := 0
+			if len(code.lines) > 0 {
+				nested += 8 + 4*len(code.lines)
+			}
+			if len(code.locals) > 0 {
+				nested += 8 + 10*len(code.locals)
+			}
+			if len(code.stackMapPayload) > 0 {
+				nested += 6 + len(code.stackMapPayload)
+			}
+			totalSize += 18 + len(code.bytes) + 8*len(code.handlers) + nested
+		}
+		for _, attribute := range c.methodAttrs[i] {
+			totalSize += 6 + len(attribute.payload)
+		}
+	}
+	totalSize += 2
+	for _, attribute := range c.classAttrs {
+		totalSize += 6 + len(attribute.payload)
+	}
+
+	out := &byteWriter{data: make([]byte, 0, totalSize)}
 	out.u4(classMagic)
 	out.u2(0)
 	out.u2(c.major)

@@ -1,6 +1,10 @@
 package javaclassparser
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
+)
 
 // Dependency bytes prove declarations but do not enroll a class in the output
 // family. Recover named nesting from InnerClasses, including literal dollar
@@ -83,6 +87,13 @@ func (c *ClassObjectDumper) buildDeclarationSourceNames() func(string) (string, 
 				if len(parts) == 0 {
 					return "", false
 				}
+				outerSimple := name
+				if slash := strings.LastIndexByte(name, '/'); slash >= 0 {
+					outerSimple = name[slash+1:]
+				}
+				if class_context.SafeIdentifier(outerSimple) != outerSimple {
+					return "", false
+				}
 				source := strings.ReplaceAll(name, "/", ".")
 				for i := len(parts) - 1; i >= 0; i-- {
 					source += "." + parts[i]
@@ -90,7 +101,7 @@ func (c *ClassObjectDumper) buildDeclarationSourceNames() func(string) (string, 
 				cache[binary] = result{source, true}
 				return source, true
 			}
-			if matches != 1 || outer == "" || inner == "" || name != outer+"$"+inner {
+			if matches != 1 || outer == "" || inner == "" || name != outer+"$"+inner || class_context.SafeIdentifier(inner) != inner {
 				return "", false
 			}
 			parts = append(parts, inner)

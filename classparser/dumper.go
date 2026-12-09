@@ -245,6 +245,11 @@ type ClassObjectDumper struct {
 	recordSkipMethods map[string]bool
 	recordSkipFields  map[string]bool
 	recordKeyword     string
+	// dumpClassCache holds immutable per-DumpClass derived data (constant-pool
+	// stamp and decoded BootstrapMethods) for the duration of a single DumpClass
+	// invocation. It is cleared via defer when DumpClass returns so standalone
+	// DumpMethod calls always observe live ConstantPool mutations.
+	dumpClassCache *dumpClassCache
 
 	// foldSiblingResolver, when non-nil, resolves a sibling class's raw bytes by its binary internal
 	// name (slash form, e.g. "ev/EnumBody$1"). It is the hook that enables enum constant-body
@@ -668,7 +673,26 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 	return out
 }
 
+type dumpClassCache struct {
+	poolStampValid bool
+	poolStamp      [32]byte
+	pool0Ptr       *ConstantInfo
+	pool0Len       int
+	pool1Ptr       *ConstantInfo
+	pool1Len       int
+	bsmValid       bool
+	bsmPoolPtr     *ConstantInfo
+	bsmPoolLen     int
+	bsmRawPtr      **BootstrapMethod
+	bsmRawLen      int
+	bsmDecoded     []*core.BootstrapMethod
+}
+
 func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
+	if c.dumpClassCache == nil {
+		c.dumpClassCache = &dumpClassCache{}
+		defer func() { c.dumpClassCache = nil }()
+	}
 	if view := c.desugaredDeclarationView(); view != nil {
 		original, pool := c.obj, c.ConstantPool
 		c.obj, c.ConstantPool = view, view.ConstantPool
@@ -3591,6 +3615,11 @@ func isUnconditionalTerminalStatement(st statements.Statement, funcCtx *class_co
 		// Releasing the monitor does not add a normal continuation when
 		// every body path returns, throws, or transfers to its lexical owner.
 		return blockTerminates(s.Body, funcCtx)
+	case *statements.LabeledBlockStatement:
+		// A labeled block completes normally if any break targets its label;
+		// otherwise it terminates iff its body terminates.
+		return blockTerminates(s.Body, funcCtx) &&
+			!loopBodyHasEscapingBreak(s.Body, s.Label, false, funcCtx)
 	case *statements.DoWhileStatement:
 		// An infinite loop (condition is the constant true) that never breaks back to its own
 		// successor transfers control away forever, so any sibling after it is unreachable.
@@ -3675,6 +3704,9 @@ func stmtTerminates(st statements.Statement, funcCtx *class_context.ClassContext
 		return ifElseAllArmsTerminate(s, funcCtx)
 	case *statements.SynchronizedStatement:
 		return blockTerminates(s.Body, funcCtx)
+	case *statements.LabeledBlockStatement:
+		return blockTerminates(s.Body, funcCtx) &&
+			!loopBodyHasEscapingBreak(s.Body, s.Label, false, funcCtx)
 	case *statements.TryCatchStatement:
 		// A try/catch terminates iff the try body terminates and all catch bodies terminate.
 		if !blockTerminates(s.TryBody, funcCtx) {
@@ -3772,6 +3804,12 @@ func loopBodyHasEscapingBreak(body []statements.Statement, loopLabel string, dir
 			if loopBodyHasEscapingBreak(s.Body, loopLabel, directlyInLoop, funcCtx) {
 				return true
 			}
+		case *statements.LabeledBlockStatement:
+			// JLS §14.15: a labeled block does not capture an unlabeled break,
+			// so directlyInLoop is preserved while descending into its body.
+			if loopBodyHasEscapingBreak(s.Body, loopLabel, directlyInLoop, funcCtx) {
+				return true
+			}
 		case *statements.DoWhileStatement:
 			// Nested loop: an unlabeled break is its own; only `break <loopLabel>` escapes to us.
 			if loopBodyHasEscapingBreak(s.Body, loopLabel, false, funcCtx) {
@@ -3779,6 +3817,10 @@ func loopBodyHasEscapingBreak(body []statements.Statement, loopLabel string, dir
 			}
 		case *statements.WhileStatement:
 			if loopBodyHasEscapingBreak(s.Body, loopLabel, false, funcCtx) {
+				return true
+			}
+		case *statements.ForStatement:
+			if loopBodyHasEscapingBreak(s.SubStatements, loopLabel, false, funcCtx) {
 				return true
 			}
 		case *statements.SwitchStatement:
@@ -5632,7 +5674,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		code = "\n" + c.GetTabString() + "\tthis(" + packCall + ");\n"
 	}
 	writeArguments := func(buffer io.Writer) {
-		methodSourceBuffer.Write([]byte(fmt.Sprintf("(%s)%s", paramsNewStr, exceptions)))
+		dumped.sourceParamsStart = methodSourceBuffer.Len()
+		methodSourceBuffer.WriteByte('(')
+		methodSourceBuffer.WriteString(paramsNewStr)
+		methodSourceBuffer.WriteByte(')')
+		dumped.sourceParamsEnd = methodSourceBuffer.Len()
+		methodSourceBuffer.WriteString(exceptions)
+		dumped.hasSourceHeaderRange = true
 	}
 	// A synthetic access-bridge constructor `C(C$N marker)` whose body decompiled to empty bridges the
 	// PRIVATE no-arg ctor `C()` via `this()` (the trailing anonymous marker only disambiguates the
@@ -5658,11 +5706,13 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 			methodSourceBuffer.Write([]byte(fmt.Sprintf(" {\n%sthis();\n%s}",
 				strings.Repeat("\t", c.TabNumber()+1), strings.Repeat("\t", c.TabNumber()))))
 		} else if code == "" {
+			dumped.sourceBlockStart = methodSourceBuffer.Len() + 1
 			dumped.sourceBodyStart = methodSourceBuffer.Len() + 2
 			dumped.sourceBodyEnd = dumped.sourceBodyStart
 			dumped.hasSourceBodyRange = true
 			methodSourceBuffer.Write([]byte(" {}"))
 		} else {
+			dumped.sourceBlockStart = methodSourceBuffer.Len() + 1
 			methodSourceBuffer.WriteString(" {")
 			dumped.sourceBodyStart = methodSourceBuffer.Len()
 			methodSourceBuffer.WriteString(code)
@@ -5733,8 +5783,14 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 		c.UnTab()
 		originCode := annoStr + "\n" + c.GetTabString() + methodSource
 		dumped.code = originCode
+		prefix := len(annoStr) + 1 + len(c.GetTabString())
+		dumped.sourceHeaderStart = prefix
+		if dumped.hasSourceHeaderRange {
+			dumped.sourceParamsStart += prefix
+			dumped.sourceParamsEnd += prefix
+		}
 		if dumped.hasSourceBodyRange {
-			prefix := len(annoStr) + 1 + len(c.GetTabString())
+			dumped.sourceBlockStart += prefix
 			dumped.sourceBodyStart += prefix
 			dumped.sourceBodyEnd += prefix
 		}
@@ -5802,20 +5858,23 @@ type dumpedMethods struct {
 	enumLambdaInitializer        *enumLambdaInitializerReceipt
 	// Only the concrete declaration writer sets these offsets. Class recovery
 	// may edit an unsealed body without parsing or reinterpreting its header.
-	sourceBodyStart, sourceBodyEnd int
-	hasSourceBodyRange             bool
-	parameterNameStamp             *methodParameterNameCacheStamp
-	lambdaParameterBinding         *lambdaParameterBinding
-	sourceRequest                  methodSourceRequest
-	sourceDumper                   *ClassObjectDumper
-	sourceObject                   *ClassObject
-	sourceCacheKey                 string
-	incompleteValue                bool
-	malformedTry                   bool
-	isStub                         bool
-	initializerCode                string
-	checkedEscape                  bool
-	checkedEscapeTemporary         bool
+	sourceHeaderStart, sourceBlockStart int
+	sourceParamsStart, sourceParamsEnd  int
+	hasSourceHeaderRange                bool
+	sourceBodyStart, sourceBodyEnd      int
+	hasSourceBodyRange                  bool
+	parameterNameStamp                  *methodParameterNameCacheStamp
+	lambdaParameterBinding              *lambdaParameterBinding
+	sourceRequest                       methodSourceRequest
+	sourceDumper                        *ClassObjectDumper
+	sourceObject                        *ClassObject
+	sourceCacheKey                      string
+	incompleteValue                     bool
+	malformedTry                        bool
+	isStub                              bool
+	initializerCode                     string
+	checkedEscape                       bool
+	checkedEscapeTemporary              bool
 	// A typed ordinary-NEW throws receipt was consumed by this method's final
 	// publisher. Class recovery must preserve the complete bound declaration.
 	ordinaryConstructorSource *ordinaryConstructorThrowsScope
@@ -6467,6 +6526,26 @@ func (c *ClassObjectDumper) safeDumpMethodMember(method *MemberInfo, name, descr
 	return c.dumpMethodMemberWithSourceRequest(method, name, descriptor, utils2.NewRootVariableId(), nil, methodSourceRequest{role: methodSourceDeclaration})
 }
 
+// isNonRetryableUnsupportedSourceError reports errors emitted strictly from
+// unsupported classfile/bootstrap metadata before any control-flow structuring
+// or recursive lambda-body dump runs, where aggressive mode is never read and
+// retrying would always fail identically after cloning class retry state.
+func isNonRetryableUnsupportedSourceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	idx := strings.Index(msg, "unsupported_source: ")
+	if idx < 0 {
+		return false
+	}
+	reason := msg[idx+len("unsupported_source: "):]
+	return strings.HasPrefix(reason, "unknown bootstrap ") ||
+		reason == "lambda source body requires original synthetic declaration metadata" ||
+		reason == "legal ConstantDynamic not reconstructed" ||
+		reason == "ordinary implementation partial application has no proven source representation"
+}
+
 // aggressiveRedumpMethod re-decompiles a SINGLE method in aggressive mode. It is the gated retry at
 // the heart of the longtail strategy: it is only ever called after the conservative dump already
 // failed/degraded for this method, so methods that decompile cleanly never reach it (zero regression
@@ -7082,11 +7161,15 @@ func (c *ClassObjectDumper) DumpMethods() ([]*dumpedMethods, error) {
 			// empty slot, or malformed try). Re-decompile ONLY this method in aggressive mode and
 			// adopt the result if it now produces a clean body. Whole-class syntax validation still
 			// runs afterwards, so an aggressive result that is clean-looking but invalid Java is
-			// caught and re-degraded at the degradeInvalidMethods stage.
-			if retry := c.aggressiveRedumpMethod(name, descriptor); retry != nil {
-				log.Infof("aggressive retry recovered method %s%s", name, descriptor)
-				res = retry
-				err = nil
+			// caught and re-degraded at the degradeInvalidMethods stage. Skip errors that fail
+			// strictly on unsupported classfile/bootstrap metadata before structuring, where
+			// aggressive mode is never consulted and cannot alter the outcome.
+			if !isNonRetryableUnsupportedSourceError(err) {
+				if retry := c.aggressiveRedumpMethod(name, descriptor); retry != nil {
+					log.Infof("aggressive retry recovered method %s%s", name, descriptor)
+					res = retry
+					err = nil
+				}
 			}
 		}
 		if name == "<clinit>" && c.isInterfaceLike() {

@@ -39,6 +39,15 @@ type ConstantUtf8Info struct {
 	DecodeErr error
 }
 
+func isPureMUTF8ASCII(raw []byte) bool {
+	for _, b := range raw {
+		if b == 0 || b >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func (self *ConstantUtf8Info) readInfo(cp *ClassParser) {
 	length := uint32(cp.reader.readUint16())
 	raw := cp.reader.readBytes(length)
@@ -46,6 +55,15 @@ func (self *ConstantUtf8Info) readInfo(cp *ClassParser) {
 		return
 	}
 	self.Raw = bytes.Clone(raw)
+	if isPureMUTF8ASCII(self.Raw) {
+		units := make([]uint16, len(self.Raw))
+		for i, b := range self.Raw {
+			units[i] = uint16(b)
+		}
+		self.Units = units
+		self.Value = string(self.Raw)
+		return
+	}
 	units, err := mutf8.Decode(self.Raw)
 	if err != nil {
 		// Sticky parse errors must not overwrite lossless units with error text.
@@ -130,11 +148,27 @@ func (u *ConstantUtf8Info) mutf8BytesChecked() ([]byte, error) {
 }
 
 func unitsToDisplay(units []uint16) string {
+	ascii := true
+	for _, u := range units {
+		if u >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		buf := make([]byte, len(units))
+		for i, u := range units {
+			buf[i] = byte(u)
+		}
+		return string(buf)
+	}
 	var b strings.Builder
 	b.Grow(len(units))
 	for i := 0; i < len(units); i++ {
 		u := units[i]
 		switch {
+		case u < 0x80:
+			b.WriteByte(byte(u))
 		case isHighSurrogate(u) && i+1 < len(units) && isLowSurrogate(units[i+1]):
 			b.WriteRune(utf16.DecodeRune(rune(u), rune(units[i+1])))
 			i++

@@ -82,7 +82,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	}
 	for _, edges := range incoming {
 		if len(edges) > 1 {
-			sort.Slice(edges, func(i, j int) bool { return edges[i].ID.String() < edges[j].ID.String() })
+			sort.Slice(edges, func(i, j int) bool { return methodir.CompareEdgeIDLex(edges[i].ID, edges[j].ID) < 0 })
 		}
 	}
 	entryState := EdgeState{Frame: entry.ShareClone(), Origins: ParameterOrigins(entry)}
@@ -90,9 +90,14 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		return nil, err
 	}
 	fn.EdgeStates[entryEdge.ID] = entryState
-	pending := []methodir.BlockID{entryID}
-	inQ := map[methodir.BlockID]bool{entryID: true}
-	rng := rand.New(rand.NewSource(opt.ShuffleSeed))
+	pending := make([]methodir.BlockID, 1, len(ir.Blocks))
+	pending[0] = entryID
+	inQ := make([]bool, len(ir.Blocks))
+	inQ[index[entryID]] = true
+	var rng *rand.Rand
+	if opt.Shuffle {
+		rng = rand.New(rand.NewSource(opt.ShuffleSeed))
+	}
 	records := make([]InstructionValues, len(ir.Instrs))
 	recordIndex := make(map[uint16]int, len(ir.Instrs))
 	recorded := make([]bool, len(records))
@@ -102,6 +107,10 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	catchTypes := map[uint16]frametransfer.Type{}
 	for pc, classes := range ir.CaughtClasses() {
 		catchTypes[pc] = frametransfer.CatchEntryType(classes, opt.Superclass)
+	}
+	frontier := originFrontier{high: make(map[*Origin]int, len(ir.Blocks)), maxStack: 4}
+	if ir.Limits.Present {
+		frontier.maxStack = ir.Limits.MaxStack
 	}
 	for len(pending) > 0 {
 		if err := charge(ctr, 1); err != nil {
@@ -116,8 +125,8 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		}
 		bid := pending[qi]
 		pending = append(pending[:qi], pending[qi+1:]...)
-		inQ[bid] = false
 		bi := index[bid]
+		inQ[bi] = false
 		b := ir.Blocks[bi]
 		var joined frametransfer.Frame
 		var origins []Origin
@@ -133,18 +142,16 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 				return nil, err
 			}
 			if contributors == 1 {
-				joined = fr.ShareClone()
+				joined = fr.ShareCloneAll()
 				origins = og
 				continue
 			}
-			j, err := frametransfer.JoinFramesTrusted(&joined, &fr)
-			if err != nil {
+			if err := joined.JoinInPlaceShared(&fr); err != nil {
 				return nil, err
 			}
 			if len(origins) != len(og) {
 				return nil, fmt.Errorf("invalid_input: origin join shape mismatch")
 			}
-			joined = j
 		}
 		if contributors == 0 {
 			continue
@@ -164,7 +171,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		if bf.Reachable && bf.In.Equal(joined) && originsEqual(bf.InOrig, origins) {
 			continue
 		}
-		cur := joined.ShareClone()
+		cur := joined.ShareCloneAll()
 		if err := mem.replaceState(bf.In, joined, bf.InOrig, origins); err != nil {
 			return nil, err
 		}
@@ -189,7 +196,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if err != nil {
 				return nil, err
 			}
-			afterOrig, record, err := TransferOrigins(beforeOrig, cur, after, ins)
+			afterOrig, record, err := transferOrigins(beforeOrig, cur, after, ins, &frontier)
 			if err != nil {
 				return nil, err
 			}
@@ -211,9 +218,9 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 					if ex == nil {
 						return nil, fmt.Errorf("invalid_input: exception edge from nonthrowing pc %d", ins.PC)
 					}
-					fr = ex.ShareClone()
+					fr = ex.ShareCloneAll()
 					if caught, ok := catchTypes[uint16(e.To)]; ok {
-						fr.Stack[0] = caught
+						fr.SetStackSlot(0, caught)
 					}
 					if err := fr.ValidateStack(); err != nil {
 						return nil, err
@@ -227,7 +234,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 					if exists && old.Frame.Equal(after) && originsEqual(old.Origins, afterOrig) {
 						continue
 					}
-					fr = after.ShareClone()
+					fr = after.ShareCloneAll()
 					og = afterOrig
 				}
 				if err := mem.replaceState(old.Frame, fr, old.Origins, og); err != nil {
@@ -235,8 +242,9 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 				}
 				fn.EdgeStates[e.ID] = EdgeState{Frame: fr, Origins: og}
 				tb := blockOf[uint16(e.To)]
-				if !inQ[tb] {
-					inQ[tb] = true
+				tbi := index[tb]
+				if !inQ[tbi] {
+					inQ[tbi] = true
 					pending = append(pending, tb)
 				}
 			}
@@ -490,7 +498,9 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 			if b.InOrig[i] != (Origin{Kind: OriginPhi, PC: b.First, Slot: i, Aux: int(b.ID)}) {
 				continue
 			}
-			sort.Slice(ops, func(i, j int) bool { return ops[i].Edge.String() < ops[j].Edge.String() })
+			if len(ops) > 1 {
+				sort.Slice(ops, func(i, j int) bool { return methodir.CompareEdgeIDLex(ops[i].Edge, ops[j].Edge) < 0 })
+			}
 			p := Phi{ID: next, Block: b.ID, Slot: sk, Type: t.DropValue(), Operands: ops}
 			next++
 			phis = append(phis, p)

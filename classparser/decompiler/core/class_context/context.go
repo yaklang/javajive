@@ -141,6 +141,8 @@ type ClassContext struct {
 	StaticMethodImports   *StaticMethodImports
 	SourceLexicalParent   *ClassContext
 	staticImportScopeMemo map[string]bool
+	lexicalErasureNoScope map[[2]string]lexicalErasureResult
+	lexicalErasureScoped  map[[3]string]lexicalErasureResult
 	// CatchEntryNames binds original handler stack values by their exact entry PC.
 	// It is scoped to rendering this method/handler, separate from type names.
 	CatchEntryNames map[int]string
@@ -1072,7 +1074,8 @@ func (f *ClassContext) ShortTypeName(name string) string {
 }
 
 // binaryNestedNameToSource converts eligible dollar-delimited member names to dotted source
-// names. Empty components and digit-leading components are ineligible.
+// names. Empty components, digit-leading components, and Java keywords or otherwise
+// non-identifier components are ineligible because dotting them yields invalid Java syntax.
 // isAnonymousOrLocalBinaryName identifies the digit-leading components that prevent import.
 func isAnonymousOrLocalBinaryName(className string) bool {
 	for _, p := range strings.Split(className, "$") {
@@ -1089,7 +1092,7 @@ func binaryNestedNameToSource(className string) (string, bool) {
 	}
 	parts := strings.Split(className, "$")
 	for _, p := range parts {
-		if p == "" || (p[0] >= '0' && p[0] <= '9') {
+		if p == "" || SafeIdentifier(p) != p {
 			return className, false
 		}
 	}
@@ -1138,6 +1141,8 @@ func (f *ClassContext) CloneForRetry() *ClassContext {
 	out.InheritedMemberTypes = maps.Clone(f.InheritedMemberTypes)
 	out.StaticMethodImports = f.StaticMethodImports.Clone()
 	out.staticImportScopeMemo = maps.Clone(f.staticImportScopeMemo)
+	out.lexicalErasureNoScope = nil
+	out.lexicalErasureScoped = nil
 	out.BuildInLibsMap = f.BuildInLibsMap.Copy()
 	if out.BuildInLibsMap != nil {
 		out.BuildInLibsMap.ForEach(func(k string, v []string) bool { out.BuildInLibsMap.Set(k, append([]string(nil), v...)); return true })
@@ -1146,6 +1151,56 @@ func (f *ClassContext) CloneForRetry() *ClassContext {
 		out.KeySet = utils.NewSet[string](f.KeySet.List())
 	}
 	return &out
+}
+
+const maxLexicalErasureMemoEntries = 4096
+
+type lexicalErasureResult struct {
+	erased string
+	ok     bool
+}
+
+// LookupLexicalMethodErasure retrieves a cached pure signature-erasure result
+// keyed strictly by its exact string inputs.
+func (f *ClassContext) LookupLexicalMethodErasure(owner, sig, scopesKey string) (string, bool, bool) {
+	if f == nil {
+		return "", false, false
+	}
+	if scopesKey == "" {
+		if f.lexicalErasureNoScope == nil {
+			return "", false, false
+		}
+		res, hit := f.lexicalErasureNoScope[[2]string{owner, sig}]
+		return res.erased, res.ok, hit
+	}
+	if f.lexicalErasureScoped == nil {
+		return "", false, false
+	}
+	res, hit := f.lexicalErasureScoped[[3]string{owner, sig, scopesKey}]
+	return res.erased, res.ok, hit
+}
+
+// StoreLexicalMethodErasure records a pure signature-erasure result up to a
+// fixed per-context entry cap.
+func (f *ClassContext) StoreLexicalMethodErasure(owner, sig, scopesKey, erased string, ok bool) {
+	if f == nil {
+		return
+	}
+	if scopesKey == "" {
+		if f.lexicalErasureNoScope == nil {
+			f.lexicalErasureNoScope = make(map[[2]string]lexicalErasureResult, 16)
+		}
+		if len(f.lexicalErasureNoScope) < maxLexicalErasureMemoEntries {
+			f.lexicalErasureNoScope[[2]string{owner, sig}] = lexicalErasureResult{erased: erased, ok: ok}
+		}
+		return
+	}
+	if f.lexicalErasureScoped == nil {
+		f.lexicalErasureScoped = make(map[[3]string]lexicalErasureResult, 16)
+	}
+	if len(f.lexicalErasureScoped) < maxLexicalErasureMemoEntries {
+		f.lexicalErasureScoped[[3]string{owner, sig, scopesKey}] = lexicalErasureResult{erased: erased, ok: ok}
+	}
 }
 
 // PreservesJava8Identifier is a source-certificate check, not a naming repair.

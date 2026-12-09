@@ -199,7 +199,7 @@ func (z *JarFS) nativeMemberOutermostNamedOwner(owner string, work *workbudget.B
 		if !valid || obj == nil || obj.GetClassName() != owner {
 			return "", false
 		}
-		next, _, _, member := originalMemberOwner(obj)
+		next, _, _, member := z.originalMemberOwnerCached(obj)
 		if !member {
 			if enclosing, _, anonymous := originalAnonymousOwner(obj); anonymous {
 				// This is discovery only. Suppression still requires the same
@@ -208,7 +208,7 @@ func (z *JarFS) nativeMemberOutermostNamedOwner(owner string, work *workbudget.B
 			} else if localParent, localKnown := z.nativeMemberOriginalLocalParent(obj, work); localKnown {
 				next = localParent
 			} else {
-				return owner, nativeMemberTopLevelEvidence(obj, work)
+				return owner, z.nativeMemberTopLevelEvidenceCached(obj, work)
 			}
 		}
 		owner = next

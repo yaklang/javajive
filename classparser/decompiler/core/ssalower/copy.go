@@ -54,13 +54,39 @@ func SequentializeChecked(copies []Copy, nextTemp func() VarID) ([]Move, error) 
 }
 
 func sequentializeChecked(copies []Copy, nextTemp func() VarID, counter ssabuild.WorkCounter) ([]Move, error) {
+	n := len(copies)
+	if n == 0 {
+		return nil, nil
+	}
 	// Reserve the initial linear scan and map/heap entries before allocating them.
-	if err := chargeScaledWork(counter, len(copies), 4); err != nil {
+	if err := chargeScaledWork(counter, n, 4); err != nil {
 		return nil, err
 	}
-	pending := map[VarID]VarID{}
-	readers := map[VarID]map[VarID]bool{}
-	occupied, destinations := map[VarID]bool{}, map[VarID]bool{}
+	if n == 1 {
+		c := copies[0]
+		if err := chargeWork(counter, 1); err != nil {
+			return nil, err
+		}
+		if c.Dst <= 0 || c.Src <= 0 {
+			return nil, fmt.Errorf("invalid_input: invalid or duplicate copy destination %d", c.Dst)
+		}
+		if c.Dst == c.Src {
+			return nil, nil
+		}
+		if err := chargeScaledWork(counter, 1, 2); err != nil {
+			return nil, err
+		}
+		if err := chargeWork(counter, 1); err != nil {
+			return nil, err
+		}
+		if err := chargeWork(counter, 1); err != nil {
+			return nil, err
+		}
+		return []Move{{Dst: c.Dst, Src: c.Src}}, nil
+	}
+	pending := make(map[VarID]VarID, n)
+	readers := make(map[VarID]map[VarID]bool, n)
+	occupied, destinations := make(map[VarID]bool, n*2), make(map[VarID]bool, n)
 	for _, c := range copies {
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
@@ -79,7 +105,9 @@ func sequentializeChecked(copies []Copy, nextTemp func() VarID, counter ssabuild
 		}
 		readers[c.Src][c.Dst] = true
 	}
-	ready, all := &idHeap{}, &idHeap{}
+	readyHeap := make(idHeap, 0, len(pending))
+	allHeap := make(idHeap, 0, len(pending))
+	ready, all := &readyHeap, &allHeap
 	if err := chargeScaledWork(counter, len(pending), 2); err != nil {
 		return nil, err
 	}

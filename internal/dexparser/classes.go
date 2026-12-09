@@ -128,6 +128,9 @@ func (p *parser) classData(off uint32, c *model.Class) error {
 }
 
 func (p *parser) encodedFields(cur *int, count uint32) ([]model.EncodedField, error) {
+	if count == 0 {
+		return nil, nil
+	}
 	out := make([]model.EncodedField, count)
 	var index uint32
 	for i := range out {
@@ -155,6 +158,9 @@ func (p *parser) encodedFields(cur *int, count uint32) ([]model.EncodedField, er
 }
 
 func (p *parser) encodedMethods(cur *int, count uint32, direct bool) ([]model.EncodedMethod, error) {
+	if count == 0 {
+		return nil, nil
+	}
 	out := make([]model.EncodedMethod, count)
 	var index uint32
 	for i := range out {
@@ -217,6 +223,30 @@ func (p *parser) encodedMethods(cur *int, count uint32, direct bool) ([]model.En
 	return out, nil
 }
 
+func (p *parser) allocCode() *model.Code {
+	if len(p.codeSlab) == 0 {
+		p.codeSlab = make([]model.Code, 512)
+	}
+	c := &p.codeSlab[0]
+	p.codeSlab = p.codeSlab[1:]
+	return c
+}
+
+func (p *parser) allocInsns(n int) []uint16 {
+	if n == 0 {
+		return nil
+	}
+	if n > 4096 {
+		return make([]uint16, n)
+	}
+	if len(p.insnsSlab) < n {
+		p.insnsSlab = make([]uint16, 32768)
+	}
+	out := p.insnsSlab[:n:n]
+	p.insnsSlab = p.insnsSlab[n:]
+	return out
+}
+
 func (p *parser) codeItem(off uint32, declaredParameters uint32) (*model.Code, error) {
 	if off%4 != 0 {
 		return nil, p.fail(int(off), "code_item", "offset is not 4-byte aligned")
@@ -236,7 +266,8 @@ func (p *parser) codeItem(off uint32, declaredParameters uint32) (*model.Code, e
 	if insnsOff+insnsBytes > uint64(len(p.data)) {
 		return nil, p.fail(int(off)+12, "code_item", "instructions exceed file bounds")
 	}
-	code := &model.Code{RegistersSize: registers, InsSize: ins, OutsSize: outs, DebugInfoOffset: debugOff, Instructions: make([]uint16, insnsSize)}
+	code := p.allocCode()
+	*code = model.Code{RegistersSize: registers, InsSize: ins, OutsSize: outs, DebugInfoOffset: debugOff, Instructions: p.allocInsns(int(insnsSize))}
 	for i := range code.Instructions {
 		at := int(insnsOff) + i*2
 		code.Instructions[i] = binary.LittleEndian.Uint16(p.data[at : at+2])

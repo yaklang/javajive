@@ -37,12 +37,39 @@ func (p *constructorAllocationPlan) entryFor(initOp *OpCode) *constructorAllocat
 // allocation to its constructor call(s) and collects the unavoidable
 // pre-constructor alias chain so statement generation can forward the entire
 // allocation + alias chain to the <init> site in argument-evaluated order.
-//=1.
+// =1.
 func (d *Decompiler) planConstructorAllocations(protectedStores map[*OpCode]bool) *constructorAllocationPlan {
 	if d == nil || len(d.opCodes) > 32768 {
 		return nil
 	}
 	if d.Work != nil && (d.Work.Charge(workbudget.CounterGraphScans, int64(len(d.opCodes))) != nil || d.Work.CheckAlloc(int64(len(d.opCodes))*128) != nil) {
+		return nil
+	}
+	// Fast precheck: resolveLocalAllocationRoot can succeed only when the method
+	// has both an INVOKESPECIAL (void) and at least one unprotected reference
+	// store whose RHS unpacks to a non-array NewExpression. Most methods have
+	// neither, so this avoids allocating the decoded map and triggering unneeded
+	// reaching-definition solves on ordinary super()/this() calls.
+	hasInit, hasNewStore := false, false
+	for _, op := range d.opCodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		code := op.Instr.OpCode
+		if code == OP_INVOKESPECIAL && len(op.stackProduced) == 0 {
+			hasInit = true
+		} else if !hasNewStore && isReferenceStoreOpcode(code) && len(op.stackConsumed) == 1 && !protectedStores[op] {
+			if rhs := op.stackConsumed[0]; rhs != nil {
+				if cand, isNew := UnpackSoltValue(rhs).(*values.NewExpression); isNew && cand != nil && !cand.IsArray() {
+					hasNewStore = true
+				}
+			}
+		}
+		if hasInit && hasNewStore {
+			break
+		}
+	}
+	if !hasInit || !hasNewStore {
 		return nil
 	}
 	decoded := make(map[*OpCode]bool, len(d.opCodes))

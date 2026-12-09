@@ -55,6 +55,9 @@ type JarFS struct {
 	parsedClasses             map[string]*jarParsedClassEntry
 	parsedByHash              map[[32]byte]*ClassObject
 	parsedClassBytes          int64
+	parsedOrder               []string
+	parsedClockHand           int
+	parsedHashOrder           []parsedHashRecord
 	*filesys.ZipFS
 	jarCache               *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
 	recursiveParse         bool // 是否递归解析嵌套的jar文件，默认为true
@@ -714,6 +717,9 @@ func (z *JarFS) Close() error {
 	z.parsedClasses = nil
 	z.parsedByHash = nil
 	z.parsedClassBytes = 0
+	z.parsedOrder = nil
+	z.parsedClockHand = 0
+	z.parsedHashOrder = nil
 	z.parsedClassMu.Unlock()
 
 	z.nativeMembersMu.Lock()
@@ -737,6 +743,9 @@ func (z *JarFS) Close() error {
 			v.parsedClasses = nil
 			v.parsedByHash = nil
 			v.parsedClassBytes = 0
+			v.parsedOrder = nil
+			v.parsedClockHand = 0
+			v.parsedHashOrder = nil
 			v.parsedClassMu.Unlock()
 		}
 	}

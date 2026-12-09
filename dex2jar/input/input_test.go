@@ -20,16 +20,20 @@ import (
 )
 
 func TestParseDEXSourcesReleasesData(t *testing.T) {
-	sources := []DEXSource{{Entry: "classes.dex", Data: buildDEX(t, "Lexample/Release;")}}
-	app, err := parseDEXSources(sources, Options{}, true)
+	builder := newDEXAppBuilder(Options{}, true)
+	source := DEXSource{Entry: "classes.dex", Data: buildDEX(t, "Lexample/Release;")}
+	if err := builder.addSource(source); err != nil {
+		t.Fatalf("addSource: %v", err)
+	}
+	app, err := builder.finish()
 	if err != nil {
-		t.Fatalf("parseDEXSources: %v", err)
+		t.Fatalf("finish: %v", err)
 	}
 	if len(app.Files) != 1 {
 		t.Fatalf("files = %d, want 1", len(app.Files))
 	}
-	if sources[0].Data != nil {
-		t.Fatalf("source data retained %d bytes after parse", len(sources[0].Data))
+	if _, err := newDEXAppBuilder(Options{}, true).finish(); err == nil || !strings.Contains(err.Error(), "no DEX sources") {
+		t.Fatalf("empty dexAppBuilder finish error = %v", err)
 	}
 }
 
@@ -750,9 +754,9 @@ func TestParseDEXContainerBoundsAndSections(t *testing.T) {
 	if len(files) != 2 || files[0].Entry != "classes.dex" || files[1].Entry != "classes.dex#1" {
 		t.Fatalf("unexpected container files = %#v", files)
 	}
-	sources := []DEXSource{{Entry: "classes.dex", Data: container}}
-	if _, err := parseDEXSources(sources, Options{MaxDEXFiles: 1}, true); err == nil || !strings.Contains(err.Error(), "exceeds limit") {
-		t.Fatalf("parseDEXSources maxDEXFiles across sections error = %v", err)
+	builder := newDEXAppBuilder(Options{MaxDEXFiles: 1}, true)
+	if err := builder.addSource(DEXSource{Entry: "classes.dex", Data: container}); err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+		t.Fatalf("dexAppBuilder maxDEXFiles across sections error = %v", err)
 	}
 	dupContainer := buildDEX041TwoSection("Lexample/Dup;", "Lexample/Dup;")
 	if _, _, err := ParseApplicationWithOptions(dupContainer, "classes.dex", Options{}); err != nil {

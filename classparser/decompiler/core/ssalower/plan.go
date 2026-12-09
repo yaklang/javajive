@@ -45,6 +45,40 @@ func exceptionPlan(fn *ssabuild.Function, values *ValueRegistry, cov map[uint16]
 	return exceptionPlanWithPhis(fn, values, cov, maxSpills, nil, counter)
 }
 
+func compareEdgeIDOrder(a, b methodir.EdgeID) int {
+	if a.From != b.From {
+		if a.From < b.From {
+			return -1
+		}
+		return 1
+	}
+	if a.To != b.To {
+		if a.To < b.To {
+			return -1
+		}
+		return 1
+	}
+	if a.Kind != b.Kind {
+		if a.Kind < b.Kind {
+			return -1
+		}
+		return 1
+	}
+	if a.CaseValue != b.CaseValue {
+		if a.CaseValue < b.CaseValue {
+			return -1
+		}
+		return 1
+	}
+	if a.HandlerOrder != b.HandlerOrder {
+		if a.HandlerOrder < b.HandlerOrder {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map[uint16][]Range, maxSpills int, phisByBlock map[methodir.BlockID][]ssabuild.Phi, counter ssabuild.WorkCounter) (ExceptionPlan, error) {
 	fail := func(format string, args ...any) (ExceptionPlan, error) {
 		return ExceptionPlan{}, fmt.Errorf("unsupported: exception phi: "+format, args...)
@@ -55,16 +89,36 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 	if err := chargeWork(counter, uint64(len(fn.IR.Edges))); err != nil {
 		return ExceptionPlan{}, err
 	}
-	byEdge := map[methodir.EdgeID]methodir.Edge{}
-	handlers := map[methodir.BlockID]bool{}
-	for _, e := range fn.IR.Edges {
+	var seenEdge map[methodir.EdgeID]struct{}
+	var exEdgeFrom map[methodir.EdgeID]uint16
+	var handlers map[methodir.BlockID]bool
+	var prevID methodir.EdgeID
+	for i, e := range fn.IR.Edges {
 		if err := chargeWork(counter, 1); err != nil {
 			return ExceptionPlan{}, err
 		}
-		if _, ok := byEdge[e.ID]; ok {
-			return fail("duplicate edge %s", e.ID)
+		if seenEdge != nil {
+			if _, ok := seenEdge[e.ID]; ok {
+				return fail("duplicate edge %s", e.ID)
+			}
+			seenEdge[e.ID] = struct{}{}
+		} else if i > 0 {
+			cmp := compareEdgeIDOrder(prevID, e.ID)
+			if cmp == 0 {
+				return fail("duplicate edge %s", e.ID)
+			}
+			if cmp > 0 {
+				seenEdge = make(map[methodir.EdgeID]struct{}, len(fn.IR.Edges))
+				for j := 0; j < i; j++ {
+					seenEdge[fn.IR.Edges[j].ID] = struct{}{}
+				}
+				if _, ok := seenEdge[e.ID]; ok {
+					return fail("duplicate edge %s", e.ID)
+				}
+				seenEdge[e.ID] = struct{}{}
+			}
 		}
-		byEdge[e.ID] = e
+		prevID = e.ID
 		if e.Kind != core.EdgeException {
 			continue
 		}
@@ -75,16 +129,38 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 		if !ok {
 			return fail("handler block missing")
 		}
+		if handlers == nil {
+			handlers = make(map[methodir.BlockID]bool)
+			exEdgeFrom = make(map[methodir.EdgeID]uint16)
+		}
 		handlers[b.ID] = true
+		exEdgeFrom[e.ID] = uint16(e.From)
+	}
+	if len(handlers) == 0 {
+		for range fn.Instructions {
+			if err := chargeWork(counter, 1); err != nil {
+				return ExceptionPlan{}, err
+			}
+		}
+		if err := chargeWork(counter, uint64(len(fn.Blocks))+sortWork(len(fn.Blocks))); err != nil {
+			return ExceptionPlan{}, err
+		}
+		for range fn.Blocks {
+			if err := chargeWork(counter, 1); err != nil {
+				return ExceptionPlan{}, err
+			}
+		}
+		return ExceptionPlan{}, nil
 	}
 	out := ExceptionPlan{}
 	sites := map[uint16]*SpillSite{}
 	siteSpills := map[uint16]map[VarID]Spill{}
-	before := map[uint16]ssabuild.InstructionValues{}
-	for _, v := range fn.Instructions {
+	before := make(map[uint16]*ssabuild.InstructionValues, len(fn.Instructions))
+	for i := range fn.Instructions {
 		if err := chargeWork(counter, 1); err != nil {
 			return ExceptionPlan{}, err
 		}
+		v := &fn.Instructions[i]
 		before[v.PC] = v
 	}
 	count := 0
@@ -92,14 +168,27 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 	if err := chargeWork(counter, uint64(len(fn.Blocks))+sortWork(len(fn.Blocks))); err != nil {
 		return ExceptionPlan{}, err
 	}
-	blocks := append([]ssabuild.BlockFrame(nil), fn.Blocks...)
-	sort.Slice(blocks, func(i, j int) bool { return blocks[i].ID < blocks[j].ID })
-	for _, b := range blocks {
+	handlerBlocks := make([]*ssabuild.BlockFrame, 0, len(handlers))
+	nonHandlerCount := 0
+	for i := range fn.Blocks {
+		b := &fn.Blocks[i]
+		if handlers[b.ID] {
+			handlerBlocks = append(handlerBlocks, b)
+		} else {
+			nonHandlerCount++
+		}
+	}
+	sort.Slice(handlerBlocks, func(i, j int) bool { return handlerBlocks[i].ID < handlerBlocks[j].ID })
+	if nonHandlerCount > 0 {
+		for i := 0; i < nonHandlerCount; i++ {
+			if err := chargeWork(counter, 1); err != nil {
+				return ExceptionPlan{}, err
+			}
+		}
+	}
+	for _, b := range handlerBlocks {
 		if err := chargeWork(counter, 1); err != nil {
 			return ExceptionPlan{}, err
-		}
-		if !handlers[b.ID] {
-			continue
 		}
 		// Normal predecessors populate the same phi using their normal edge
 		// schedules. Only exceptional predecessors read a pre-throw frame.
@@ -146,7 +235,7 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 			if len(expected) == 0 || len(p.Operands) != len(expected) {
 				return fail("phi %d missing predecessor operand", p.ID)
 			}
-			used := map[methodir.EdgeID]bool{}
+			used := make(map[methodir.EdgeID]bool, len(p.Operands))
 			for _, op := range p.Operands {
 				if err := chargeWork(counter, 1); err != nil {
 					return ExceptionPlan{}, err
@@ -181,11 +270,10 @@ func exceptionPlanWithPhis(fn *ssabuild.Function, values *ValueRegistry, cov map
 				if err := chargeWork(counter, 1); err != nil {
 					return ExceptionPlan{}, err
 				}
-				e := byEdge[op.Edge]
-				if e.Kind != core.EdgeException {
+				pc, isEx := exEdgeFrom[op.Edge]
+				if !isEx {
 					continue
 				}
-				pc := uint16(e.From)
 				state := fn.EdgeStates[op.Edge]
 				pre, ok := before[pc]
 				slot := p.Slot.Index

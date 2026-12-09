@@ -97,7 +97,7 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 			return state == 2
 		}
 		boundaryProof[name] = 1
-		parent, _, _, member := originalMemberOwner(o)
+		parent, _, _, member := z.originalMemberOwnerCached(o)
 		if !member {
 			return false
 		}
@@ -122,9 +122,9 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 				return false
 			}
 			seen[outerName] = true
-			next, _, flags, member := originalMemberOwner(enclosing)
+			next, _, flags, member := z.originalMemberOwnerCached(enclosing)
 			if !member {
-				if !nativeMemberTopLevelEvidence(enclosing, work) {
+				if !z.nativeMemberTopLevelEvidenceCached(enclosing, work) {
 					return false
 				}
 				break
@@ -164,14 +164,14 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 				return "", false
 			}
 			seen[name] = true
-			parent, _, _, member := originalMemberOwner(o)
+			parent, _, _, member := z.originalMemberOwnerCached(o)
 			if !member {
 				var anonymous bool
 				parent, _, anonymous = originalAnonymousOwner(o)
 				if !anonymous {
 					enclosing, local := localParent(o)
 					if !local {
-						return name, nativeMemberTopLevelEvidence(o, work)
+						return name, z.nativeMemberTopLevelEvidenceCached(o, work)
 					}
 					parent = enclosing.GetClassName()
 				}
@@ -201,7 +201,7 @@ func (z *JarFS) nativeMemberDependencyGraph(root string, work *workbudget.Budget
 		}
 		states[owner] = 1
 		object, known := load(owner)
-		if !known || !nativeMemberTopLevelEvidence(object, work) && !(independentMode && independentBoundary(object)) {
+		if !known || !z.nativeMemberTopLevelEvidenceCached(object, work) && !(independentMode && independentBoundary(object)) {
 			return false
 		}
 		queue := []*ClassObject{object}

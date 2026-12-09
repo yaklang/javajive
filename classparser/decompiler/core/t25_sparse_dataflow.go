@@ -116,11 +116,25 @@ func unionDef(a, b defSet, work *workbudget.Budget, merges *uint64) (defSet, boo
 	return defSet{ids: out}, true, nil
 }
 
+var entryDefSet = defSet{ids: []reachingDefID{entryDefID}}
+
 func singletonDef(id reachingDefID) defSet {
+	if id == entryDefID {
+		return entryDefSet
+	}
 	return defSet{ids: []reachingDefID{id}}
 }
 
+type sparseOutEdge struct {
+	to   int32
+	isEx bool
+}
+
 func transferReaching(slot int, nodeIdx int, writeSlot, writeWidth int, defWidth func(reachingDefID) int, before defSet, work *workbudget.Budget) (defSet, error) {
+	return transferReachingWithSingletons(slot, nodeIdx, writeSlot, writeWidth, nil, defWidth, before, work)
+}
+
+func transferReachingWithSingletons(slot int, nodeIdx int, writeSlot, writeWidth int, singletons []reachingDefID, defWidth func(reachingDefID) int, before defSet, work *workbudget.Budget) (defSet, error) {
 	if writeSlot < 0 {
 		return before, chargeSetWork(work, 0)
 	}
@@ -128,13 +142,16 @@ func transferReaching(slot int, nodeIdx int, writeSlot, writeWidth int, defWidth
 		if err := chargeSetWork(work, 1); err != nil {
 			return defSet{}, err
 		}
+		if nodeIdx >= 0 && nodeIdx < len(singletons) {
+			return defSet{ids: singletons[nodeIdx : nodeIdx+1 : nodeIdx+1]}, nil
+		}
 		return singletonDef(reachingDefID(nodeIdx)), nil
 	}
 	if writeWidth == 2 && writeSlot+1 == slot {
 		if err := chargeSetWork(work, 1); err != nil {
 			return defSet{}, err
 		}
-		return singletonDef(entryDefID), nil
+		return entryDefSet, nil
 	}
 	if writeSlot == slot+1 {
 		n := int64(len(before.ids))
@@ -190,6 +207,16 @@ type SparseReaching struct {
 	generation uint32
 	queue      []int
 	seen       []int
+	// Dense per-CFG tables built once and reused across every slot solve.
+	csrBuilt       bool
+	csrNodes       int
+	csrEdges       int
+	csrHasOutgoing bool
+	outOffset      []int32
+	outEdges       []sparseOutEdge
+	writeSlot      []int32
+	writeWidth     []uint8
+	nodeSingletons []reachingDefID
 }
 
 type queryKey struct {
@@ -237,12 +264,76 @@ func (s *SparseReaching) nodeWrite(op *OpCode) (slot, width int) {
 	return GetStoreIdx(op), access.Width
 }
 
+func (s *SparseReaching) ensureDenseCFG() {
+	g := s.g
+	n := len(g.Nodes)
+	hasOut := g.outgoing != nil
+	if s.csrBuilt && s.csrNodes == n && s.csrEdges == len(g.Edges) && s.csrHasOutgoing == hasOut {
+		return
+	}
+	s.csrBuilt = true
+	s.csrNodes = n
+	s.csrEdges = len(g.Edges)
+	s.csrHasOutgoing = hasOut
+	if len(s.nodeSingletons) < n {
+		s.nodeSingletons = make([]reachingDefID, n)
+		for i := range s.nodeSingletons {
+			s.nodeSingletons[i] = reachingDefID(i)
+		}
+	}
+	s.writeSlot = make([]int32, n)
+	s.writeWidth = make([]uint8, n)
+	for i, op := range g.Nodes {
+		ws, ww := s.nodeWrite(op)
+		s.writeSlot[i] = int32(ws)
+		s.writeWidth[i] = uint8(ww)
+	}
+	if !hasOut {
+		s.outOffset = nil
+		s.outEdges = nil
+		return
+	}
+	order := g.order
+	if order == nil {
+		order = make(map[*OpCode]int, n)
+		for i, node := range g.Nodes {
+			order[node] = i
+		}
+	}
+	s.outOffset = make([]int32, n+1)
+	total := 0
+	for i, op := range g.Nodes {
+		s.outOffset[i] = int32(total)
+		for _, ei := range g.outgoing[op] {
+			if _, ok := order[g.Edges[ei].To]; ok {
+				total++
+			}
+		}
+	}
+	s.outOffset[n] = int32(total)
+	s.outEdges = make([]sparseOutEdge, 0, total)
+	for _, op := range g.Nodes {
+		for _, ei := range g.outgoing[op] {
+			edge := g.Edges[ei]
+			if to, ok := order[edge.To]; ok {
+				s.outEdges = append(s.outEdges, sparseOutEdge{
+					to:   int32(to),
+					isEx: edge.Kind == EdgeException,
+				})
+			}
+		}
+	}
+}
+
 func (s *SparseReaching) defWidth(id reachingDefID, slot int) int {
 	if id == entryDefID {
 		if s.g != nil && s.g.liveInWidth(slot) == 2 {
 			return 2
 		}
 		return 1
+	}
+	if int(id) >= 0 && int(id) < len(s.writeWidth) {
+		return int(s.writeWidth[id])
 	}
 	if s.g == nil || int(id) < 0 || int(id) >= len(s.g.Nodes) {
 		return 1
@@ -258,7 +349,7 @@ func (s *SparseReaching) entryFact(slot int) defSet {
 	if s.g != nil && s.g.liveInIsCat2Tail(slot) {
 		return defSet{}
 	}
-	return singletonDef(entryDefID)
+	return entryDefSet
 }
 
 func (s *SparseReaching) solve(slot int) error {
@@ -296,19 +387,15 @@ func (s *SparseReaching) solveFacts(slot int) ([]defSet, []int, error) {
 	n := len(g.Nodes)
 	// Bill one slot at a time so MaxSetElementWork L-1/L/L+1 can trip with
 	// Used>0 and Used<=L. A single Charge(n) against L<n fails with Used=0.
-	for i := 0; i < n; i++ {
-		if err := chargeSetWork(g.Work, 1); err != nil {
-			return nil, nil, err
+	if g.Work != nil {
+		for i := 0; i < n; i++ {
+			if err := g.Work.Charge(workbudget.CounterSetElementWork, 1); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
+	s.ensureDenseCFG()
 	facts := make([]defSet, n)
-	order := g.order
-	if order == nil {
-		order = map[*OpCode]int{}
-		for i, node := range g.Nodes {
-			order[node] = i
-		}
-	}
 	if len(s.reachStamp) != n {
 		s.reachStamp = make([]uint32, n)
 		s.queueStamp = make([]uint32, n)
@@ -327,6 +414,14 @@ func (s *SparseReaching) solveFacts(slot int) ([]defSet, []int, error) {
 	s.seen = append(s.seen, 0)
 	s.queueStamp[0] = gen
 	s.queue = append(s.queue, 0)
+	defWidthFn := func(id reachingDefID) int {
+		return s.defWidth(id, slot)
+	}
+	outOffset := s.outOffset
+	outEdges := s.outEdges
+	writeSlot := s.writeSlot
+	writeWidth := s.writeWidth
+	singletons := s.nodeSingletons
 	for head := 0; head < len(s.queue); head++ {
 		if g.MaxUpdates > 0 && g.Updates >= g.MaxUpdates {
 			g.Err = fmt.Errorf("analysis_budget_exceeded: reaching definitions after %d updates", g.Updates)
@@ -340,29 +435,23 @@ func (s *SparseReaching) solveFacts(slot int) ([]defSet, []int, error) {
 			g.Err = err
 			return nil, nil, err
 		}
-		op := g.Nodes[idx]
 		before := facts[idx]
-		writeSlot, writeWidth := s.nodeWrite(op)
-		after, err := transferReaching(slot, idx, writeSlot, writeWidth, func(id reachingDefID) int {
-			return s.defWidth(id, slot)
-		}, before, g.Work)
+		after, err := transferReachingWithSingletons(slot, idx, int(writeSlot[idx]), int(writeWidth[idx]), singletons, defWidthFn, before, g.Work)
 		if err != nil {
 			g.Err = err
 			return nil, nil, err
 		}
-		if g.outgoing == nil {
+		if outOffset == nil {
 			continue
 		}
-		for _, ei := range g.outgoing[op] {
-			edge := g.Edges[ei]
+		start, end := outOffset[idx], outOffset[idx+1]
+		for ei := start; ei < end; ei++ {
+			edge := outEdges[ei]
 			state := after
-			if edge.Kind == EdgeException {
+			if edge.isEx {
 				state = before
 			}
-			to, ok := order[edge.To]
-			if !ok {
-				continue
-			}
+			to := int(edge.to)
 			changed := s.reachStamp[to] != gen
 			if changed {
 				s.reachStamp[to] = gen

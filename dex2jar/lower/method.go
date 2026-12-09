@@ -24,13 +24,14 @@ type methodLowerer struct {
 	builder  *classfilebuilder.Class
 	code     *classfilebuilder.Code
 	homeBase uint16
+	arena    *methodLowerArena
 
-	labels             map[uint32]*classfilebuilder.Label
-	addressLabels      map[uint32]*classfilebuilder.Label
+	blockLabels        []*classfilebuilder.Label
+	addressLabels      []*classfilebuilder.Label
 	index              int
 	endLabel           *classfilebuilder.Label
-	allocationByNew    map[int]ir.Allocation
-	allocationByCtor   map[int]ir.Allocation
+	allocationByNew    map[int]*ir.Allocation
+	allocationByCtor   map[int]*ir.Allocation
 	allocationAliasOps map[int]bool
 	registerDescriptor []string
 	// homeSlots maps a DEX register to the JVM local where its value starts.
@@ -50,15 +51,15 @@ type methodLowerer struct {
 	ufParent          []int
 	webSlots          []uint16
 	webAssigned       []bool
-	instDefID         map[regUseKey]int
-	useWebDef         map[regUseKey]int
+	defByInsn         []int
+	useSpans          []useWebSpan
+	useEntries        []useWebEntry
 	entryDefByReg     []int
 	webPolySlots      map[webPolyKey]uint16
 	webPolyMask       map[int]uint8
 	webZeroKind       map[int]ir.CategoryKind
-	webSingleZeroKind map[int]ir.CategoryKind
+	webSingleZeroKind []ir.CategoryKind
 	pinnedZeroKind    map[uint16]ir.CategoryKind
-	refIn             []referenceState
 	// allocationNewLabels maps an Allocation.ID to the JVM bytecode label right
 	// before NEW so StackMapTable frames can emit ITEM_Uninitialized offsets.
 	allocationNewLabels map[uint32]*classfilebuilder.Label
@@ -84,7 +85,7 @@ type methodLowerer struct {
 	deferredByDelegation     map[int][]int
 	deferredStores           []deferredStore
 	deferredInsn             map[int]bool
-	labelOp                  map[*classfilebuilder.Label]int
+	labelOp                  []int
 	insnStartLabel           []*classfilebuilder.Label
 	insnThrowEndLabel        []*classfilebuilder.Label
 	insnEndLabel             []*classfilebuilder.Label
@@ -96,11 +97,112 @@ type methodLowerer struct {
 	prologueZeroSlots        []prologueZeroSlot
 }
 
+func (l *methodLowerer) blockIndexByStart(address uint32) (int, bool) {
+	blocks := l.method.Blocks
+	lo, hi := 0, len(blocks)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if blocks[mid].Start < address {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(blocks) && blocks[lo].Start == address {
+		return lo, true
+	}
+	return -1, false
+}
+
+func (l *methodLowerer) blockLabel(address uint32) *classfilebuilder.Label {
+	if idx, ok := l.blockIndexByStart(address); ok && idx < len(l.blockLabels) {
+		return l.blockLabels[idx]
+	}
+	return nil
+}
+
+func (l *methodLowerer) findInsnAtOrAfter(offset uint32) int {
+	insns := l.method.Instructions
+	lo, hi := 0, len(insns)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if insns[mid].Offset < offset {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+func (l *methodLowerer) addressIndex(address uint32) int {
+	insns := l.method.Instructions
+	if address == uint32(len(l.method.Code.Instructions)) {
+		return len(insns)
+	}
+	idx := l.findInsnAtOrAfter(address)
+	if idx < len(insns) && insns[idx].Offset == address {
+		return idx
+	}
+	return -1
+}
+
+func (l *methodLowerer) addressLabelAt(address uint32) *classfilebuilder.Label {
+	idx := l.addressIndex(address)
+	if idx < 0 || idx >= len(l.addressLabels) {
+		return nil
+	}
+	return l.addressLabels[idx]
+}
+
+func (l *methodLowerer) setLabelOp(label *classfilebuilder.Label, op int) {
+	if label == nil {
+		return
+	}
+	id := label.ID()
+	if id >= len(l.labelOp) {
+		oldLen := len(l.labelOp)
+		newLen := id + 1
+		if newLen <= cap(l.labelOp) {
+			l.labelOp = l.labelOp[:newLen]
+		} else {
+			grown := make([]int, newLen, nextPow2AtLeast(newLen, 64))
+			copy(grown, l.labelOp)
+			l.labelOp = grown
+		}
+		for i := oldLen; i < newLen; i++ {
+			l.labelOp[i] = -1
+		}
+	}
+	l.labelOp[id] = op
+}
+
+func (l *methodLowerer) getLabelOp(label *classfilebuilder.Label) (int, bool) {
+	if label == nil {
+		return 0, false
+	}
+	id := label.ID()
+	if id < 0 || id >= len(l.labelOp) {
+		return 0, false
+	}
+	op := l.labelOp[id]
+	return op, op >= 0
+}
+
 func (l *methodLowerer) lower() error {
 	if l.code == nil {
 		return methodDiagnostic(l.method.Context, nil, "method", fmt.Errorf("concrete method has no builder"))
 	}
-	l.instrBlock = make([]int, len(l.method.Instructions))
+	arena := acquireMethodLowerArena()
+	l.arena = arena
+	defer func() {
+		arena.labelOp = l.labelOp
+		l.arena = nil
+		arena.release()
+	}()
+
+	arena.instrBlock = allocZeroed(arena.instrBlock, len(l.method.Instructions), 64)
+	l.instrBlock = arena.instrBlock
 	for i := range l.instrBlock {
 		l.instrBlock[i] = -1
 	}
@@ -115,37 +217,75 @@ func (l *methodLowerer) lower() error {
 		return methodDiagnostic(l.method.Context, nil, "locals", err)
 	}
 	l.index = -1
-	l.labelOp = make(map[*classfilebuilder.Label]int, len(l.method.Instructions)*3+len(l.method.Blocks)+16)
-	l.insnStartLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
-	l.insnThrowEndLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
-	l.insnEndLabel = make([]*classfilebuilder.Label, len(l.method.Instructions))
-	l.labels = make(map[uint32]*classfilebuilder.Label, len(l.method.Blocks))
-	for _, block := range l.method.Blocks {
-		l.labels[block.Start] = l.code.NewLabel()
+	var needsTryLabel []bool
+	tryLabelCount := 0
+	if len(l.method.Code.Tries) > 0 {
+		arena.needsTryLabel = allocZeroed(arena.needsTryLabel, len(l.method.Instructions), 64)
+		needsTryLabel = arena.needsTryLabel
+		for i := range l.method.Instructions {
+			insn := &l.method.Instructions[i]
+			if !ir.MayThrow(insn.Opcode) && insn.Opcode != 0x0d {
+				continue
+			}
+			off := insn.Offset
+			for ti := range l.method.Code.Tries {
+				tr := &l.method.Code.Tries[ti]
+				if off >= tr.StartAddress && off < tr.StartAddress+uint32(tr.InstructionCount) {
+					needsTryLabel[i] = true
+					tryLabelCount++
+					break
+				}
+			}
+		}
+		if tryLabelCount > 0 {
+			arena.insnStartLabel = allocZeroed(arena.insnStartLabel, len(l.method.Instructions), 64)
+			arena.insnThrowEndLabel = allocZeroed(arena.insnThrowEndLabel, len(l.method.Instructions), 64)
+			arena.insnEndLabel = allocZeroed(arena.insnEndLabel, len(l.method.Instructions), 64)
+			l.insnStartLabel = arena.insnStartLabel
+			l.insnThrowEndLabel = arena.insnThrowEndLabel
+			l.insnEndLabel = arena.insnEndLabel
+		}
 	}
-	l.allocationNewLabels = make(map[uint32]*classfilebuilder.Label)
-	l.registerDescriptor = make([]string, len(l.method.RegisterTypes))
+	arena.blockLabels = allocZeroed(arena.blockLabels, len(l.method.Blocks), 32)
+	l.blockLabels = arena.blockLabels
+	for bi := range l.method.Blocks {
+		l.blockLabels[bi] = l.code.NewLabel()
+	}
+	arena.registerDescriptor = allocZeroed(arena.registerDescriptor, len(l.method.RegisterTypes), 32)
+	l.registerDescriptor = arena.registerDescriptor
 	for register, category := range l.method.RegisterTypes {
 		l.registerDescriptor[register] = category.Descriptor
 	}
 	l.delegationIndex = -1
 	l.delegationSites = nil
 	l.deferredByDelegation = nil
-	l.allocationAliasOps = make(map[int]bool)
-	for _, allocation := range l.method.Allocations {
-		l.allocationByNew[allocation.NewInstruction] = allocation
-		for _, site := range allocation.Constructors {
-			l.allocationByCtor[site] = allocation
-		}
-		if allocation.Fused {
-			for index := allocation.NewInstruction + 1; index < allocation.Constructor; index++ {
-				l.allocationAliasOps[index] = true
+	if len(l.method.Allocations) > 0 {
+		l.allocationByNew = make(map[int]*ir.Allocation, len(l.method.Allocations))
+		l.allocationByCtor = make(map[int]*ir.Allocation, len(l.method.Allocations))
+		for ai := range l.method.Allocations {
+			allocation := &l.method.Allocations[ai]
+			l.allocationByNew[allocation.NewInstruction] = allocation
+			for _, site := range allocation.Constructors {
+				l.allocationByCtor[site] = allocation
 			}
-		} else {
-			l.allocationNewLabels[allocation.ID] = l.code.NewLabel()
-		}
-		if err := l.validateAllocationCFG(allocation); err != nil {
-			return err
+			if allocation.Fused {
+				if allocation.NewInstruction+1 < allocation.Constructor {
+					if l.allocationAliasOps == nil {
+						l.allocationAliasOps = make(map[int]bool)
+					}
+					for index := allocation.NewInstruction + 1; index < allocation.Constructor; index++ {
+						l.allocationAliasOps[index] = true
+					}
+				}
+			} else {
+				if l.allocationNewLabels == nil {
+					l.allocationNewLabels = make(map[uint32]*classfilebuilder.Label)
+				}
+				l.allocationNewLabels[allocation.ID] = l.code.NewLabel()
+			}
+			if err := l.validateAllocationCFG(*allocation); err != nil {
+				return err
+			}
 		}
 	}
 	if err := l.validateMoveResults(); err != nil {
@@ -166,19 +306,26 @@ func (l *methodLowerer) lower() error {
 		return nil
 	}
 	l.prepareAddressLabels()
+	l.labelOp = arena.labelOp[:0]
 	if err := l.assignDeferredTemps(); err != nil {
 		return err
 	}
-	deferred := make(map[int]*deferredStore, len(l.deferredStores))
-	l.deferredInsn = make(map[int]bool, len(l.deferredStores))
-	for index := range l.deferredStores {
-		deferred[l.deferredStores[index].index] = &l.deferredStores[index]
-		l.deferredInsn[l.deferredStores[index].index] = true
+	var deferred map[int]*deferredStore
+	if len(l.deferredStores) > 0 {
+		deferred = make(map[int]*deferredStore, len(l.deferredStores))
+		l.deferredInsn = make(map[int]bool, len(l.deferredStores))
+		for index := range l.deferredStores {
+			deferred[l.deferredStores[index].index] = &l.deferredStores[index]
+			l.deferredInsn[l.deferredStores[index].index] = true
+		}
 	}
 	l.canonicalClinit = l.detectCanonicalEnumClinitBacking()
 	l.detectCanonicalEnumClinitConstSpans()
 	var smState *stackMapState
-	if len(l.method.Code.Tries) > 0 || l.builder.Version() >= classfilebuilder.VersionJava7 {
+	defer func() {
+		smState.release()
+	}()
+	if l.needsStackMapFrames() && (len(l.method.Code.Tries) > 0 || l.builder.Version() >= classfilebuilder.VersionJava7) {
 		state, err := l.computeStackMapFrames()
 		if err != nil {
 			if l.builder.Version() >= classfilebuilder.VersionJava7 {
@@ -195,8 +342,10 @@ func (l *methodLowerer) lower() error {
 					if l.builder.Version() >= classfilebuilder.VersionJava7 {
 						return err
 					}
+					smState.release()
 					smState = nil
 				} else {
+					smState.release()
 					smState = state
 				}
 			}
@@ -205,35 +354,40 @@ func (l *methodLowerer) lower() error {
 	if err := l.emitPrologue(); err != nil {
 		return err
 	}
-	for _, block := range l.method.Blocks {
-		l.markLabel(l.labels[block.Start])
+	for bi, block := range l.method.Blocks {
+		blockLabel := l.blockLabels[bi]
+		l.markLabel(blockLabel)
 		if !block.Reachable {
 			for _, index := range block.Instructions {
-				instruction := &l.method.Instructions[index]
-				startLabel := l.addressLabels[instruction.Offset]
-				if startLabel != nil && startLabel != l.labels[block.Start] {
-					l.markLabel(startLabel)
-				} else if startLabel == nil {
-					startLabel = l.code.NewLabel()
+				startLabel := l.addressLabels[index]
+				if startLabel != nil && startLabel != blockLabel {
 					l.markLabel(startLabel)
 				}
-				l.insnStartLabel[index] = startLabel
-				l.insnEndLabel[index] = startLabel
+				if needsTryLabel != nil && needsTryLabel[index] {
+					if startLabel == nil {
+						startLabel = l.code.NewLabel()
+						l.markLabel(startLabel)
+					}
+					l.insnStartLabel[index] = startLabel
+					l.insnEndLabel[index] = startLabel
+				}
 			}
 			continue
 		}
 		for _, index := range block.Instructions {
-			instruction := &l.method.Instructions[index]
+			wantTry := needsTryLabel != nil && needsTryLabel[index]
 			// A deferred store still owns its address: debug data may reference
 			// it, and an unmarked label would fail class assembly.
-			startLabel := l.addressLabels[instruction.Offset]
-			if startLabel != nil && startLabel != l.labels[block.Start] {
+			startLabel := l.addressLabels[index]
+			if startLabel != nil && startLabel != blockLabel {
 				l.markLabel(startLabel)
-			} else if startLabel == nil {
+			} else if startLabel == nil && wantTry {
 				startLabel = l.code.NewLabel()
 				l.markLabel(startLabel)
 			}
-			l.insnStartLabel[index] = startLabel
+			if wantTry {
+				l.insnStartLabel[index] = startLabel
+			}
 			if span := l.canonicalClinitConsts[index]; span != nil {
 				if err := l.emitCanonicalEnumConstSpan(span); err != nil {
 					return err
@@ -269,9 +423,11 @@ func (l *methodLowerer) lower() error {
 					}
 				}
 			}
-			endLabel := l.code.NewLabel()
-			l.markLabel(endLabel)
-			l.insnEndLabel[index] = endLabel
+			if wantTry {
+				endLabel := l.code.NewLabel()
+				l.markLabel(endLabel)
+				l.insnEndLabel[index] = endLabel
+			}
 		}
 	}
 	l.index = -1
@@ -295,8 +451,8 @@ func (l *methodLowerer) lower() error {
 }
 
 func (l *methodLowerer) markLabel(label *classfilebuilder.Label) *classfilebuilder.Code {
-	if l.labelOp != nil && label != nil {
-		l.labelOp[label] = l.code.InstructionCount()
+	if label != nil {
+		l.setLabelOp(label, l.code.InstructionCount())
 	}
 	return l.code.Mark(label)
 }
@@ -312,7 +468,7 @@ func (l *methodLowerer) markThrowEnd() {
 	if startLabel == nil {
 		return
 	}
-	startOp, ok := l.labelOp[startLabel]
+	startOp, ok := l.getLabelOp(startLabel)
 	if !ok || l.code.InstructionCount() <= startOp {
 		return
 	}
@@ -345,7 +501,13 @@ func (l *methodLowerer) assignHomesLegacy() error {
 			widths[register] = 2
 		}
 	}
-	if stride := l.method.CategoryStride; stride > 0 {
+	if len(l.method.WideRegisters) > 0 {
+		for register, wide := range l.method.WideRegisters {
+			if wide && register < registerCount {
+				widths[register] = 2
+			}
+		}
+	} else if stride := l.method.CategoryStride; stride > 0 {
 		for offset, category := range l.method.Categories {
 			if category.Kind.Words() == 2 {
 				if register := offset % stride; register < registerCount {
@@ -570,23 +732,27 @@ func (l *methodLowerer) assignHomesLegacy() error {
 }
 
 func (l *methodLowerer) prepareAddressLabels() {
-	l.addressLabels = make(map[uint32]*classfilebuilder.Label, len(l.method.Blocks))
-	for _, block := range l.method.Blocks {
-		l.addressLabels[block.Start] = l.labels[block.Start]
+	n := len(l.method.Instructions)
+	if l.arena != nil {
+		l.arena.addressLabels = allocZeroed(l.arena.addressLabels, n+1, 64)
+		l.addressLabels = l.arena.addressLabels
+	} else {
+		l.addressLabels = make([]*classfilebuilder.Label, n+1)
 	}
-	boundary := make(map[uint32]bool, len(l.method.Instructions)+1)
-	for index := range l.method.Instructions {
-		boundary[l.method.Instructions[index].Offset] = true
+	for bi, block := range l.method.Blocks {
+		if len(block.Instructions) > 0 {
+			l.addressLabels[block.Instructions[0]] = l.blockLabels[bi]
+		} else if idx := l.addressIndex(block.Start); idx >= 0 {
+			l.addressLabels[idx] = l.blockLabels[bi]
+		}
 	}
 	codeUnits := uint32(len(l.method.Code.Instructions))
 	need := func(address uint32) {
-		if _, ok := l.addressLabels[address]; ok {
+		idx := l.addressIndex(address)
+		if idx < 0 || l.addressLabels[idx] != nil {
 			return
 		}
-		if address != codeUnits && !boundary[address] {
-			return
-		}
-		l.addressLabels[address] = l.code.NewLabel()
+		l.addressLabels[idx] = l.code.NewLabel()
 	}
 	// Exception table boundaries are needed even without debug information.
 	for _, try := range l.method.Code.Tries {
@@ -603,9 +769,7 @@ func (l *methodLowerer) prepareAddressLabels() {
 		}
 	}
 	need(codeUnits)
-	if label, ok := l.addressLabels[codeUnits]; ok {
-		l.endLabel = label
-	}
+	l.endLabel = l.addressLabels[n]
 }
 
 // emitExceptionTable records narrowed JVM exception-table entries covering only
@@ -615,7 +779,7 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 	for _, try := range l.method.Code.Tries {
 		tryStart := try.StartAddress
 		tryEnd := try.StartAddress + uint32(try.InstructionCount)
-		if l.addressLabels[tryStart] == nil || l.addressLabels[tryEnd] == nil {
+		if l.addressLabelAt(tryStart) == nil || l.addressLabelAt(tryEnd) == nil {
 			return methodDiagnostic(l.method.Context, nil, "try", fmt.Errorf("try item [%d,%d) has no bound labels", tryStart, tryEnd))
 		}
 		type resolvedHandler struct {
@@ -624,7 +788,7 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 		}
 		resolved := make([]resolvedHandler, 0, len(try.Handler.Handlers)+1)
 		resolve := func(address uint32, catchType string) error {
-			handler := l.labels[address]
+			handler := l.blockLabel(address)
 			if handler == nil {
 				return methodDiagnostic(l.method.Context, nil, "try", fmt.Errorf("handler address %d is not a basic block", address))
 			}
@@ -660,7 +824,7 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 		canCoalesce := state != nil
 		if canCoalesce {
 			collectFrame := func(addr uint32) {
-				if hb, ok := state.blockByStart[addr]; ok && state.visited[hb] {
+				if hb, ok := l.blockIndexByStart(addr); ok && state.visited[hb] {
 					handlerFrames = append(handlerFrames, state.in[hb])
 				} else {
 					canCoalesce = false
@@ -702,7 +866,11 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 		}
 		var curFrame slotFrame
 		if canCoalesce {
-			curFrame = make(slotFrame, len(state.entryFrame))
+			if len(state.scratch1) == len(state.entryFrame) {
+				curFrame = state.scratch1
+			} else {
+				curFrame = make(slotFrame, len(state.entryFrame))
+			}
 		}
 		for blockIdx, block := range l.method.Blocks {
 			if block.End <= tryStart || block.Start >= tryEnd {
@@ -765,8 +933,8 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 					}
 					continue
 				}
-				sOp, okS := l.labelOp[s]
-				eOp, okE := l.labelOp[e]
+				sOp, okS := l.getLabelOp(s)
+				eOp, okE := l.getLabelOp(e)
 				if !okS || !okE || sOp >= eOp {
 					flush()
 					if blockValid {
@@ -774,7 +942,8 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 					}
 					continue
 				}
-				if hasOpen && (l.labelOp[curEnd] == sOp || compatibleFrame(curFrame)) {
+				curEndOp, _ := l.getLabelOp(curEnd)
+				if hasOpen && (curEndOp == sOp || compatibleFrame(curFrame)) {
 					curEnd = e
 				} else {
 					flush()
@@ -808,38 +977,40 @@ func (l *methodLowerer) emitExceptionTable(state *stackMapState) error {
 // pushes it unconditionally, and the stub pops it before the shared handler
 // block runs.
 func (l *methodLowerer) emitHandlerTrampolines() {
-	l.handlerTrampolines = make(map[uint32]*classfilebuilder.Label)
-	first := make(map[uint32]byte, len(l.method.Blocks))
-	for _, block := range l.method.Blocks {
-		if !block.Reachable || len(block.Instructions) == 0 {
-			continue
+	if len(l.method.Code.Tries) == 0 {
+		return
+	}
+	l.handlerTrampolines = nil
+	handleAddress := func(address uint32) {
+		if _, ok := l.handlerTrampolines[address]; ok {
+			return
 		}
-		first[block.Start] = l.method.Instructions[block.Instructions[0]].Opcode
+		bi, ok := l.blockIndexByStart(address)
+		if !ok {
+			// Missing handler blocks are reported by emitExceptionTable.
+			return
+		}
+		block := l.method.Blocks[bi]
+		if !block.Reachable || len(block.Instructions) == 0 {
+			return
+		}
+		if l.method.Instructions[block.Instructions[0]].Opcode == 0x0d {
+			return
+		}
+		if l.handlerTrampolines == nil {
+			l.handlerTrampolines = make(map[uint32]*classfilebuilder.Label)
+		}
+		label := l.code.NewLabel()
+		l.markLabel(label).Emit(classfilebuilder.POP)
+		l.code.Branch(classfilebuilder.GOTO, l.blockLabels[bi])
+		l.handlerTrampolines[address] = label
 	}
 	for _, try := range l.method.Code.Tries {
-		addresses := make([]uint32, 0, len(try.Handler.Handlers)+1)
 		for _, handler := range try.Handler.Handlers {
-			addresses = append(addresses, handler.Address)
+			handleAddress(handler.Address)
 		}
 		if try.Handler.CatchAllAddress != nil {
-			addresses = append(addresses, *try.Handler.CatchAllAddress)
-		}
-		for _, address := range addresses {
-			if _, ok := l.handlerTrampolines[address]; ok {
-				continue
-			}
-			opcode, ok := first[address]
-			if !ok {
-				// Missing handler blocks are reported by emitExceptionTable.
-				continue
-			}
-			if opcode == 0x0d {
-				continue
-			}
-			label := l.code.NewLabel()
-			l.markLabel(label).Emit(classfilebuilder.POP)
-			l.code.Branch(classfilebuilder.GOTO, l.labels[address])
-			l.handlerTrampolines[address] = label
+			handleAddress(*try.Handler.CatchAllAddress)
 		}
 	}
 }
@@ -858,18 +1029,21 @@ func (l *methodLowerer) emitDebug() error {
 		if position.Line == 0 || position.Address >= codeUnits {
 			continue
 		}
-		label := l.addressLabels[position.Address]
+		label := l.addressLabelAt(position.Address)
 		if label == nil {
 			// Synthetic positions may be zero or outside the instruction range. A JVM LineNumberTable
 			// requires start_pc < code_length.
 			continue
 		}
-		if opIdx, ok := l.labelOp[label]; !ok || opIdx >= totalOps {
+		if opIdx, ok := l.getLabelOp(label); !ok || opIdx >= totalOps {
 			continue
 		}
 		l.code.Line(label, uint16(position.Line))
 	}
-	startLabel := l.addressLabels[0]
+	if len(debug.Locals) == 0 && len(debug.ParameterNames) == 0 {
+		return nil
+	}
+	startLabel := l.addressLabelAt(0)
 	// The JVM rejects duplicate LocalVariableTable entries for the same slot and
 	// range, so an explicitly described range keeps only that entry.
 	type localRange struct {
@@ -888,12 +1062,12 @@ func (l *methodLowerer) emitDebug() error {
 		if kind.Words() == 2 && (int(local.Register) >= len(l.registerWidths) || l.registerWidths[local.Register] < 2) {
 			continue
 		}
-		start, end := l.addressLabels[local.Start], l.addressLabels[local.End]
+		start, end := l.addressLabelAt(local.Start), l.addressLabelAt(local.End)
 		if start == nil || end == nil {
 			continue
 		}
-		startOp, okS := l.labelOp[start]
-		endOp, okE := l.labelOp[end]
+		startOp, okS := l.getLabelOp(start)
+		endOp, okE := l.getLabelOp(end)
 		if !okS || !okE || startOp >= endOp {
 			continue
 		}
@@ -908,12 +1082,15 @@ func (l *methodLowerer) emitDebug() error {
 		l.code.Local(start, end, local.Name, local.Type, slot)
 		described[key] = true
 	}
+	if len(debug.ParameterNames) == 0 {
+		return nil
+	}
 	parameterRegisters := debugParameterRegisters(l.method.Code, l.method.Proto, l.encoded.AccessFlags)
 	if l.endLabel == nil || startLabel == nil {
 		return nil
 	}
-	startOp, okS := l.labelOp[startLabel]
-	endOp, okE := l.labelOp[l.endLabel]
+	startOp, okS := l.getLabelOp(startLabel)
+	endOp, okE := l.getLabelOp(l.endLabel)
 	if !okS || !okE || startOp >= endOp {
 		return nil
 	}
@@ -1062,16 +1239,16 @@ func (l *methodLowerer) emitInstruction(index int) error {
 		if allocation.Fused {
 			return nil
 		}
-		return l.emitAllocationNew(instruction, allocation)
+		return l.emitAllocationNew(instruction, *allocation)
 	}
 	if l.allocationAliasOps[index] {
 		return nil
 	}
 	if allocation, ok := l.allocationByCtor[index]; ok {
 		if allocation.Fused {
-			return l.emitAllocationFused(instruction, allocation)
+			return l.emitAllocationFused(instruction, *allocation)
 		}
-		return l.emitAllocationCtor(instruction, allocation)
+		return l.emitAllocationCtor(instruction, *allocation)
 	}
 	switch {
 	case instruction.Opcode == 0x00:
@@ -1189,7 +1366,7 @@ func (l *methodLowerer) emitInstruction(index int) error {
 	case instruction.Opcode == 0x27:
 		l.load(instruction.Regs[0]).Emit(classfilebuilder.ATHROW)
 	case instruction.Opcode >= 0x28 && instruction.Opcode <= 0x2a:
-		l.code.Branch(classfilebuilder.GOTO, l.labels[uint32(instruction.Target)])
+		l.code.Branch(classfilebuilder.GOTO, l.blockLabel(uint32(instruction.Target)))
 	case instruction.Opcode == 0x2b || instruction.Opcode == 0x2c:
 		return l.emitSwitch(instruction)
 	case instruction.Opcode >= 0x2d && instruction.Opcode <= 0x31:
@@ -1302,7 +1479,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 					if !ok {
 						continue
 					}
-					if err := l.emitBits32Copy(instruction, src, dstSlot, lk, srcResolvedLK); err != nil {
+					if err := l.emitBits32Copy(instruction, src, dstSlot, rawSrc.Kind, lk, srcResolvedLK); err != nil {
 						return err
 					}
 				}
@@ -1310,7 +1487,7 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 			}
 			if rawSrc.Kind == ir.Bits32 || srcResolvedLK != dstLK {
 				dstSlot := l.storeSlotAt(l.index, dst, dstLK)
-				return l.emitBits32Copy(instruction, src, dstSlot, dstLK, srcResolvedLK)
+				return l.emitBits32Copy(instruction, src, dstSlot, rawSrc.Kind, dstLK, srcResolvedLK)
 			}
 		}
 	} else if instruction.Opcode <= 0x06 {
@@ -1346,14 +1523,16 @@ func (l *methodLowerer) emitMove(instruction *ir.Instruction) error {
 	return nil
 }
 
-func (l *methodLowerer) emitBits32Copy(instruction *ir.Instruction, src, dstSlot uint16, dstLK, srcResolvedLK classfilebuilder.LocalKind) error {
-	if srcSlot, srcOK := l.slotIfCompanion(l.index, src, dstLK, false); srcOK {
-		l.code.Load(dstLK, srcSlot).Store(dstLK, dstSlot)
-		return nil
-	}
-	if srcResolvedLK == dstLK {
-		l.code.Load(dstLK, l.loadSlotAt(l.index, src, dstLK)).Store(dstLK, dstSlot)
-		return nil
+func (l *methodLowerer) emitBits32Copy(instruction *ir.Instruction, src, dstSlot uint16, rawSrcKind ir.CategoryKind, dstLK, srcResolvedLK classfilebuilder.LocalKind) error {
+	if rawSrcKind == ir.Bits32 || srcResolvedLK == dstLK {
+		if srcSlot, srcOK := l.slotIfCompanion(l.index, src, dstLK, false); srcOK {
+			l.code.Load(dstLK, srcSlot).Store(dstLK, dstSlot)
+			return nil
+		}
+		if srcResolvedLK == dstLK {
+			l.code.Load(dstLK, l.loadSlotAt(l.index, src, dstLK)).Store(dstLK, dstSlot)
+			return nil
+		}
 	}
 	if dstLK == classfilebuilder.FloatLocal {
 		srcSlot, ok := l.slotIfCompanion(l.index, src, classfilebuilder.IntLocal, false)
@@ -1430,12 +1609,28 @@ func (l *methodLowerer) emitConstClass(instruction *ir.Instruction) error {
 }
 
 func primitiveClassOwner(descriptor string) (string, bool) {
-	owner, ok := map[string]string{
-		"V": "java/lang/Void", "Z": "java/lang/Boolean", "B": "java/lang/Byte",
-		"C": "java/lang/Character", "S": "java/lang/Short", "I": "java/lang/Integer",
-		"J": "java/lang/Long", "F": "java/lang/Float", "D": "java/lang/Double",
-	}[descriptor]
-	return owner, ok
+	switch descriptor {
+	case "V":
+		return "java/lang/Void", true
+	case "Z":
+		return "java/lang/Boolean", true
+	case "B":
+		return "java/lang/Byte", true
+	case "C":
+		return "java/lang/Character", true
+	case "S":
+		return "java/lang/Short", true
+	case "I":
+		return "java/lang/Integer", true
+	case "J":
+		return "java/lang/Long", true
+	case "F":
+		return "java/lang/Float", true
+	case "D":
+		return "java/lang/Double", true
+	default:
+		return "", false
+	}
 }
 
 func (l *methodLowerer) emitTypeInstruction(instruction *ir.Instruction, opcode classfilebuilder.Opcode) error {
@@ -1492,9 +1687,26 @@ func (l *methodLowerer) emitNewArray(instruction *ir.Instruction) error {
 // primitiveArrayType maps a one-character DEX primitive descriptor to the JVM
 // NEWARRAY atype.
 func primitiveArrayType(component string) (int, bool) {
-	atypes := map[string]int{"Z": 4, "C": 5, "F": 6, "D": 7, "B": 8, "S": 9, "I": 10, "J": 11}
-	atype, ok := atypes[component]
-	return atype, ok
+	switch component {
+	case "Z":
+		return 4, true
+	case "C":
+		return 5, true
+	case "F":
+		return 6, true
+	case "D":
+		return 7, true
+	case "B":
+		return 8, true
+	case "S":
+		return 9, true
+	case "I":
+		return 10, true
+	case "J":
+		return 11, true
+	default:
+		return 0, false
+	}
 }
 
 // arrayElementOpcode maps a DEX element opcode to the JVM access. The opcode
@@ -1698,11 +1910,20 @@ func filledArrayShape(component string) (classfilebuilder.Opcode, int, string, e
 		return 0, 0, "", fmt.Errorf("unsupported filled array component %q", component)
 	}
 	if atype, ok := primitiveArrayType(component); ok {
-		stores := map[string]classfilebuilder.Opcode{
-			"I": classfilebuilder.IASTORE, "Z": classfilebuilder.BASTORE, "B": classfilebuilder.BASTORE,
-			"C": classfilebuilder.CASTORE, "S": classfilebuilder.SASTORE, "F": classfilebuilder.FASTORE,
+		var storeOp classfilebuilder.Opcode
+		switch component {
+		case "I":
+			storeOp = classfilebuilder.IASTORE
+		case "Z", "B":
+			storeOp = classfilebuilder.BASTORE
+		case "C":
+			storeOp = classfilebuilder.CASTORE
+		case "S":
+			storeOp = classfilebuilder.SASTORE
+		case "F":
+			storeOp = classfilebuilder.FASTORE
 		}
-		return stores[component], atype, "", nil
+		return storeOp, atype, "", nil
 	}
 	name, err := ir.InternalName(component)
 	if err != nil {
@@ -1873,13 +2094,13 @@ func (l *methodLowerer) loadArguments(registers []uint16, proto model.Proto, pos
 // explicit default case: a value that matches no key falls through to the
 // instruction after the switch, which is the JVM default target.
 func (l *methodLowerer) emitSwitch(instruction *ir.Instruction) error {
-	defaultTarget := l.labels[instruction.End()]
+	defaultTarget := l.blockLabel(instruction.End())
 	if defaultTarget == nil {
 		return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("switch has no fall-through block"))
 	}
 	targets := make([]*classfilebuilder.Label, len(instruction.Targets))
 	for index, target := range instruction.Targets {
-		targets[index] = l.labels[uint32(target)]
+		targets[index] = l.blockLabel(uint32(target))
 		if targets[index] == nil {
 			return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("switch target %d is not a basic block", target))
 		}
@@ -1905,22 +2126,24 @@ func (l *methodLowerer) emitSwitch(instruction *ir.Instruction) error {
 // emitCompare lowers float/double/long comparisons, which all produce -1, 0 or
 // 1 in an int register.
 func (l *methodLowerer) emitCompare(instruction *ir.Instruction) error {
-	opcodes := map[byte]classfilebuilder.Opcode{
-		0x2d: classfilebuilder.FCMPL,
-		0x2e: classfilebuilder.FCMPG,
-		0x2f: classfilebuilder.DCMPL,
-		0x30: classfilebuilder.DCMPG,
-		0x31: classfilebuilder.LCMP,
-	}
-	opcode, ok := opcodes[instruction.Opcode]
-	if !ok {
-		return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("unsupported comparison opcode %#x", instruction.Opcode))
-	}
+	var opcode classfilebuilder.Opcode
 	operandKind := classfilebuilder.FloatLocal
-	if instruction.Opcode == 0x2f || instruction.Opcode == 0x30 {
+	switch instruction.Opcode {
+	case 0x2d:
+		opcode = classfilebuilder.FCMPL
+	case 0x2e:
+		opcode = classfilebuilder.FCMPG
+	case 0x2f:
+		opcode = classfilebuilder.DCMPL
 		operandKind = classfilebuilder.DoubleLocal
-	} else if instruction.Opcode == 0x31 {
+	case 0x30:
+		opcode = classfilebuilder.DCMPG
+		operandKind = classfilebuilder.DoubleLocal
+	case 0x31:
+		opcode = classfilebuilder.LCMP
 		operandKind = classfilebuilder.LongLocal
+	default:
+		return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("unsupported comparison opcode %#x", instruction.Opcode))
 	}
 	l.loadAs(instruction.Regs[1], operandKind)
 	l.loadAs(instruction.Regs[2], operandKind)
@@ -2007,32 +2230,56 @@ func (l *methodLowerer) emitIf(instruction *ir.Instruction) error {
 			opcode = classfilebuilder.IFEQ + classfilebuilder.Opcode(instruction.Opcode-0x38)
 		}
 	}
-	l.code.Branch(opcode, l.labels[uint32(instruction.Target)])
+	l.code.Branch(opcode, l.blockLabel(uint32(instruction.Target)))
 	return nil
 }
 
-func (l *methodLowerer) emitUnary(instruction *ir.Instruction) error {
-	opcodes := map[byte]classfilebuilder.Opcode{
-		0x7b: classfilebuilder.INEG,
-		0x7d: classfilebuilder.LNEG,
-		0x7f: classfilebuilder.FNEG,
-		0x80: classfilebuilder.DNEG,
-		0x81: classfilebuilder.I2L,
-		0x82: classfilebuilder.I2F,
-		0x83: classfilebuilder.I2D,
-		0x84: classfilebuilder.L2I,
-		0x85: classfilebuilder.L2F,
-		0x86: classfilebuilder.L2D,
-		0x87: classfilebuilder.F2I,
-		0x88: classfilebuilder.F2L,
-		0x89: classfilebuilder.F2D,
-		0x8a: classfilebuilder.D2I,
-		0x8b: classfilebuilder.D2L,
-		0x8c: classfilebuilder.D2F,
-		0x8d: classfilebuilder.I2B,
-		0x8e: classfilebuilder.I2C,
-		0x8f: classfilebuilder.I2S,
+func unaryJVMOpcode(dexOp byte) (classfilebuilder.Opcode, bool) {
+	switch dexOp {
+	case 0x7b:
+		return classfilebuilder.INEG, true
+	case 0x7d:
+		return classfilebuilder.LNEG, true
+	case 0x7f:
+		return classfilebuilder.FNEG, true
+	case 0x80:
+		return classfilebuilder.DNEG, true
+	case 0x81:
+		return classfilebuilder.I2L, true
+	case 0x82:
+		return classfilebuilder.I2F, true
+	case 0x83:
+		return classfilebuilder.I2D, true
+	case 0x84:
+		return classfilebuilder.L2I, true
+	case 0x85:
+		return classfilebuilder.L2F, true
+	case 0x86:
+		return classfilebuilder.L2D, true
+	case 0x87:
+		return classfilebuilder.F2I, true
+	case 0x88:
+		return classfilebuilder.F2L, true
+	case 0x89:
+		return classfilebuilder.F2D, true
+	case 0x8a:
+		return classfilebuilder.D2I, true
+	case 0x8b:
+		return classfilebuilder.D2L, true
+	case 0x8c:
+		return classfilebuilder.D2F, true
+	case 0x8d:
+		return classfilebuilder.I2B, true
+	case 0x8e:
+		return classfilebuilder.I2C, true
+	case 0x8f:
+		return classfilebuilder.I2S, true
+	default:
+		return 0, false
 	}
+}
+
+func (l *methodLowerer) emitUnary(instruction *ir.Instruction) error {
 	inputKind := classfilebuilder.IntLocal
 	switch instruction.Opcode {
 	case 0x7f, 0x87, 0x88, 0x89:
@@ -2054,7 +2301,7 @@ func (l *methodLowerer) emitUnary(instruction *ir.Instruction) error {
 		}
 		l.code.LDC2(constant).Emit(classfilebuilder.LXOR)
 	default:
-		opcode, ok := opcodes[instruction.Opcode]
+		opcode, ok := unaryJVMOpcode(instruction.Opcode)
 		if !ok {
 			return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("unsupported unary opcode %#x", instruction.Opcode))
 		}
@@ -2254,18 +2501,8 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 			useInterfaceRef = isIface
 		}
 	} else if !isStaticInvoke(instruction.Opcode) && !isInterfaceInvoke(instruction.Opcode) && !isSpecialInvoke(instruction.Opcode) &&
-		callee.Class == "Ljava/lang/Object;" && callee.Name == "clone" && descriptor == "()Ljava/lang/Object;" &&
 		len(instruction.Regs) > 0 {
-		recvCat := l.resolvedUseCategoryAt(l.index, instruction.Regs[0])
-		if recvCat.Kind == ir.Reference && recvCat.Descriptor != "" && recvCat.Descriptor != "Ljava/lang/Object;" {
-			if strings.HasPrefix(recvCat.Descriptor, "[") {
-				targetDesc = recvCat.Descriptor
-			} else if strings.HasPrefix(recvCat.Descriptor, "L") {
-				if target, ok := l.classIndex()[recvCat.Descriptor]; !ok || target.AccessFlags&dexInterface == 0 {
-					targetDesc = recvCat.Descriptor
-				}
-			}
-		}
+		targetDesc = l.retargetVirtualInvokeTarget(callee, descriptor, instruction.Regs[0])
 	} else if (instruction.Opcode == 0x70 || instruction.Opcode == 0x76) && callee.Name != "<init>" && l.class.AccessFlags&dexInterface != 0 {
 		useInterfaceRef = true
 	} else if isStaticInvoke(instruction.Opcode) {
@@ -2315,6 +2552,178 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 		l.code.CP(opcode, constant)
 	}
 	return l.emitInvokeResult(index, instruction, proto.ReturnType)
+}
+
+// retargetVirtualInvokeTarget picks the constant-pool owner class for an
+// invoke-virtual instruction. Under JVMS §4.10.1.8, invoking a protected
+// superclass method from a subclass in another package fails verification
+// ("Bad access to protected data") unless the receiver on the stack is
+// assignable to the current class. When bytecode canonicalizes a call to a
+// subclass's public override upward onto the protected base declaration,
+// retargeting to an accessible strict subclass on the receiver's class chain
+// preserves identical virtual dispatch while resolving the public override.
+func (l *methodLowerer) retargetVirtualInvokeTarget(callee model.MethodID, methodDesc string, recvReg uint16) string {
+	recvCat := l.resolvedUseCategoryAt(l.index, recvReg)
+	if recvCat.Kind != ir.Reference || recvCat.Descriptor == "" || recvCat.Descriptor == "Ljava/lang/Object;" {
+		return callee.Class
+	}
+	recvDesc := recvCat.Descriptor
+	if callee.Class == "Ljava/lang/Object;" {
+		if callee.Name == "clone" && methodDesc == "()Ljava/lang/Object;" {
+			if strings.HasPrefix(recvDesc, "[") {
+				return recvDesc
+			}
+			if strings.HasPrefix(recvDesc, "L") {
+				if target, ok := l.classIndex()[recvDesc]; !ok || target.AccessFlags&dexInterface == 0 {
+					return recvDesc
+				}
+			}
+			return callee.Class
+		}
+		if callee.Name != "finalize" || methodDesc != "()V" {
+			return callee.Class
+		}
+	}
+	return l.retargetCrossPackageProtectedInvoke(callee, recvDesc)
+}
+
+func (l *methodLowerer) retargetCrossPackageProtectedInvoke(callee model.MethodID, recvDesc string) string {
+	ownerDesc := callee.Class
+	if len(ownerDesc) <= 2 || ownerDesc[0] != 'L' || ownerDesc[len(ownerDesc)-1] != ';' ||
+		len(recvDesc) <= 2 || recvDesc[0] != 'L' || recvDesc[len(recvDesc)-1] != ';' ||
+		recvDesc == ownerDesc {
+		return ownerDesc
+	}
+	currentDesc := l.class.Descriptor
+	currentPkg := descriptorPackage(currentDesc)
+	if descriptorPackage(ownerDesc) == currentPkg {
+		return ownerDesc
+	}
+	if recvDesc == currentDesc || len(l.strictSuperclassChain(recvDesc, currentDesc)) > 0 {
+		return ownerDesc
+	}
+	if !l.ownerMayHaveProtectedMethod(ownerDesc, callee.Name, currentPkg) {
+		return ownerDesc
+	}
+	chain := l.strictSuperclassChain(recvDesc, ownerDesc)
+	if len(chain) == 0 {
+		return ownerDesc
+	}
+	index := l.classIndex()
+	minIdx := 0
+	for i, desc := range chain {
+		if c, ok := index[desc]; ok && classHasInaccessibleMethodShadow(c, callee.Name, currentPkg) {
+			minIdx = i + 1
+		}
+	}
+	for i := minIdx; i < len(chain); i++ {
+		if c, ok := index[chain[i]]; ok {
+			if c.AccessFlags&dexPublic != 0 || descriptorPackage(chain[i]) == currentPkg {
+				return chain[i]
+			}
+			continue
+		}
+		// Entries in chain outside index came from knownPlatformSuperclass,
+		// which exclusively records public non-interface platform classes.
+		return chain[i]
+	}
+	return ownerDesc
+}
+
+func (l *methodLowerer) ownerMayHaveProtectedMethod(ownerDesc, methodName, currentPkg string) bool {
+	index := l.classIndex()
+	cur := ownerDesc
+	for depth := 0; depth < maxAssignabilityDepth; depth++ {
+		c, ok := index[cur]
+		if !ok {
+			if cur == "Ljava/lang/Object;" {
+				return methodName == "clone" || methodName == "finalize"
+			}
+			return len(l.strictSuperclassChain(l.class.Descriptor, ownerDesc)) > 0
+		}
+		sawMatch := false
+		for i := range c.VirtualMethods {
+			m := &c.VirtualMethods[i]
+			if m.Method.Name != methodName {
+				continue
+			}
+			sawMatch = true
+			if m.AccessFlags&dexProtected != 0 && descriptorPackage(cur) != currentPkg {
+				return true
+			}
+		}
+		if sawMatch {
+			return false
+		}
+		if c.Superclass == "" || c.Superclass == cur {
+			return false
+		}
+		cur = c.Superclass
+	}
+	return false
+}
+
+// strictSuperclassChain returns the non-empty class chain [subDesc, ..., childOfSuper]
+// strictly below superDesc when subDesc is proven to be a non-interface strict
+// subclass of superDesc via the DEX hierarchy and known public platform classes.
+func (l *methodLowerer) strictSuperclassChain(subDesc, superDesc string) []string {
+	if subDesc == superDesc {
+		return nil
+	}
+	index := l.classIndex()
+	cur := subDesc
+	var chain []string
+	for depth := 0; depth < maxAssignabilityDepth; depth++ {
+		if cur == superDesc {
+			return chain
+		}
+		if c, ok := index[cur]; ok {
+			if c.AccessFlags&dexInterface != 0 || c.Superclass == "" || c.Superclass == cur {
+				return nil
+			}
+			chain = append(chain, cur)
+			cur = c.Superclass
+			continue
+		}
+		if len(cur) > 2 && cur[0] == 'L' && cur[len(cur)-1] == ';' {
+			if sup, ok := knownPlatformSuperclass[cur[1:len(cur)-1]]; ok {
+				chain = append(chain, cur)
+				cur = "L" + sup + ";"
+				continue
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+func classHasInaccessibleMethodShadow(c *model.Class, methodName, currentPkg string) bool {
+	for i := range c.DirectMethods {
+		m := &c.DirectMethods[i]
+		if m.Method.Name == methodName && m.AccessFlags&(dexStatic|dexPrivate) != 0 {
+			return true
+		}
+	}
+	if descriptorPackage(c.Descriptor) != currentPkg {
+		for i := range c.VirtualMethods {
+			m := &c.VirtualMethods[i]
+			if m.Method.Name == methodName && m.AccessFlags&(dexPublic|dexProtected) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func descriptorPackage(desc string) string {
+	if len(desc) <= 2 || desc[0] != 'L' || desc[len(desc)-1] != ';' {
+		return ""
+	}
+	internal := desc[1 : len(desc)-1]
+	if slash := strings.LastIndexByte(internal, '/'); slash >= 0 {
+		return internal[:slash]
+	}
+	return ""
 }
 
 func (l *methodLowerer) emitInvokeResult(index int, instruction *ir.Instruction, returnType string) error {
@@ -2580,13 +2989,15 @@ func (l *methodLowerer) resolvedZeroKindForUse(index int, register uint16, isDef
 		var d int
 		var ok bool
 		if isDef {
-			d, ok = l.instDefID[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupInstDef(index, register)
 		} else {
-			d, ok = l.useWebDef[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupUseWeb(index, register)
 		}
 		if ok {
-			if k, exists := l.webSingleZeroKind[l.ufFindRoot(d)]; exists {
-				return k, true
+			if root := l.ufFindRoot(d); root >= 0 && root < len(l.webSingleZeroKind) {
+				if k := l.webSingleZeroKind[root]; k != ir.Unknown {
+					return k, true
+				}
 			}
 		}
 		return ir.Unknown, false
@@ -2603,9 +3014,9 @@ func (l *methodLowerer) slotIfCompanion(index int, register uint16, lk classfile
 		var d int
 		var ok bool
 		if isDef {
-			d, ok = l.instDefID[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupInstDef(index, register)
 		} else {
-			d, ok = l.useWebDef[regUseKey{index: index, reg: register}]
+			d, ok = l.lookupUseWeb(index, register)
 		}
 		if ok {
 			slot, exists := l.webPolySlots[webPolyKey{root: l.ufFindRoot(d), kind: lk}]

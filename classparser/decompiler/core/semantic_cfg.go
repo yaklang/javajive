@@ -98,7 +98,18 @@ func (d *Decompiler) buildSemanticCFG() (*SemanticCFG, error) {
 // buildSemanticCFGUnchecked assumes the opcode stream was already validated and
 // has not been rewritten since (JSR inlining invalidates that assumption).
 func (d *Decompiler) buildSemanticCFGUnchecked() (*SemanticCFG, error) {
-	g := &SemanticCFG{order: map[*OpCode]int{}, MaxUpdates: 1000000, incoming: map[*OpCode][]int{}, outgoing: map[*OpCode][]int{}, slots: map[int]*slotDefinitions{}, Work: d.Work, FunctionType: d.FunctionType}
+	nHint := len(d.opCodes)
+	g := &SemanticCFG{
+		Nodes:        make([]*OpCode, 0, nHint),
+		Edges:        make([]SemanticEdge, 0, nHint*2),
+		order:        make(map[*OpCode]int, nHint),
+		MaxUpdates:   1000000,
+		incoming:     make(map[*OpCode][]int, nHint),
+		outgoing:     make(map[*OpCode][]int, nHint),
+		slots:        map[int]*slotDefinitions{},
+		Work:         d.Work,
+		FunctionType: d.FunctionType,
+	}
 	if d.FunctionContext != nil {
 		g.IsStatic = d.FunctionContext.IsStatic
 	}
@@ -118,14 +129,48 @@ func (d *Decompiler) buildSemanticCFGUnchecked() (*SemanticCFG, error) {
 			g.Err = err
 			return err
 		}
-		i := len(g.Edges)
 		g.Edges = append(g.Edges, SemanticEdge{from, to, kind, key, order})
-		g.incoming[to] = append(g.incoming[to], i)
-		g.outgoing[from] = append(g.outgoing[from], i)
 		return nil
+	}
+	populateAdj := func() {
+		nEdges := len(g.Edges)
+		if nEdges == 0 {
+			return
+		}
+		nNodes := len(g.Nodes)
+		inDeg := make([]int, nNodes)
+		outDeg := make([]int, nNodes)
+		for i := range g.Edges {
+			e := &g.Edges[i]
+			if idx, ok := g.order[e.To]; ok {
+				inDeg[idx]++
+			}
+			if idx, ok := g.order[e.From]; ok {
+				outDeg[idx]++
+			}
+		}
+		inSlab := make([]int, nEdges)
+		outSlab := make([]int, nEdges)
+		inOff, outOff := 0, 0
+		for idx, op := range g.Nodes {
+			if d := inDeg[idx]; d > 0 {
+				g.incoming[op] = inSlab[inOff : inOff : inOff+d]
+				inOff += d
+			}
+			if d := outDeg[idx]; d > 0 {
+				g.outgoing[op] = outSlab[outOff : outOff : outOff+d]
+				outOff += d
+			}
+		}
+		for i := range g.Edges {
+			e := &g.Edges[i]
+			g.incoming[e.To] = append(g.incoming[e.To], i)
+			g.outgoing[e.From] = append(g.outgoing[e.From], i)
+		}
 	}
 	for i, op := range g.Nodes {
 		if g.Err != nil {
+			populateAdj()
 			return g, g.Err
 		}
 		fall := true
@@ -134,6 +179,7 @@ func (d *Decompiler) buildSemanticCFGUnchecked() (*SemanticCFG, error) {
 			fall = false
 		case OP_GOTO, OP_GOTO_W:
 			if err := add(op, target(op.BranchTarget), EdgeTaken, 0, 0); err != nil {
+				populateAdj()
 				return g, err
 			}
 			fall = false
@@ -147,25 +193,33 @@ func (d *Decompiler) buildSemanticCFGUnchecked() (*SemanticCFG, error) {
 				return switchErr == nil
 			})
 			if switchErr != nil {
+				populateAdj()
 				return g, switchErr
 			}
 			if err := add(op, target(int(op.SwitchDefaultOffset)), EdgeDefault, 0, 0); err != nil {
+				populateAdj()
 				return g, err
 			}
 		case OP_IFEQ, OP_IFNE, OP_IFLT, OP_IFGE, OP_IFGT, OP_IFLE, OP_IF_ICMPEQ, OP_IF_ICMPNE, OP_IF_ICMPLT, OP_IF_ICMPGE, OP_IF_ICMPGT, OP_IF_ICMPLE, OP_IF_ACMPEQ, OP_IF_ACMPNE, OP_IFNULL, OP_IFNONNULL:
 			if err := add(op, target(op.BranchTarget), EdgeTaken, 0, 0); err != nil {
+				populateAdj()
 				return g, err
 			}
 		}
 		if fall && i+1 < len(g.Nodes) {
 			if err := add(op, g.Nodes[i+1], EdgeFallthrough, 0, 0); err != nil {
+				populateAdj()
 				return g, err
 			}
 		}
 	}
-	if err := g.addIndexedExceptionEdges(d, target, add); err != nil {
-		return g, err
+	if len(d.ExceptionTable) > 0 {
+		if err := g.addIndexedExceptionEdges(d, target, add); err != nil {
+			populateAdj()
+			return g, err
+		}
 	}
+	populateAdj()
 	if g.Err != nil {
 		return g, g.Err
 	}
@@ -661,7 +715,9 @@ func boundaryCarrierBarrier(instr *Instruction, reference bool) bool {
 func (g *SemanticCFG) canDeferIrreducible() bool {
 	// A production witness is finalized after frame analysis. Raw graphs
 	// without the certificate can establish only simple normal flow.
-	if g.structuring!=nil && g.structuring.certified{return true}
+	if g.structuring != nil && g.structuring.certified {
+		return true
+	}
 	for _, edge := range g.Edges {
 		if edge.Kind == EdgeException {
 			return false
@@ -844,24 +900,25 @@ func (g *SemanticCFG) sparseSolveToSlotDefs(slot int) *slotDefinitions {
 		}
 		g.reachableOK = true
 	}
-	indexed := make([]defSet, len(g.Nodes))
-	for i, set := range arr {
-		if err := g.Work.Check(); err != nil {
-			g.Err = err
-			return facts
+	if g.Work != nil {
+		for i, set := range arr {
+			if err := g.Work.Check(); err != nil {
+				g.Err = err
+				return facts
+			}
+			if i >= len(g.reachable) || !g.reachable[i] {
+				arr[i] = defSet{}
+				continue
+			}
+			// Preserve the old pointer-map conversion's logical billing even though
+			// no pointer maps are allocated.
+			if err := g.Work.Charge(workbudget.CounterSetElementWork, int64(len(set.ids))); err != nil {
+				g.Err = err
+				return facts
+			}
 		}
-		if i >= len(g.reachable) || !g.reachable[i] {
-			continue
-		}
-		// Preserve the old pointer-map conversion's logical billing even though
-		// no pointer maps are allocated.
-		if err := g.Work.Charge(workbudget.CounterSetElementWork, int64(len(set.ids))); err != nil {
-			g.Err = err
-			return facts
-		}
-		indexed[i] = set
 	}
-	facts.indexed = indexed
+	facts.indexed = arr
 	facts.reachableIndexed = g.reachable
 	return facts
 }

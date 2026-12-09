@@ -245,7 +245,11 @@ func (f *FunctionCallExpression) planErasedResultChain(ctx *class_context.ClassC
 		for i, p := range ps {
 			if callbinding.Reference(p) {
 				if competingStatic {
-					if !f.overloadSlotDiffers(i, ctx) {
+					var argType types.JavaType
+					if out.Arguments[i] != nil && !IsNullLiteral(UnpackSoltValue(out.Arguments[i])) {
+						argType = out.Arguments[i].Type()
+					}
+					if !f.overloadSlotDiffersForArg(i, argType, ctx) {
 						continue
 					}
 					if p == "Ljava/lang/Object;" && out.Arguments[i] != nil {

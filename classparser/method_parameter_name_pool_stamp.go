@@ -18,13 +18,37 @@ func (c *ClassObjectDumper) methodParameterNamePoolStamp() ([32]byte, bool) {
 	if c == nil || c.obj == nil {
 		return empty, false
 	}
+	if c.Work != nil && c.Work.CheckAlloc(2048) != nil {
+		return empty, false
+	}
+	var pool0Ptr, pool1Ptr *ConstantInfo
+	if len(c.obj.ConstantPool) > 0 {
+		pool0Ptr = &c.obj.ConstantPool[0]
+	}
+	if len(c.ConstantPool) > 0 {
+		pool1Ptr = &c.ConstantPool[0]
+	}
+	if cache := c.dumpClassCache; cache != nil && cache.poolStampValid &&
+		cache.pool0Ptr == pool0Ptr && cache.pool0Len == len(c.obj.ConstantPool) &&
+		cache.pool1Ptr == pool1Ptr && cache.pool1Len == len(c.ConstantPool) {
+		if !nativeProofWork(c.Work, 1) {
+			return empty, false
+		}
+		return cache.poolStamp, true
+	}
 	h := sha256.New()
 	aggregate := sha256.New()
 	var first [32]byte
 	var firstPayload int64
 	remaining := int64(methodParameterNamePoolPayloadLimit)
-	var word [8]byte
 	var chunk [1024]byte
+	chunkLen := 0
+	flush := func() {
+		if chunkLen > 0 {
+			h.Write(chunk[:chunkLen])
+			chunkLen = 0
+		}
+	}
 	charge := func(n int64) bool {
 		if n < 0 || n > remaining || !nativeProofWork(c.Work, n+1) {
 			return false
@@ -32,9 +56,12 @@ func (c *ClassObjectDumper) methodParameterNamePoolStamp() ([32]byte, bool) {
 		remaining -= n
 		return true
 	}
-	put := func(value uint64) { binary.BigEndian.PutUint64(word[:], value); h.Write(word[:]) }
-	if c.Work != nil && c.Work.CheckAlloc(2048) != nil {
-		return empty, false
+	put := func(value uint64) {
+		if chunkLen+8 > len(chunk) {
+			flush()
+		}
+		binary.BigEndian.PutUint64(chunk[chunkLen:chunkLen+8], value)
+		chunkLen += 8
 	}
 	for ordinal, pool := range [][]ConstantInfo{c.obj.ConstantPool, c.ConstantPool} {
 		// The declaration and bytecode views normally share the exact same
@@ -51,6 +78,7 @@ func (c *ClassObjectDumper) methodParameterNamePoolStamp() ([32]byte, bool) {
 			continue
 		}
 		h.Reset()
+		chunkLen = 0
 		before := remaining
 		if len(pool) == 0 || len(pool) > 65534 || !charge(int64(len(pool))*8) {
 			return empty, false
@@ -85,20 +113,26 @@ func (c *ClassObjectDumper) methodParameterNamePoolStamp() ([32]byte, bool) {
 				put(CONSTANT_Utf8)
 				put(uint64(len(v.Value)))
 				for text := v.Value; len(text) > 0; {
-					n := copy(chunk[:], text)
-					h.Write(chunk[:n])
+					if chunkLen == len(chunk) {
+						flush()
+					}
+					n := copy(chunk[chunkLen:], text)
+					chunkLen += n
 					text = text[n:]
 				}
 				put(uint64(len(v.Units)))
 				for units := v.Units; len(units) > 0; {
-					n := len(units)
-					if n > len(chunk)/2 {
-						n = len(chunk) / 2
+					if chunkLen+2 > len(chunk) {
+						flush()
+					}
+					n := (len(chunk) - chunkLen) / 2
+					if n > len(units) {
+						n = len(units)
 					}
 					for j := 0; j < n; j++ {
-						binary.BigEndian.PutUint16(chunk[j*2:j*2+2], units[j])
+						binary.BigEndian.PutUint16(chunk[chunkLen+j*2:chunkLen+j*2+2], units[j])
 					}
-					h.Write(chunk[:n*2])
+					chunkLen += n * 2
 					units = units[n:]
 				}
 			case *ConstantIntegerInfo:
@@ -208,14 +242,23 @@ func (c *ClassObjectDumper) methodParameterNamePoolStamp() ([32]byte, bool) {
 				return empty, false
 			}
 		}
+		flush()
 		var digest [32]byte
-		copy(digest[:], h.Sum(nil))
+		h.Sum(digest[:0])
 		aggregate.Write(digest[:])
 		if ordinal == 0 {
 			first, firstPayload = digest, before-remaining
 		}
 	}
 	var result [32]byte
-	copy(result[:], aggregate.Sum(nil))
+	aggregate.Sum(result[:0])
+	if cache := c.dumpClassCache; cache != nil {
+		cache.poolStampValid = true
+		cache.poolStamp = result
+		cache.pool0Ptr = pool0Ptr
+		cache.pool0Len = len(c.obj.ConstantPool)
+		cache.pool1Ptr = pool1Ptr
+		cache.pool1Len = len(c.ConstantPool)
+	}
 	return result, true
 }

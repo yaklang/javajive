@@ -137,6 +137,9 @@ func (s *solver) node(name string) hierarchyNode {
 			n.interfaces = slices.Compact(n.interfaces)
 		}
 	}
+	if s.hierarchy == nil {
+		s.hierarchy = make(map[string]hierarchyNode)
+	}
 	s.hierarchy[name] = n
 	return n
 }
@@ -183,6 +186,9 @@ func (s *solver) ancestors(name string) closure {
 		for _, edge := range n.interfaces {
 			add(edge)
 		}
+	}
+	if s.closures == nil {
+		s.closures = make(map[string]closure)
 	}
 	s.closures[name] = c
 	return c

@@ -11,6 +11,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/yaklang/javajive/internal/log"
 	"github.com/yaklang/javajive/internal/memfile"
@@ -877,6 +878,12 @@ func (z *ZipFS) readArchiveFileBounded(f *zip.File, extraContext ...context.Cont
 	return ReadArchiveStream(ctx, stream, f.UncompressedSize64, z.budget, z.limits)
 }
 
+var archiveReadChunkPool = sync.Pool{
+	New: func() any {
+		return new([32 * 1024]byte)
+	},
+}
+
 // ReadArchiveStream reads decompressed bytes from r.
 // headerUncompressed may early-reject when greater than MaxArchiveEntryBytes,
 // but a lying-small header is still caught by counting actual bytes.
@@ -918,7 +925,9 @@ func ReadArchiveStream(ctx context.Context, r io.Reader, headerUncompressed uint
 	}
 
 	var buf bytes.Buffer
-	chunk := make([]byte, 32*1024)
+	chunkBuf := archiveReadChunkPool.Get().(*[32 * 1024]byte)
+	defer archiveReadChunkPool.Put(chunkBuf)
+	chunk := chunkBuf[:]
 	var running int64
 	for {
 		if ctx != nil {

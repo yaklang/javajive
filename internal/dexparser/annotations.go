@@ -7,6 +7,8 @@ import (
 	"github.com/yaklang/javajive/dex2jar/model"
 )
 
+const annotationIndexMapThreshold = 8
+
 // parseAnnotationDirectory decodes the annotation_directory_item of one class
 // and attaches every annotation set to the class model. Structure, ownership
 // and index ranges are validated; translation to JVM attributes happens during
@@ -36,15 +38,23 @@ func (p *parser) parseAnnotationDirectory(off uint32, c *model.Class) error {
 	}
 	cursor := pos + 16
 	if fieldsSize > 0 {
-		c.FieldAnnotationIndex = make(map[uint32]int, fieldsSize)
+		if fieldsSize > annotationIndexMapThreshold {
+			c.FieldAnnotationIndex = make(map[uint32]int, fieldsSize)
+		}
+		c.FieldAnnotations = make([]model.FieldAnnotation, 0, fieldsSize)
 	}
 	if methodsSize > 0 {
-		c.MethodAnnotationIndex = make(map[uint32]int, methodsSize)
+		if methodsSize > annotationIndexMapThreshold {
+			c.MethodAnnotationIndex = make(map[uint32]int, methodsSize)
+		}
+		c.MethodAnnotations = make([]model.MethodAnnotation, 0, methodsSize)
 	}
 	if parametersSize > 0 {
-		c.ParameterAnnotationIndex = make(map[uint32]int, parametersSize)
+		if parametersSize > annotationIndexMapThreshold {
+			c.ParameterAnnotationIndex = make(map[uint32]int, parametersSize)
+		}
+		c.ParameterAnnotations = make([]model.ParameterAnnotation, 0, parametersSize)
 	}
-	seenFields := make(map[uint32]bool, fieldsSize)
 	for i := uint32(0); i < fieldsSize; i++ {
 		fieldIdx := binary.LittleEndian.Uint32(p.data[cursor : cursor+4])
 		setOff := binary.LittleEndian.Uint32(p.data[cursor+4 : cursor+8])
@@ -52,18 +62,26 @@ func (p *parser) parseAnnotationDirectory(off uint32, c *model.Class) error {
 		if fieldIdx >= uint32(len(p.file.Fields)) {
 			return p.fail(cursor-8, "annotations_directory field", "field_idx=%d out of range", fieldIdx)
 		}
-		if seenFields[fieldIdx] {
-			return p.fail(cursor-8, "annotations_directory field", "duplicate field_idx=%d", fieldIdx)
+		if c.FieldAnnotationIndex != nil {
+			if _, dup := c.FieldAnnotationIndex[fieldIdx]; dup {
+				return p.fail(cursor-8, "annotations_directory field", "duplicate field_idx=%d", fieldIdx)
+			}
+		} else {
+			for j := range c.FieldAnnotations {
+				if c.FieldAnnotations[j].FieldIndex == fieldIdx {
+					return p.fail(cursor-8, "annotations_directory field", "duplicate field_idx=%d", fieldIdx)
+				}
+			}
 		}
-		seenFields[fieldIdx] = true
 		annotations, err := p.annotationSet(setOff)
 		if err != nil {
 			return err
 		}
-		c.FieldAnnotationIndex[fieldIdx] = len(c.FieldAnnotations)
+		if c.FieldAnnotationIndex != nil {
+			c.FieldAnnotationIndex[fieldIdx] = len(c.FieldAnnotations)
+		}
 		c.FieldAnnotations = append(c.FieldAnnotations, model.FieldAnnotation{FieldIndex: fieldIdx, Annotations: annotations})
 	}
-	seenMethods := make(map[uint32]bool, methodsSize)
 	for i := uint32(0); i < methodsSize; i++ {
 		methodIdx := binary.LittleEndian.Uint32(p.data[cursor : cursor+4])
 		setOff := binary.LittleEndian.Uint32(p.data[cursor+4 : cursor+8])
@@ -71,18 +89,26 @@ func (p *parser) parseAnnotationDirectory(off uint32, c *model.Class) error {
 		if methodIdx >= uint32(len(p.file.Methods)) {
 			return p.fail(cursor-8, "annotations_directory method", "method_idx=%d out of range", methodIdx)
 		}
-		if seenMethods[methodIdx] {
-			return p.fail(cursor-8, "annotations_directory method", "duplicate method_idx=%d", methodIdx)
+		if c.MethodAnnotationIndex != nil {
+			if _, dup := c.MethodAnnotationIndex[methodIdx]; dup {
+				return p.fail(cursor-8, "annotations_directory method", "duplicate method_idx=%d", methodIdx)
+			}
+		} else {
+			for j := range c.MethodAnnotations {
+				if c.MethodAnnotations[j].MethodIndex == methodIdx {
+					return p.fail(cursor-8, "annotations_directory method", "duplicate method_idx=%d", methodIdx)
+				}
+			}
 		}
-		seenMethods[methodIdx] = true
 		annotations, err := p.annotationSet(setOff)
 		if err != nil {
 			return err
 		}
-		c.MethodAnnotationIndex[methodIdx] = len(c.MethodAnnotations)
+		if c.MethodAnnotationIndex != nil {
+			c.MethodAnnotationIndex[methodIdx] = len(c.MethodAnnotations)
+		}
 		c.MethodAnnotations = append(c.MethodAnnotations, model.MethodAnnotation{MethodIndex: methodIdx, Annotations: annotations})
 	}
-	seenParameters := make(map[uint32]bool, parametersSize)
 	for i := uint32(0); i < parametersSize; i++ {
 		methodIdx := binary.LittleEndian.Uint32(p.data[cursor : cursor+4])
 		setOff := binary.LittleEndian.Uint32(p.data[cursor+4 : cursor+8])
@@ -90,15 +116,24 @@ func (p *parser) parseAnnotationDirectory(off uint32, c *model.Class) error {
 		if methodIdx >= uint32(len(p.file.Methods)) {
 			return p.fail(cursor-8, "annotations_directory parameter", "method_idx=%d out of range", methodIdx)
 		}
-		if seenParameters[methodIdx] {
-			return p.fail(cursor-8, "annotations_directory parameter", "duplicate method_idx=%d", methodIdx)
+		if c.ParameterAnnotationIndex != nil {
+			if _, dup := c.ParameterAnnotationIndex[methodIdx]; dup {
+				return p.fail(cursor-8, "annotations_directory parameter", "duplicate method_idx=%d", methodIdx)
+			}
+		} else {
+			for j := range c.ParameterAnnotations {
+				if c.ParameterAnnotations[j].MethodIndex == methodIdx {
+					return p.fail(cursor-8, "annotations_directory parameter", "duplicate method_idx=%d", methodIdx)
+				}
+			}
 		}
-		seenParameters[methodIdx] = true
 		parameters, err := p.annotationRefList(setOff)
 		if err != nil {
 			return err
 		}
-		c.ParameterAnnotationIndex[methodIdx] = len(c.ParameterAnnotations)
+		if c.ParameterAnnotationIndex != nil {
+			c.ParameterAnnotationIndex[methodIdx] = len(c.ParameterAnnotations)
+		}
 		c.ParameterAnnotations = append(c.ParameterAnnotations, model.ParameterAnnotation{MethodIndex: methodIdx, Parameters: parameters})
 	}
 	return nil
@@ -107,6 +142,9 @@ func (p *parser) parseAnnotationDirectory(off uint32, c *model.Class) error {
 // annotationRefList decodes one annotation_set_ref_list_item: a list of
 // annotation sets, one per declared parameter.
 func (p *parser) annotationRefList(off uint32) ([][]model.Annotation, error) {
+	if cached, ok := p.annotationRefListCache[off]; ok {
+		return cached, nil
+	}
 	if err := p.rangeCheck(off, 4, "annotation_set_ref_list"); err != nil {
 		return nil, err
 	}
@@ -117,15 +155,23 @@ func (p *parser) annotationRefList(off uint32) ([][]model.Annotation, error) {
 	if err := p.rangeCheck(off+4, size*4, "annotation_set_ref_list"); err != nil {
 		return nil, err
 	}
-	sets := make([][]model.Annotation, size)
-	for i := range sets {
-		setOff := binary.LittleEndian.Uint32(p.data[int(off)+4+i*4 : int(off)+8+i*4])
-		annotations, err := p.annotationSet(setOff)
-		if err != nil {
-			return nil, err
+	var sets [][]model.Annotation
+	if size > 0 {
+		sets = make([][]model.Annotation, size)
+		for i := range sets {
+			setOff := binary.LittleEndian.Uint32(p.data[int(off)+4+i*4 : int(off)+8+i*4])
+			annotations, err := p.annotationSet(setOff)
+			if err != nil {
+				return nil, err
+			}
+			sets[i] = annotations
 		}
-		sets[i] = annotations
+		sets = sets[:size:size]
 	}
+	if p.annotationRefListCache == nil {
+		p.annotationRefListCache = make(map[uint32][][]model.Annotation)
+	}
+	p.annotationRefListCache[off] = sets
 	return sets, nil
 }
 
@@ -133,6 +179,9 @@ func (p *parser) annotationRefList(off uint32) ([][]model.Annotation, error) {
 func (p *parser) annotationSet(off uint32) ([]model.Annotation, error) {
 	if off == 0 {
 		return nil, nil
+	}
+	if cached, ok := p.annotationSetCache[off]; ok {
+		return cached, nil
 	}
 	if err := p.rangeCheck(off, 4, "annotation_set"); err != nil {
 		return nil, err
@@ -144,20 +193,31 @@ func (p *parser) annotationSet(off uint32) ([]model.Annotation, error) {
 	if err := p.rangeCheck(off+4, size*4, "annotation_set"); err != nil {
 		return nil, err
 	}
-	annotations := make([]model.Annotation, size)
-	for i := range annotations {
-		itemOff := binary.LittleEndian.Uint32(p.data[int(off)+4+i*4 : int(off)+8+i*4])
-		annotation, err := p.annotationItem(itemOff)
-		if err != nil {
-			return nil, err
+	var annotations []model.Annotation
+	if size > 0 {
+		annotations = make([]model.Annotation, size)
+		for i := range annotations {
+			itemOff := binary.LittleEndian.Uint32(p.data[int(off)+4+i*4 : int(off)+8+i*4])
+			annotation, err := p.annotationItem(itemOff)
+			if err != nil {
+				return nil, err
+			}
+			annotations[i] = annotation
 		}
-		annotations[i] = annotation
+		annotations = annotations[:size:size]
 	}
+	if p.annotationSetCache == nil {
+		p.annotationSetCache = make(map[uint32][]model.Annotation)
+	}
+	p.annotationSetCache[off] = annotations
 	return annotations, nil
 }
 
 // annotationItem decodes one annotation_item.
 func (p *parser) annotationItem(off uint32) (model.Annotation, error) {
+	if cached, ok := p.annotationItemCache[off]; ok {
+		return cached, nil
+	}
 	if err := p.rangeCheck(off, 1, "annotation_item"); err != nil {
 		return model.Annotation{}, err
 	}
@@ -170,7 +230,12 @@ func (p *parser) annotationItem(off uint32) (model.Annotation, error) {
 	if err != nil {
 		return model.Annotation{}, err
 	}
-	return model.Annotation{Visibility: visibility, Type: encoded.Type, Elements: encoded.Elements}, nil
+	ann := model.Annotation{Visibility: visibility, Type: encoded.Type, Elements: encoded.Elements}
+	if p.annotationItemCache == nil {
+		p.annotationItemCache = make(map[uint32]model.Annotation)
+	}
+	p.annotationItemCache[off] = ann
+	return ann, nil
 }
 
 // systemAnnotationPrefix marks DEX system annotations.
@@ -268,10 +333,23 @@ func (p *parser) stringArrayElement(annotation model.Annotation, name, field str
 // translateSystemAnnotations folds DEX system annotations into class metadata
 // that the classfile can express.
 func (p *parser) translateSystemAnnotations(c *model.Class) error {
-	kept := c.Annotations[:0]
+	hasSystem := false
 	for _, annotation := range c.Annotations {
+		if isSystemAnnotation(annotation) {
+			hasSystem = true
+			break
+		}
+	}
+	if !hasSystem {
+		return nil
+	}
+	var kept []model.Annotation
+	dropped := false
+	for i, annotation := range c.Annotations {
 		if !isSystemAnnotation(annotation) {
-			kept = append(kept, annotation)
+			if dropped {
+				kept = append(kept, annotation)
+			}
 			continue
 		}
 		switch annotation.Type {
@@ -328,10 +406,22 @@ func (p *parser) translateSystemAnnotations(c *model.Class) error {
 		case "Ldalvik/annotation/NestHost;", "Ldalvik/annotation/NestMembers;",
 			"Ldalvik/annotation/Record;", "Ldalvik/annotation/PermittedSubclasses;":
 			// Keep the encoded elements with their owning file's index tables.
-			kept = append(kept, annotation)
+			if dropped {
+				kept = append(kept, annotation)
+			}
+			continue
+		}
+		if !dropped {
+			dropped = true
+			if i > 0 {
+				kept = make([]model.Annotation, 0, len(c.Annotations)-1)
+				kept = append(kept, c.Annotations[:i]...)
+			}
 		}
 	}
-	c.Annotations = kept
+	if dropped {
+		c.Annotations = kept
+	}
 	return nil
 }
 
@@ -460,7 +550,11 @@ func protoDescriptor(proto model.Proto) (string, error) {
 }
 
 func (p *parser) checkAnnotationMethodMembership() error {
-	for _, class := range p.file.Classes {
+	for ci := range p.file.Classes {
+		class := &p.file.Classes[ci]
+		if len(class.MethodAnnotations) == 0 && len(class.ParameterAnnotations) == 0 {
+			continue
+		}
 		owned := make(map[uint32]bool, len(class.DirectMethods)+len(class.VirtualMethods))
 		for index := range class.DirectMethods {
 			owned[class.DirectMethods[index].MethodIndex] = true

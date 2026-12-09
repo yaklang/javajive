@@ -9,7 +9,7 @@ func (z *JarFS) nativeMemberOriginalSourceOwner(obj *ClassObject) (string, bool)
 		return "", false
 	}
 
-	owner, _, _, member := originalMemberOwner(obj)
+	owner, _, _, member := z.originalMemberOwnerCached(obj)
 	if anonymousOwner, _, anonymous := originalAnonymousOwner(obj); anonymous {
 		reader := z.nativeMemberReader(obj)
 		var known bool

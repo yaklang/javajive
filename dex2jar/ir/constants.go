@@ -6,9 +6,17 @@ import (
 	"github.com/yaklang/javajive/dex2jar/model"
 )
 
+// demandState is a compact 8-byte pointer-free backward category demand:
+// constant refinement never depends on reference descriptors, so dropping
+// Descriptor avoids heap pointer scanning and shrinks demandSlab 4x.
 type demandState struct {
-	single Category
-	mask   uint8
+	allocation uint32
+	kind       CategoryKind
+	mask       uint8
+}
+
+func (d demandState) category() Category {
+	return Category{Kind: d.kind, Allocation: d.allocation}
 }
 
 func zeroMaskBit(kind CategoryKind) uint8 {
@@ -40,60 +48,164 @@ func demandSlicesEqual(left, right []demandState) bool {
 	return true
 }
 
+type constantRefineScratch struct {
+	demandSlab          []demandState
+	demandIn            [][]demandState
+	protectedHandlers   [][]int
+	exceptionEdge       []map[int]bool
+	protBlocksOfHandler [][]int
+	inQueue             []bool
+	worklist            []int
+	demands             []demandState
+	polyMasks           []uint8
+}
+
+func (s *constantRefineScratch) prepare(method *Method, registers int) {
+	numBlocks := len(method.Blocks)
+	needDemand := numBlocks * registers
+	if cap(s.demandSlab) >= needDemand {
+		s.demandSlab = s.demandSlab[:needDemand]
+		clear(s.demandSlab)
+	} else {
+		s.demandSlab = make([]demandState, needDemand)
+	}
+	if cap(s.demandIn) >= numBlocks {
+		s.demandIn = s.demandIn[:numBlocks]
+	} else {
+		s.demandIn = make([][]demandState, numBlocks)
+	}
+	for index := range s.demandIn {
+		s.demandIn[index] = s.demandSlab[index*registers : (index+1)*registers]
+	}
+	hasProtected := false
+	for handler := range method.Blocks {
+		if len(method.Blocks[handler].Protected) > 0 {
+			hasProtected = true
+			break
+		}
+	}
+	s.protectedHandlers = nil
+	s.exceptionEdge = nil
+	s.protBlocksOfHandler = nil
+	if hasProtected {
+		protectedHandlers := make([][]int, len(method.Instructions))
+		blockOf := method.blockByInstruction
+		exceptionEdge := make([]map[int]bool, numBlocks)
+		protBlocksOfHandler := make([][]int, numBlocks)
+		for handler := range method.Blocks {
+			var seenProt map[int]bool
+			for _, instructionIndex := range method.Blocks[handler].Protected {
+				protectedHandlers[instructionIndex] = append(protectedHandlers[instructionIndex], handler)
+				blockIndex := blockOf[instructionIndex]
+				if exceptionEdge[blockIndex] == nil {
+					exceptionEdge[blockIndex] = make(map[int]bool)
+				}
+				exceptionEdge[blockIndex][handler] = true
+				if seenProt == nil {
+					seenProt = make(map[int]bool)
+				}
+				if !seenProt[blockIndex] {
+					seenProt[blockIndex] = true
+					protBlocksOfHandler[handler] = append(protBlocksOfHandler[handler], blockIndex)
+				}
+			}
+		}
+		s.protectedHandlers = protectedHandlers
+		s.exceptionEdge = exceptionEdge
+		s.protBlocksOfHandler = protBlocksOfHandler
+	}
+	if cap(s.inQueue) >= numBlocks {
+		s.inQueue = s.inQueue[:numBlocks]
+		clear(s.inQueue)
+	} else {
+		s.inQueue = make([]bool, numBlocks)
+	}
+	if cap(s.worklist) < numBlocks {
+		s.worklist = make([]int, 0, numBlocks)
+	} else {
+		s.worklist = s.worklist[:0]
+	}
+	if cap(s.demands) >= registers {
+		s.demands = s.demands[:registers]
+		clear(s.demands)
+	} else {
+		s.demands = make([]demandState, registers)
+	}
+	if cap(s.polyMasks) >= registers {
+		s.polyMasks = s.polyMasks[:registers]
+		clear(s.polyMasks)
+	} else {
+		s.polyMasks = make([]uint8, registers)
+	}
+}
+
+func (s *constantRefineScratch) resetForPool() {
+	if cap(s.demandSlab) > maxPooledIREntrySlab {
+		s.demandSlab = nil
+	} else {
+		clear(s.demandSlab)
+		s.demandSlab = s.demandSlab[:0]
+	}
+	if cap(s.demandIn) > maxPooledIRBlocks {
+		s.demandIn = nil
+	} else {
+		clear(s.demandIn)
+		s.demandIn = s.demandIn[:0]
+	}
+	s.protectedHandlers = nil
+	s.exceptionEdge = nil
+	s.protBlocksOfHandler = nil
+	if cap(s.inQueue) > maxPooledIRBlocks {
+		s.inQueue = nil
+	} else {
+		s.inQueue = s.inQueue[:0]
+	}
+	if cap(s.worklist) > maxPooledIRBlocks {
+		s.worklist = nil
+	} else {
+		s.worklist = s.worklist[:0]
+	}
+	if cap(s.demands) > maxPooledIRBlocks {
+		s.demands = nil
+	} else {
+		clear(s.demands)
+		s.demands = s.demands[:0]
+	}
+	if cap(s.polyMasks) > maxPooledIRBlocks {
+		s.polyMasks = nil
+	} else {
+		s.polyMasks = s.polyMasks[:0]
+	}
+}
+
 // refineConstants propagates the categories demanded at use sites backwards to
 // constant definitions. DEX constants carry raw bits, so only this backward
 // pass can tell a long constant from a double constant (or an int from a float,
 // or a polymorphic zero constant shared across int/float/reference uses).
-func refineConstants(method *Method, file *model.File) (bool, error) {
+func refineConstants(method *Method, file *model.File, scratch *constantRefineScratch) (bool, error) {
 	registers := int(method.Code.RegistersSize)
 	numBlocks := len(method.Blocks)
-	demandSlab := make([]demandState, numBlocks*registers)
-	demandIn := make([][]demandState, numBlocks)
-	for index := range demandIn {
-		demandIn[index] = demandSlab[index*registers : (index+1)*registers]
-	}
+	clear(scratch.demandSlab)
+	demandIn := scratch.demandIn
 	// Exception edges carry the demand observed at the protected instruction, not
 	// at the end of the protected block, so they are injected at the instruction
 	// during the reverse walk instead of joined from the block exit.
-	protectedHandlers := make([][]int, len(method.Instructions))
-	blockOf := make([]int, len(method.Instructions))
-	for blockIndex := range method.Blocks {
-		for _, instructionIndex := range method.Blocks[blockIndex].Instructions {
-			blockOf[instructionIndex] = blockIndex
-		}
-	}
-	exceptionEdge := make([]map[int]bool, numBlocks)
+	protectedHandlers := scratch.protectedHandlers
+	exceptionEdge := scratch.exceptionEdge
 	// Reverse dependency: when a handler's demandIn changes, re-queue every
 	// block containing a protected instruction that dispatches to it.
-	protBlocksOfHandler := make([][]int, numBlocks)
-	for handler := range method.Blocks {
-		var seenProt map[int]bool
-		for _, instructionIndex := range method.Blocks[handler].Protected {
-			protectedHandlers[instructionIndex] = append(protectedHandlers[instructionIndex], handler)
-			blockIndex := blockOf[instructionIndex]
-			if exceptionEdge[blockIndex] == nil {
-				exceptionEdge[blockIndex] = make(map[int]bool)
-			}
-			exceptionEdge[blockIndex][handler] = true
-			if seenProt == nil {
-				seenProt = make(map[int]bool)
-			}
-			if !seenProt[blockIndex] {
-				seenProt[blockIndex] = true
-				protBlocksOfHandler[handler] = append(protBlocksOfHandler[handler], blockIndex)
-			}
-		}
-	}
+	protBlocksOfHandler := scratch.protBlocksOfHandler
 	changed := false
-	polyMasks := make([]uint8, registers)
+	polyMasks := scratch.polyMasks
+	clear(polyMasks)
 	anyPoly := false
-	demands := make([]demandState, registers)
+	demands := scratch.demands
 
 	processBlock := func(blockIndex int, collect bool) error {
 		clear(demands)
 		// The demand leaving a block is the join of every successor entry.
 		for _, successor := range method.Blocks[blockIndex].Successors {
-			if exceptionEdge[blockIndex][successor] {
+			if exceptionEdge != nil && exceptionEdge[blockIndex][successor] {
 				continue
 			}
 			succIn := demandIn[successor]
@@ -122,7 +234,7 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 				if err := joinDemandState(&demands[instruction.Regs[1]], carry); err != nil {
 					return diagnostic(method.Context, instruction, "", fmt.Errorf("v%d: %w", instruction.Regs[1], err))
 				}
-				if carry.single.Kind == Unknown {
+				if carry.kind == Unknown {
 					srcCat := method.CategoryAt(index, instruction.Regs[1])
 					switch srcCat.Kind {
 					case Int, Float, Long, Double, Reference:
@@ -138,19 +250,21 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 					}
 				}
 			}
-			for _, handler := range protectedHandlers[index] {
-				hIn := demandIn[handler]
-				for register := 0; register < registers; register++ {
-					demand := hIn[register]
-					if demand.single.Kind == Unknown {
-						continue
-					}
-					if err := joinDemandState(&demands[register], demand); err != nil {
-						return diagnostic(method.Context, instruction, "", fmt.Errorf("v%d: %w", register, err))
+			if protectedHandlers != nil {
+				for _, handler := range protectedHandlers[index] {
+					hIn := demandIn[handler]
+					for register := 0; register < registers; register++ {
+						demand := hIn[register]
+						if demand.kind == Unknown {
+							continue
+						}
+						if err := joinDemandState(&demands[register], demand); err != nil {
+							return diagnostic(method.Context, instruction, "", fmt.Errorf("v%d: %w", register, err))
+						}
 					}
 				}
 			}
-			if defined && carry.single.Kind != Unknown {
+			if defined && carry.kind != Unknown {
 				if collect && (carry.isPolyZero() || definition.Category.Allocation == PolyZeroAllocation && carry.mask != 0) {
 					if method.PolyZeroDefinitions == nil {
 						method.PolyZeroDefinitions = make(map[int]uint8)
@@ -184,7 +298,7 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 						polyMasks[definition.Register] |= carry.mask
 						anyPoly = true
 					} else {
-						resolved, err := resolveConstant(definition.Category, carry.single)
+						resolved, err := resolveConstant(definition.Category, carry.category())
 						if err != nil {
 							return diagnostic(method.Context, instruction, "", err)
 						}
@@ -206,8 +320,9 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 
 	// Converge demandIn using a backward dirty worklist with zero per-step
 	// slice allocations.
-	inQueue := make([]bool, numBlocks)
-	worklist := make([]int, 0, numBlocks)
+	inQueue := scratch.inQueue
+	clear(inQueue)
+	worklist := scratch.worklist[:0]
 	for blockIndex := numBlocks - 1; blockIndex >= 0; blockIndex-- {
 		inQueue[blockIndex] = true
 		worklist = append(worklist, blockIndex)
@@ -233,14 +348,17 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 					worklist = append(worklist, pred)
 				}
 			}
-			for _, protBlock := range protBlocksOfHandler[blockIndex] {
-				if !inQueue[protBlock] {
-					inQueue[protBlock] = true
-					worklist = append(worklist, protBlock)
+			if protBlocksOfHandler != nil {
+				for _, protBlock := range protBlocksOfHandler[blockIndex] {
+					if !inQueue[protBlock] {
+						inQueue[protBlock] = true
+						worklist = append(worklist, protBlock)
+					}
 				}
 			}
 		}
 	}
+	scratch.worklist = worklist[:0]
 	// One final sweep over the converged demandIn to collect polymorphic zero
 	// masks and refined constant kinds cleanly.
 	method.PolyZeroDefinitions = nil
@@ -258,7 +376,9 @@ func refineConstants(method *Method, file *model.File) (bool, error) {
 		}
 	}
 	if anyPoly {
-		method.PolyZeroRegisters = polyMasks
+		out := make([]uint8, registers)
+		copy(out, polyMasks)
+		method.PolyZeroRegisters = out
 	} else {
 		method.PolyZeroRegisters = nil
 	}
@@ -270,9 +390,11 @@ func joinDemand(slot *demandState, category Category) error {
 	if category.Kind == Unknown {
 		return nil
 	}
+	category.Descriptor = ""
 	bit := zeroMaskBit(category.Kind)
-	if slot.single.Kind == Unknown {
-		slot.single = category
+	if slot.kind == Unknown {
+		slot.kind = category.Kind
+		slot.allocation = category.Allocation
 		slot.mask = bit
 		return nil
 	}
@@ -284,18 +406,20 @@ func joinDemand(slot *demandState, category Category) error {
 		if category.Kind == Null {
 			return nil
 		}
-		return fmt.Errorf("incompatible constant categories %s and %s", slot.single.Kind, category.Kind)
+		return fmt.Errorf("incompatible constant categories %s and %s", slot.kind, category.Kind)
 	}
-	if bit != 0 && slot.mask != 0 && slot.single.Kind != category.Kind {
+	if bit != 0 && slot.mask != 0 && slot.kind != category.Kind {
 		slot.mask |= bit
-		slot.single = Category{Kind: Null, Allocation: PolyZeroAllocation}
+		slot.kind = Null
+		slot.allocation = PolyZeroAllocation
 		return nil
 	}
-	merged, _, err := mergeCategory(slot.single, category)
+	merged, _, err := mergeCategory(slot.category(), category)
 	if err != nil {
 		return err
 	}
-	slot.single = merged
+	slot.kind = merged.Kind
+	slot.allocation = merged.Allocation
 	if mergedBit := zeroMaskBit(merged.Kind); mergedBit != 0 {
 		slot.mask |= mergedBit
 	}
@@ -303,25 +427,27 @@ func joinDemand(slot *demandState, category Category) error {
 }
 
 func joinDemandState(slot *demandState, incoming demandState) error {
-	if incoming.single.Kind == Unknown {
+	if incoming.kind == Unknown {
 		return nil
 	}
 	if !incoming.isPolyZero() {
-		return joinDemand(slot, incoming.single)
+		return joinDemand(slot, incoming.category())
 	}
-	if slot.single.Kind == Unknown || slot.single.Kind == Null {
+	if slot.kind == Unknown || slot.kind == Null {
 		*slot = demandState{
-			single: Category{Kind: Null, Allocation: PolyZeroAllocation},
-			mask:   slot.mask | incoming.mask,
+			kind:       Null,
+			allocation: PolyZeroAllocation,
+			mask:       slot.mask | incoming.mask,
 		}
 		return nil
 	}
 	if slot.mask != 0 {
 		slot.mask |= incoming.mask
-		slot.single = Category{Kind: Null, Allocation: PolyZeroAllocation}
+		slot.kind = Null
+		slot.allocation = PolyZeroAllocation
 		return nil
 	}
-	return fmt.Errorf("incompatible constant categories %s and %s", slot.single.Kind, incoming.single.Kind)
+	return fmt.Errorf("incompatible constant categories %s and %s", slot.kind, incoming.kind)
 }
 
 // resolveConstant turns an open constant category into the category its uses

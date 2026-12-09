@@ -96,6 +96,10 @@ func switchBodyHasOwnedBreak(body []statements.Statement, switchLabel string, di
 			if switchBodyHasOwnedBreak(s.Body, switchLabel, directlyInSwitch) {
 				return true
 			}
+		case *statements.LabeledBlockStatement:
+			if switchBodyHasOwnedBreak(s.Body, switchLabel, directlyInSwitch) {
+				return true
+			}
 		case *statements.SwitchStatement:
 			if switchLabel != "" {
 				for _, arm := range s.Cases {
@@ -931,6 +935,9 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		if k == node.MergeNode && (node.SwitchEmptyCaseMerge || node.SwitchEmptyDefaultMerge) {
 			return true
 		}
+		if !node.SwitchHasProvedMerge && k != nil && !slices.Contains(manager.DominatorMap[startSwitchNode], k) && !switchLabelsShareKnownOffset(v, valueToBodyOffset) {
+			return true
+		}
 		if switchTransferEntriesNeedOwnBody(k, v, valueToBodyOffset) {
 			return true
 		}
@@ -950,6 +957,10 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	// It is used after physical-order sorting to decide whether a non-last case actually FALLS THROUGH
 	// to the next case or EXITS the switch (and therefore needs an explicit `break`).
 	caseExitsMap := map[*statements.CaseItem][]*core.Node{}
+	// externalEmptyCase distinguishes an empty case whose direct CFG target lies
+	// outside the switch's dominated region (e.g. `case K: break;` jumping to an
+	// enclosing conditional's continuation) from a grouped-label alias (`startNode == nil`).
+	externalEmptyCase := map[*statements.CaseItem]bool{}
 	for _, v := range keyMap {
 		startNode := caseMap.GetMust(v)
 		caseItem := statements.NewCaseItem(int(v.Value), nil)
@@ -973,7 +984,7 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		// An empty default and explicit empty cases can share this same exit.
 		// Dropping default is safe, but the explicit labels still need a break
 		// or they would fall through to the next physical case body.
-		if !caseItem.IsDefault && (node.SwitchEmptyCaseMerge || node.SwitchEmptyDefaultMerge) && startNode == node.MergeNode {
+		if !caseItem.IsDefault && (node.SwitchEmptyCaseMerge || node.SwitchEmptyDefaultMerge || node.SwitchHasProvedMerge) && startNode == node.MergeNode {
 			caseItem.Body = []statements.Statement{statements.NewSourceTransferStatement("break", "")}
 			caseItems = append(caseItems, caseItem)
 			continue
@@ -984,12 +995,22 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		//var terminalIsEndNode bool
 		var sts []*core.Node
 		var caseExits []*core.Node
-		err := core.WalkGraph(startNode, func(node *core.Node) ([]*core.Node, error) {
-			if node == startNode {
-				if !slices.Contains(manager.DominatorMap[startSwitchNode], node) {
-					return nil, nil
-				}
+		if !slices.Contains(manager.DominatorMap[startSwitchNode], startNode) {
+			if !node.SwitchHasProvedMerge &&
+				!IsEndNode(startNode) &&
+				!startNode.IsCatchStart &&
+				startNode != startSwitchNode &&
+				!manager.ownsNode(startNode, startSwitchNode) &&
+				(manager.LoopRegionReducible || (!startNode.IsCircle && !startNode.IsInCircle)) {
+				endNodes = append(endNodes, startNode)
+				caseExits = append(caseExits, startNode)
+				externalEmptyCase[caseItem] = true
 			}
+			caseExitsMap[caseItem] = caseExits
+			caseItems = append(caseItems, caseItem)
+			continue
+		}
+		err := core.WalkGraph(startNode, func(node *core.Node) ([]*core.Node, error) {
 			sts = append(sts, node)
 			var next []*core.Node
 			for _, n := range node.Next {
@@ -1072,14 +1093,25 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	})
 	postTargets := NodeDeduplication(endNodes)
 	// When SwitchRewriter1 left this switch without a proved merge (e.g. only
-	// one arm exited normally after outer-switch labelled breaks were sealed),
-	// any non-last arm whose sole non-terminal CFG exit is the unique post-switch
-	// target must end with `break` rather than falling into the next physical case.
+	// one arm exited normally after outer-switch labelled breaks were sealed, or
+	// an empty case jumped directly to an enclosing conditional's continuation
+	// while all other arms terminated), any non-last arm whose sole non-terminal
+	// CFG exit is the unique post-switch target must end with `break` rather than
+	// falling into the next physical case.
 	if !node.SwitchHasProvedMerge && len(postTargets) == 1 {
 		postTarget := postTargets[0]
-		if _, isCaseStart := caseStartNodesMap[postTarget]; !isCaseStart {
+		_, isCaseStart := caseStartNodesMap[postTarget]
+		isDominatedCaseStart := isCaseStart && slices.Contains(manager.DominatorMap[startSwitchNode], postTarget)
+		if !isDominatedCaseStart && postTarget != startSwitchNode && !manager.ownsNode(postTarget, startSwitchNode) {
 			for idx, ci := range caseItems {
-				if idx == len(caseItems)-1 || len(ci.Body) == 0 || !bodyCompletesNormally(ci.Body) {
+				if idx == len(caseItems)-1 {
+					continue
+				}
+				if len(ci.Body) == 0 {
+					if !externalEmptyCase[ci] {
+						continue
+					}
+				} else if !bodyCompletesNormally(ci.Body) {
 					continue
 				}
 				exits := caseExitsMap[ci]
@@ -1149,6 +1181,22 @@ func switchTailReaches(m *RewriteManager, owner, tail, def *core.Node) bool {
 // transfer at each distinct (or unknown) entry; only a proved common bytecode
 // offset licenses ordinary label grouping. Do not duplicate arbitrary bodies,
 // rendered text, operand evaluations or source-emission receipts.
+func switchLabelsShareKnownOffset(labels []switchLabel, offsets map[switchLabel]int) bool {
+	if len(labels) < 2 {
+		return true
+	}
+	first, known := offsets[labels[0]]
+	if !known {
+		return false
+	}
+	for _, label := range labels[1:] {
+		if offset, ok := offsets[label]; !ok || offset != first {
+			return false
+		}
+	}
+	return true
+}
+
 func switchTransferEntriesNeedOwnBody(target *core.Node, labels []switchLabel, offsets map[switchLabel]int) bool {
 	if target == nil || len(labels) < 2 {
 		return false
@@ -1161,16 +1209,7 @@ func switchTransferEntriesNeedOwnBody(target *core.Node, labels []switchLabel, o
 	if !sealed || kind != "continue" && kind != "break" {
 		return false
 	}
-	first, known := offsets[labels[0]]
-	if !known {
-		return true
-	}
-	for _, label := range labels[1:] {
-		if offset, known := offsets[label]; !known || offset != first {
-			return true
-		}
-	}
-	return false
+	return !switchLabelsShareKnownOffset(labels, offsets)
 }
 
 // switchLabel's discriminator is outside the int32 value domain. No legal case

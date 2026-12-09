@@ -56,8 +56,8 @@ func TestChargeLimitAndRollback(t *testing.T) {
 func TestChargeOverflowDoesNotWrap(t *testing.T) {
 	b := New(context.Background(), Limits{})
 	b.mu.Lock()
-	b.used[CounterGraphEdges] = math.MaxInt64 - 1
-	b.used[CounterRequestWork] = math.MaxInt64 - 1
+	b.setUsedLocked(CounterGraphEdges, math.MaxInt64-1)
+	b.setUsedLocked(CounterRequestWork, math.MaxInt64-1)
 	b.mu.Unlock()
 	if err := b.Charge(CounterGraphEdges, 2); err == nil {
 		t.Fatal("overflow bypassed")
@@ -145,7 +145,7 @@ func TestValidateNegative(t *testing.T) {
 func TestAnalysisUpdatesKind(t *testing.T) {
 	b := New(context.Background(), Limits{})
 	b.mu.Lock()
-	b.used[CounterAnalysisUpdates] = math.MaxInt64
+	b.setUsedLocked(CounterAnalysisUpdates, math.MaxInt64)
 	b.mu.Unlock()
 	err := b.Charge(CounterAnalysisUpdates, 1)
 	var e *Error

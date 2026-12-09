@@ -247,12 +247,17 @@ func lexicalMethodErasure(ctx *class_context.ClassContext, owner, sig string) (s
 		return "", false
 	}
 	if len(ctx.LexicalTypeParamSignatures) == 0 {
+		if erased, ok, hit := ctx.LookupLexicalMethodErasure(owner, sig, ""); hit {
+			return erased, ok
+		}
 		erased, _, ok := types.EraseLexicalOwnerMethodSignatureWithThrows([]string{owner}, sig)
+		ctx.StoreLexicalMethodErasure(owner, sig, "", erased, ok)
 		return erased, ok
 	}
 	var scopes []types.LexicalTypeScope
 	// Context stores the nearest binder first. Erasure builds its environment
 	// from the outside in, retaining the declaration scope of dependent bounds.
+	canCache := true
 	for _, scope := range append([]string{owner}, ctx.LexicalTypeParamSignatures...) {
 		if scope == "" || slices.ContainsFunc(scopes, func(s types.LexicalTypeScope) bool { return s.Signature == scope }) {
 			continue
@@ -260,9 +265,28 @@ func lexicalMethodErasure(ctx *class_context.ClassContext, owner, sig string) (s
 		if len(scope) > 65535 || !erasedResultSignatureWork(ctx, scope, "") {
 			return "", false
 		}
+		if strings.IndexByte(scope, 0) >= 0 {
+			canCache = false
+		}
 		scopes = append(scopes, types.LexicalTypeScope{Signature: scope, Method: strings.Contains(scope, "(")})
 	}
 	slices.Reverse(scopes)
+	if canCache && len(scopes) > 0 {
+		var keyBuilder strings.Builder
+		for i, s := range scopes {
+			if i > 0 {
+				keyBuilder.WriteByte(0)
+			}
+			keyBuilder.WriteString(s.Signature)
+		}
+		scopesKey := keyBuilder.String()
+		if erased, ok, hit := ctx.LookupLexicalMethodErasure(owner, sig, scopesKey); hit {
+			return erased, ok
+		}
+		erased, _, ok := types.EraseLexicalScopedMethodSignatureWithThrows(scopes, sig)
+		ctx.StoreLexicalMethodErasure(owner, sig, scopesKey, erased, ok)
+		return erased, ok
+	}
 	erased, _, ok := types.EraseLexicalScopedMethodSignatureWithThrows(scopes, sig)
 	return erased, ok
 }
@@ -356,9 +380,7 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 			sig = ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor)
 		}
 		if sig == "" {
-			var methods map[string]string
-			owner, methods, _ = invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
-			sig = methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+			owner, sig, _, _ = invocationMethodSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
 		}
 		if methodSignatureAgrees(ctx, owner, sig, f.Descriptor) {
 			_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
@@ -390,11 +412,11 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 	if ctx.SiblingClassSig == nil && ctx.InvocationMetadata == nil {
 		return nil, nil, nil, declaration
 	}
-	ownerSig, ownerMethods, known := invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
+	ownerSig, sig, declared, known := invocationMethodSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
 	if !known {
 		return nil, nil, nil, declaration
 	}
-	if sig, declared := ownerMethods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]; declared {
+	if declared {
 		if !methodSignatureAgrees(ctx, ownerSig, sig, f.Descriptor) {
 			return nil, nil, nil, declaration
 		}
@@ -702,8 +724,7 @@ func (f *FunctionCallExpression) erasedCallerArgumentAgrees(i int, bound types.J
 	if planned == nil || !reflect.DeepEqual(planned.RawType(), bound.RawType()) {
 		return false
 	}
-	owner, methods, known := invocationSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"))
-	signature := methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+	owner, signature, _, known := invocationMethodSignatureEvidence(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
 	if sameErasureClassName(f.ClassName, ctx.ClassName) {
 		owner, signature, known = ctx.ClassSig, ctx.MethodSignatureByDesc(f.FunctionName, f.Descriptor), true
 	}

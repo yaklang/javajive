@@ -5,8 +5,10 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
+	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -16,12 +18,42 @@ const (
 	jarParsedClassMaxEntryBytes   = 2 << 20
 )
 
+type parsedHashRecord struct {
+	sum   [32]byte
+	bytes int64
+}
+
+type parsedInnerRow struct {
+	parent string
+	simple string
+	flags  uint16
+	metaOK bool
+	count  int
+}
+
+type parsedInnerSummary struct {
+	validInnerTable bool
+	innerRowCount   int64
+	topLevelValid   bool
+	topLevelWork    int64
+	selfOwner       string
+	selfName        string
+	selfFlags       uint16
+	selfValid       bool
+	byBinary        map[string]parsedInnerRow
+}
+
 type jarParsedClassEntry struct {
-	raw     []byte
-	rawLen  int
-	present bool
-	valid   bool
-	obj     *ClassObject
+	raw         []byte
+	rawLen      int
+	present     bool
+	valid       bool
+	obj         *ClassObject
+	hash        [32]byte
+	hasHash     bool
+	cachedBytes int64
+	inOrder     bool
+	used        atomic.Uint32
 
 	bindingMu     sync.Mutex
 	bindingCached bool
@@ -37,6 +69,70 @@ type jarParsedClassEntry struct {
 	genSigCached  bool
 	genSigClass   string
 	genSigMethods map[string]string
+
+	innerMu      sync.Mutex
+	innerCached  bool
+	innerSummary *parsedInnerSummary
+}
+
+func touchParsedEntry(entry *jarParsedClassEntry) {
+	if entry != nil && entry.used.Load() == 0 {
+		entry.used.Store(1)
+	}
+}
+
+// evictParsedCacheLocked bounds parsedClassBytes and parsedClasses entry count
+// using second-chance Clock eviction over named entries (keeping frequently
+// referenced outer/base classes resident on large archives) with FIFO fallback
+// for standalone hash-only entries. Caller must hold z.parsedClassMu.Lock().
+func (z *JarFS) evictParsedCacheLocked(needBytes int64, needSlot bool) {
+	if needBytes > jarParsedClassCacheMaxBytes {
+		return
+	}
+	for (z.parsedClassBytes+needBytes > jarParsedClassCacheMaxBytes || (needSlot && len(z.parsedClasses) >= jarParsedClassCacheMaxEntries)) &&
+		(len(z.parsedOrder) > 0 || len(z.parsedHashOrder) > 0) {
+		if len(z.parsedOrder) > 0 {
+			if z.parsedClockHand >= len(z.parsedOrder) {
+				z.parsedClockHand = 0
+			}
+			key := z.parsedOrder[z.parsedClockHand]
+			entry := z.parsedClasses[key]
+			if entry == nil {
+				last := len(z.parsedOrder) - 1
+				z.parsedOrder[z.parsedClockHand] = z.parsedOrder[last]
+				z.parsedOrder[last] = ""
+				z.parsedOrder = z.parsedOrder[:last]
+				continue
+			}
+			if entry.used.Swap(0) != 0 {
+				z.parsedClockHand++
+				continue
+			}
+			delete(z.parsedClasses, key)
+			if entry.hasHash {
+				delete(z.parsedByHash, entry.hash)
+			}
+			z.parsedClassBytes -= entry.cachedBytes
+			if z.parsedClassBytes < 0 {
+				z.parsedClassBytes = 0
+			}
+			last := len(z.parsedOrder) - 1
+			z.parsedOrder[z.parsedClockHand] = z.parsedOrder[last]
+			z.parsedOrder[last] = ""
+			z.parsedOrder = z.parsedOrder[:last]
+			continue
+		}
+		rec := z.parsedHashOrder[0]
+		z.parsedHashOrder = z.parsedHashOrder[1:]
+		if len(z.parsedHashOrder) == 0 {
+			z.parsedHashOrder = nil
+		}
+		delete(z.parsedByHash, rec.sum)
+		z.parsedClassBytes -= rec.bytes
+		if z.parsedClassBytes < 0 {
+			z.parsedClassBytes = 0
+		}
+	}
 }
 
 // jarClassExists checks whether internalName maps to a physical class entry in
@@ -112,38 +208,79 @@ func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, r
 	if z.parsedClasses == nil {
 		z.parsedClasses = make(map[string]*jarParsedClassEntry)
 	}
-	if haveSum {
-		if z.parsedByHash == nil {
-			z.parsedByHash = make(map[[32]byte]*ClassObject)
-		}
-		if _, exists := z.parsedByHash[sum]; !exists && len(z.parsedByHash) < jarParsedClassCacheMaxEntries && z.parsedClassBytes+int64(rawLen) <= jarParsedClassCacheMaxBytes {
-			z.parsedByHash[sum] = obj
-		}
+	if haveSum && z.parsedByHash == nil {
+		z.parsedByHash = make(map[[32]byte]*ClassObject)
 	}
 	if existing, ok := z.parsedClasses[internalName]; ok {
-		if existing.obj == nil {
-			existing.obj = obj
-			existing.valid = true
-			existing.present = true
-			existing.rawLen = rawLen
+		touchParsedEntry(existing)
+		delta := int64(0)
+		if existing.raw == nil && len(raw) > 0 {
+			if existing.cachedBytes == 0 {
+				delta = int64(len(raw))
+			}
+		} else if existing.cachedBytes == 0 {
+			delta = int64(rawLen)
 		}
-		if existing.raw == nil && len(raw) > 0 && z.parsedClassBytes+int64(len(raw)) <= jarParsedClassCacheMaxBytes {
-			existing.raw = raw
-			z.parsedClassBytes += int64(len(raw))
+		if delta > 0 {
+			z.evictParsedCacheLocked(delta, false)
+			existing, ok = z.parsedClasses[internalName]
 		}
+		if ok {
+			if existing.obj == nil {
+				existing.obj = obj
+				existing.valid = true
+				existing.present = true
+				existing.rawLen = rawLen
+			}
+			if existing.raw == nil && len(raw) > 0 && z.parsedClassBytes+delta <= jarParsedClassCacheMaxBytes {
+				existing.raw = raw
+				if delta > 0 {
+					existing.cachedBytes += delta
+					z.parsedClassBytes += delta
+					delta = 0
+				}
+			} else if delta > 0 && z.parsedClassBytes+delta <= jarParsedClassCacheMaxBytes {
+				existing.cachedBytes += delta
+				z.parsedClassBytes += delta
+			}
+			if existing.cachedBytes > 0 && !existing.inOrder {
+				existing.inOrder = true
+				z.parsedOrder = append(z.parsedOrder, internalName)
+			}
+			if haveSum && !existing.hasHash {
+				if _, exists := z.parsedByHash[sum]; !exists && len(z.parsedByHash) < jarParsedClassCacheMaxEntries {
+					z.parsedByHash[sum] = obj
+					existing.hash = sum
+					existing.hasHash = true
+				}
+			}
+			return
+		}
+	}
+	need := int64(rawLen)
+	z.evictParsedCacheLocked(need, true)
+	if len(z.parsedClasses) >= jarParsedClassCacheMaxEntries || z.parsedClassBytes+need > jarParsedClassCacheMaxBytes {
 		return
 	}
-	if len(z.parsedClasses) >= jarParsedClassCacheMaxEntries || z.parsedClassBytes+int64(rawLen) > jarParsedClassCacheMaxBytes {
-		return
+	entry := &jarParsedClassEntry{
+		raw:         raw,
+		rawLen:      rawLen,
+		present:     true,
+		valid:       true,
+		obj:         obj,
+		cachedBytes: need,
+		inOrder:     true,
 	}
-	z.parsedClasses[internalName] = &jarParsedClassEntry{
-		raw:     raw,
-		rawLen:  rawLen,
-		present: true,
-		valid:   true,
-		obj:     obj,
+	if haveSum {
+		if _, exists := z.parsedByHash[sum]; !exists && len(z.parsedByHash) < jarParsedClassCacheMaxEntries {
+			z.parsedByHash[sum] = obj
+			entry.hash = sum
+			entry.hasHash = true
+		}
 	}
-	z.parsedClassBytes += int64(rawLen)
+	z.parsedClasses[internalName] = entry
+	z.parsedOrder = append(z.parsedOrder, internalName)
+	z.parsedClassBytes += need
 }
 
 func (z *JarFS) lookupParsedByHash(sum [32]byte) *ClassObject {
@@ -168,6 +305,7 @@ func (z *JarFS) lookupParsedByNameRaw(internalName string, data []byte) *ClassOb
 	entry := z.parsedClasses[internalName]
 	var obj *ClassObject
 	if entry != nil && entry.obj != nil && len(entry.raw) == len(data) && &entry.raw[0] == &data[0] {
+		touchParsedEntry(entry)
 		obj = entry.obj
 	}
 	z.parsedClassMu.RUnlock()
@@ -184,6 +322,7 @@ func (z *JarFS) attachParsedByNameRaw(internalName string, data []byte, obj *Cla
 		entry.valid = true
 		entry.present = true
 		entry.rawLen = len(data)
+		touchParsedEntry(entry)
 	}
 	z.parsedClassMu.Unlock()
 }
@@ -198,6 +337,9 @@ func (z *JarFS) cachedInvocationMetadata(internalName string, obj *ClassObject, 
 	z.parsedClassMu.RLock()
 	entry := z.parsedClasses[internalName]
 	matches := entry != nil && entry.obj == obj
+	if matches {
+		touchParsedEntry(entry)
+	}
 	z.parsedClassMu.RUnlock()
 	if !matches {
 		return build()
@@ -238,6 +380,9 @@ func (z *JarFS) cachedGenericDeclarationSignatures(internalName string, obj *Cla
 	z.parsedClassMu.RLock()
 	entry := z.parsedClasses[internalName]
 	matches := entry != nil && entry.obj == obj
+	if matches {
+		touchParsedEntry(entry)
+	}
 	z.parsedClassMu.RUnlock()
 	if !matches {
 		cs, ms, _ := build()
@@ -276,11 +421,14 @@ func (z *JarFS) storeParsedByHash(sum [32]byte, obj *ClassObject, rawLen int) {
 	if _, exists := z.parsedByHash[sum]; exists {
 		return
 	}
-	if len(z.parsedByHash) >= jarParsedClassCacheMaxEntries || z.parsedClassBytes+int64(rawLen) > jarParsedClassCacheMaxBytes {
+	need := int64(rawLen)
+	z.evictParsedCacheLocked(need, false)
+	if len(z.parsedByHash) >= jarParsedClassCacheMaxEntries || z.parsedClassBytes+need > jarParsedClassCacheMaxBytes {
 		return
 	}
 	z.parsedByHash[sum] = obj
-	z.parsedClassBytes += int64(rawLen)
+	z.parsedHashOrder = append(z.parsedHashOrder, parsedHashRecord{sum: sum, bytes: need})
+	z.parsedClassBytes += need
 }
 
 // readCachedSiblingRaw resolves sibling class raw bytes for enumSiblingResolver.
@@ -309,6 +457,9 @@ func (z *JarFS) readCachedSiblingRaw(internalName string) ([]byte, bool) {
 	if cached {
 		present = entry.present
 		cachedRaw = entry.raw
+		if present && len(cachedRaw) > 0 {
+			touchParsedEntry(entry)
+		}
 	}
 	z.parsedClassMu.RUnlock()
 	if cached {
@@ -335,20 +486,46 @@ func (z *JarFS) readCachedSiblingRaw(internalName string) ([]byte, bool) {
 		if z.parsedClasses == nil {
 			z.parsedClasses = make(map[string]*jarParsedClassEntry)
 		}
+		need := int64(len(raw))
 		if existing, ok := z.parsedClasses[internalName]; ok {
-			if len(existing.raw) == 0 && z.parsedClassBytes+int64(len(raw)) <= jarParsedClassCacheMaxBytes {
-				existing.raw = raw
-				existing.rawLen = len(raw)
-				existing.present = true
-				z.parsedClassBytes += int64(len(raw))
+			touchParsedEntry(existing)
+			if len(existing.raw) == 0 {
+				delta := int64(0)
+				if existing.cachedBytes == 0 {
+					delta = need
+				}
+				if delta > 0 {
+					z.evictParsedCacheLocked(delta, false)
+					existing, ok = z.parsedClasses[internalName]
+				}
+				if ok && len(existing.raw) == 0 && z.parsedClassBytes+delta <= jarParsedClassCacheMaxBytes {
+					existing.raw = raw
+					existing.rawLen = len(raw)
+					existing.present = true
+					if delta > 0 {
+						existing.cachedBytes += delta
+						z.parsedClassBytes += delta
+					}
+					if existing.cachedBytes > 0 && !existing.inOrder {
+						existing.inOrder = true
+						z.parsedOrder = append(z.parsedOrder, internalName)
+					}
+				}
 			}
-		} else if len(z.parsedClasses) < jarParsedClassCacheMaxEntries && z.parsedClassBytes+int64(len(raw)) <= jarParsedClassCacheMaxBytes {
-			z.parsedClasses[internalName] = &jarParsedClassEntry{
-				raw:     raw,
-				rawLen:  len(raw),
-				present: true,
+		} else {
+			z.evictParsedCacheLocked(need, true)
+			if len(z.parsedClasses) < jarParsedClassCacheMaxEntries && z.parsedClassBytes+need <= jarParsedClassCacheMaxBytes {
+				e := &jarParsedClassEntry{
+					raw:         raw,
+					rawLen:      len(raw),
+					present:     true,
+					cachedBytes: need,
+					inOrder:     true,
+				}
+				z.parsedClasses[internalName] = e
+				z.parsedOrder = append(z.parsedOrder, internalName)
+				z.parsedClassBytes += need
 			}
-			z.parsedClassBytes += int64(len(raw))
 		}
 		z.parsedClassMu.Unlock()
 	}
@@ -375,6 +552,9 @@ func (z *JarFS) loadCachedArchiveClass(internalName string, work *workbudget.Bud
 	var ePresent, eValid bool
 	if cached {
 		eObj, eRaw, eRawLen, ePresent, eValid = entry.obj, entry.raw, entry.rawLen, entry.present, entry.valid
+		if eObj != nil || len(eRaw) > 0 {
+			touchParsedEntry(entry)
+		}
 	}
 	z.parsedClassMu.RUnlock()
 	if cached && (!ePresent || eObj != nil || (ePresent && !eValid && eRaw == nil)) {
@@ -408,7 +588,7 @@ func (z *JarFS) loadCachedArchiveClass(internalName string, work *workbudget.Bud
 	if work != nil {
 		reader.Work = work
 	}
-	parsed, parseErr := reader.parseResolved(raw)
+	parsed, parseErr := reader.parseResolvedNamed(internalName, raw)
 	if parseErr != nil || parsed == nil || parsed.GetClassName() != internalName {
 		if work == nil || work.Check() == nil {
 			z.parsedClassMu.Lock()
@@ -447,6 +627,9 @@ func (z *JarFS) cachedSourceBindingNames(internalName string, object *ClassObjec
 	z.parsedClassMu.RLock()
 	entry := z.parsedClasses[internalName]
 	matches := entry != nil && entry.obj == object
+	if matches {
+		touchParsedEntry(entry)
+	}
 	z.parsedClassMu.RUnlock()
 	if !matches {
 		return nativeMemberSourceBindingNames(object, work)
@@ -473,4 +656,126 @@ func (z *JarFS) cachedSourceBindingNames(internalName string, object *ClassObjec
 		entry.bindingMu.Unlock()
 	}
 	return names, valid
+}
+
+func buildParsedInnerSummary(obj *ClassObject) *parsedInnerSummary {
+	className := obj.GetClassName()
+	s := &parsedInnerSummary{
+		validInnerTable: true,
+		topLevelValid:   true,
+	}
+	hasEnclosing := false
+	selfOK := true
+	selfCount := 0
+	var selfOwner, selfName string
+	var selfFlags uint16
+	for _, a := range obj.Attributes {
+		s.topLevelWork++
+		if raw, ok := a.(*UnparsedAttribute); ok && raw != nil && raw.Name == "EnclosingMethod" {
+			hasEnclosing = true
+			s.topLevelValid = false
+			continue
+		}
+		if inner, ok := a.(*InnerClassesAttribute); ok {
+			if inner == nil {
+				s.validInnerTable = false
+				s.topLevelValid = false
+				continue
+			}
+			if s.byBinary == nil && len(inner.Classes) > 0 {
+				s.byBinary = make(map[string]parsedInnerRow, len(inner.Classes))
+			}
+			for _, row := range inner.Classes {
+				s.innerRowCount++
+				s.topLevelWork++
+				if row == nil {
+					s.validInnerTable = false
+					s.topLevelValid = false
+					selfOK = false
+					continue
+				}
+				binary, known := sourceBridgeClassName(obj, row.InnerClassInfoIndex)
+				if !known {
+					s.validInnerTable = false
+					s.topLevelValid = false
+					selfOK = false
+					continue
+				}
+				parent, pk := sourceBridgeClassName(obj, row.OuterClassInfoIndex)
+				simple, nk := sourceBridgeUTF8(obj, row.InnerNameIndex)
+				prev := s.byBinary[binary]
+				prev.count++
+				if prev.count == 1 {
+					prev.parent = parent
+					prev.simple = simple
+					prev.flags = row.InnerClassAccessFlags
+					prev.metaOK = pk && nk
+				} else {
+					prev.metaOK = false
+				}
+				s.byBinary[binary] = prev
+				if binary == className {
+					s.topLevelValid = false
+					selfCount++
+					if !pk || !nk {
+						selfOK = false
+					} else {
+						selfOwner = parent
+						selfName = simple
+						selfFlags = row.InnerClassAccessFlags
+					}
+				}
+			}
+		}
+	}
+	if !hasEnclosing && selfOK && selfCount == 1 && selfOwner != "" && selfName != "" &&
+		class_context.PreservesJava8Identifier(selfName) && className == selfOwner+"$"+selfName {
+		s.selfOwner = selfOwner
+		s.selfName = selfName
+		s.selfFlags = selfFlags
+		s.selfValid = true
+	}
+	return s
+}
+
+func (z *JarFS) cachedInnerSummary(obj *ClassObject) *parsedInnerSummary {
+	if z == nil || obj == nil {
+		return nil
+	}
+	name := obj.GetClassName()
+	if name == "" {
+		return nil
+	}
+	z.parsedClassMu.RLock()
+	entry := z.parsedClasses[name]
+	matches := entry != nil && entry.obj == obj
+	if matches {
+		touchParsedEntry(entry)
+	}
+	z.parsedClassMu.RUnlock()
+	if !matches {
+		return nil
+	}
+	entry.innerMu.Lock()
+	if !entry.innerCached {
+		entry.innerSummary = buildParsedInnerSummary(obj)
+		entry.innerCached = true
+	}
+	summary := entry.innerSummary
+	entry.innerMu.Unlock()
+	return summary
+}
+
+func (z *JarFS) originalMemberOwnerCached(obj *ClassObject) (owner, name string, flags uint16, valid bool) {
+	if s := z.cachedInnerSummary(obj); s != nil {
+		return s.selfOwner, s.selfName, s.selfFlags, s.selfValid
+	}
+	return originalMemberOwner(obj)
+}
+
+func (z *JarFS) nativeMemberTopLevelEvidenceCached(obj *ClassObject, work *workbudget.Budget) bool {
+	if s := z.cachedInnerSummary(obj); s != nil && s.topLevelValid {
+		return nativeProofWork(work, s.topLevelWork)
+	}
+	return nativeMemberTopLevelEvidence(obj, work)
 }
