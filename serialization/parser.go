@@ -21,6 +21,29 @@ const (
 	maxSerialSuperChain    = 1024
 )
 
+// WriteObjectLayout describes the supported layouts of SC_WRITE_METHOD class data.
+// Java does not encode whether defaultWriteObject was called, so this cannot be
+// inferred reliably from the next byte in the stream.
+type WriteObjectLayout uint8
+
+const (
+	// DefaultFieldsThenAnnotation reads descriptor fields before custom data.
+	DefaultFieldsThenAnnotation WriteObjectLayout = iota
+	// AnnotationOnly reads custom data without any default field values.
+	AnnotationOnly
+)
+
+// ParseOptions controls class-specific writeObject parsing. The zero value keeps
+// the historical default-fields-first behavior. These layouts do not support
+// defaultWriteObject calls interleaved with custom data.
+type ParseOptions struct {
+	// WriteObjectLayout is called only for SC_SERIALIZABLE | SC_WRITE_METHOD
+	// class-data slots, including superclasses and referenced descriptors. A nil
+	// callback selects DefaultFieldsThenAnnotation. Treat the descriptor as
+	// read-only; match known class names and serialVersionUIDs rather than tags.
+	WriteObjectLayout func(*JavaClassDetails) WriteObjectLayout
+}
+
 type JavaSerializationParser struct {
 	MagicBanner       []byte
 	JavaSerialVersion []byte
@@ -28,9 +51,10 @@ type JavaSerializationParser struct {
 	ClassDescriptions []*JavaClassDesc
 	_Handler          uint64
 
-	output io.Writer
-	indent int
-	depth  int
+	output  io.Writer
+	indent  int
+	depth   int
+	options ParseOptions
 }
 
 func (j *JavaSerializationParser) enterDepth() error {
@@ -162,6 +186,19 @@ func ParseSingleJavaSerializedFromReader(r io.Reader, callback ...func(serializa
 	return serInses[0], err
 }
 func ParseMultiJavaSerializedEx(r io.Reader, writer io.Writer, n int, callback ...func(j JavaSerializable)) ([]JavaSerializable, error) {
+	return ParseMultiJavaSerializedWithOptions(r, writer, n, ParseOptions{}, callback...)
+}
+
+// ParseJavaSerializedWithOptions parses a complete byte stream with explicit
+// class-specific writeObject layouts. Existing parsing APIs use zero options.
+func ParseJavaSerializedWithOptions(raw []byte, options ParseOptions) ([]JavaSerializable, error) {
+	return ParseMultiJavaSerializedWithOptions(bytes.NewReader(raw), io.Discard, -1, options)
+}
+
+// ParseMultiJavaSerializedWithOptions parses up to n top-level elements (-1 for
+// all), without reading ahead beyond them. The reader must start at the stream
+// header. Options apply throughout this parse, including nested objects.
+func ParseMultiJavaSerializedWithOptions(r io.Reader, writer io.Writer, n int, options ParseOptions, callback ...func(j JavaSerializable)) ([]JavaSerializable, error) {
 	magicBanner, err := ReadBytesLengthInt(r, 2)
 	if err != nil {
 		return nil, err
@@ -178,7 +215,7 @@ func ParseMultiJavaSerializedEx(r io.Reader, writer io.Writer, n int, callback .
 
 	p := JavaSerializationParser{
 		_Handler: 0x7e0000, ClassDetails: make(map[uint64]JavaSerializable),
-		ClassDescriptions: []*JavaClassDesc{}, output: writer,
+		ClassDescriptions: []*JavaClassDesc{}, output: writer, options: options,
 	}
 	p.MagicBanner = magicBanner
 	p.JavaSerialVersion = ver

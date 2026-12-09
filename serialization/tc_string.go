@@ -1,7 +1,23 @@
 package yserx
 
-import "github.com/yaklang/javajive/internal/utils"
+import (
+	"unicode/utf16"
+	"unicode/utf8"
 
+	"github.com/yaklang/javajive/internal/mutf8"
+	"github.com/yaklang/javajive/internal/utils"
+)
+
+// JavaString represents a Java serialized String (TC_STRING / TC_LONGSTRING).
+//
+// Raw / Value contract:
+//   - Raw holds the string payload bytes as they appear on the wire (Modified
+//     UTF-8 for JVM-produced streams). When a parsed stream supplies exact
+//     MUTF-8 bytes, Raw preserves them verbatim so re-marshaling is lossless.
+//   - Value holds the decoded Go (standard UTF-8) string. For synthetic structs
+//     where Raw is empty, Value is used as the source bytes.
+//
+// Marshal prefers Raw and falls back to Value only when Raw is empty.
 type JavaString struct {
 	Type        byte   `json:"type"`
 	TypeVerbose string `json:"type_verbose"`
@@ -12,6 +28,35 @@ type JavaString struct {
 	Handle      uint64 `json:"handle"`
 }
 
+// encodeJavaStringBytes encodes a Java string payload for the wire.
+//
+// Default mode (charLen <= 1) produces JVM Modified UTF-8 (MUTF-8):
+//   - NUL is encoded as C0 80
+//   - supplementary characters are encoded as UTF-16 surrogate pairs, each
+//     surrogate as a 3-byte sequence (CESU-8 shape, which is what MUTF-8 is)
+//   - non-NUL BMP / ASCII bytes are unchanged
+//
+// Bytes that are not valid standard UTF-8 are assumed to already be wire
+// (MUTF-8 / CESU-8 / overlong) bytes and are returned verbatim so parsing then
+// re-marshaling never double-encodes.
+//
+// Compatibility mode (charLen > 1) keeps the historical
+// utils.Utf8EncodeBySpecificLength contract (forced overlong UTF-8).
+func encodeJavaStringBytes(rawBytes []byte, charLen int) []byte {
+	if charLen > 1 {
+		return utils.Utf8EncodeBySpecificLength(rawBytes, charLen)
+	}
+	if len(rawBytes) == 0 {
+		return []byte{}
+	}
+	if !utf8.Valid(rawBytes) {
+		// Already wire-level bytes (e.g. C0 80, CESU-8 surrogates, lone
+		// surrogates, overlong forms): do not re-encode.
+		return rawBytes
+	}
+	return mutf8.Encode(utf16.Encode([]rune(string(rawBytes))))
+}
+
 func (s *JavaString) Marshal(cfg *MarshalContext) []byte {
 	if s == nil {
 		return nil
@@ -20,21 +65,21 @@ func (s *JavaString) Marshal(cfg *MarshalContext) []byte {
 	if len(rawBytes) == 0 && len(s.Value) > 0 {
 		rawBytes = []byte(s.Value)
 	}
-	if s.IsLong {
-		raw := []byte{TC_LONGSTRING}
-		size := uint64(len(rawBytes))
-		if size == 0 && s.Size > 0 {
-			size = s.Size
-		}
-		raw = append(raw, Uint64To8Bytes(size)...)
-		raw = append(raw, rawBytes...)
-		return raw
-	}
 	charLen := 1
 	if cfg != nil && cfg.StringCharLength > 0 {
 		charLen = cfg.StringCharLength
 	}
-	byts := utils.Utf8EncodeBySpecificLength(rawBytes, charLen)
+	byts := encodeJavaStringBytes(rawBytes, charLen)
+	if s.IsLong {
+		raw := []byte{TC_LONGSTRING}
+		size := uint64(len(byts))
+		if size == 0 && s.Size > 0 {
+			size = s.Size
+		}
+		raw = append(raw, Uint64To8Bytes(size)...)
+		raw = append(raw, byts...)
+		return raw
+	}
 	if len(byts) > 0xffff {
 		raw := []byte{TC_LONGSTRING}
 		raw = append(raw, Uint64To8Bytes(uint64(len(byts)))...)

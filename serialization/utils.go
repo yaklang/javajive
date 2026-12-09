@@ -46,7 +46,7 @@ func ToJson(i interface{}) ([]byte, error) {
 }
 
 func marshalString(str string, l int) []byte {
-	byts := utils.Utf8EncodeBySpecificLength([]byte(str), l)
+	byts := encodeJavaStringBytes([]byte(str), l)
 	return append(IntTo2Bytes(len(byts)), byts...)
 }
 

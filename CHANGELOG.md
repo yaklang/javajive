@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.3.1 — 2026-12-08
+
+**v1.3.1 maintenance release (Explicit Serialization `writeObject` Layouts & JVM Modified UTF-8 String Support)** — pure-Go Java & Android decompilation and bytecode toolkit (`CGO_ENABLED=0`). All existing public Go APIs (`package javajive`, `package yserx`) and CLI flags remain backward-compatible with `v1.0.0`–`v1.3.0`.
+
+- **Explicit class-specific `writeObject` layouts (`serialization/parser.go`, `serialization/core.go`, `serialization/README.md`)**
+  - Added `WriteObjectLayout` (`DefaultFieldsThenAnnotation` / `AnnotationOnly`), `ParseOptions`, `ParseJavaSerializedWithOptions`, and `ParseMultiJavaSerializedWithOptions` so callers can parse known `SC_SERIALIZABLE | SC_WRITE_METHOD` classes that omit `defaultWriteObject()` without heuristic tag-byte guessing or built-in class-name special cases.
+  - Preserved default-fields-first semantics across all existing no-options parsing entry points, kept superclass/subclass slot ownership and top-level block data boundaries exact, eliminated read-ahead beyond limited-count parses (`ParseSingleJavaSerializedFromReader` / `ParseMultiJavaSerializedEx`), and rejected truncated or unterminated started annotations with `io.ErrUnexpectedEOF` while preserving legacy empty-annotation EOF compatibility.
+- **JVM Modified UTF-8 string encoding & lossless roundtrip (`serialization/tc_string.go`, `serialization/core.go`, `serialization/utils.go`)**
+  - Reused `internal/mutf8` in default encoding mode (`cfg == nil` or `StringCharLength <= 1`) across `TC_STRING`, `TC_LONGSTRING`, and descriptor UTF strings (`TC_CLASSDESC` class names, proxy interface names, field names): encodes NUL as `C0 80` and supplementary characters as 6-byte UTF-16 surrogate pairs, while preserving non-default `StringCharLength > 1` compatibility encoding and `utils.SimplifyUtf8` fallback.
+  - Decoded valid MUTF-8 wire bytes into standard Go UTF-8 in `JavaString.Value` while retaining exact wire bytes in `JavaString.Raw`, fixing mixed NUL+supplementary roundtrip corruption and preserving unpaired surrogates losslessly across binary and JSON roundtrips.
+  - Evaluated `IsLong` and `> 0xffff` `TC_LONGSTRING` upgrades against encoded MUTF-8 byte lengths so explicit `NewJavaLongString` calls and NUL/astral-expanded strings emit accurate wire lengths.
+- **Verification**
+  - `go test -count=1 . ./serialization ./cmd/... ./inspect ./internal/mutf8 ./internal/utils`, `go test -count=1 -race . ./serialization`, `go vet ./serialization`, `CGO_ENABLED=0 go build ./...`, `CGO_ENABLED=0 go build -tags javajive_full_jdk ./...`, 10s `FuzzParseSerializedNeverPanics` (`3,297,186` execs, `0` failures), 6 benign JVM-generated boundary fixtures, OpenJDK bidirectional MUTF-8 oracle (`28/28` exact UTF-16 matches), and all 5 GitHub Actions CI gates on PR #42 — all green.
+
+
 ## v1.3.0 — 2026-12-06
 
 **v1.3.0 GA release (Production Resilience, Resilient Default CLI, MR-JAR Caching, DEX Verifier / Surrogate / Throwable LCA Soundness, `TC_LONGSTRING` + `TC_BLOCKDATALONG` Byte-Exact Serialization & Java 21 Guarded Nested Record Patterns)** — pure-Go Java & Android decompilation and bytecode toolkit (`CGO_ENABLED=0`, zero assembly, zero `JDEC_*` tokens, zero `sourceRewrite` text/regex patches, zero third-party library/app names in non-test `.go` files). All public Go APIs (`package javajive`) and existing CLI flags remain 100% backward-compatible with `v1.0.0`–`v1.2.0`.
