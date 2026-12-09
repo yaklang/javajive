@@ -34,7 +34,7 @@ var requiredSuites = []suite{
 	{Group: "corpus", Package: "./ci/requiredci", Tests: 6, TestHash: "38ec9ce7d0cf47aef55f2facb53299862361febe6b1e06075e1cdd3d6a4554f6", Include: []string{"TestFixedDEXCorpusStructure", "TestSyntheticJImageStructure", "TestDecompileCancellationFailsClosed", "TestDecompileDeterministicAcrossProcesses"}},
 	{Group: "algorithm", Package: "./ci/requiredci", Tests: 6, TestHash: "38ec9ce7d0cf47aef55f2facb53299862361febe6b1e06075e1cdd3d6a4554f6", Include: []string{"TestConcurrentDecompileDeterministic"}},
 	{Group: "corpus", Package: "./test/cross", Tests: 116, TestHash: "157da59b01837355758cc51bff1564aa1ec849ddf904405da579a800b74fbc2e", Include: []string{"TestFixedIrreducibleCFGCorpusPureGo"}},
-	{Group: "corpus", Package: "./classparser/classfilebuilder", Tests: 30, TestHash: "d8d6d9ae5f1ad85bf5e3b24846b2381cc893fe2374d08996e65384a2045c9167", Exclude: []string{"TestJava8InterfaceStaticMethodVerifies", "TestJavaVerifyAll", "TestLongDoubleAndFloatConstantsExecute"}},
+	{Group: "corpus", Package: "./classparser/classfilebuilder", Tests: 31, TestHash: "8b3de1ef15bf125b584936f7ddcb9ef0107e39350ed505b7ebe659ded69245c4", Exclude: []string{"TestJava8InterfaceStaticMethodVerifies", "TestJavaVerifyAll", "TestLongDoubleAndFloatConstantsExecute"}},
 	{Group: "corpus", Package: "./classparser/jarwar", Tests: 26, TestHash: "fe808bfcea3c23bcf5e8671f469245b1f9dbcaf93528fdb1ab92be73165db078", Exclude: []string{"TestDesugaredArchiveRoundTrip"}},
 	{Group: "corpus", Package: "./classparser/decompiler/jar", Tests: 1, TestHash: "e84c19ac824483c172a763d735732079fb808d6dd0153c53e573b18513d23553"},
 	{Group: "corpus", Package: "./jimage", Tests: 16, TestHash: "f68b01a6c2a476c2a5921fc30f5ab3a6c0b700fe04748ac1e1d5d9573e283df8", Exclude: []string{"TestJLinkBigEndianImage", "TestJLinkCompactCPImage", "TestOpenJDKImage"}},
@@ -58,10 +58,10 @@ var requiredSuites = []suite{
 	{Group: "algorithm", Package: "./internal/workbudget", Tests: 18, TestHash: "65392d3777e80434dbb407fc6cf21ab1eabfdd1ea3087103dcbd3fb2e47c9751"},
 	{Group: "algorithm", Package: "./internal/filesys", Tests: 10, TestHash: "6190a39e97751b227711d50820f4b70b2723c4ca9482a312165b2d50cad1c9cf"},
 
-	{Group: "dex", Package: "./dex2jar", Tests: 72, TestHash: "4b8bfdacbffb7ddf62cfff9bae62de421ba34599095bd3cf1da017302dc7487f", Exclude: []string{"TestAcceptedCorpusJVMOracle", "TestCoverageBaselineContract", "TestStrictAcceptedDEXRoundtripGate"}},
-	{Group: "dex", Package: "./dex2jar/input", Tests: 28, TestHash: "ee0f68c73c47255439402907f51e9a487aaf885661effac3abbf45d53c6463ed"},
-	{Group: "dex", Package: "./dex2jar/ir", Tests: 53, TestHash: "84ce41e2a1a0e8457c23d77c3bcb8faf617e731868673e8c5ecf76df057444ec"},
-	{Group: "dex", Package: "./dex2jar/lower", Tests: 99, TestHash: "7ea600a2b2ddc618671083412a0eec176d02f239ada476579eb26d8b6525c493", Exclude: []string{
+	{Group: "dex", Package: "./dex2jar", Tests: 74, TestHash: "764542678c2ba4cdf0bf36cd8af01eac06ca16f193538f2c61cfc7924ef4cd59", Exclude: []string{"TestAcceptedCorpusJVMOracle", "TestCoverageBaselineContract", "TestStrictAcceptedDEXRoundtripGate"}},
+	{Group: "dex", Package: "./dex2jar/input", Tests: 29, TestHash: "844071aa7e90139404051e03c1ef3df85c6fac7f91f08550ce021075dffa7193"},
+	{Group: "dex", Package: "./dex2jar/ir", Tests: 54, TestHash: "47d2337422a5538486fd53c0ac78209a3bb990ea33523d433320f5ba91287c80"},
+	{Group: "dex", Package: "./dex2jar/lower", Tests: 100, TestHash: "0876ab3897afabcb771f17d2e6f5b2a88fac1c6f5b3e30b7a5c426d4b1729cdb", Exclude: []string{
 		"TestClassParsesVerifiesAndExecutes", "TestIntArrayPathVerifiesAndExecutes", "TestUnsupportedStubsVerifyAndThrow", "TestThisDelegationVerifiesAndExecutes",
 		"TestLowerEmitsMetadataAttributes", "TestLowerFilledNewArrayAndNarrowArrayElements", "TestLowerEmitsAnnotationDefaultForReflection", "TestLowerEmitsClassMetadataAndArrayOwnerInvoke", "TestLowerMovesPreDelegationFieldStoreAfterSuper", "TestLowerInterleavedAllocationKeepsArgumentOrder", "TestLowerCapturesDeferredStoreValueBeforeReassignment",
 		"TestRecoverFailsClosedForUnsupportedStaticInitializer", "TestRecoverClassVerifiesWithoutInitialization", "TestRecoverChildFirstInterfaceShellsVerifyOnJVM",
@@ -69,7 +69,7 @@ var requiredSuites = []suite{
 	}},
 	{Group: "dex", Package: "./dex2jar/report", Tests: 7, TestHash: "6121738f00eca84495e4795ebdd9887db39a8ff30f761bd307bfb7bf0eed2081"},
 	{Group: "dex", Package: "./inspect", Tests: 15, TestHash: "c41925870c744e143a8908cf84369c33959529e5deb0965ac7f6dfb72088c797"},
-	{Group: "dex", Package: "./internal/dexparser", Tests: 15, TestHash: "98d4b7c5c674d69087c5990c808cffb4083f6430136df0c832f91ee2f6bb98f5"},
+	{Group: "dex", Package: "./internal/dexparser", Tests: 16, TestHash: "7bde655ab3cffb986e9f02303b3580a3f9c36b64d6fd75351a8bb40028bf5857"},
 	{Group: "dex", Package: "./internal/inputkind", Tests: 6, TestHash: "b1aeb5061859deadc6a597d2b2feb84cd8ebeb199b08006adbfc86e63838a6fa"},
 	{Group: "dex", Package: "./internal/mutf8", Tests: 6, TestHash: "f176fe43927c9dff4e9f378419d80c0d889d67e93aa568f3250e7edc8dd3ad72"},
 	{Group: "dex", Package: "./internal/zipx", Tests: 4, TestHash: "7589c56e6b82724b778ebf58ea12865659e77dc49805af75146dbef4a3d5b565"},

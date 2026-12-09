@@ -35,7 +35,16 @@ func Build(in Input) (*Method, error) {
 		return nil, diagnostic(ctx, nil, "method", fmt.Errorf("proto index %d is out of range", method.Method.ProtoIndex))
 	}
 	proto := in.File.Protos[method.Method.ProtoIndex]
-	instructions, err := Decode(method.Code, ctx)
+	result := acquireMethod()
+	ok := false
+	defer func() {
+		if !ok {
+			result.Release()
+		}
+	}()
+	instructions, regSlab, err := decodeInto(method.Code, ctx, result.Instructions, result.regSlab)
+	result.Instructions = instructions
+	result.regSlab = regSlab
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +52,10 @@ func Build(in Input) (*Method, error) {
 	if stateCells > maxRegisterStateCells {
 		return nil, diagnostic(ctx, nil, "resources", fmt.Errorf("instruction/register state space of %d instructions x %d registers (%d cells) exceeds limit %d", len(instructions), method.Code.RegistersSize, stateCells, maxRegisterStateCells))
 	}
-	result := &Method{Code: method.Code, Instructions: instructions, Context: ctx, Proto: proto, AccessFlags: method.AccessFlags}
+	result.Code = method.Code
+	result.Context = ctx
+	result.Proto = proto
+	result.AccessFlags = method.AccessFlags
 	if err := validateInstructions(result, in.File); err != nil {
 		return nil, err
 	}
@@ -51,11 +63,17 @@ func Build(in Input) (*Method, error) {
 	if err != nil {
 		return nil, err
 	}
-	result.Blocks, err = buildBlocks(instructions, uint32(len(method.Code.Instructions)), ctx, sites)
+	blocks, insnIndexSlab, err := buildBlocksInto(instructions, uint32(len(method.Code.Instructions)), ctx, sites, result.Blocks, result.insnIndexSlab)
+	result.Blocks = blocks
+	result.insnIndexSlab = insnIndexSlab
 	if err != nil {
 		return nil, err
 	}
-	result.blockByInstruction = make([]int, len(result.Instructions))
+	if cap(result.blockByInstruction) >= len(result.Instructions) {
+		result.blockByInstruction = result.blockByInstruction[:len(result.Instructions)]
+	} else {
+		result.blockByInstruction = make([]int, len(result.Instructions))
+	}
 	for blockIndex := range result.Blocks {
 		for _, instructionIndex := range result.Blocks[blockIndex].Instructions {
 			result.blockByInstruction[instructionIndex] = blockIndex
@@ -84,6 +102,7 @@ func Build(in Input) (*Method, error) {
 			if err := validateAllocationSites(result, in.File); err != nil {
 				return nil, err
 			}
+			ok = true
 			return result, nil
 		}
 	}

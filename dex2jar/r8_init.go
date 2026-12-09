@@ -20,6 +20,11 @@ const (
 	r8DexConstructor = uint32(0x10000)
 )
 
+type r8DecodeScratch struct {
+	insns []ir.Instruction
+	regs  []uint16
+}
+
 // synthesizeR8InlinedConstructors restores forwarding constructors inferred from rewritten
 // allocation and superclass initialization.
 func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[string]*model.Class) []ConversionDiagnostic {
@@ -44,6 +49,7 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 	var diags []ConversionDiagnostic
 	synthesized := make(map[string]bool)
 	fileIndexes := make(map[*model.File]*r8FileIndex, len(app.Files))
+	var decodeBuf r8DecodeScratch
 
 	type r8MethodSlot struct {
 		fileIdx   int
@@ -66,7 +72,7 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 					if _, skip := noSites[slot]; skip {
 						continue
 					}
-					changed, hasSites := r8PatchMethod(f, c, &c.DirectMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags)
+					changed, hasSites := r8PatchMethod(f, c, &c.DirectMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &decodeBuf, &diags)
 					if changed {
 						changedInPass = true
 					} else if !hasSites {
@@ -78,7 +84,7 @@ func synthesizeR8InlinedConstructors(app *model.Application, hierarchy map[strin
 					if _, skip := noSites[slot]; skip {
 						continue
 					}
-					changed, hasSites := r8PatchMethod(f, c, &c.VirtualMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &diags)
+					changed, hasSites := r8PatchMethod(f, c, &c.VirtualMethods[mi], fileByClass, hierarchy, fileEntry, fileIndexes, synthesized, &decodeBuf, &diags)
 					if changed {
 						changedInPass = true
 					} else if !hasSites {
@@ -263,6 +269,7 @@ func r8PatchMethod(
 	fileEntry map[*model.File]string,
 	fileIndexes map[*model.File]*r8FileIndex,
 	synthesized map[string]bool,
+	decodeBuf *r8DecodeScratch,
 	diags *[]ConversionDiagnostic,
 ) (bool, bool) {
 	if m == nil || m.Code == nil {
@@ -273,7 +280,9 @@ func r8PatchMethod(
 		return false, false
 	}
 	ctx := ir.Context{Entry: f.Entry, Class: c.Descriptor, Method: m.Method.Name}
-	insns, err := ir.Decode(m.Code, ctx)
+	insns, regs, err := ir.DecodeInto(m.Code, ctx, decodeBuf.insns, decodeBuf.regs)
+	decodeBuf.insns = insns
+	decodeBuf.regs = regs
 	if err != nil || len(insns) == 0 {
 		return false, false
 	}
@@ -429,8 +438,9 @@ func findR8PatchSites(
 			succs[b] = append(succs[b], b+1)
 		}
 	}
-	insnExcHandlers := make([][]int, len(insns))
+	var insnExcHandlers [][]int
 	if len(m.Code.Tries) > 0 {
+		insnExcHandlers = make([][]int, len(insns))
 		for idx := range insns {
 			off := insns[idx].Offset
 			var seen map[int]bool
@@ -566,8 +576,10 @@ func findR8PatchSites(
 			// Propagate pre-instruction allocation state to every exception handler
 			// protecting this instruction so allocations live prior to a try block
 			// survive into catch paths when never overwritten or initialized inside.
-			for _, exc := range insnExcHandlers[idx] {
-				propagateToBlock(exc, st)
+			if insnExcHandlers != nil {
+				for _, exc := range insnExcHandlers[idx] {
+					propagateToBlock(exc, st)
+				}
 			}
 			transferInsn(idx, &insns[idx], st)
 		}
@@ -1020,12 +1032,26 @@ func hasFileMetadataSizes(f *model.File) bool {
 		f.Header.ProtoIDsSize != 0 || f.Header.FieldIDsSize != 0 || f.Header.MethodIDsSize != 0
 }
 
+func appendBounded[T any](s []T, elem T) []T {
+	if len(s) < cap(s) || len(s) < 512 {
+		return append(s, elem)
+	}
+	grow := len(s) / 8
+	if grow < 256 {
+		grow = 256
+	}
+	grown := make([]T, len(s)+1, len(s)+grow)
+	copy(grown, s)
+	grown[len(s)] = elem
+	return grown
+}
+
 func r8EnsureString(f *model.File, fileIdx *r8FileIndex, s string) uint32 {
 	if existing, ok := fileIdx.strings[s]; ok {
 		return existing
 	}
 	idx := uint32(len(f.Strings))
-	f.Strings = append(f.Strings, s)
+	f.Strings = appendBounded(f.Strings, s)
 	fileIdx.strings[s] = idx
 	if hasFileMetadataSizes(f) {
 		f.Header.StringIDsSize = uint32(len(f.Strings))
@@ -1040,7 +1066,7 @@ func r8EnsureType(f *model.File, fileIdx *r8FileIndex, desc string) uint32 {
 	meta := hasFileMetadataSizes(f)
 	strIdx := r8EnsureString(f, fileIdx, desc)
 	idx := uint32(len(f.Types))
-	f.Types = append(f.Types, model.Type{DescriptorIndex: strIdx, Descriptor: desc})
+	f.Types = appendBounded(f.Types, model.Type{DescriptorIndex: strIdx, Descriptor: desc})
 	fileIdx.types[desc] = idx
 	if meta || f.Header.TypeIDsSize != 0 {
 		f.Header.TypeIDsSize = uint32(len(f.Types))
@@ -1065,7 +1091,7 @@ func r8EnsureProto(f *model.File, fileIdx *r8FileIndex, proto model.Proto) (uint
 		paramTypes[i] = r8EnsureType(f, fileIdx, p)
 	}
 	idx := uint16(len(f.Protos))
-	f.Protos = append(f.Protos, model.Proto{
+	f.Protos = appendBounded(f.Protos, model.Proto{
 		ShortyIndex:     shortyIdx,
 		Shorty:          shorty,
 		ReturnTypeIndex: retIdx,
@@ -1092,7 +1118,7 @@ func r8EnsureMethod(f *model.File, fileIdx *r8FileIndex, classDesc, name string,
 	}
 	nameIdx := r8EnsureString(f, fileIdx, name)
 	idx := uint32(len(f.Methods))
-	f.Methods = append(f.Methods, model.MethodID{
+	f.Methods = appendBounded(f.Methods, model.MethodID{
 		ClassIndex: uint16(classIdx),
 		Class:      classDesc,
 		NameIndex:  nameIdx,

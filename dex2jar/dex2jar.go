@@ -5,6 +5,7 @@ package dex2jar
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -152,15 +153,19 @@ func appendConversionDiagnostic(detailed *DetailedReport, diagnostic ConversionD
 }
 
 type jarEntry struct {
-	name string
-	data []byte
+	name   string
+	data   []byte
+	offset int64
+	length int
 }
 
 type convertedClass struct {
-	file   *model.File
-	class  *model.Class
-	name   string
-	result lower.ClassResult
+	file     *model.File
+	class    *model.Class
+	name     string
+	result   lower.ClassResult
+	spoolOff int64
+	spoolLen int
 }
 
 // InputKind identifies reverse-toolchain input by content magic.
@@ -249,6 +254,16 @@ func DexToJar(data []byte, options Options) ([]byte, Report, error) {
 	return jar, detailed.Summary, err
 }
 
+func normalizeFailurePolicy(policy FailurePolicy) (FailurePolicy, error) {
+	if policy == "" {
+		return FailureStrict, nil
+	}
+	if policy != FailureStrict && policy != FailureStubUnsupportedMethods && policy != FailureRecover {
+		return "", fmt.Errorf("dex2jar: unknown failure policy %q", policy)
+	}
+	return policy, nil
+}
+
 // DexToJarWithOptions translates an input with an explicit failure policy. An
 // error always means no JAR bytes; partial success has a nil error and Status
 // "partial" with method, class, initializer, and metadata recovery diagnostics.
@@ -269,12 +284,9 @@ func DexToJarWithOptions(data []byte, options ConvertOptions) (jar []byte, detai
 			err = errors.New(msg)
 		}
 	}()
-	policy := options.Policy
-	if policy == "" {
-		policy = FailureStrict
-	}
-	if policy != FailureStrict && policy != FailureStubUnsupportedMethods && policy != FailureRecover {
-		return nil, detailed, fmt.Errorf("dex2jar: unknown failure policy %q", policy)
+	policy, policyErr := normalizeFailurePolicy(options.Policy)
+	if policyErr != nil {
+		return nil, detailed, policyErr
 	}
 	app, _, err := parseApplicationWithPolicy(data, options.Input, policy)
 	if err != nil {
@@ -307,18 +319,66 @@ func APKToJar(data []byte, options Options) (jar []byte, report Report, err erro
 
 // DexFileToJarWithOptions converts a file with explicit policy and atomically
 // replaces dst only after a complete or explicitly partial JAR is available.
-func DexFileToJarWithOptions(src, dst string, options ConvertOptions) (DetailedReport, error) {
-	data, err := readInputFile(src, options.Input)
+func DexFileToJarWithOptions(src, dst string, options ConvertOptions) (detailed DetailedReport, err error) {
+	file, size, err := openInputFile(src, options.Input)
 	if err != nil {
 		return DetailedReport{Status: "failed"}, err
 	}
-	jar, detailed, err := DexToJarWithOptions(data, options)
-	if err != nil {
-		return detailed, err
+	defer func() {
+		if file != nil {
+			_ = file.Close()
+		}
+	}()
+	detailed.Status = "failed"
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			loc := utils.ConcisePanicLocation(3, 4)
+			detailed.Status = "failed"
+			msg := fmt.Sprintf("dex2jar internal panic: %v [%s]", recovered, loc)
+			appendConversionDiagnostic(&detailed, ConversionDiagnostic{
+				Category: "internal",
+				Action:   "failed",
+				Severity: "error",
+				Message:  msg,
+			})
+			err = errors.New(msg)
+		}
+	}()
+	policy, policyErr := normalizeFailurePolicy(options.Policy)
+	if policyErr != nil {
+		return detailed, policyErr
 	}
-	if err := atomicWriteFile(dst, jar, 0o644); err != nil {
+	app, _, parseErr := parseApplicationReaderAtWithPolicy(file, size, options.Input, policy)
+	_ = file.Close()
+	file = nil
+	if parseErr != nil {
+		appendConversionDiagnostic(&detailed, diagnosticFromError(parseErr, "failed", ""))
+		return detailed, parseErr
+	}
+	spool, spoolErr := newJarSpool()
+	if spoolErr != nil {
+		return detailed, fmt.Errorf("dex2jar: create spool: %w", spoolErr)
+	}
+	defer spool.close()
+	entries, convertedDetailed, convErr := convertApplication(app, policy, lower.ClassWithPolicy, spool)
+	// Release the entire parsed DEX model before streaming the sorted JAR entries
+	// from the spool so peak heap does not stack AST memory and ZIP output.
+	app = nil
+	detailed = convertedDetailed
+	if convErr != nil {
+		return detailed, convErr
+	}
+	if flushErr := spool.flush(); flushErr != nil {
 		detailed.Status = "failed"
-		return detailed, fmt.Errorf("dex2jar: write %q: %w", dst, err)
+		return detailed, fmt.Errorf("dex2jar: flush spool: %w", flushErr)
+	}
+	if writeErr := atomicWriteJarFromSpool(dst, spool, entries, 0o644); writeErr != nil {
+		detailed.Status = "failed"
+		return detailed, fmt.Errorf("dex2jar: write %q: %w", dst, writeErr)
+	}
+	detailed.Status = "complete"
+	if detailed.Summary.Warnings > 0 {
+		detailed.Status = "partial"
 	}
 	return detailed, nil
 }
@@ -331,26 +391,27 @@ func DexFileToJar(src, dst string, options Options) (Report, error) {
 	return detailed.Summary, err
 }
 
-func readInputFile(src string, options Options) ([]byte, error) {
+func openInputFile(src string, options Options) (*os.File, int64, error) {
 	info, err := os.Stat(src)
 	if err != nil {
-		return nil, fmt.Errorf("dex2jar: stat %q: %w", src, err)
+		return nil, 0, fmt.Errorf("dex2jar: stat %q: %w", src, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("dex2jar: input %q is not a regular file", src)
+		return nil, 0, fmt.Errorf("dex2jar: input %q is not a regular file", src)
 	}
 	file, err := os.Open(src)
 	if err != nil {
-		return nil, fmt.Errorf("dex2jar: open %q: %w", src, err)
+		return nil, 0, fmt.Errorf("dex2jar: open %q: %w", src, err)
 	}
 	var magic [8]byte
 	read, readErr := io.ReadFull(file, magic[:])
-	_ = file.Close()
 	if readErr != nil && readErr != io.ErrUnexpectedEOF {
-		return nil, fmt.Errorf("dex2jar: read magic from %q: %w", src, readErr)
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("dex2jar: read magic from %q: %w", src, readErr)
 	}
 	if inputkind.IsJImageHeader(magic[:read]) {
-		return nil, fmt.Errorf("dex2jar: unsupported DEX input: detected jimage")
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("dex2jar: unsupported DEX input: detected jimage")
 	}
 	archiveInput := hasZIPMagic(magic[:read]) || inputkind.IsJMODHeader(magic[:read])
 	maxSize := options.MaxDEXSize
@@ -365,13 +426,10 @@ func readInputFile(src string, options Options) ([]byte, error) {
 		}
 	}
 	if info.Size() > maxSize {
-		return nil, fmt.Errorf("dex2jar: input size %d exceeds limit %d", info.Size(), maxSize)
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("dex2jar: input size %d exceeds limit %d", info.Size(), maxSize)
 	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return nil, fmt.Errorf("dex2jar: read %q: %w", src, err)
-	}
-	return data, nil
+	return file, info.Size(), nil
 }
 
 func inputOptions(options Options) input.Options {
@@ -385,18 +443,22 @@ func inputOptions(options Options) input.Options {
 	}
 }
 
-func parseApplicationWithPolicy(data []byte, options Options, policy FailurePolicy) (*model.Application, ContainerKind, error) {
+func parseApplicationReaderAtWithPolicy(r io.ReaderAt, size int64, options Options, policy FailurePolicy) (*model.Application, ContainerKind, error) {
 	inOpts := inputOptions(options)
 	if policy == FailureRecover {
 		inOpts.TolerateSignatureMismatch = true
 		inOpts.TolerateOrphanAnnotationDefault = true
 		inOpts.TolerateCorruptDEXEntries = true
 	}
-	app, kind, err := input.ParseApplicationWithOptions(data, "", inOpts)
+	app, kind, err := input.ParseApplicationReaderAtWithOptions(r, size, "", inOpts)
 	if err != nil {
 		return nil, ContainerKind(kind), err
 	}
 	return app, ContainerKind(kind), nil
+}
+
+func parseApplicationWithPolicy(data []byte, options Options, policy FailurePolicy) (*model.Application, ContainerKind, error) {
+	return parseApplicationReaderAtWithPolicy(bytes.NewReader(data), int64(len(data)), options, policy)
 }
 
 func applicationToJar(app *model.Application) ([]byte, Report, error) {
@@ -411,6 +473,23 @@ func applicationToJarWithPolicy(app *model.Application, policy FailurePolicy) ([
 type classLowerFunc func(*model.File, *model.Class, lower.ClassOptions, lower.FailurePolicy) (lower.ClassResult, error)
 
 func applicationToJarWithLower(app *model.Application, policy FailurePolicy, lowerFn classLowerFunc) ([]byte, DetailedReport, error) {
+	entries, detailed, err := convertApplication(app, policy, lowerFn, nil)
+	if err != nil {
+		return nil, detailed, err
+	}
+	jar, err := writeJar(entries)
+	if err != nil {
+		appendConversionDiagnostic(&detailed, diagnosticFromError(err, "failed", ""))
+		return nil, detailed, err
+	}
+	detailed.Status = "complete"
+	if detailed.Summary.Warnings > 0 {
+		detailed.Status = "partial"
+	}
+	return jar, detailed, nil
+}
+
+func convertApplication(app *model.Application, policy FailurePolicy, lowerFn classLowerFunc, spool *jarSpool) ([]jarEntry, DetailedReport, error) {
 	detailed := DetailedReport{Status: "failed"}
 	if app == nil {
 		return nil, detailed, errors.New("dex2jar: nil application")
@@ -419,10 +498,9 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 		lowerFn = lower.ClassWithPolicy
 	}
 	detailed.Summary.DEXFiles = len(app.Files)
-	entries := make([]jarEntry, 0)
-	seen := make(map[string]string)
 	dexparser.ReconcileInnerClasses(app.Files...)
 	hierarchy := applicationHierarchy(app)
+	seen := make(map[string]string, len(hierarchy))
 	converted := make([]convertedClass, 0, len(hierarchy))
 	lowerPolicy := lower.Strict
 	switch policy {
@@ -447,6 +525,8 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 	}
 	type classJobResult struct {
 		result   lower.ClassResult
+		spoolOff int64
+		spoolLen int
 		err      error
 		panicVal any
 		panicLoc string
@@ -522,6 +602,7 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 			jobs = append(jobs, classJob{file: file, class: class, name: name})
 		}
 	}
+	seen = nil
 	results := make([]classJobResult, len(jobs))
 	runClassJob := func(job classJob) (res classJobResult) {
 		defer func() {
@@ -531,6 +612,18 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 			}
 		}()
 		res.result, res.err = lowerFn(job.file, job.class, lower.ClassOptions{FileValidated: true, Hierarchy: hierarchy}, lowerPolicy)
+		if spool != nil && res.err == nil {
+			off, length, spoolErr := spool.append(res.result.Bytes)
+			if spoolErr != nil {
+				res.err = fmt.Errorf("dex2jar: spool %q: %w", job.name, spoolErr)
+				res.result.Bytes = nil
+				return res
+			}
+			res.spoolOff = off
+			res.spoolLen = length
+			res.result.Bytes = nil
+			releaseClassCode(job.class)
+		}
 		return res
 	}
 	if len(jobs) == 1 {
@@ -605,23 +698,33 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 			appendConversionDiagnostic(&detailed, diagnosticFromError(res.err, "failed", ""))
 			return nil, detailed, res.err
 		}
-		converted = append(converted, convertedClass{file: job.file, class: job.class, name: job.name, result: res.result})
+		converted = append(converted, convertedClass{
+			file: job.file, class: job.class, name: job.name, result: res.result,
+			spoolOff: res.spoolOff, spoolLen: res.spoolLen,
+		})
 	}
+	jobs = nil
+	results = nil
 	if policy == FailureRecover {
-		if err := recoverMinimalDependencies(converted, hierarchy); err != nil {
+		if err := recoverMinimalDependencies(converted, hierarchy, spool); err != nil {
 			appendConversionDiagnostic(&detailed, diagnosticFromError(err, "failed", "dependency-closure"))
 			return nil, detailed, err
 		}
 	}
+	entries := make([]jarEntry, 0, len(converted)+1)
 	for _, item := range converted {
 		file, class, name, result := item.file, item.class, item.name, item.result
-		entries = append(entries, jarEntry{name: name, data: result.Bytes})
+		if spool != nil {
+			entries = append(entries, jarEntry{name: name, offset: item.spoolOff, length: item.spoolLen})
+		} else {
+			entries = append(entries, jarEntry{name: name, data: result.Bytes})
+		}
 		detailed.Summary.Classes++
 		if result.ClassStubbed {
 			detailed.StubbedClasses++
 		}
+		var recoveredMethods map[string]bool
 		for _, recovery := range result.Recoveries {
-
 			detailed.Summary.Warnings++
 			if recovery.Action == "drop_attribute" {
 				detailed.DroppedAttributes++
@@ -636,40 +739,35 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 				Feature: recovery.Feature, Code: recovery.Code, Kind: "structural",
 				Scope: scope, Stage: "class_assemble", Severity: "warning", Message: recovery.Message,
 			})
-		}
-		recoveredMethods := make(map[string]bool, len(result.Recoveries))
-		for _, recovery := range result.Recoveries {
 			if recovery.Action == "stub_method" || recovery.Action == "stub_initializer" && recovery.Scope == "method" {
+				if recoveredMethods == nil {
+					recoveredMethods = make(map[string]bool, len(result.Recoveries))
+				}
 				recoveredMethods[recovery.Member+"\x00"+recovery.Descriptor] = true
 			}
 		}
 
-		stubs := make(map[string]bool, len(result.StubbedMethods))
-		for _, stub := range result.StubbedMethods {
-			stubs[stub.Method+"\x00"+stub.Descriptor] = true
-			detailed.StubbedMethods++
-			if !result.ClassStubbed && !recoveredMethods[stub.Method+"\x00"+stub.Descriptor] {
-				detailed.Summary.Warnings++
-			}
-			if !recoveredMethods[stub.Method+"\x00"+stub.Descriptor] {
-				appendConversionDiagnostic(&detailed, ConversionDiagnostic{
-					Entry: file.Entry, Class: class.Descriptor, Method: stub.Method + stub.Descriptor,
-					Descriptor: stub.Descriptor, Category: "unsupported", Action: "stubbed",
-					Feature: stub.Feature, Code: "method.unsupported_stub", Kind: "capability",
-					Scope: "method", Stage: "lower_method", Severity: "warning", Message: stub.Message,
-				})
-			}
-		}
-		for _, method := range append(class.DirectMethods, class.VirtualMethods...) {
-			detailed.Summary.Methods++
-			if method.Code == nil || result.ClassMinimal {
-				continue
-			}
-			descriptor, descriptorErr := methodDescriptorForReport(file, &method)
-			if descriptorErr == nil && !stubs[method.Method.Name+"\x00"+descriptor] {
-				detailed.Summary.TranslatedMethods++
+		var stubs map[string]bool
+		if len(result.StubbedMethods) > 0 {
+			stubs = make(map[string]bool, len(result.StubbedMethods))
+			for _, stub := range result.StubbedMethods {
+				key := stub.Method + "\x00" + stub.Descriptor
+				stubs[key] = true
+				detailed.StubbedMethods++
+				if !result.ClassStubbed && !recoveredMethods[key] {
+					detailed.Summary.Warnings++
+				}
+				if !recoveredMethods[key] {
+					appendConversionDiagnostic(&detailed, ConversionDiagnostic{
+						Entry: file.Entry, Class: class.Descriptor, Method: stub.Method + stub.Descriptor,
+						Descriptor: stub.Descriptor, Category: "unsupported", Action: "stubbed",
+						Feature: stub.Feature, Code: "method.unsupported_stub", Kind: "capability",
+						Scope: "method", Stage: "lower_method", Severity: "warning", Message: stub.Message,
+					})
+				}
 			}
 		}
+		countClassMethods(file, class, result.ClassMinimal, stubs, &detailed.Summary)
 	}
 
 	if len(detailed.Diagnostics) > 0 {
@@ -680,16 +778,31 @@ func applicationToJarWithLower(app *model.Application, policy FailurePolicy, low
 		detailed.Diagnostics = diagnostics
 		entries = append(entries, jarEntry{name: "META-INF/javajive/diagnostics.json", data: payload})
 	}
-	jar, err := writeJar(entries)
-	if err != nil {
-		appendConversionDiagnostic(&detailed, diagnosticFromError(err, "failed", ""))
-		return nil, detailed, err
+	return entries, detailed, nil
+}
+
+func countClassMethods(file *model.File, class *model.Class, classMinimal bool, stubs map[string]bool, summary *Report) {
+	countSlice := func(methods []model.EncodedMethod) {
+		for i := range methods {
+			method := &methods[i]
+			summary.Methods++
+			if method.Code == nil || classMinimal {
+				continue
+			}
+			if len(stubs) == 0 {
+				if int(method.Method.ProtoIndex) < len(file.Protos) {
+					summary.TranslatedMethods++
+				}
+				continue
+			}
+			descriptor, descriptorErr := methodDescriptorForReport(file, method)
+			if descriptorErr == nil && !stubs[method.Method.Name+"\x00"+descriptor] {
+				summary.TranslatedMethods++
+			}
+		}
 	}
-	detailed.Status = "complete"
-	if detailed.Summary.Warnings > 0 {
-		detailed.Status = "partial"
-	}
-	return jar, detailed, nil
+	countSlice(class.DirectMethods)
+	countSlice(class.VirtualMethods)
 }
 
 func diagnosticPriority(d ConversionDiagnostic) int {
@@ -879,21 +992,51 @@ func classEntryName(descriptor string) (string, error) {
 	if strings.HasPrefix(name, "[") || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") {
 		return "", fmt.Errorf("invalid class name %q", name)
 	}
-	for _, component := range strings.Split(name, "/") {
+	start := 0
+	for {
+		slash := strings.IndexByte(name[start:], '/')
+		var component string
+		if slash < 0 {
+			component = name[start:]
+		} else {
+			component = name[start : start+slash]
+		}
 		if component == "" || component == "." || component == ".." {
 			return "", fmt.Errorf("invalid class name %q", name)
 		}
+		if slash < 0 {
+			break
+		}
+		start += slash + 1
 	}
 	return name + ".class", nil
 }
 
 func writeJar(classes []jarEntry) ([]byte, error) {
+	// Pre-size the output buffer to the exact uncompressed ZIP size so
+	// bytes.Buffer allocates once instead of doubling across tens of megabytes.
+	estimated := 22 + 92 + 2*len("META-INF/MANIFEST.MF") + len(manifest)
+	for _, entry := range classes {
+		estimated += 92 + 2*len(entry.name) + len(entry.data)
+	}
 	var out bytes.Buffer
-	writer := zip.NewWriter(&out)
+	out.Grow(estimated)
+	if err := writeJarEntries(&out, nil, classes); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func writeJarEntries(w io.Writer, spool *jarSpool, classes []jarEntry) error {
+	writer := zip.NewWriter(w)
 	entries := make([]jarEntry, 0, len(classes)+1)
 	entries = append(entries, jarEntry{name: "META-INF/MANIFEST.MF", data: []byte(manifest)})
 	entries = append(entries, classes...)
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+	var copyBuf []byte
+	if spool != nil {
+		copyBuf = make([]byte, spoolCopyChunkSize)
+	}
 	for _, entry := range entries {
 		header := &zip.FileHeader{Name: entry.name, Method: zip.Store}
 		header.SetModTime(archiveTimestamp)
@@ -901,17 +1044,24 @@ func writeJar(classes []jarEntry) ([]byte, error) {
 		file, err := writer.CreateHeader(header)
 		if err != nil {
 			_ = writer.Close()
-			return nil, fmt.Errorf("dex2jar: create JAR entry %q: %w", entry.name, err)
+			return fmt.Errorf("dex2jar: create JAR entry %q: %w", entry.name, err)
 		}
-		if _, err := file.Write(entry.data); err != nil {
+		if entry.data != nil || entry.length == 0 {
+			if _, err := file.Write(entry.data); err != nil {
+				_ = writer.Close()
+				return fmt.Errorf("dex2jar: write JAR entry %q: %w", entry.name, err)
+			}
+			continue
+		}
+		if err := spool.copyRange(file, entry.offset, entry.length, copyBuf); err != nil {
 			_ = writer.Close()
-			return nil, fmt.Errorf("dex2jar: write JAR entry %q: %w", entry.name, err)
+			return fmt.Errorf("dex2jar: write JAR entry %q: %w", entry.name, err)
 		}
 	}
 	if err := writer.Close(); err != nil {
-		return nil, fmt.Errorf("dex2jar: finish JAR: %w", err)
+		return fmt.Errorf("dex2jar: finish JAR: %w", err)
 	}
-	return out.Bytes(), nil
+	return nil
 }
 
 func hasZIPMagic(data []byte) bool {
@@ -919,7 +1069,7 @@ func hasZIPMagic(data []byte) bool {
 		((data[2] == 3 && data[3] == 4) || (data[2] == 5 && data[3] == 6) || (data[2] == 7 && data[3] == 8))
 }
 
-func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
+func atomicWriteJarFromSpool(path string, spool *jarSpool, entries []jarEntry, mode os.FileMode) (err error) {
 	dir := filepath.Dir(path)
 	temp, err := os.CreateTemp(dir, ".javajive-dex2jar-*")
 	if err != nil {
@@ -937,7 +1087,11 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	if err = temp.Chmod(mode); err != nil {
 		return err
 	}
-	if _, err = temp.Write(data); err != nil {
+	bw := bufio.NewWriterSize(temp, spoolBufferSize)
+	if err = writeJarEntries(bw, spool, entries); err != nil {
+		return err
+	}
+	if err = bw.Flush(); err != nil {
 		return err
 	}
 	if err = temp.Sync(); err != nil {
@@ -954,10 +1108,17 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) (err error) {
 	return nil
 }
 
-// applicationHierarchy indexes every class of the application so assignability
-// resolves across multidex files, where a superclass often lives in a
-// different DEX than its subclass.
-func recoverMinimalDependencies(classes []convertedClass, hierarchy map[string]*model.Class) error {
+func recoverMinimalDependencies(classes []convertedClass, hierarchy map[string]*model.Class, spool *jarSpool) error {
+	hasMinimal := false
+	for index := range classes {
+		if classes[index].result.ClassMinimal {
+			hasMinimal = true
+			break
+		}
+	}
+	if !hasMinimal {
+		return nil
+	}
 	// Index reverse hierarchy edges once, then propagate minimal-shell damage with
 	// a queue. This preserves fixed-point semantics without repeatedly scanning
 	// every class for every newly unsafe dependency.
@@ -1018,13 +1179,31 @@ func recoverMinimalDependencies(classes []convertedClass, hierarchy map[string]*
 		if err != nil {
 			return err
 		}
+		if spool != nil {
+			off, length, spoolErr := spool.append(result.Bytes)
+			if spoolErr != nil {
+				return fmt.Errorf("dex2jar: spool %q: %w", item.name, spoolErr)
+			}
+			item.spoolOff = off
+			item.spoolLen = length
+			result.Bytes = nil
+		}
 		item.result = result
 	}
 	return nil
 }
 
+// applicationHierarchy indexes every class of the application so assignability
+// resolves across multidex files, where a superclass often lives in a
+// different DEX than its subclass.
 func applicationHierarchy(app *model.Application) map[string]*model.Class {
-	index := make(map[string]*model.Class)
+	total := 0
+	for _, file := range app.Files {
+		if file != nil {
+			total += len(file.Classes)
+		}
+	}
+	index := make(map[string]*model.Class, total)
 	for _, file := range app.Files {
 		if file == nil {
 			continue

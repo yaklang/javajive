@@ -11,6 +11,23 @@ type cachedDebugPositions struct {
 	lineStart      uint32
 	parameterNames []string
 	positions      []model.DebugPosition
+	fullInfo       *model.DebugInfo
+	emptyInfo      *model.DebugInfo
+	prefixInfo     map[int]*model.DebugInfo
+}
+
+func (p *parser) allocDebugInfo(lineStart uint32, params []string, positions []model.DebugPosition) *model.DebugInfo {
+	if len(p.debugSlab) == 0 {
+		p.debugSlab = make([]model.DebugInfo, 512)
+	}
+	d := &p.debugSlab[0]
+	p.debugSlab = p.debugSlab[1:]
+	*d = model.DebugInfo{
+		LineStart:      lineStart,
+		ParameterNames: params,
+		Positions:      positions,
+	}
+	return d
 }
 
 // DEX debug state-machine opcodes. Opcodes 0x0a..0xff are special opcodes that
@@ -76,15 +93,31 @@ func (p *parser) materializeCachedDebugPositions(cached *cachedDebugPositions, o
 	n := sort.Search(len(cached.positions), func(i int) bool {
 		return cached.positions[i].Address > insnsSize
 	})
-	var positions []model.DebugPosition
-	if n > 0 {
-		positions = cached.positions[:n:n]
+	if n == len(cached.positions) {
+		if cached.fullInfo == nil {
+			var positions []model.DebugPosition
+			if n > 0 {
+				positions = cached.positions[:n:n]
+			}
+			cached.fullInfo = p.allocDebugInfo(cached.lineStart, cached.parameterNames, positions)
+		}
+		return cached.fullInfo, nil
 	}
-	return &model.DebugInfo{
-		LineStart:      cached.lineStart,
-		ParameterNames: cached.parameterNames,
-		Positions:      positions,
-	}, nil
+	if n == 0 {
+		if cached.emptyInfo == nil {
+			cached.emptyInfo = p.allocDebugInfo(cached.lineStart, cached.parameterNames, nil)
+		}
+		return cached.emptyInfo, nil
+	}
+	if info, ok := cached.prefixInfo[n]; ok {
+		return info, nil
+	}
+	if cached.prefixInfo == nil {
+		cached.prefixInfo = make(map[int]*model.DebugInfo)
+	}
+	info := p.allocDebugInfo(cached.lineStart, cached.parameterNames, cached.positions[:n:n])
+	cached.prefixInfo[n] = info
+	return info, nil
 }
 
 // tryDecodePurePositionDebug decodes a debug_info_item once when it contains no
@@ -209,7 +242,7 @@ func (p *parser) parseDebugStreamDirect(off uint32, insnsSize uint32, registers 
 	if parameterCount > declaredParameters || parameterCount > uint32(remaining) || parameterCount > uint32(registers) {
 		return nil, p.fail(cur, "debug_info", "parameters_size=%d exceeds declared parameters=%d, remaining bytes=%d, or registers=%d", parameterCount, declaredParameters, remaining, registers)
 	}
-	info := &model.DebugInfo{LineStart: lineStart}
+	info := p.allocDebugInfo(lineStart, nil, nil)
 	if parameterCount > 0 {
 		info.ParameterNames = make([]string, parameterCount)
 	}

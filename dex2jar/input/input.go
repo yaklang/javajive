@@ -4,8 +4,10 @@ package input
 
 import (
 	"archive/zip"
+	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 
 	"github.com/yaklang/javajive/dex2jar/model"
@@ -82,24 +84,32 @@ func ParseAPK(data []byte) (*model.Application, error) {
 }
 
 func ParseAPKWithOptions(data []byte, options Options) (*model.Application, error) {
-	sources, err := collectAPK(data, "", options, false)
-	if err != nil {
+	builder := newDEXAppBuilder(options, true)
+	if _, err := visitAPKReader(bytesReaderAt(data), int64(len(data)), "", options, false, builder.addSource); err != nil {
 		return nil, err
 	}
-	return parseDEXSources(sources, options, true)
+	return builder.finish()
 }
 
 func readZipEntry(file *zip.File, limit int64) ([]byte, error) {
+	if file.UncompressedSize64 > uint64(limit) || file.UncompressedSize64 > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("decompressed data exceeds limit %d", limit)
+	}
 	reader, err := file.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer reader.Close()
-	limited := io.LimitReader(reader, limit+1)
-	data, err := io.ReadAll(limited)
-	if err != nil {
+	var buf bytes.Buffer
+	// Pre-size exact uncompressed size plus bytes.MinRead so Buffer.ReadFrom
+	// finishes its trailing EOF probe without triggering a 2x buffer doubling.
+	if want := int(file.UncompressedSize64); want > 0 && (want <= 32<<20 || (file.CompressedSize64 > 0 && uint64(want) <= file.CompressedSize64*16)) {
+		buf.Grow(want + bytes.MinRead)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(reader, limit+1)); err != nil {
 		return nil, err
 	}
+	data := buf.Bytes()
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("decompressed data exceeds limit %d", limit)
 	}

@@ -39,22 +39,34 @@ type unpairedStringInfo struct {
 	kind    string
 }
 
+type cachedTypeList struct {
+	indices []uint32
+	names   []string
+}
+
 type parser struct {
-	data             []byte
-	entry            string
-	options          ParseOptions
-	file             *model.File
-	class            string
-	method           string
-	hasCallSites     bool
-	callSiteOff      uint32
-	callSiteSize     uint32
-	hasMethodHandles bool
-	methodHandleOff  uint32
-	methodHandleSize uint32
-	unpairedStrings  map[uint32]unpairedStringInfo
-	debugPosCache    map[uint32]*cachedDebugPositions
-	debugNonPosCache map[uint32]bool
+	data                   []byte
+	entry                  string
+	options                ParseOptions
+	file                   *model.File
+	class                  string
+	method                 string
+	hasCallSites           bool
+	callSiteOff            uint32
+	callSiteSize           uint32
+	hasMethodHandles       bool
+	methodHandleOff        uint32
+	methodHandleSize       uint32
+	unpairedStrings        map[uint32]unpairedStringInfo
+	debugPosCache          map[uint32]*cachedDebugPositions
+	debugNonPosCache       map[uint32]bool
+	typeListCache          map[uint32]cachedTypeList
+	annotationItemCache    map[uint32]model.Annotation
+	annotationSetCache     map[uint32][]model.Annotation
+	annotationRefListCache map[uint32][][]model.Annotation
+	codeSlab               []model.Code
+	insnsSlab              []uint16
+	debugSlab              []model.DebugInfo
 }
 
 func Parse(data []byte, entry string) (*model.File, error) {
@@ -426,31 +438,84 @@ func (p *parser) tableRange(off, count, width uint32, what string) error {
 	return p.rangeCheck(off, uint32(size), what)
 }
 
+func isPureASCII(raw []byte) bool {
+	for _, b := range raw {
+		if b >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *parser) parseStrings() error {
 	h := p.file.Header
 	if err := p.tableRange(h.StringIDsOff, h.StringIDsSize, 4, "string_ids"); err != nil {
 		return err
 	}
 	p.file.Strings = make([]string, h.StringIDsSize)
+	type asciiSpan struct {
+		idx   int
+		start int
+		end   int
+	}
+	var asciiBuilder strings.Builder
+	var asciiSpans []asciiSpan
+	if h.StringIDsSize > 0 {
+		growHint := int(h.StringIDsSize) * 16
+		if maxHint := len(p.data) / 2; growHint > maxHint {
+			growHint = maxHint
+		}
+		if growHint > 0 {
+			asciiBuilder.Grow(growHint)
+		}
+		asciiSpans = make([]asciiSpan, 0, h.StringIDsSize)
+	}
 	for i := range p.file.Strings {
 		idOff := int(h.StringIDsOff) + i*4
 		dataOff := binary.LittleEndian.Uint32(p.data[idOff : idOff+4])
-		s, units, unpaired, err := p.stringData(dataOff)
+		cur := int(dataOff)
+		units, err := p.uleb(&cur)
+		if err != nil {
+			return p.fail(int(dataOff), "string_data", "%v", err)
+		}
+		start := cur
+		for cur < len(p.data) && p.data[cur] != 0 {
+			cur++
+		}
+		if cur >= len(p.data) {
+			return p.fail(start, "string_data", "missing NUL terminator")
+		}
+		raw := p.data[start:cur]
+		if uint32(len(raw)) == units && isPureASCII(raw) {
+			if len(raw) > 0 {
+				sOff := asciiBuilder.Len()
+				asciiBuilder.Write(raw)
+				asciiSpans = append(asciiSpans, asciiSpan{idx: i, start: sOff, end: sOff + len(raw)})
+			}
+			continue
+		}
+		s, unitsSlice, unpaired, err := p.decodeNonASCIIString(int(dataOff), start, raw, units)
 		if err != nil {
 			return err
 		}
 		p.file.Strings[i] = s
-		if units != nil {
+		if unitsSlice != nil {
 			if p.file.StringUnits == nil {
 				p.file.StringUnits = make(map[uint32][]uint16)
 			}
-			p.file.StringUnits[uint32(i)] = units
+			p.file.StringUnits[uint32(i)] = unitsSlice
 		}
 		if unpaired != nil {
 			if p.unpairedStrings == nil {
 				p.unpairedStrings = make(map[uint32]unpairedStringInfo)
 			}
 			p.unpairedStrings[uint32(i)] = *unpaired
+		}
+	}
+	if len(asciiSpans) > 0 {
+		arena := asciiBuilder.String()
+		for _, sp := range asciiSpans {
+			p.file.Strings[sp.idx] = arena[sp.start:sp.end]
 		}
 	}
 	return nil
@@ -463,25 +528,13 @@ func (p *parser) requireValidUTF16String(idx uint32) error {
 	return nil
 }
 
-func (p *parser) stringData(off uint32) (string, []uint16, *unpairedStringInfo, error) {
-	cur := int(off)
-	units, err := p.uleb(&cur)
-	if err != nil {
-		return "", nil, nil, p.fail(int(off), "string_data", "%v", err)
-	}
-	start := cur
-	for cur < len(p.data) && p.data[cur] != 0 {
-		cur++
-	}
-	if cur >= len(p.data) {
-		return "", nil, nil, p.fail(start, "string_data", "missing NUL terminator")
-	}
-	decoded, err := mutf8.DecodeBounded(p.data[start:cur], int(units))
+func (p *parser) decodeNonASCIIString(off, start int, raw []byte, units uint32) (string, []uint16, *unpairedStringInfo, error) {
+	decoded, err := mutf8.DecodeBounded(raw, int(units))
 	if err != nil {
 		return "", nil, nil, p.fail(start, "string_data", "%v", err)
 	}
 	if uint32(len(decoded)) != units {
-		return "", nil, nil, p.fail(int(off), "string_data", "utf16_size=%d, decoded=%d", units, len(decoded))
+		return "", nil, nil, p.fail(off, "string_data", "utf16_size=%d, decoded=%d", units, len(decoded))
 	}
 	if unitIdx, kind, ok := unpairedSurrogate(decoded); ok {
 		// Dalvik MUTF-8 legally permits lone UTF-16 surrogates in string literals
@@ -571,13 +624,25 @@ func (p *parser) parseProtos() error {
 			return err
 		}
 		shortyValue := p.file.Strings[shorty]
-		wantShorty := protoShorty(p.file.Types[ret].Descriptor, names)
-		if shortyValue != wantShorty {
-			return p.fail(off, "proto_ids", "shorty %q does not match prototype; want %q", shortyValue, wantShorty)
+		retDesc := p.file.Types[ret].Descriptor
+		if !shortyMatches(shortyValue, retDesc, names) {
+			return p.fail(off, "proto_ids", "shorty %q does not match prototype; want %q", shortyValue, protoShorty(retDesc, names))
 		}
-		p.file.Protos[i] = model.Proto{ShortyIndex: shorty, Shorty: shortyValue, ReturnTypeIndex: ret, ReturnType: p.file.Types[ret].Descriptor, ParameterTypes: indices, Parameters: names}
+		p.file.Protos[i] = model.Proto{ShortyIndex: shorty, Shorty: shortyValue, ReturnTypeIndex: ret, ReturnType: retDesc, ParameterTypes: indices, Parameters: names}
 	}
 	return nil
+}
+
+func shortyMatches(shorty, returnType string, parameters []string) bool {
+	if len(shorty) != 1+len(parameters) || shorty[0] != shortyType(returnType) {
+		return false
+	}
+	for i, parameter := range parameters {
+		if shorty[i+1] != shortyType(parameter) {
+			return false
+		}
+	}
+	return true
 }
 
 func protoShorty(returnType string, parameters []string) string {
@@ -603,6 +668,9 @@ func (p *parser) typeList(off uint32) ([]uint32, []string, error) {
 	if off == 0 {
 		return nil, nil, nil
 	}
+	if cached, ok := p.typeListCache[off]; ok {
+		return cached.indices, cached.names, nil
+	}
 	if err := p.rangeCheck(off, 4, "type_list"); err != nil {
 		return nil, nil, err
 	}
@@ -616,6 +684,13 @@ func (p *parser) typeList(off uint32) ([]uint32, []string, error) {
 	if err := p.rangeCheck(off+4, count*2, "type_list"); err != nil {
 		return nil, nil, err
 	}
+	if count == 0 {
+		if p.typeListCache == nil {
+			p.typeListCache = make(map[uint32]cachedTypeList)
+		}
+		p.typeListCache[off] = cachedTypeList{}
+		return nil, nil, nil
+	}
 	indices := make([]uint32, count)
 	names := make([]string, count)
 	for i := range indices {
@@ -626,7 +701,14 @@ func (p *parser) typeList(off uint32) ([]uint32, []string, error) {
 		}
 		indices[i], names[i] = idx, p.file.Types[idx].Descriptor
 	}
-	return indices, names, nil
+	if p.typeListCache == nil {
+		p.typeListCache = make(map[uint32]cachedTypeList)
+	}
+	p.typeListCache[off] = cachedTypeList{
+		indices: indices[:count:count],
+		names:   names[:count:count],
+	}
+	return indices[:count:count], names[:count:count], nil
 }
 
 func (p *parser) parseFields() error {

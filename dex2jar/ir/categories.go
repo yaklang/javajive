@@ -11,12 +11,18 @@ import (
 
 const maxPooledCategorySlab = 65536
 
-var catSlabPool = sync.Pool{}
-
 // Definition is the category one instruction writes into one register.
 type Definition struct {
 	Register int32 // -1 when the instruction defines nothing
 	Category Category
+}
+
+var wideRegPairs [256][2]uint16
+
+func init() {
+	for i := range wideRegPairs {
+		wideRegPairs[i] = [2]uint16{uint16(i), uint16(i + 1)}
+	}
 }
 
 // EffectsAt reports the registers an instruction reads and writes. Allocation
@@ -27,14 +33,14 @@ func (m *Method) EffectsAt(index int) (uses, defs []uint16) {
 	if m == nil || index < 0 || index >= len(m.Instructions) {
 		return nil, nil
 	}
-	instruction := m.Instructions[index]
+	instruction := &m.Instructions[index]
 	if m.allocationNew[index] {
-		return nil, []uint16{instruction.Regs[0]}
+		return nil, instruction.Regs[0:1:1]
 	}
 	if m.allocationCtor[index] {
-		return append([]uint16(nil), instruction.Regs...), nil
+		return instruction.Regs[:len(instruction.Regs):len(instruction.Regs)], nil
 	}
-	return instructionEffects(instruction)
+	return instructionEffects(*instruction)
 }
 
 // InstructionEffects returns the read and written registers of one decoded instruction.
@@ -51,61 +57,66 @@ func instructionEffects(instruction Instruction) (uses, defs []uint16) {
 	case instruction.Opcode == 0x00 || instruction.Opcode == 0x0e || instruction.Opcode >= 0x28 && instruction.Opcode <= 0x2a:
 		return nil, nil
 	case instruction.Opcode >= 0x01 && instruction.Opcode <= 0x09:
-		uses, defs = []uint16{registers[1]}, []uint16{registers[0]}
+		uses, defs = registers[1:2:2], registers[0:1:1]
 	case instruction.Opcode >= 0x0a && instruction.Opcode <= 0x0d:
 		// move-result and move-exception store an already-produced value.
-		defs = []uint16{registers[0]}
+		defs = registers[0:1:1]
 	case instruction.Opcode == 0x0f || instruction.Opcode == 0x10 || instruction.Opcode == 0x11:
-		uses = []uint16{registers[0]}
+		uses = registers[0:1:1]
 	case instruction.Opcode == 0x1d || instruction.Opcode == 0x1e || instruction.Opcode == 0x27:
-		uses = []uint16{registers[0]}
+		uses = registers[0:1:1]
 	case instruction.Opcode >= 0x12 && instruction.Opcode <= 0x1c || instruction.Opcode == 0x22:
-		defs = []uint16{registers[0]}
+		defs = registers[0:1:1]
 	case instruction.Opcode == 0x1f:
-		uses, defs = []uint16{registers[0]}, []uint16{registers[0]}
+		uses, defs = registers[0:1:1], registers[0:1:1]
 	case instruction.Opcode == 0x20 || instruction.Opcode == 0x21 || instruction.Opcode == 0x23:
-		uses, defs = []uint16{registers[1]}, []uint16{registers[0]}
+		uses, defs = registers[1:2:2], registers[0:1:1]
 	case instruction.Opcode == 0x24 || instruction.Opcode == 0x25:
-		uses = append([]uint16(nil), registers...)
+		uses = registers[:len(registers):len(registers)]
 	case instruction.Opcode == 0x26:
-		uses = []uint16{registers[0]}
+		uses = registers[0:1:1]
 	case instruction.Opcode == 0x2b || instruction.Opcode == 0x2c:
-		uses = []uint16{registers[0]}
+		uses = registers[0:1:1]
 	case instruction.Opcode >= 0x2d && instruction.Opcode <= 0x31:
-		uses, defs = []uint16{registers[1], registers[2]}, []uint16{registers[0]}
+		uses, defs = registers[1:3:3], registers[0:1:1]
 	case instruction.Opcode >= 0x32 && instruction.Opcode <= 0x37:
-		uses = append([]uint16(nil), registers...)
+		uses = registers[:len(registers):len(registers)]
 	case instruction.Opcode >= 0x38 && instruction.Opcode <= 0x3d:
-		uses = []uint16{registers[0]}
+		uses = registers[0:1:1]
 	case instruction.Opcode >= 0x44 && instruction.Opcode <= 0x4a:
-		uses, defs = []uint16{registers[1], registers[2]}, []uint16{registers[0]}
+		uses, defs = registers[1:3:3], registers[0:1:1]
 	case instruction.Opcode >= 0x4b && instruction.Opcode <= 0x51:
-		uses = []uint16{registers[0], registers[1], registers[2]}
+		uses = registers[0:3:3]
 	case instruction.Opcode >= 0x52 && instruction.Opcode <= 0x58:
-		uses, defs = []uint16{registers[1]}, []uint16{registers[0]}
+		uses, defs = registers[1:2:2], registers[0:1:1]
 	case instruction.Opcode >= 0x59 && instruction.Opcode <= 0x5f:
-		uses = []uint16{registers[0], registers[1]}
+		uses = registers[0:2:2]
 	case instruction.Opcode >= 0x60 && instruction.Opcode <= 0x66:
-		defs = []uint16{registers[0]}
+		defs = registers[0:1:1]
 	case instruction.Opcode >= 0x67 && instruction.Opcode <= 0x6d:
-		uses = []uint16{registers[0]}
+		uses = registers[0:1:1]
 	case isInvoke(instruction.Opcode) || instruction.Opcode >= 0xfa && instruction.Opcode <= 0xfd:
-		uses = append([]uint16(nil), registers...)
+		uses = registers[:len(registers):len(registers)]
 	case instruction.Opcode == 0xfe || instruction.Opcode == 0xff:
-		defs = []uint16{registers[0]}
+		defs = registers[0:1:1]
 	case instruction.Opcode >= 0x7b && instruction.Opcode <= 0x8f:
-		uses, defs = []uint16{registers[1]}, []uint16{registers[0]}
+		uses, defs = registers[1:2:2], registers[0:1:1]
 	case instruction.Opcode >= 0x90 && instruction.Opcode <= 0xaf:
-		uses, defs = []uint16{registers[1], registers[2]}, []uint16{registers[0]}
+		uses, defs = registers[1:3:3], registers[0:1:1]
 	case instruction.Opcode >= 0xb0 && instruction.Opcode <= 0xcf:
-		uses, defs = []uint16{registers[0], registers[1]}, []uint16{registers[0]}
+		uses, defs = registers[0:2:2], registers[0:1:1]
 	case instruction.Opcode >= 0xd0 && instruction.Opcode <= 0xe2:
-		uses, defs = []uint16{registers[1]}, []uint16{registers[0]}
+		uses, defs = registers[1:2:2], registers[0:1:1]
 	default:
-		return append([]uint16(nil), registers...), nil
+		return registers[:len(registers):len(registers)], nil
 	}
 	if wideDefinitionOpcode(instruction.Opcode) && len(defs) == 1 {
-		defs = append(defs, defs[0]+1)
+		r := defs[0]
+		if int(r) < len(wideRegPairs) {
+			defs = wideRegPairs[r][0:2:2]
+		} else {
+			defs = []uint16{r, r + 1}
+		}
 	}
 	return uses, defs
 }
@@ -162,9 +173,23 @@ func (m *Method) CategoryAt(index int, register uint16) Category {
 	return m.Categories[offset]
 }
 
+func nextIRPow2Capped(n, minCap, maxCap int) int {
+	if n > maxCap {
+		return n
+	}
+	c := minCap
+	for c < n {
+		c <<= 1
+	}
+	if c > maxCap {
+		return maxCap
+	}
+	return c
+}
+
 func (m *Method) resetCategoryTable(totalCells, registerCount int) {
 	m.Categories = nil
-	if len(m.categoryPool) == 0 {
+	if cap(m.categoryPool) == 0 {
 		m.categoryPool = make([]Category, 1, 32)
 	} else {
 		clear(m.categoryPool)
@@ -176,13 +201,13 @@ func (m *Method) resetCategoryTable(totalCells, registerCount int) {
 		m.categoryIDs16 = m.categoryIDs16[:totalCells]
 		clear(m.categoryIDs16)
 	} else {
-		m.categoryIDs16 = make([]uint16, totalCells)
+		m.categoryIDs16 = make([]uint16, totalCells, nextIRPow2Capped(totalCells, 1024, maxPooledIRCatCells))
 	}
 	if cap(m.WideRegisters) >= registerCount {
 		m.WideRegisters = m.WideRegisters[:registerCount]
 		clear(m.WideRegisters)
 	} else {
-		m.WideRegisters = make([]bool, registerCount)
+		m.WideRegisters = make([]bool, registerCount, nextIRPow2Capped(registerCount, 32, maxPooledIRBlocks))
 	}
 }
 
@@ -240,8 +265,9 @@ type demand struct {
 
 // blockRun is the local result of walking one basic block during fixpoint.
 type blockRun struct {
-	states [][]Category
-	exit   []Category
+	states    [][]Category
+	stateSlab []Category
+	exit      []Category
 }
 
 type walkScratch struct {
@@ -255,20 +281,98 @@ type walkScratch struct {
 	touched    []uint16
 }
 
-func newWalkScratch(registerCount int) *walkScratch {
-	untyped := make([]int, registerCount)
-	for i := range untyped {
-		untyped[i] = -1
+func (s *walkScratch) prepare(registerCount int) {
+	if s.usesBuf == nil {
+		s.usesBuf = make([]demand, 0, 8)
+	} else {
+		s.usesBuf = s.usesBuf[:0]
 	}
-	return &walkScratch{
-		usesBuf:    make([]demand, 0, 8),
-		defsBuf:    make([]defBinding, 0, 4),
-		stateBuf:   make([]Category, registerCount),
-		stateIDs:   make([]uint32, registerCount),
-		stateIDs16: make([]uint16, registerCount),
-		catIntern:  make(map[Category]uint32, 8),
-		untypedPos: untyped,
-		touched:    make([]uint16, 0, 8),
+	if s.defsBuf == nil {
+		s.defsBuf = make([]defBinding, 0, 4)
+	} else {
+		s.defsBuf = s.defsBuf[:0]
+	}
+	if cap(s.stateBuf) >= registerCount {
+		s.stateBuf = s.stateBuf[:registerCount]
+	} else {
+		s.stateBuf = make([]Category, registerCount)
+	}
+	if cap(s.stateIDs) >= registerCount {
+		s.stateIDs = s.stateIDs[:registerCount]
+	} else {
+		s.stateIDs = make([]uint32, registerCount)
+	}
+	if cap(s.stateIDs16) >= registerCount {
+		s.stateIDs16 = s.stateIDs16[:registerCount]
+	} else {
+		s.stateIDs16 = make([]uint16, registerCount)
+	}
+	if s.catIntern == nil {
+		s.catIntern = make(map[Category]uint32, 8)
+	} else {
+		clear(s.catIntern)
+	}
+	if cap(s.untypedPos) >= registerCount {
+		s.untypedPos = s.untypedPos[:registerCount]
+		for i := range s.untypedPos {
+			s.untypedPos[i] = -1
+		}
+	} else {
+		s.untypedPos = make([]int, registerCount)
+		for i := range s.untypedPos {
+			s.untypedPos[i] = -1
+		}
+	}
+	if s.touched == nil {
+		s.touched = make([]uint16, 0, 8)
+	} else {
+		s.touched = s.touched[:0]
+	}
+}
+
+func (s *walkScratch) resetForPool() {
+	if cap(s.usesBuf) > 256 {
+		s.usesBuf = nil
+	} else {
+		clear(s.usesBuf)
+		s.usesBuf = s.usesBuf[:0]
+	}
+	if cap(s.defsBuf) > 64 {
+		s.defsBuf = nil
+	} else {
+		clear(s.defsBuf)
+		s.defsBuf = s.defsBuf[:0]
+	}
+	if cap(s.stateBuf) > maxPooledIRBlocks {
+		s.stateBuf = nil
+	} else {
+		clear(s.stateBuf)
+		s.stateBuf = s.stateBuf[:0]
+	}
+	if cap(s.stateIDs) > maxPooledIRBlocks {
+		s.stateIDs = nil
+	} else {
+		s.stateIDs = s.stateIDs[:0]
+	}
+	if cap(s.stateIDs16) > maxPooledIRBlocks {
+		s.stateIDs16 = nil
+	} else {
+		s.stateIDs16 = s.stateIDs16[:0]
+	}
+	if len(s.catIntern) > 256 {
+		s.catIntern = nil
+	} else {
+		clear(s.catIntern)
+	}
+	if cap(s.untypedPos) > maxPooledIRBlocks {
+		s.untypedPos = nil
+	} else {
+		s.untypedPos = s.untypedPos[:0]
+	}
+	if cap(s.touched) > maxPooledIRBlocks {
+		s.touched = nil
+	} else {
+		s.touched = s.touched[:0]
 	}
 }
 
@@ -324,7 +428,13 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 			} else {
 				run.states = make([][]Category, len(block.Instructions))
 			}
-			stateSlab = make([]Category, needed)
+			if cap(run.stateSlab) >= needed {
+				stateSlab = run.stateSlab[:needed]
+				clear(stateSlab)
+			} else {
+				stateSlab = make([]Category, needed)
+				run.stateSlab = stateSlab
+			}
 		}
 		if len(exitBuf) == stride {
 			state = exitBuf
@@ -492,6 +602,66 @@ func walkBlock(method *Method, file *model.File, allocations []Allocation, block
 	return run, nil
 }
 
+type irAnalyzeArena struct {
+	usedBeforeDef  []uint64
+	definedIn      []uint64
+	liveIn         []uint64
+	firstDefPos    []int32
+	posInBlock     []int
+	propRegsSlab   []uint16
+	propagatedRegs [][]uint16
+	walk           walkScratch
+	solver         categorySolverScratch
+	constRefine    constantRefineScratch
+}
+
+var irAnalyzeArenaPool = sync.Pool{
+	New: func() any { return &irAnalyzeArena{} },
+}
+
+func (a *irAnalyzeArena) release() {
+	if cap(a.usedBeforeDef) > maxPooledIREntrySlab {
+		a.usedBeforeDef = nil
+	} else {
+		a.usedBeforeDef = a.usedBeforeDef[:0]
+	}
+	if cap(a.definedIn) > maxPooledIREntrySlab {
+		a.definedIn = nil
+	} else {
+		a.definedIn = a.definedIn[:0]
+	}
+	if cap(a.liveIn) > maxPooledIREntrySlab {
+		a.liveIn = nil
+	} else {
+		a.liveIn = a.liveIn[:0]
+	}
+	if cap(a.firstDefPos) > maxPooledIREntrySlab {
+		a.firstDefPos = nil
+	} else {
+		a.firstDefPos = a.firstDefPos[:0]
+	}
+	if cap(a.posInBlock) > maxPooledIRInsns {
+		a.posInBlock = nil
+	} else {
+		a.posInBlock = a.posInBlock[:0]
+	}
+	if cap(a.propRegsSlab) > maxPooledIREntrySlab {
+		a.propRegsSlab = nil
+	} else {
+		a.propRegsSlab = a.propRegsSlab[:0]
+	}
+	if cap(a.propagatedRegs) > maxPooledIRBlocks {
+		a.propagatedRegs = nil
+	} else {
+		clear(a.propagatedRegs)
+		a.propagatedRegs = a.propagatedRegs[:0]
+	}
+	a.walk.resetForPool()
+	a.solver.resetForPool()
+	a.constRefine.resetForPool()
+	irAnalyzeArenaPool.Put(a)
+}
+
 // analyzeCategories computes the value category of every register at every
 // instruction. Unlike one category per register, this follows register lifetime
 // reuse: a DEX register may hold an int in one part of a method and a reference
@@ -520,118 +690,175 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 		parameter += words
 	}
 
+	arena := irAnalyzeArenaPool.Get().(*irAnalyzeArena)
+	defer arena.release()
+
 	// usedBeforeDef drives use-site verification; the live sets decide which
 	// categories must flow across block boundaries. A register that is live-in
 	// but neither used nor defined in a block still has to carry its category to
 	// the successors, otherwise the value would arrive untyped.
 	numBlocks := len(method.Blocks)
-	words := (registerCount + 63) / 64
-	usedBeforeDef := make([]uint64, numBlocks*words)
-	definedIn := make([]uint64, numBlocks*words)
-	firstDefPos := make([]int32, numBlocks*registerCount)
-	for i := range firstDefPos {
-		firstDefPos[i] = -1
-	}
-	for blockIndex, block := range method.Blocks {
-		bitBase := blockIndex * words
-		defBase := blockIndex * registerCount
-		for pos, instructionIndex := range block.Instructions {
-			uses, defs := method.EffectsAt(instructionIndex)
-			for _, register := range uses {
-				if int(register) < registerCount {
-					w, mask := int(register)/64, uint64(1)<<(uint(register)%64)
-					if definedIn[bitBase+w]&mask == 0 {
-						usedBeforeDef[bitBase+w] |= mask
-					}
-				}
-			}
-			for _, register := range defs {
-				if int(register) < registerCount {
-					w, mask := int(register)/64, uint64(1)<<(uint(register)%64)
-					if definedIn[bitBase+w]&mask == 0 {
-						definedIn[bitBase+w] |= mask
-						firstDefPos[defBase+int(register)] = int32(pos)
-					}
-				}
+	var propagatedRegs [][]uint16
+	if numBlocks > 1 {
+		words := (registerCount + 63) / 64
+		bwSize := numBlocks * words
+		if cap(arena.usedBeforeDef) >= bwSize {
+			arena.usedBeforeDef = arena.usedBeforeDef[:bwSize]
+			clear(arena.usedBeforeDef)
+		} else {
+			arena.usedBeforeDef = make([]uint64, bwSize)
+		}
+		if cap(arena.definedIn) >= bwSize {
+			arena.definedIn = arena.definedIn[:bwSize]
+			clear(arena.definedIn)
+		} else {
+			arena.definedIn = make([]uint64, bwSize)
+		}
+		usedBeforeDef := arena.usedBeforeDef
+		definedIn := arena.definedIn
+
+		hasHandler := false
+		for bi := range method.Blocks {
+			if method.Blocks[bi].Handler {
+				hasHandler = true
+				break
 			}
 		}
-	}
-	// A throwing instruction exposes the register file to its handler, so every
-	// register the handler needs before being killed locally is live at entry
-	// of the protected block. A prior intra-block definition (firstDef < throwPos)
-	// supplies the pre-state seen by protectedStates without pulling from block entry.
-	blockOfInstruction := make([]int, len(method.Instructions))
-	posInBlock := make([]int, len(method.Instructions))
-	for blockIndex := range method.Blocks {
-		for pos, instructionIndex := range method.Blocks[blockIndex].Instructions {
-			blockOfInstruction[instructionIndex] = blockIndex
-			posInBlock[instructionIndex] = pos
-		}
-	}
-	liveIn := make([]uint64, numBlocks*words)
-	computeLivenessBits(method, usedBeforeDef, definedIn, liveIn, words)
-	for pass := 0; pass <= numBlocks+1; pass++ {
-		changed := false
-		for handlerIndex := range method.Blocks {
-			if !method.Blocks[handlerIndex].Handler {
-				continue
+		var firstDefPos []int32
+		if hasHandler {
+			fdSize := numBlocks * registerCount
+			if cap(arena.firstDefPos) >= fdSize {
+				firstDefPos = arena.firstDefPos[:fdSize]
+			} else {
+				firstDefPos = make([]int32, fdSize)
+				arena.firstDefPos = firstDefPos
 			}
-			hBase := handlerIndex * words
-			for _, instructionIndex := range method.Blocks[handlerIndex].Protected {
-				blockIndex := blockOfInstruction[instructionIndex]
-				throwPos := int32(posInBlock[instructionIndex])
-				bBitBase := blockIndex * words
-				bDefBase := blockIndex * registerCount
-				for w := 0; w < words; w++ {
-					need := (liveIn[hBase+w] | usedBeforeDef[hBase+w]) &^ usedBeforeDef[bBitBase+w]
-					for need != 0 {
-						bit := bits.TrailingZeros64(need)
-						need &= need - 1
-						reg := w*64 + bit
-						fd := firstDefPos[bDefBase+reg]
-						if fd < 0 || throwPos <= fd {
-							usedBeforeDef[bBitBase+w] |= uint64(1) << uint(bit)
-							changed = true
+			for i := range firstDefPos {
+				firstDefPos[i] = -1
+			}
+		}
+		for blockIndex, block := range method.Blocks {
+			bitBase := blockIndex * words
+			defBase := blockIndex * registerCount
+			for pos, instructionIndex := range block.Instructions {
+				uses, defs := method.EffectsAt(instructionIndex)
+				for _, register := range uses {
+					if int(register) < registerCount {
+						w, mask := int(register)/64, uint64(1)<<(uint(register)%64)
+						if definedIn[bitBase+w]&mask == 0 {
+							usedBeforeDef[bitBase+w] |= mask
+						}
+					}
+				}
+				for _, register := range defs {
+					if int(register) < registerCount {
+						w, mask := int(register)/64, uint64(1)<<(uint(register)%64)
+						if definedIn[bitBase+w]&mask == 0 {
+							definedIn[bitBase+w] |= mask
+							if hasHandler {
+								firstDefPos[defBase+int(register)] = int32(pos)
+							}
 						}
 					}
 				}
 			}
 		}
-		if !changed {
-			break
+		if cap(arena.liveIn) >= bwSize {
+			arena.liveIn = arena.liveIn[:bwSize]
+			clear(arena.liveIn)
+		} else {
+			arena.liveIn = make([]uint64, bwSize)
 		}
+		liveIn := arena.liveIn
 		computeLivenessBits(method, usedBeforeDef, definedIn, liveIn, words)
-	}
-	// propagatedRegs holds the sorted registers whose category must be merged at
-	// each block join: everything read before a local definition plus everything
-	// that stays live across the block without being redefined.
-	propagatedRegs := make([][]uint16, numBlocks)
-	for blockIndex := 0; blockIndex < numBlocks; blockIndex++ {
-		base := blockIndex * words
-		var regs []uint16
-		for w := 0; w < words; w++ {
-			mask := usedBeforeDef[base+w] | (liveIn[base+w] &^ definedIn[base+w])
-			for mask != 0 {
-				bit := bits.TrailingZeros64(mask)
-				mask &= mask - 1
-				regs = append(regs, uint16(w*64+bit))
+		if hasHandler {
+			// A throwing instruction exposes the register file to its handler, so every
+			// register the handler needs before being killed locally is live at entry
+			// of the protected block. A prior intra-block definition (firstDef < throwPos)
+			// supplies the pre-state seen by protectedStates without pulling from block entry.
+			blockOfInstruction := method.blockByInstruction
+			if cap(arena.posInBlock) >= len(method.Instructions) {
+				arena.posInBlock = arena.posInBlock[:len(method.Instructions)]
+			} else {
+				arena.posInBlock = make([]int, len(method.Instructions))
+			}
+			posInBlock := arena.posInBlock
+			for blockIndex := range method.Blocks {
+				for pos, instructionIndex := range method.Blocks[blockIndex].Instructions {
+					posInBlock[instructionIndex] = pos
+				}
+			}
+			for pass := 0; pass <= numBlocks+1; pass++ {
+				changed := false
+				for handlerIndex := range method.Blocks {
+					if !method.Blocks[handlerIndex].Handler {
+						continue
+					}
+					hBase := handlerIndex * words
+					for _, instructionIndex := range method.Blocks[handlerIndex].Protected {
+						blockIndex := blockOfInstruction[instructionIndex]
+						throwPos := int32(posInBlock[instructionIndex])
+						bBitBase := blockIndex * words
+						bDefBase := blockIndex * registerCount
+						for w := 0; w < words; w++ {
+							need := (liveIn[hBase+w] | usedBeforeDef[hBase+w]) &^ usedBeforeDef[bBitBase+w]
+							for need != 0 {
+								bit := bits.TrailingZeros64(need)
+								need &= need - 1
+								reg := w*64 + bit
+								fd := firstDefPos[bDefBase+reg]
+								if fd < 0 || throwPos <= fd {
+									usedBeforeDef[bBitBase+w] |= uint64(1) << uint(bit)
+									changed = true
+								}
+							}
+						}
+					}
+				}
+				if !changed {
+					break
+				}
+				computeLivenessBits(method, usedBeforeDef, definedIn, liveIn, words)
 			}
 		}
-		propagatedRegs[blockIndex] = regs
+		// propagatedRegs holds the sorted registers whose category must be merged at
+		// each block join: everything read before a local definition plus everything
+		// that stays live across the block without being redefined.
+		if cap(arena.propagatedRegs) >= numBlocks {
+			propagatedRegs = arena.propagatedRegs[:numBlocks]
+		} else {
+			propagatedRegs = make([][]uint16, numBlocks)
+			arena.propagatedRegs = propagatedRegs
+		}
+		propSlab := arena.propRegsSlab[:0]
+		for blockIndex := 0; blockIndex < numBlocks; blockIndex++ {
+			base := blockIndex * words
+			start := len(propSlab)
+			for w := 0; w < words; w++ {
+				mask := usedBeforeDef[base+w] | (liveIn[base+w] &^ definedIn[base+w])
+				for mask != 0 {
+					bit := bits.TrailingZeros64(mask)
+					mask &= mask - 1
+					propSlab = append(propSlab, uint16(w*64+bit))
+				}
+			}
+			end := len(propSlab)
+			propagatedRegs[blockIndex] = propSlab[start:end:end]
+		}
+		arena.propRegsSlab = propSlab
 	}
 
-	scratch := newWalkScratch(registerCount)
-	solverScratch := newCategorySolverScratch(method, registerCount)
-	defer solverScratch.release()
-	constScratch := newConstantRefineScratch(method, registerCount)
+	arena.walk.prepare(registerCount)
+	arena.solver.prepare(method, registerCount)
+	arena.constRefine.prepare(method, registerCount)
 	// Constants are raw bit patterns, so a const instruction only knows its
 	// width; the backward refinement pass resolves its interpretation and the
 	// forward solution is recomputed until no constant changes kind.
 	for pass := 0; pass <= len(method.Instructions)+2; pass++ {
-		if _, err := solveCategories(method, file, allocations, entry, registerCount, propagatedRegs, scratch, solverScratch); err != nil {
+		if _, err := solveCategories(method, file, allocations, entry, registerCount, propagatedRegs, &arena.walk, &arena.solver); err != nil {
 			return nil, err
 		}
-		changed, err := refineConstants(method, file, constScratch)
+		changed, err := refineConstants(method, file, &arena.constRefine)
 		if err != nil {
 			return nil, err
 		}
@@ -646,7 +873,6 @@ type categorySolverScratch struct {
 	protected        []map[int]bool
 	blockNeedsStates []bool
 	entries          [][]Category
-	pooledSlab       []Category
 	entrySlab        []Category
 	exitSlab         []Category
 	blockRuns        []*blockRun
@@ -657,77 +883,167 @@ type categorySolverScratch struct {
 	next             []Category
 }
 
-func (s *categorySolverScratch) release() {
-	if s == nil || s.pooledSlab == nil {
-		return
+func (s *categorySolverScratch) resetForPool() {
+	s.protected = nil
+	if cap(s.blockNeedsStates) > maxPooledIRBlocks {
+		s.blockNeedsStates = nil
+	} else {
+		s.blockNeedsStates = s.blockNeedsStates[:0]
 	}
-	slab := s.pooledSlab
-	s.pooledSlab = nil
+	if cap(s.entries) > maxPooledIRBlocks {
+		s.entries = nil
+	} else {
+		clear(s.entries)
+		s.entries = s.entries[:0]
+	}
 	s.entrySlab = nil
-	s.exitSlab = nil
-	if cap(slab) <= maxPooledCategorySlab {
-		clear(slab)
-		catSlabPool.Put(&slab)
+	if cap(s.exitSlab) > maxPooledCategorySlab {
+		s.exitSlab = nil
+	} else {
+		clear(s.exitSlab)
+		s.exitSlab = s.exitSlab[:0]
+	}
+	if cap(s.blockRuns) > maxPooledIRBlocks {
+		s.blockRuns = nil
+	} else {
+		for i := range s.blockRuns {
+			if run := s.blockRuns[i]; run != nil {
+				run.exit = nil
+				if cap(run.states) > maxPooledIRInsns {
+					run.states = nil
+				} else {
+					clear(run.states)
+					run.states = run.states[:0]
+				}
+				if cap(run.stateSlab) > maxPooledIREntrySlab {
+					run.stateSlab = nil
+				} else {
+					clear(run.stateSlab)
+					run.stateSlab = run.stateSlab[:0]
+				}
+			}
+		}
+		s.blockRuns = s.blockRuns[:0]
+	}
+	if cap(s.blockRunValid) > maxPooledIRBlocks {
+		s.blockRunValid = nil
+	} else {
+		s.blockRunValid = s.blockRunValid[:0]
+	}
+	if cap(s.blockJoinErr) > maxPooledIRBlocks {
+		s.blockJoinErr = nil
+	} else {
+		clear(s.blockJoinErr)
+		s.blockJoinErr = s.blockJoinErr[:0]
+	}
+	if cap(s.inQueue) > maxPooledIRBlocks {
+		s.inQueue = nil
+	} else {
+		s.inQueue = s.inQueue[:0]
+	}
+	if cap(s.worklist) > maxPooledIRBlocks {
+		s.worklist = nil
+	} else {
+		s.worklist = s.worklist[:0]
+	}
+	if cap(s.next) > maxPooledIRBlocks {
+		s.next = nil
+	} else {
+		clear(s.next)
+		s.next = s.next[:0]
 	}
 }
 
-func newCategorySolverScratch(method *Method, registerCount int) *categorySolverScratch {
+func (s *categorySolverScratch) prepare(method *Method, registerCount int) {
 	numBlocks := len(method.Blocks)
-	protected := make([]map[int]bool, numBlocks)
-	blockNeedsStates := make([]bool, numBlocks)
+	s.protected = nil
+	if cap(s.blockNeedsStates) >= numBlocks {
+		s.blockNeedsStates = s.blockNeedsStates[:numBlocks]
+		clear(s.blockNeedsStates)
+	} else {
+		s.blockNeedsStates = make([]bool, numBlocks)
+	}
 	for index := range method.Blocks {
 		if len(method.Blocks[index].Protected) == 0 {
 			continue
+		}
+		if s.protected == nil {
+			s.protected = make([]map[int]bool, numBlocks)
 		}
 		set := make(map[int]bool, len(method.Blocks[index].Protected))
 		for _, instructionIndex := range method.Blocks[index].Protected {
 			set[instructionIndex] = true
 		}
-		protected[index] = set
+		s.protected[index] = set
 		for _, pred := range method.Blocks[index].Predecessors {
 			if pred >= 0 && pred < numBlocks {
-				blockNeedsStates[pred] = true
+				s.blockNeedsStates[pred] = true
 			}
 		}
 	}
-	entries := make([][]Category, numBlocks)
-	slabSize := numBlocks * registerCount
-	needTotal := slabSize
-	if numBlocks > 1 {
-		needTotal = slabSize * 2
-	}
-	var pooledSlab []Category
-	if pooled, ok := catSlabPool.Get().(*[]Category); ok && cap(*pooled) >= needTotal {
-		pooledSlab = (*pooled)[:needTotal]
+	if cap(s.entries) >= numBlocks {
+		s.entries = s.entries[:numBlocks]
 	} else {
-		pooledSlab = make([]Category, needTotal)
+		s.entries = make([][]Category, numBlocks)
 	}
-	entrySlab := pooledSlab[:slabSize]
-	for index := range entries {
-		entries[index] = entrySlab[index*registerCount : (index+1)*registerCount]
+	slabSize := numBlocks * registerCount
+	if cap(method.blockEntrySlab) >= slabSize {
+		method.blockEntrySlab = method.blockEntrySlab[:slabSize]
+		clear(method.blockEntrySlab)
+	} else {
+		method.blockEntrySlab = make([]Category, slabSize)
+	}
+	s.entrySlab = method.blockEntrySlab
+	for index := range s.entries {
+		s.entries[index] = s.entrySlab[index*registerCount : (index+1)*registerCount]
 	}
 	if numBlocks <= 1 {
-		return &categorySolverScratch{
-			protected:        protected,
-			blockNeedsStates: blockNeedsStates,
-			entries:          entries,
-			pooledSlab:       pooledSlab,
-			entrySlab:        entrySlab,
-		}
+		s.blockRuns = s.blockRuns[:0]
+		s.blockRunValid = s.blockRunValid[:0]
+		s.blockJoinErr = s.blockJoinErr[:0]
+		s.inQueue = s.inQueue[:0]
+		s.worklist = s.worklist[:0]
+		return
 	}
-	return &categorySolverScratch{
-		protected:        protected,
-		blockNeedsStates: blockNeedsStates,
-		entries:          entries,
-		pooledSlab:       pooledSlab,
-		entrySlab:        entrySlab,
-		exitSlab:         pooledSlab[slabSize:needTotal],
-		blockRuns:        make([]*blockRun, numBlocks),
-		blockRunValid:    make([]bool, numBlocks),
-		blockJoinErr:     make([]error, numBlocks),
-		inQueue:          make([]bool, numBlocks),
-		worklist:         make([]int, 0, numBlocks),
-		next:             make([]Category, registerCount),
+	if cap(s.exitSlab) >= slabSize {
+		s.exitSlab = s.exitSlab[:slabSize]
+		clear(s.exitSlab)
+	} else {
+		s.exitSlab = make([]Category, slabSize)
+	}
+	if cap(s.blockRuns) >= numBlocks {
+		s.blockRuns = s.blockRuns[:numBlocks]
+	} else {
+		s.blockRuns = make([]*blockRun, numBlocks)
+	}
+	if cap(s.blockRunValid) >= numBlocks {
+		s.blockRunValid = s.blockRunValid[:numBlocks]
+		clear(s.blockRunValid)
+	} else {
+		s.blockRunValid = make([]bool, numBlocks)
+	}
+	if cap(s.blockJoinErr) >= numBlocks {
+		s.blockJoinErr = s.blockJoinErr[:numBlocks]
+		clear(s.blockJoinErr)
+	} else {
+		s.blockJoinErr = make([]error, numBlocks)
+	}
+	if cap(s.inQueue) >= numBlocks {
+		s.inQueue = s.inQueue[:numBlocks]
+		clear(s.inQueue)
+	} else {
+		s.inQueue = make([]bool, numBlocks)
+	}
+	if cap(s.worklist) < numBlocks {
+		s.worklist = make([]int, 0, numBlocks)
+	} else {
+		s.worklist = s.worklist[:0]
+	}
+	if cap(s.next) >= registerCount {
+		s.next = s.next[:registerCount]
+		clear(s.next)
+	} else {
+		s.next = make([]Category, registerCount)
 	}
 }
 
@@ -743,131 +1059,133 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		copy(entries[0], entry)
 	}
 
-	// Cache walkBlock results per predecessor so each block is re-walked only
-	// when its entry state actually changes, and drive convergence via a dirty
-	// worklist instead of sweeping all blocks on every pass.
-	blockRuns := solver.blockRuns
-	blockRunValid := solver.blockRunValid
-	clear(blockRunValid)
-	exitSlab := solver.exitSlab
-	getBlockRun := func(p int) (*blockRun, error) {
-		if blockRunValid[p] {
-			return blockRuns[p], nil
-		}
-		exitBuf := exitSlab[p*registerCount : (p+1)*registerCount]
-		run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p], false, scratch, blockRuns[p], exitBuf)
-		if err != nil {
-			return nil, err
-		}
-		blockRuns[p] = run
-		blockRunValid[p] = true
-		return run, nil
-	}
-
-	blockJoinErr := solver.blockJoinErr
-	clear(blockJoinErr)
-	inQueue := solver.inQueue
-	clear(inQueue)
-	worklist := solver.worklist[:0]
-	for i := 1; i < numBlocks; i++ {
-		inQueue[i] = true
-		worklist = append(worklist, i)
-	}
-	next := solver.next
-	type predecessorRun struct {
-		index     int
-		run       *blockRun
-		exception []Category
-	}
-	var runs []predecessorRun
-	maxSteps := (numBlocks + 2) * (numBlocks + 1)
-	if maxSteps < 64 {
-		maxSteps = 64
-	}
-	steps := 0
-	for len(worklist) > 0 && steps < maxSteps {
-		steps++
-		blockIndex := worklist[0]
-		worklist = worklist[1:]
-		inQueue[blockIndex] = false
-
-		copy(next, entries[blockIndex])
-		registers := propagatedRegs[blockIndex]
-		runs = runs[:0]
-		for _, predecessor := range method.Blocks[blockIndex].Predecessors {
-			if !method.Blocks[predecessor].Reachable {
-				// Dead code may fall through into a live block; its register
-				// state is not part of any real path.
-				continue
+	if numBlocks > 1 {
+		// Cache walkBlock results per predecessor so each block is re-walked only
+		// when its entry state actually changes, and drive convergence via a dirty
+		// worklist instead of sweeping all blocks on every pass.
+		blockRuns := solver.blockRuns
+		blockRunValid := solver.blockRunValid
+		clear(blockRunValid)
+		exitSlab := solver.exitSlab
+		getBlockRun := func(p int) (*blockRun, error) {
+			if blockRunValid[p] {
+				return blockRuns[p], nil
 			}
-			run, err := getBlockRun(predecessor)
+			exitBuf := exitSlab[p*registerCount : (p+1)*registerCount]
+			run, err := walkBlock(method, file, allocations, p, entries[p], false, blockNeedsStates[p], false, scratch, blockRuns[p], exitBuf)
 			if err != nil {
 				return nil, err
 			}
-			entryRun := predecessorRun{index: predecessor, run: run}
-			if protected[blockIndex] != nil {
-				// A handler observes the register file as it was when the
-				// protected instruction started, so use those pre-states
-				// instead of the protected block's exit state.
-				entryRun.exception, err = protectedStates(method, run, predecessor, protected[blockIndex], registerCount, registers)
-				if err != nil {
-					instruction := &method.Instructions[firstInstruction(method, blockIndex)]
-					return nil, diagnostic(method.Context, instruction, "", err)
-				}
-			}
-			runs = append(runs, entryRun)
+			blockRuns[p] = run
+			blockRunValid[p] = true
+			return run, nil
 		}
-		var localJoinErr error
-		for _, register := range registers {
-			merged := Category{}
-			conflict := false
-			for _, predecessor := range runs {
-				incoming := predecessor.run.exit[register]
-				if predecessor.exception != nil {
-					// An exception edge observes the protected instruction's
-					// pre-state, never the block exit; an untyped register is
-					// simply unknown at the throw point.
-					incoming = predecessor.exception[register]
-				}
-				if incoming.Kind == Unknown {
+
+		blockJoinErr := solver.blockJoinErr
+		clear(blockJoinErr)
+		inQueue := solver.inQueue
+		clear(inQueue)
+		worklist := solver.worklist[:0]
+		for i := 1; i < numBlocks; i++ {
+			inQueue[i] = true
+			worklist = append(worklist, i)
+		}
+		next := solver.next
+		type predecessorRun struct {
+			index     int
+			run       *blockRun
+			exception []Category
+		}
+		var runs []predecessorRun
+		maxSteps := (numBlocks + 2) * (numBlocks + 1)
+		if maxSteps < 64 {
+			maxSteps = 64
+		}
+		steps := 0
+		for len(worklist) > 0 && steps < maxSteps {
+			steps++
+			blockIndex := worklist[0]
+			worklist = worklist[1:]
+			inQueue[blockIndex] = false
+
+			copy(next, entries[blockIndex])
+			registers := propagatedRegs[blockIndex]
+			runs = runs[:0]
+			for _, predecessor := range method.Blocks[blockIndex].Predecessors {
+				if !method.Blocks[predecessor].Reachable {
+					// Dead code may fall through into a live block; its register
+					// state is not part of any real path.
 					continue
 				}
-				result, _, err := mergeCategory(merged, incoming)
+				run, err := getBlockRun(predecessor)
 				if err != nil {
-					// A conflict during the fixpoint can come from a predecessor
-					// that has not converged yet. Record it and retry with the
-					// register unknown; only a conflict that persists at
-					// convergence is a real type error.
-					if localJoinErr == nil {
+					return nil, err
+				}
+				entryRun := predecessorRun{index: predecessor, run: run}
+				if protected != nil && protected[blockIndex] != nil {
+					// A handler observes the register file as it was when the
+					// protected instruction started, so use those pre-states
+					// instead of the protected block's exit state.
+					entryRun.exception, err = protectedStates(method, run, predecessor, protected[blockIndex], registerCount, registers)
+					if err != nil {
 						instruction := &method.Instructions[firstInstruction(method, blockIndex)]
-						localJoinErr = diagnostic(method.Context, instruction, "", fmt.Errorf("v%d has incompatible categories at a control-flow join: %w", register, err))
+						return nil, diagnostic(method.Context, instruction, "", err)
 					}
-					conflict = true
-					break
 				}
-				merged = result
+				runs = append(runs, entryRun)
 			}
-			if conflict {
-				merged = Category{}
+			var localJoinErr error
+			for _, register := range registers {
+				merged := Category{}
+				conflict := false
+				for _, predecessor := range runs {
+					incoming := predecessor.run.exit[register]
+					if predecessor.exception != nil {
+						// An exception edge observes the protected instruction's
+						// pre-state, never the block exit; an untyped register is
+						// simply unknown at the throw point.
+						incoming = predecessor.exception[register]
+					}
+					if incoming.Kind == Unknown {
+						continue
+					}
+					result, _, err := mergeCategory(merged, incoming)
+					if err != nil {
+						// A conflict during the fixpoint can come from a predecessor
+						// that has not converged yet. Record it and retry with the
+						// register unknown; only a conflict that persists at
+						// convergence is a real type error.
+						if localJoinErr == nil {
+							instruction := &method.Instructions[firstInstruction(method, blockIndex)]
+							localJoinErr = diagnostic(method.Context, instruction, "", fmt.Errorf("v%d has incompatible categories at a control-flow join: %w", register, err))
+						}
+						conflict = true
+						break
+					}
+					merged = result
+				}
+				if conflict {
+					merged = Category{}
+				}
+				next[register] = merged
 			}
-			next[register] = merged
-		}
-		blockJoinErr[blockIndex] = localJoinErr
-		if !sameCategories(entries[blockIndex], next) {
-			copy(entries[blockIndex], next)
-			blockRunValid[blockIndex] = false
-			for _, succ := range method.Blocks[blockIndex].Successors {
-				if succ > 0 && succ < numBlocks && !inQueue[succ] {
-					inQueue[succ] = true
-					worklist = append(worklist, succ)
+			blockJoinErr[blockIndex] = localJoinErr
+			if !sameCategories(entries[blockIndex], next) {
+				copy(entries[blockIndex], next)
+				blockRunValid[blockIndex] = false
+				for _, succ := range method.Blocks[blockIndex].Successors {
+					if succ > 0 && succ < numBlocks && !inQueue[succ] {
+						inQueue[succ] = true
+						worklist = append(worklist, succ)
+					}
 				}
 			}
 		}
-	}
-	solver.worklist = worklist[:0]
-	for _, err := range blockJoinErr {
-		if err != nil {
-			return nil, err
+		solver.worklist = worklist[:0]
+		for _, err := range blockJoinErr {
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -878,10 +1196,13 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 	totalCells := len(method.Instructions) * stride
 	method.resetCategoryTable(totalCells, registerCount)
 	clear(scratch.catIntern)
-	if len(method.Definitions) != len(method.Instructions) {
+	if cap(method.Definitions) >= len(method.Instructions) {
+		method.Definitions = method.Definitions[:len(method.Instructions)]
+	} else {
 		method.Definitions = make([]Definition, len(method.Instructions))
 	}
-	if len(method.demands) == len(method.Instructions) {
+	if cap(method.demands) >= len(method.Instructions) {
+		method.demands = method.demands[:len(method.Instructions)]
 		clear(method.demands)
 	} else {
 		method.demands = make([][]demand, len(method.Instructions))

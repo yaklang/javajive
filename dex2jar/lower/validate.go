@@ -719,91 +719,154 @@ func sameMethod(left, right model.MethodID) bool {
 	return left.Class == right.Class && left.Name == right.Name && left.ProtoIndex == right.ProtoIndex
 }
 
+const maxPooledDefAssignWords = 131072
+
 func (l *methodLowerer) validateDefiniteAssignments() error {
+	numBlocks := len(l.method.Blocks)
 	count := int(l.method.Code.RegistersSize)
-	entry := make([]bool, count)
+	if numBlocks == 0 || count == 0 {
+		return nil
+	}
+	words := (count + 63) / 64
 	parameterBase := int(l.method.Code.RegistersSize - l.method.Code.InsSize)
-	for register := parameterBase; register < count; register++ {
-		entry[register] = true
-	}
-	reachable := make([]bool, len(l.method.Blocks))
-	queue := []int{0}
-	reachable[0] = true
-	for len(queue) != 0 {
-		block := queue[0]
-		queue = queue[1:]
-		for _, successor := range l.method.Blocks[block].Successors {
-			if !reachable[successor] {
-				reachable[successor] = true
-				queue = append(queue, successor)
-			}
+
+	setRange := func(dst []uint64, from, to int) {
+		for reg := from; reg < to; reg++ {
+			dst[reg>>6] |= 1 << (uint(reg) & 63)
 		}
 	}
-	in := make([][]bool, len(l.method.Blocks))
-	out := make([][]bool, len(l.method.Blocks))
-	for index := range l.method.Blocks {
-		in[index] = make([]bool, count)
-		out[index] = make([]bool, count)
-		if index == 0 {
-			copy(in[index], entry)
+
+	// Single-block fast path: block 0 entry is always the parameter bitset, so no
+	// fixpoint iteration is needed and small methods stay completely on the stack.
+	if numBlocks == 1 {
+		var stackState [4]uint64
+		var state []uint64
+		if words <= len(stackState) {
+			state = stackState[:words]
 		} else {
-			for register := range in[index] {
-				in[index][register] = true
+			state = make([]uint64, words)
+		}
+		setRange(state, parameterBase, count)
+		for _, instructionIndex := range l.method.Blocks[0].Instructions {
+			instruction := &l.method.Instructions[instructionIndex]
+			uses, definitions := l.registerEffects(instructionIndex)
+			for _, register := range uses {
+				if state[register>>6]&(1<<(uint(register)&63)) == 0 {
+					return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("v%d may be read before it is assigned", register))
+				}
+			}
+			for _, register := range definitions {
+				state[register>>6] |= 1 << (uint(register) & 63)
 			}
 		}
-		for register := range out[index] {
-			out[index][register] = true
+		return nil
+	}
+
+	// Pack in (numBlocks*words), out (numBlocks*words), gen (numBlocks*words),
+	// merged (words), and state (words) into one pooled uint64 slab.
+	blockWords := numBlocks * words
+	needWords := blockWords*3 + words*2
+	var slab []uint64
+	if pooled, ok := defAssignSlabPool.Get().(*[]uint64); ok && cap(*pooled) >= needWords {
+		slab = (*pooled)[:needWords]
+		clear(slab)
+	} else {
+		allocCap := nextPow2AtLeast(needWords, 512)
+		if needWords > maxPooledDefAssignWords {
+			allocCap = needWords
+		}
+		slab = make([]uint64, needWords, allocCap)
+	}
+	defer func() {
+		if cap(slab) <= maxPooledDefAssignWords {
+			defAssignSlabPool.Put(&slab)
+		}
+	}()
+
+	inSlab := slab[:blockWords]
+	outSlab := slab[blockWords : blockWords*2]
+	genSlab := slab[blockWords*2 : blockWords*3]
+	merged := slab[blockWords*3 : blockWords*3+words]
+	state := slab[blockWords*3+words : needWords]
+
+	lastMask := ^uint64(0)
+	if rem := count & 63; rem != 0 {
+		lastMask = (uint64(1) << uint(rem)) - 1
+	}
+	fillAllOnes := func(dst []uint64) {
+		for w := 0; w < words-1; w++ {
+			dst[w] = ^uint64(0)
+		}
+		dst[words-1] = lastMask
+	}
+
+	setRange(inSlab[:words], parameterBase, count)
+	fillAllOnes(outSlab[:words])
+	for b := 1; b < numBlocks; b++ {
+		off := b * words
+		fillAllOnes(inSlab[off : off+words])
+		fillAllOnes(outSlab[off : off+words])
+	}
+	for b, block := range l.method.Blocks {
+		gen := genSlab[b*words : (b+1)*words]
+		for _, instructionIndex := range block.Instructions {
+			_, definitions := l.registerEffects(instructionIndex)
+			for _, register := range definitions {
+				gen[register>>6] |= 1 << (uint(register) & 63)
+			}
 		}
 	}
-	for pass := 0; pass <= len(l.method.Blocks); pass++ {
+
+	for pass := 0; pass <= numBlocks; pass++ {
 		changed := false
 		for blockIndex, block := range l.method.Blocks {
+			inOff := blockIndex * words
+			inSlice := inSlab[inOff : inOff+words]
 			if blockIndex != 0 {
-				merged := make([]bool, count)
-				for register := range merged {
-					merged[register] = true
-				}
+				fillAllOnes(merged)
 				for _, predecessor := range block.Predecessors {
-					for register := range merged {
-						merged[register] = merged[register] && out[predecessor][register]
+					predOut := outSlab[predecessor*words : (predecessor+1)*words]
+					for w := 0; w < words; w++ {
+						merged[w] &= predOut[w]
 					}
 				}
-				if !boolsEqual(in[blockIndex], merged) {
-					in[blockIndex] = merged
+				for w := 0; w < words; w++ {
+					if inSlice[w] != merged[w] {
+						inSlice[w] = merged[w]
+						changed = true
+					}
+				}
+			}
+			gen := genSlab[inOff : inOff+words]
+			outSlice := outSlab[inOff : inOff+words]
+			for w := 0; w < words; w++ {
+				next := inSlice[w] | gen[w]
+				if outSlice[w] != next {
+					outSlice[w] = next
 					changed = true
 				}
-			}
-			state := append([]bool(nil), in[blockIndex]...)
-			for _, instructionIndex := range block.Instructions {
-				_, definitions := l.registerEffects(instructionIndex)
-				for _, register := range definitions {
-					state[register] = true
-				}
-			}
-			if !boolsEqual(out[blockIndex], state) {
-				out[blockIndex] = state
-				changed = true
 			}
 		}
 		if !changed {
 			break
 		}
-		if pass == len(l.method.Blocks) {
+		if pass == numBlocks {
 			return methodDiagnostic(l.method.Context, nil, "cfg", fmt.Errorf("definite-assignment analysis did not converge"))
 		}
 	}
+
 	for blockIndex, block := range l.method.Blocks {
-		state := append([]bool(nil), in[blockIndex]...)
+		copy(state, inSlab[blockIndex*words:(blockIndex+1)*words])
 		for _, instructionIndex := range block.Instructions {
 			instruction := &l.method.Instructions[instructionIndex]
 			uses, definitions := l.registerEffects(instructionIndex)
 			for _, register := range uses {
-				if !state[register] {
+				if state[register>>6]&(1<<(uint(register)&63)) == 0 {
 					return methodDiagnostic(l.method.Context, instruction, "", fmt.Errorf("v%d may be read before it is assigned", register))
 				}
 			}
 			for _, register := range definitions {
-				state[register] = true
+				state[register>>6] |= 1 << (uint(register) & 63)
 			}
 		}
 	}
@@ -814,15 +877,4 @@ func (l *methodLowerer) validateDefiniteAssignments() error {
 // liveness and category analysis cannot drift apart.
 func (l *methodLowerer) registerEffects(index int) (uses, definitions []uint16) {
 	return l.method.EffectsAt(index)
-}
-func boolsEqual(left, right []bool) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
-			return false
-		}
-	}
-	return true
 }

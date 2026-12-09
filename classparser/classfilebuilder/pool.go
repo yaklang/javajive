@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 	"unicode/utf16"
 )
 
@@ -51,12 +52,11 @@ type cpNumKey struct {
 }
 
 type cpEntry struct {
-	tag   byte
-	a, b  uint16
-	i32   int32
-	i64   int64
-	bytes []byte
-	text  string
+	text string
+	i64  int64
+	i32  int32
+	a, b uint16
+	tag  byte
 }
 
 // ConstantPool is an append-only, deduplicating JVM constant pool. Index zero
@@ -69,11 +69,53 @@ type ConstantPool struct {
 	numIndex  map[cpNumKey]uint16
 }
 
+const (
+	maxPooledCPEntries = 2048
+	maxPooledCPMapLen  = 1024
+)
+
+var constantPoolPool = sync.Pool{
+	New: func() any {
+		return &ConstantPool{
+			entries:   make([]cpEntry, 0, 32),
+			utf8Index: make(map[string]uint16, 24),
+			refIndex:  make(map[cpRefKey]uint16, 24),
+		}
+	},
+}
+
 func newConstantPool() *ConstantPool {
-	return &ConstantPool{
-		utf8Index: make(map[string]uint16),
-		refIndex:  make(map[cpRefKey]uint16),
+	return constantPoolPool.Get().(*ConstantPool)
+}
+
+func (p *ConstantPool) release() {
+	if p == nil {
+		return
 	}
+	if cap(p.entries) > maxPooledCPEntries {
+		p.entries = make([]cpEntry, 0, 32)
+	} else {
+		clear(p.entries)
+		p.entries = p.entries[:0]
+	}
+	if len(p.utf8Index) > maxPooledCPMapLen {
+		p.utf8Index = make(map[string]uint16, 24)
+	} else {
+		clear(p.utf8Index)
+	}
+	if len(p.refIndex) > maxPooledCPMapLen {
+		p.refIndex = make(map[cpRefKey]uint16, 24)
+	} else {
+		clear(p.refIndex)
+	}
+	if p.numIndex != nil {
+		if len(p.numIndex) > maxPooledCPMapLen {
+			p.numIndex = nil
+		} else {
+			clear(p.numIndex)
+		}
+	}
+	constantPoolPool.Put(p)
 }
 
 // Count returns constant_pool_count, including the unusable zero entry.
@@ -153,7 +195,7 @@ func (p *ConstantPool) UTF8(value string) (uint16, error) {
 		if len(p.entries) >= math.MaxUint16-1 {
 			return 0, fmt.Errorf("constant pool limit exceeded: constant_pool_count would exceed 65535")
 		}
-		p.entries = append(p.entries, cpEntry{tag: cpUTF8, bytes: []byte(value)})
+		p.entries = append(p.entries, cpEntry{tag: cpUTF8, text: value})
 		index := uint16(len(p.entries))
 		p.utf8Index[value] = index
 		return index, nil
@@ -174,9 +216,10 @@ func (p *ConstantPool) UTF16(units []uint16) (uint16, error) {
 	if len(p.entries) >= math.MaxUint16-1 {
 		return 0, fmt.Errorf("constant pool limit exceeded: constant_pool_count would exceed 65535")
 	}
-	p.entries = append(p.entries, cpEntry{tag: cpUTF8, bytes: payload})
+	text := string(payload)
+	p.entries = append(p.entries, cpEntry{tag: cpUTF8, text: text})
 	index := uint16(len(p.entries))
-	p.utf8Index[string(payload)] = index
+	p.utf8Index[text] = index
 	return index, nil
 }
 
@@ -380,6 +423,29 @@ func (p *ConstantPool) entry(index uint16) (cpEntry, error) {
 	return entry, nil
 }
 
+func (p *ConstantPool) encodedSize() int {
+	size := 2
+	for _, e := range p.entries {
+		if e.tag == cpPadding {
+			continue
+		}
+		size++
+		switch e.tag {
+		case cpUTF8:
+			size += 2 + len(e.text)
+		case cpInteger, cpFloat, cpFieldref, cpMethodref, cpInterfaceMethodref, cpNameAndType, cpInvokeDynamic:
+			size += 4
+		case cpLong, cpDouble:
+			size += 8
+		case cpClass, cpString, cpMethodType:
+			size += 2
+		case cpMethodHandle:
+			size += 3
+		}
+	}
+	return size
+}
+
 func (p *ConstantPool) write(dst *byteWriter) error {
 	if p.Count() > math.MaxUint16 {
 		return fmt.Errorf("constant_pool_count %d exceeds 65535", p.Count())
@@ -392,8 +458,8 @@ func (p *ConstantPool) write(dst *byteWriter) error {
 		dst.u1(e.tag)
 		switch e.tag {
 		case cpUTF8:
-			dst.u2(uint16(len(e.bytes)))
-			dst.bytes(e.bytes)
+			dst.u2(uint16(len(e.text)))
+			dst.str(e.text)
 		case cpInteger, cpFloat:
 			dst.u4(uint32(e.i32))
 		case cpLong, cpDouble:
@@ -454,6 +520,7 @@ type byteWriter struct{ data []byte }
 
 func (w *byteWriter) u1(v byte)      { w.data = append(w.data, v) }
 func (w *byteWriter) bytes(v []byte) { w.data = append(w.data, v...) }
+func (w *byteWriter) str(v string)   { w.data = append(w.data, v...) }
 func (w *byteWriter) u2(v uint16)    { w.data = binary.BigEndian.AppendUint16(w.data, v) }
 func (w *byteWriter) u4(v uint32)    { w.data = binary.BigEndian.AppendUint32(w.data, v) }
 func (w *byteWriter) i2(v int16)     { w.u2(uint16(v)) }

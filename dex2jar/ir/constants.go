@@ -60,12 +60,22 @@ type constantRefineScratch struct {
 	polyMasks           []uint8
 }
 
-func newConstantRefineScratch(method *Method, registers int) *constantRefineScratch {
+func (s *constantRefineScratch) prepare(method *Method, registers int) {
 	numBlocks := len(method.Blocks)
-	demandSlab := make([]demandState, numBlocks*registers)
-	demandIn := make([][]demandState, numBlocks)
-	for index := range demandIn {
-		demandIn[index] = demandSlab[index*registers : (index+1)*registers]
+	needDemand := numBlocks * registers
+	if cap(s.demandSlab) >= needDemand {
+		s.demandSlab = s.demandSlab[:needDemand]
+		clear(s.demandSlab)
+	} else {
+		s.demandSlab = make([]demandState, needDemand)
+	}
+	if cap(s.demandIn) >= numBlocks {
+		s.demandIn = s.demandIn[:numBlocks]
+	} else {
+		s.demandIn = make([][]demandState, numBlocks)
+	}
+	for index := range s.demandIn {
+		s.demandIn[index] = s.demandSlab[index*registers : (index+1)*registers]
 	}
 	hasProtected := false
 	for handler := range method.Blocks {
@@ -74,19 +84,14 @@ func newConstantRefineScratch(method *Method, registers int) *constantRefineScra
 			break
 		}
 	}
-	var protectedHandlers [][]int
-	var exceptionEdge []map[int]bool
-	var protBlocksOfHandler [][]int
+	s.protectedHandlers = nil
+	s.exceptionEdge = nil
+	s.protBlocksOfHandler = nil
 	if hasProtected {
-		protectedHandlers = make([][]int, len(method.Instructions))
-		blockOf := make([]int, len(method.Instructions))
-		for blockIndex := range method.Blocks {
-			for _, instructionIndex := range method.Blocks[blockIndex].Instructions {
-				blockOf[instructionIndex] = blockIndex
-			}
-		}
-		exceptionEdge = make([]map[int]bool, numBlocks)
-		protBlocksOfHandler = make([][]int, numBlocks)
+		protectedHandlers := make([][]int, len(method.Instructions))
+		blockOf := method.blockByInstruction
+		exceptionEdge := make([]map[int]bool, numBlocks)
+		protBlocksOfHandler := make([][]int, numBlocks)
 		for handler := range method.Blocks {
 			var seenProt map[int]bool
 			for _, instructionIndex := range method.Blocks[handler].Protected {
@@ -105,17 +110,71 @@ func newConstantRefineScratch(method *Method, registers int) *constantRefineScra
 				}
 			}
 		}
+		s.protectedHandlers = protectedHandlers
+		s.exceptionEdge = exceptionEdge
+		s.protBlocksOfHandler = protBlocksOfHandler
 	}
-	return &constantRefineScratch{
-		demandSlab:          demandSlab,
-		demandIn:            demandIn,
-		protectedHandlers:   protectedHandlers,
-		exceptionEdge:       exceptionEdge,
-		protBlocksOfHandler: protBlocksOfHandler,
-		inQueue:             make([]bool, numBlocks),
-		worklist:            make([]int, 0, numBlocks),
-		demands:             make([]demandState, registers),
-		polyMasks:           make([]uint8, registers),
+	if cap(s.inQueue) >= numBlocks {
+		s.inQueue = s.inQueue[:numBlocks]
+		clear(s.inQueue)
+	} else {
+		s.inQueue = make([]bool, numBlocks)
+	}
+	if cap(s.worklist) < numBlocks {
+		s.worklist = make([]int, 0, numBlocks)
+	} else {
+		s.worklist = s.worklist[:0]
+	}
+	if cap(s.demands) >= registers {
+		s.demands = s.demands[:registers]
+		clear(s.demands)
+	} else {
+		s.demands = make([]demandState, registers)
+	}
+	if cap(s.polyMasks) >= registers {
+		s.polyMasks = s.polyMasks[:registers]
+		clear(s.polyMasks)
+	} else {
+		s.polyMasks = make([]uint8, registers)
+	}
+}
+
+func (s *constantRefineScratch) resetForPool() {
+	if cap(s.demandSlab) > maxPooledIREntrySlab {
+		s.demandSlab = nil
+	} else {
+		clear(s.demandSlab)
+		s.demandSlab = s.demandSlab[:0]
+	}
+	if cap(s.demandIn) > maxPooledIRBlocks {
+		s.demandIn = nil
+	} else {
+		clear(s.demandIn)
+		s.demandIn = s.demandIn[:0]
+	}
+	s.protectedHandlers = nil
+	s.exceptionEdge = nil
+	s.protBlocksOfHandler = nil
+	if cap(s.inQueue) > maxPooledIRBlocks {
+		s.inQueue = nil
+	} else {
+		s.inQueue = s.inQueue[:0]
+	}
+	if cap(s.worklist) > maxPooledIRBlocks {
+		s.worklist = nil
+	} else {
+		s.worklist = s.worklist[:0]
+	}
+	if cap(s.demands) > maxPooledIRBlocks {
+		s.demands = nil
+	} else {
+		clear(s.demands)
+		s.demands = s.demands[:0]
+	}
+	if cap(s.polyMasks) > maxPooledIRBlocks {
+		s.polyMasks = nil
+	} else {
+		s.polyMasks = s.polyMasks[:0]
 	}
 }
 

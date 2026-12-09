@@ -109,6 +109,7 @@ func emitClassShell(file *model.File, class *model.Class, options ClassOptions, 
 		return ClassResult{}, classDiagnostic(file, class, "class recovery", err)
 	}
 	builder := classfilebuilder.NewClass(className, superName, access)
+	defer builder.Release()
 	if version := interfaceMinVersion(class); version > classfilebuilder.VersionJava5 {
 		builder.SetVersion(version)
 	}
@@ -184,6 +185,7 @@ func emitMinimalClassShell(file *model.File, class *model.Class, cause error) (C
 		return ClassResult{}, classDiagnostic(file, class, "minimal class recovery", err)
 	}
 	builder := classfilebuilder.NewClass(className, superName, access)
+	defer builder.Release()
 	if class.AccessFlags&dexAnnotation != 0 {
 		builder.AddInterface("java/lang/annotation/Annotation")
 	}

@@ -10,21 +10,42 @@ import (
 // Decode decodes code units exactly, retaining DEX code-unit offsets and
 // format widths. Semantic subset validation is performed by Build.
 func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
+	instructions, _, err := decodeInto(code, ctx, nil, nil)
+	return instructions, err
+}
+
+// DecodeInto decodes code units into reusable instruction and register backing
+// slices, returning the updated slices for subsequent calls.
+func DecodeInto(code *model.Code, ctx Context, instrBuf []Instruction, regBuf []uint16) ([]Instruction, []uint16, error) {
+	return decodeInto(code, ctx, instrBuf, regBuf)
+}
+
+func decodeInto(code *model.Code, ctx Context, instrBuf []Instruction, regBuf []uint16) ([]Instruction, []uint16, error) {
 	if code == nil {
-		return nil, diagnostic(ctx, nil, "code", fmt.Errorf("nil code item"))
+		return nil, regBuf, diagnostic(ctx, nil, "code", fmt.Errorf("nil code item"))
 	}
 	words := code.Instructions
 	if uint64(len(words)) > math.MaxUint32 {
-		return nil, diagnostic(ctx, nil, "code", fmt.Errorf("instruction stream has %d code units; maximum addressable size is %d", len(words), uint64(math.MaxUint32)))
+		return nil, regBuf, diagnostic(ctx, nil, "code", fmt.Errorf("instruction stream has %d code units; maximum addressable size is %d", len(words), uint64(math.MaxUint32)))
 	}
 	capHint := len(words)/2 + 4
 	if capHint > len(words) {
 		capHint = len(words)
 	}
-	instructions := make([]Instruction, 0, capHint)
+	var instructions []Instruction
+	if cap(instrBuf) >= capHint {
+		instructions = instrBuf[:0]
+	} else {
+		instructions = make([]Instruction, 0, capHint)
+	}
 	// Pack small per-instruction register lists into one contiguous backing slab
 	// with 3-index caps so append on any instruction cannot alias a neighbor.
-	regSlab := make([]uint16, 0, capHint*2)
+	var regSlab []uint16
+	if cap(regBuf) >= capHint*2 {
+		regSlab = regBuf[:0]
+	} else {
+		regSlab = make([]uint16, 0, capHint*2)
+	}
 	pushRegs := func(regs ...uint16) []uint16 {
 		start := len(regSlab)
 		regSlab = append(regSlab, regs...)
@@ -39,23 +60,23 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 			// the switch that references the payload decode its contents.
 			width, err := payloadUnits(words, offset, ctx)
 			if err != nil {
-				return nil, err
+				return instructions, regSlab, err
 			}
 			offset += width
 			continue
 		}
 		info, known := opcodeTable[opcode]
 		if !known {
-			return nil, diagnostic(ctx, &Instruction{Offset: offset, Opcode: opcode, Name: "unknown"}, "", fmt.Errorf("unknown DEX 035 opcode"))
+			return instructions, regSlab, diagnostic(ctx, &Instruction{Offset: offset, Opcode: opcode, Name: "unknown"}, "", fmt.Errorf("unknown DEX 035 opcode"))
 		}
 		if uint64(offset)+uint64(info.width) > uint64(len(words)) {
-			return nil, diagnostic(ctx, &Instruction{Offset: offset, Opcode: opcode, Name: info.name}, "", fmt.Errorf("truncated %s instruction: need %d code units, have %d", info.format, info.width, uint32(len(words))-offset))
+			return instructions, regSlab, diagnostic(ctx, &Instruction{Offset: offset, Opcode: opcode, Name: info.name}, "", fmt.Errorf("truncated %s instruction: need %d code units, have %d", info.format, info.width, uint32(len(words))-offset))
 		}
 		instruction := Instruction{Offset: offset, Opcode: opcode, Name: info.name, Format: info.format, Width: info.width, Target: -1}
 		switch info.format {
 		case "10x":
 			if word>>8 != 0 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
 			}
 		case "12x":
 			instruction.Regs = pushRegs(uint16((word>>8)&0xf), uint16(word>>12))
@@ -68,7 +89,7 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 			instruction.Regs = pushRegs(word>>8, words[offset+1])
 		case "32x":
 			if word>>8 != 0 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
 			}
 			instruction.Regs = pushRegs(words[offset+1], words[offset+2])
 		case "21s":
@@ -103,12 +124,12 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 			instruction.Target = int64(offset) + int64(int8(word>>8))
 		case "20t":
 			if word>>8 != 0 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
 			}
 			instruction.Target = int64(offset) + int64(int16(words[offset+1]))
 		case "30t":
 			if word>>8 != 0 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("reserved high byte is non-zero"))
 			}
 			instruction.Target = int64(offset) + int64(int32(uint32(words[offset+1])|uint32(words[offset+2])<<16))
 		case "21t":
@@ -127,7 +148,7 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 		case "35c":
 			count := int(word >> 12)
 			if count > 5 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("register count %d exceeds format limit", count))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("register count %d exceeds format limit", count))
 			}
 			instruction.Index = uint32(words[offset+1])
 			packed := words[offset+2]
@@ -139,7 +160,7 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 			count := uint32(word >> 8)
 			first := uint32(words[offset+2])
 			if first+count > math.MaxUint16+1 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("register range v%d..v%d overflows v65535", first, first+count-1))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("register range v%d..v%d overflows v65535", first, first+count-1))
 			}
 			instruction.Index = uint32(words[offset+1])
 			start := len(regSlab)
@@ -154,21 +175,21 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 			if opcode == 0x2b || opcode == 0x2c {
 				targets, keys, firstKey, err := decodeSwitchPayload(words, instruction.Target, offset, opcode == 0x2c)
 				if err != nil {
-					return nil, diagnostic(ctx, &instruction, "", err)
+					return instructions, regSlab, diagnostic(ctx, &instruction, "", err)
 				}
 				instruction.Targets, instruction.Keys, instruction.FirstKey = targets, keys, firstKey
 			}
 			if opcode == 0x26 {
 				data, width, err := decodeFillArrayPayload(words, instruction.Target)
 				if err != nil {
-					return nil, diagnostic(ctx, &instruction, "", err)
+					return instructions, regSlab, diagnostic(ctx, &instruction, "", err)
 				}
 				instruction.Data, instruction.DataWidth = data, width
 			}
 		case "45cc":
 			count := int(word >> 12)
 			if count < 1 || count > 5 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("register count %d is outside 45cc limit 1..5", count))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("register count %d is outside 45cc limit 1..5", count))
 			}
 			instruction.Index = uint32(words[offset+1])
 			packed := words[offset+2]
@@ -178,11 +199,11 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 		case "4rcc":
 			count := uint32(word >> 8)
 			if count < 1 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("register count %d is below 4rcc minimum 1", count))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("register count %d is below 4rcc minimum 1", count))
 			}
 			first := uint32(words[offset+2])
 			if first+count > math.MaxUint16+1 {
-				return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("register range v%d..v%d overflows v65535", first, first+count-1))
+				return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("register range v%d..v%d overflows v65535", first, first+count-1))
 			}
 			instruction.Index = uint32(words[offset+1])
 			instruction.ProtoIndex = uint32(words[offset+3])
@@ -193,7 +214,7 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 			end := len(regSlab)
 			instruction.Regs = regSlab[start:end:end]
 		default:
-			return nil, diagnostic(ctx, &instruction, "", fmt.Errorf("decoder has no implementation for format %s", info.format))
+			return instructions, regSlab, diagnostic(ctx, &instruction, "", fmt.Errorf("decoder has no implementation for format %s", info.format))
 		}
 		if patched, ok := code.PatchedMethods[offset]; ok {
 			instruction.Index = patched
@@ -204,7 +225,7 @@ func Decode(code *model.Code, ctx Context) ([]Instruction, error) {
 		instructions = append(instructions, instruction)
 		offset += uint32(info.width)
 	}
-	return instructions, nil
+	return instructions, regSlab, nil
 }
 
 // ScanOpcodeIndices walks code units without allocating []Instruction or

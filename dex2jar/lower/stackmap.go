@@ -3,15 +3,12 @@ package lower
 import (
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 	"github.com/yaklang/javajive/dex2jar/ir"
 )
 
 const maxPooledStackMapSlots = 65536
-
-var stackMapSlotPool = sync.Pool{}
 
 type slotEntry struct {
 	vt        classfilebuilder.VerificationType
@@ -22,26 +19,26 @@ type slotEntry struct {
 type slotFrame []slotEntry
 
 type stackMapState struct {
+	arena            *stackMapArena
 	entryFrame       slotFrame
 	in               []slotFrame
-	inSlab           []slotEntry
+	scratch1         slotFrame
 	visited          []bool
-	blockByStart     map[uint32]int
 	catchClassByAddr map[uint32]string
 	deferred         map[int]*deferredStore
 }
 
 func (s *stackMapState) release() {
-	if s == nil || s.inSlab == nil {
+	if s == nil || s.arena == nil {
 		return
 	}
-	slab := s.inSlab
-	s.inSlab = nil
+	arena := s.arena
+	s.arena = nil
+	s.entryFrame = nil
 	s.in = nil
-	if cap(slab) <= maxPooledStackMapSlots {
-		clear(slab)
-		stackMapSlotPool.Put(&slab)
-	}
+	s.scratch1 = nil
+	s.visited = nil
+	arena.release()
 }
 
 func (l *methodLowerer) needsStackMapFrames() bool {
@@ -863,11 +860,18 @@ func (l *methodLowerer) transferSlotFrame(blockIdx, insnIdx int, frame slotFrame
 }
 
 func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
-	if len(l.method.Blocks) == 0 {
+	numBlocks := len(l.method.Blocks)
+	if numBlocks == 0 {
 		return &stackMapState{}, nil
 	}
-	totalSlots := int(l.homeBase + l.homeLimit + l.tempLimit)
-	entryFrame := make(slotFrame, totalSlots)
+	frameLen := int(l.homeBase + l.homeLimit + l.tempLimit)
+	arena := acquireStackMapArena()
+	needSlots := (numBlocks + 3) * frameLen
+	arena.slab = allocZeroedCapped(arena.slab, needSlots, 512, maxPooledStackMapSlots)
+	inSlab := arena.slab[:numBlocks*frameLen]
+	entryFrame := slotFrame(arena.slab[numBlocks*frameLen : (numBlocks+1)*frameLen])
+	st := slotFrame(arena.slab[(numBlocks+1)*frameLen : (numBlocks+2)*frameLen])
+	exBuf := slotFrame(arena.slab[(numBlocks+2)*frameLen : needSlots])
 	for i := range entryFrame {
 		entryFrame[i] = topSlotEntry()
 	}
@@ -888,6 +892,7 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	for _, descriptor := range l.method.Proto.Parameters {
 		vt, wide, err := verifyTypeFromDescriptor(descriptor)
 		if err != nil {
+			arena.release()
 			return nil, methodDiagnostic(l.method.Context, nil, "stackmap", err)
 		}
 		setSlot(entryFrame, slot, vt)
@@ -910,6 +915,7 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 	for _, descriptor := range l.method.Proto.Parameters {
 		kind, err := fieldKind(descriptor)
 		if err != nil {
+			arena.release()
 			return nil, methodDiagnostic(l.method.Context, nil, "stackmap", err)
 		}
 		words := kind.Words()
@@ -923,91 +929,88 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 		setSlot(entryFrame, int(z.slot), verifyTypeForZeroSlot(z.kind))
 	}
 
-	deferred := make(map[int]*deferredStore, len(l.deferredStores))
-	for i := range l.deferredStores {
-		deferred[l.deferredStores[i].index] = &l.deferredStores[i]
+	var deferred map[int]*deferredStore
+	if len(l.deferredStores) > 0 {
+		deferred = make(map[int]*deferredStore, len(l.deferredStores))
+		for i := range l.deferredStores {
+			deferred[l.deferredStores[i].index] = &l.deferredStores[i]
+		}
 	}
 
-	blockByStart := make(map[uint32]int, len(l.method.Blocks))
-	for bi, block := range l.method.Blocks {
-		blockByStart[block.Start] = bi
-	}
-
-	catchClassByAddr := make(map[uint32]string)
-	handlersForInsn := make([][]int, len(l.method.Instructions))
-	for _, try := range l.method.Code.Tries {
-		var tryHandlers []uint32
-		seenAddr := make(map[uint32]bool)
-		addAddr := func(addr uint32, catchDesc string) {
-			if catchDesc == "" {
-				catchClassByAddr[addr] = "java/lang/Throwable"
-			} else {
-				name, err := objectInternalName(catchDesc)
-				if err != nil {
-					name = "java/lang/Throwable"
-				}
-				if existing, ok := catchClassByAddr[addr]; !ok {
-					catchClassByAddr[addr] = name
+	var catchClassByAddr map[uint32]string
+	var handlersForInsn [][]int
+	if len(l.method.Code.Tries) > 0 {
+		catchClassByAddr = make(map[uint32]string, len(l.method.Code.Tries))
+		handlersForInsn = make([][]int, len(l.method.Instructions))
+		for _, try := range l.method.Code.Tries {
+			var tryHandlers []uint32
+			seenAddr := make(map[uint32]bool)
+			addAddr := func(addr uint32, catchDesc string) {
+				if catchDesc == "" {
+					catchClassByAddr[addr] = "java/lang/Throwable"
 				} else {
-					catchClassByAddr[addr] = l.mergeCatchClass(existing, name)
+					name, err := objectInternalName(catchDesc)
+					if err != nil {
+						name = "java/lang/Throwable"
+					}
+					if existing, ok := catchClassByAddr[addr]; !ok {
+						catchClassByAddr[addr] = name
+					} else {
+						catchClassByAddr[addr] = l.mergeCatchClass(existing, name)
+					}
+				}
+				if !seenAddr[addr] {
+					seenAddr[addr] = true
+					tryHandlers = append(tryHandlers, addr)
 				}
 			}
-			if !seenAddr[addr] {
-				seenAddr[addr] = true
-				tryHandlers = append(tryHandlers, addr)
+			for _, handler := range try.Handler.Handlers {
+				addAddr(handler.Address, handler.Type)
 			}
-		}
-		for _, handler := range try.Handler.Handlers {
-			addAddr(handler.Address, handler.Type)
-		}
-		if try.Handler.CatchAllAddress != nil {
-			addAddr(*try.Handler.CatchAllAddress, "")
-		}
-		startAddr := try.StartAddress
-		endAddr := try.StartAddress + uint32(try.InstructionCount)
-		for idx := range l.method.Instructions {
-			insn := &l.method.Instructions[idx]
-			off := insn.Offset
-			alloc, isNew := l.allocationByNew[idx]
-			if off >= startAddr && off < endAddr && ir.MayThrow(insn.Opcode) && !(isNew && alloc.Fused) && !l.deferredInsn[idx] {
-				for _, addr := range tryHandlers {
-					if hb, ok := blockByStart[addr]; ok {
-						handlersForInsn[idx] = append(handlersForInsn[idx], hb)
+			if try.Handler.CatchAllAddress != nil {
+				addAddr(*try.Handler.CatchAllAddress, "")
+			}
+			startAddr := try.StartAddress
+			endAddr := try.StartAddress + uint32(try.InstructionCount)
+			for idx := l.findInsnAtOrAfter(startAddr); idx < len(l.method.Instructions); idx++ {
+				insn := &l.method.Instructions[idx]
+				off := insn.Offset
+				if off >= endAddr {
+					break
+				}
+				alloc, isNew := l.allocationByNew[idx]
+				if ir.MayThrow(insn.Opcode) && !(isNew && alloc.Fused) && !l.deferredInsn[idx] {
+					for _, addr := range tryHandlers {
+						if hb, ok := l.blockIndexByStart(addr); ok {
+							handlersForInsn[idx] = append(handlersForInsn[idx], hb)
+						}
 					}
 				}
 			}
 		}
 	}
 
-	numBlocks := len(l.method.Blocks)
-	frameLen := len(entryFrame)
-	in := make([]slotFrame, numBlocks)
-	needSlots := numBlocks * frameLen
-	var inSlab []slotEntry
-	if pooled, ok := stackMapSlotPool.Get().(*[]slotEntry); ok && cap(*pooled) >= needSlots {
-		inSlab = (*pooled)[:needSlots]
-	} else {
-		inSlab = make([]slotEntry, needSlots)
-	}
-	visited := make([]bool, numBlocks)
+	arena.in = allocZeroed(arena.in, numBlocks, 32)
+	arena.visited = allocZeroed(arena.visited, numBlocks, 32)
+	in := arena.in
+	visited := arena.visited
 	in[0] = inSlab[0:frameLen:frameLen]
 	copy(in[0], entryFrame)
 	visited[0] = true
 
-	inQueue := make([]bool, numBlocks)
-	worklist := make([]int, 0, numBlocks)
+	arena.inQueue = allocZeroed(arena.inQueue, numBlocks, 32)
+	inQueue := arena.inQueue
+	worklist := allocSliceCap(arena.worklist, numBlocks, 32)
 	worklist = append(worklist, 0)
 	inQueue[0] = true
-
-	st := make(slotFrame, frameLen)
-	exBuf := make(slotFrame, frameLen)
 
 	maxSteps := numBlocks*64 + 1024
 	steps := 0
 	for head := 0; head < len(worklist); head++ {
 		steps++
 		if steps > maxSteps {
-			(&stackMapState{inSlab: inSlab}).release()
+			arena.worklist = worklist
+			arena.release()
 			return nil, methodDiagnostic(l.method.Context, nil, "stackmap", fmt.Errorf("stack map frame analysis did not converge"))
 		}
 		b := worklist[head]
@@ -1015,40 +1018,42 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 
 		copy(st, in[b])
 		for _, insnIdx := range l.method.Blocks[b].Instructions {
-			if handlers := handlersForInsn[insnIdx]; len(handlers) > 0 {
-				exState := st
-				if alloc, ok := l.allocationByCtor[insnIdx]; ok && !alloc.Fused {
-					newLabel := l.allocationNewLabels[alloc.ID]
-					copy(exBuf, st)
-					exState = exBuf
-					for i := range exState {
-						if exState[i].vt.Tag == classfilebuilder.VerifyUninitialized && exState[i].vt.NewAt == newLabel {
-							exState[i] = topSlotEntry()
+			if handlersForInsn != nil {
+				if handlers := handlersForInsn[insnIdx]; len(handlers) > 0 {
+					exState := st
+					if alloc, ok := l.allocationByCtor[insnIdx]; ok && !alloc.Fused {
+						newLabel := l.allocationNewLabels[alloc.ID]
+						copy(exBuf, st)
+						exState = exBuf
+						for i := range exState {
+							if exState[i].vt.Tag == classfilebuilder.VerifyUninitialized && exState[i].vt.NewAt == newLabel {
+								exState[i] = topSlotEntry()
+							}
+						}
+					} else if l.isDelegationSite(insnIdx) {
+						copy(exBuf, st)
+						exState = exBuf
+						for i := range exState {
+							if exState[i].vt.Tag == classfilebuilder.VerifyUninitializedThis {
+								exState[i] = topSlotEntry()
+							}
 						}
 					}
-				} else if l.isDelegationSite(insnIdx) {
-					copy(exBuf, st)
-					exState = exBuf
-					for i := range exState {
-						if exState[i].vt.Tag == classfilebuilder.VerifyUninitializedThis {
-							exState[i] = topSlotEntry()
+					for _, hb := range handlers {
+						var changed bool
+						if !visited[hb] {
+							base := hb * frameLen
+							in[hb] = inSlab[base : base+frameLen : base+frameLen]
+							copy(in[hb], exState)
+							visited[hb] = true
+							changed = true
+						} else {
+							changed = l.joinSlotFramesInto(in[hb], exState)
 						}
-					}
-				}
-				for _, hb := range handlers {
-					var changed bool
-					if !visited[hb] {
-						base := hb * frameLen
-						in[hb] = inSlab[base : base+frameLen : base+frameLen]
-						copy(in[hb], exState)
-						visited[hb] = true
-						changed = true
-					} else {
-						changed = l.joinSlotFramesInto(in[hb], exState)
-					}
-					if changed && !inQueue[hb] {
-						inQueue[hb] = true
-						worklist = append(worklist, hb)
+						if changed && !inQueue[hb] {
+							inQueue[hb] = true
+							worklist = append(worklist, hb)
+						}
 					}
 				}
 			}
@@ -1074,13 +1079,14 @@ func (l *methodLowerer) computeStackMapFrames() (*stackMapState, error) {
 			}
 		}
 	}
+	arena.worklist = worklist
 
 	return &stackMapState{
+		arena:            arena,
 		entryFrame:       entryFrame,
 		in:               in,
-		inSlab:           inSlab,
+		scratch1:         st,
 		visited:          visited,
-		blockByStart:     blockByStart,
 		catchClassByAddr: catchClassByAddr,
 		deferred:         deferred,
 	}, nil
@@ -1136,7 +1142,13 @@ func (l *methodLowerer) findUninitReadSlots(state *stackMapState) []prologueZero
 			return classfilebuilder.RefLocal
 		}
 	}
-	slotKind := make([]int8, numSlots)
+	var stackKind [64]int8
+	var slotKind []int8
+	if numSlots <= len(stackKind) {
+		slotKind = stackKind[:numSlots]
+	} else {
+		slotKind = make([]int8, numSlots)
+	}
 	for i := 0; i < numSlots; i++ {
 		if i < int(l.homeBase) || state.entryFrame[i].vt.Tag != classfilebuilder.VerifyTop || state.entryFrame[i].cat2Tail {
 			slotKind[i] = kindConflict
@@ -1161,9 +1173,18 @@ func (l *methodLowerer) findUninitReadSlots(state *stackMapState) []prologueZero
 			}
 		}
 	}
-	uninitRead := make([]bool, numSlots)
+	var stackUninit [64]bool
+	var uninitRead []bool
+	if numSlots <= len(stackUninit) {
+		uninitRead = stackUninit[:numSlots]
+	} else {
+		uninitRead = make([]bool, numSlots)
+	}
 	anyUninit := false
-	st := make(slotFrame, numSlots)
+	st := state.scratch1
+	if len(st) != numSlots {
+		st = make(slotFrame, numSlots)
+	}
 	for b, block := range l.method.Blocks {
 		if !block.Reachable || !state.visited[b] {
 			continue
@@ -1244,14 +1265,41 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 		defer state.release()
 	}
 	entryFrame := state.entryFrame
+	frameLen := len(entryFrame)
 	in := state.in
 	visited := state.visited
-	blockByStart := state.blockByStart
 	catchClassByAddr := state.catchClassByAddr
 	deferred := state.deferred
 	numBlocks := len(l.method.Blocks)
 
-	blockEmitsBytes := make([]bool, numBlocks)
+	var blockEmitsBytes, targetBlocks, handlerBlocks, resolvedVisited, resolvedOwned []bool
+	var resolvedTarget []int
+	var resolvedLocals []slotFrame
+	if arena := state.arena; arena != nil {
+		arena.blockEmitsBytes = allocZeroed(arena.blockEmitsBytes, numBlocks, 32)
+		arena.targetBlocks = allocZeroed(arena.targetBlocks, numBlocks, 32)
+		arena.handlerBlocks = allocZeroed(arena.handlerBlocks, numBlocks, 32)
+		arena.resolvedTarget = allocZeroed(arena.resolvedTarget, numBlocks, 32)
+		arena.resolvedLocals = allocZeroed(arena.resolvedLocals, numBlocks, 32)
+		arena.resolvedVisited = allocZeroed(arena.resolvedVisited, numBlocks, 32)
+		arena.resolvedOwned = allocZeroed(arena.resolvedOwned, numBlocks, 32)
+		blockEmitsBytes = arena.blockEmitsBytes
+		targetBlocks = arena.targetBlocks
+		handlerBlocks = arena.handlerBlocks
+		resolvedTarget = arena.resolvedTarget
+		resolvedLocals = arena.resolvedLocals
+		resolvedVisited = arena.resolvedVisited
+		resolvedOwned = arena.resolvedOwned
+	} else {
+		blockEmitsBytes = make([]bool, numBlocks)
+		targetBlocks = make([]bool, numBlocks)
+		handlerBlocks = make([]bool, numBlocks)
+		resolvedTarget = make([]int, numBlocks)
+		resolvedLocals = make([]slotFrame, numBlocks)
+		resolvedVisited = make([]bool, numBlocks)
+		resolvedOwned = make([]bool, numBlocks)
+	}
+
 	for b, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
@@ -1300,7 +1348,6 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 		return -1
 	}
 
-	targetBlocks := make([]bool, numBlocks)
 	for _, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
@@ -1308,22 +1355,21 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 		for _, idx := range block.Instructions {
 			insn := l.method.Instructions[idx]
 			if isBranchOpcode(insn.Opcode) && insn.Target >= 0 {
-				if tb, ok := blockByStart[uint32(insn.Target)]; ok {
+				if tb, ok := l.blockIndexByStart(uint32(insn.Target)); ok {
 					targetBlocks[tb] = true
 				}
 			} else if insn.Opcode == 0x2b || insn.Opcode == 0x2c {
-				if tb, ok := blockByStart[insn.End()]; ok {
+				if tb, ok := l.blockIndexByStart(insn.End()); ok {
 					targetBlocks[tb] = true
 				}
 				for _, t := range insn.Targets {
-					if tb, ok := blockByStart[uint32(t)]; ok {
+					if tb, ok := l.blockIndexByStart(uint32(t)); ok {
 						targetBlocks[tb] = true
 					}
 				}
 			}
 		}
 	}
-	handlerBlocks := make([]bool, numBlocks)
 	for b, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
@@ -1345,21 +1391,21 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 		}
 	}
 
-	resolvedTarget := make([]int, numBlocks)
 	for i := range resolvedTarget {
 		resolvedTarget[i] = -1
 	}
-	resolvedLocals := make([]slotFrame, numBlocks)
-	resolvedVisited := make([]bool, numBlocks)
+	var resolvedSlab []slotEntry
+	if state.arena != nil {
+		resolvedSlab = state.arena.resolvedSlab[:0]
+	}
 
 	for b := 0; b < numBlocks; b++ {
 		if !l.method.Blocks[b].Reachable || (!targetBlocks[b] && !handlerBlocks[b]) {
 			continue
 		}
 		frame := in[b]
-		hasFrame := visited[b]
-		if !hasFrame {
-			frame = cloneSlotFrame(entryFrame)
+		if !visited[b] {
+			frame = entryFrame
 		}
 		if handlerBlocks[b] {
 			block := l.method.Blocks[b]
@@ -1373,7 +1419,7 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 			} else if len(block.Instructions) > 0 && l.method.Instructions[block.Instructions[0]].Opcode == 0x0d {
 				k := resolveBlock(b)
 				if k >= 0 {
-					l.code.AddFrame(l.labels[l.method.Blocks[k].Start], compactStackMapLocals(frame), stackTop)
+					l.code.AddFrame(l.blockLabels[k], compactStackMapLocals(frame), stackTop)
 				}
 				continue
 			}
@@ -1386,16 +1432,28 @@ func (l *methodLowerer) emitStackMapTable(state *stackMapState) error {
 			continue
 		}
 		resolvedTarget[k] = k
-		joined, _ := l.joinSlotFrames(resolvedLocals[k], resolvedVisited[k], frame)
-		resolvedVisited[k] = true
-		resolvedLocals[k] = joined
+		if !resolvedVisited[k] {
+			resolvedLocals[k] = frame
+			resolvedVisited[k] = true
+		} else {
+			if !resolvedOwned[k] {
+				start := len(resolvedSlab)
+				resolvedSlab = append(resolvedSlab, resolvedLocals[k]...)
+				resolvedLocals[k] = slotFrame(resolvedSlab[start : start+frameLen : start+frameLen])
+				resolvedOwned[k] = true
+			}
+			l.joinSlotFramesInto(resolvedLocals[k], frame)
+		}
+	}
+	if state.arena != nil {
+		state.arena.resolvedSlab = resolvedSlab
 	}
 
 	for k := 0; k < numBlocks; k++ {
 		if resolvedTarget[k] < 0 {
 			continue
 		}
-		l.code.AddFrame(l.labels[l.method.Blocks[k].Start], compactStackMapLocals(resolvedLocals[k]), nil)
+		l.code.AddFrame(l.blockLabels[k], compactStackMapLocals(resolvedLocals[k]), nil)
 	}
 	return nil
 }

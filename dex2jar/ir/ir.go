@@ -5,6 +5,7 @@ package ir
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/yaklang/javajive/dex2jar/model"
 	"github.com/yaklang/javajive/dex2jar/report"
@@ -237,6 +238,131 @@ type Method struct {
 	// PolyZeroDefinitions identifies the demanded local kinds for each zero
 	// definition or copying move, independently of other register lifetimes.
 	PolyZeroDefinitions map[int]uint8
+
+	// Reusable backing slabs owned by Method until Release is called.
+	regSlab        []uint16
+	insnIndexSlab  []int
+	blockEntrySlab []Category
+}
+
+const (
+	maxPooledIRInsns     = 4096
+	maxPooledIRRegs      = 8192
+	maxPooledIRBlocks    = 1024
+	maxPooledIRCatCells  = 65536
+	maxPooledIRDemands   = 8192
+	maxPooledIREntrySlab = 16384
+)
+
+var irMethodPool = sync.Pool{
+	New: func() any { return &Method{} },
+}
+
+func acquireMethod() *Method {
+	return irMethodPool.Get().(*Method)
+}
+
+// Release returns reusable slices owned by Method to internal pools.
+// Callers must not read from m or any slices derived from m after Release.
+func (m *Method) Release() {
+	if m == nil {
+		return
+	}
+	insns := m.Instructions
+	if cap(insns) > maxPooledIRInsns {
+		insns = nil
+	} else {
+		clear(insns)
+		insns = insns[:0]
+	}
+	regSlab := m.regSlab
+	if cap(regSlab) > maxPooledIRRegs {
+		regSlab = nil
+	} else {
+		regSlab = regSlab[:0]
+	}
+	blocks := m.Blocks
+	if cap(blocks) > maxPooledIRBlocks {
+		blocks = nil
+	} else {
+		clear(blocks)
+		blocks = blocks[:0]
+	}
+	insnIndexSlab := m.insnIndexSlab
+	if cap(insnIndexSlab) > maxPooledIRInsns {
+		insnIndexSlab = nil
+	} else {
+		insnIndexSlab = insnIndexSlab[:0]
+	}
+	blockByInsn := m.blockByInstruction
+	if cap(blockByInsn) > maxPooledIRInsns {
+		blockByInsn = nil
+	} else {
+		blockByInsn = blockByInsn[:0]
+	}
+	blockEntrySlab := m.blockEntrySlab
+	if cap(blockEntrySlab) > maxPooledIREntrySlab {
+		blockEntrySlab = nil
+	} else {
+		clear(blockEntrySlab)
+		blockEntrySlab = blockEntrySlab[:0]
+	}
+	defs := m.Definitions
+	if cap(defs) > maxPooledIRInsns {
+		defs = nil
+	} else {
+		clear(defs)
+		defs = defs[:0]
+	}
+	demands := m.demands
+	if cap(demands) > maxPooledIRInsns {
+		demands = nil
+	} else {
+		clear(demands)
+		demands = demands[:0]
+	}
+	demandSlab := m.demandSlab
+	if cap(demandSlab) > maxPooledIRDemands {
+		demandSlab = nil
+	} else {
+		clear(demandSlab)
+		demandSlab = demandSlab[:0]
+	}
+	catPool := m.categoryPool
+	if cap(catPool) > maxPooledIRBlocks {
+		catPool = nil
+	} else {
+		clear(catPool)
+		catPool = catPool[:0]
+	}
+	catIDs16 := m.categoryIDs16
+	if cap(catIDs16) > maxPooledIRCatCells {
+		catIDs16 = nil
+	} else {
+		catIDs16 = catIDs16[:0]
+	}
+	wideRegs := m.WideRegisters
+	if cap(wideRegs) > maxPooledIRBlocks {
+		wideRegs = nil
+	} else {
+		wideRegs = wideRegs[:0]
+	}
+
+	*m = Method{
+		Instructions:       insns,
+		regSlab:            regSlab,
+		Blocks:             blocks,
+		insnIndexSlab:      insnIndexSlab,
+		blockByInstruction: blockByInsn,
+		blockEntrySlab:     blockEntrySlab,
+		Definitions:        defs,
+		demands:            demands,
+		demandSlab:         demandSlab,
+		categoryPool:       catPool,
+		categoryIDs16:      catIDs16,
+		WideRegisters:      wideRegs,
+	}
+	irMethodPool.Put(m)
 }
 
 func contextFor(in Input) Context {

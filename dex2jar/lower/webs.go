@@ -5,7 +5,6 @@ import (
 	"math/bits"
 	"slices"
 	"sort"
-	"sync"
 
 	"github.com/yaklang/javajive/classparser/classfilebuilder"
 	"github.com/yaklang/javajive/dex2jar/ir"
@@ -13,7 +12,12 @@ import (
 
 const maxPooledWebBitWords = 131072
 
-var webBitsSlabPool = sync.Pool{}
+type paramEntry struct {
+	reg      uint16
+	jvmLocal uint16
+	words    int
+	lk       classfilebuilder.LocalKind
+}
 
 type useWebSpan struct {
 	start uint32
@@ -200,7 +204,35 @@ func (l *methodLowerer) assignWebs() bool {
 		return false
 	}
 
-	widths := make([]int, registerCount)
+	scratch := acquireWebScratch()
+	defer scratch.release()
+	arena := l.arena
+
+	var widths []int
+	var pinned []bool
+	var entryDefByReg []int
+	var defs []defKindInfo
+	var defByInsn []int
+	var ufParent []int
+	var useSpans []useWebSpan
+	var useEntries []useWebEntry
+	var webSlots []uint16
+	var webAssigned []bool
+	var hasLegacyHome []bool
+	var webSingleZeroKind []ir.CategoryKind
+
+	if arena != nil {
+		arena.registerWidths = allocZeroed(arena.registerWidths, registerCount, 32)
+		widths = arena.registerWidths
+		arena.webPinned = allocZeroed(arena.webPinned, registerCount, 32)
+		pinned = arena.webPinned
+		arena.entryDefByReg = allocZeroed(arena.entryDefByReg, registerCount, 32)
+		entryDefByReg = arena.entryDefByReg
+	} else {
+		widths = make([]int, registerCount)
+		pinned = make([]bool, registerCount)
+		entryDefByReg = make([]int, registerCount)
+	}
 	for r := range widths {
 		widths[r] = 1
 	}
@@ -225,8 +257,8 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 	}
 
-	pinned := make([]bool, registerCount)
-	unreachableTouched := make([]bool, registerCount)
+	scratch.unreachableTouched = allocZeroed(scratch.unreachableTouched, registerCount, 32)
+	unreachableTouched := scratch.unreachableTouched
 	var constructors map[int]*ir.Allocation
 	if len(l.method.Allocations) > 0 {
 		constructors = make(map[int]*ir.Allocation, len(l.method.Allocations))
@@ -257,18 +289,11 @@ func (l *methodLowerer) assignWebs() bool {
 	}
 
 	// Collect definitions: entry parameter pseudo-defs first, then instruction defs.
-	entryDefByReg := make([]int, registerCount)
 	for i := range entryDefByReg {
 		entryDefByReg[i] = -1
 	}
 	paramStart := registerCount - int(l.method.Code.InsSize)
-	type paramEntry struct {
-		reg      uint16
-		jvmLocal uint16
-		words    int
-		lk       classfilebuilder.LocalKind
-	}
-	var params []paramEntry
+	params := allocSliceCap(scratch.params, len(l.method.Proto.Parameters)+1, 16)
 	pReg := paramStart
 	jvmLocal := 0
 	if l.encoded.AccessFlags&dexStatic == 0 {
@@ -290,7 +315,16 @@ func (l *methodLowerer) assignWebs() bool {
 		pReg += words
 		jvmLocal += words
 	}
-	defs := make([]defKindInfo, 0, len(params)+len(l.method.Instructions))
+	scratch.params = params
+
+	if arena != nil {
+		defs = allocSliceCap(arena.webDefs, len(params)+len(l.method.Instructions), 64)
+		arena.defByInsn = allocZeroed(arena.defByInsn, len(l.method.Instructions), 64)
+		defByInsn = arena.defByInsn
+	} else {
+		defs = make([]defKindInfo, 0, len(params)+len(l.method.Instructions))
+		defByInsn = make([]int, len(l.method.Instructions))
+	}
 	for _, p := range params {
 		id := len(defs)
 		defs = append(defs, defKindInfo{
@@ -303,7 +337,6 @@ func (l *methodLowerer) assignWebs() bool {
 		entryDefByReg[p.reg] = id
 	}
 
-	defByInsn := make([]int, len(l.method.Instructions))
 	for i := range defByInsn {
 		defByInsn[i] = -1
 	}
@@ -337,6 +370,9 @@ func (l *methodLowerer) assignWebs() bool {
 			defByInsn[idx] = id
 		}
 	}
+	if arena != nil {
+		arena.webDefs = defs
+	}
 	words := (len(defs) + 63) / 64
 	if len(defs) > math.MaxUint16 || int64(len(l.method.Instructions))*int64(words) > 200000 {
 		return false
@@ -344,13 +380,17 @@ func (l *methodLowerer) assignWebs() bool {
 	// Group definitions by register so each register's reaching-def set occupies
 	// a tiny contiguous slice of a single flat uint64 slab (typically 1 word per
 	// register). This eliminates map-of-bitset allocations and GC scan pressure.
-	regDefCounts := make([]int, registerCount)
+	scratch.regDefCounts = allocZeroed(scratch.regDefCounts, registerCount, 32)
+	regDefCounts := scratch.regDefCounts
 	for _, def := range defs {
 		regDefCounts[def.reg]++
 	}
-	regDefs := make([][]int, registerCount)
-	regDefBacking := make([]int, len(defs))
-	regOffset := make([]int, registerCount+1)
+	scratch.regDefs = allocZeroed(scratch.regDefs, registerCount, 32)
+	regDefs := scratch.regDefs
+	scratch.regDefBacking = allocZeroed(scratch.regDefBacking, len(defs), 64)
+	regDefBacking := scratch.regDefBacking
+	scratch.regOffset = allocZeroed(scratch.regOffset, registerCount+1, 32)
+	regOffset := scratch.regOffset
 	regCursor := 0
 	for r := 0; r < registerCount; r++ {
 		c := regDefCounts[r]
@@ -359,8 +399,10 @@ func (l *methodLowerer) assignWebs() bool {
 		regOffset[r+1] = regOffset[r] + (c+63)/64
 	}
 	totalWords := regOffset[registerCount]
-	localBit := make([]int, len(defs))
-	regWideMask := make([]uint64, totalWords)
+	scratch.localBit = allocZeroed(scratch.localBit, len(defs), 64)
+	localBit := scratch.localBit
+	scratch.regWideMask = allocZeroed(scratch.regWideMask, totalWords, 64)
+	regWideMask := scratch.regWideMask
 	for id, def := range defs {
 		r := def.reg
 		bit := len(regDefs[r])
@@ -412,308 +454,327 @@ func (l *methodLowerer) assignWebs() bool {
 	}
 
 	numBlocks := len(l.method.Blocks)
-	// Precompute exact per-block GEN/PASS transfer functions once before the
-	// worklist: out[b][r] = blockGen[b][r] | (in[b][r] & passMask(blockPass[b][r])).
-	blockPassSlab := make([]uint8, numBlocks*registerCount)
-	slabWords := numBlocks * totalWords
-	needWords := slabWords * 3
-	var bitsSlab []uint64
-	if pooled, ok := webBitsSlabPool.Get().(*[]uint64); ok && cap(*pooled) >= needWords {
-		bitsSlab = (*pooled)[:needWords]
+	singleBlockFast := numBlocks == 1 && len(l.method.Blocks[0].Predecessors) == 0 && !l.method.Blocks[0].Handler
+	var reachInSlab []uint64
+	var st []uint64
+	if singleBlockFast {
+		needWords := totalWords * 2
+		scratch.bitsSlab = allocZeroed(scratch.bitsSlab, needWords, 512)
+		reachInSlab = scratch.bitsSlab[:totalWords]
+		st = scratch.bitsSlab[totalWords:needWords]
+		for _, p := range params {
+			if id := entryDefByReg[p.reg]; id >= 0 {
+				setSingleDef(reachInSlab, p.reg, id)
+			}
+		}
 	} else {
-		bitsSlab = make([]uint64, needWords)
-	}
-	defer func() {
-		if cap(bitsSlab) <= maxPooledWebBitWords {
-			clear(bitsSlab)
-			webBitsSlabPool.Put(&bitsSlab)
-		}
-	}()
-	blockGenSlab := bitsSlab[:slabWords]
-	for b, block := range l.method.Blocks {
-		if !block.Reachable {
-			continue
-		}
-		pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
-		gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
-		for _, idx := range block.Instructions {
-			d := defByInsn[idx]
-			if d < 0 {
-				continue
-			}
-			base := defs[d].reg
-			if base > 0 {
-				if pass[base-1] == passAll {
-					pass[base-1] = passNarrowOnly
-				}
-				clearWideBits(gen, base-1)
-			}
-			if defs[d].width == 2 && int(base)+1 < registerCount {
-				pass[base+1] = passKill
-				clearRegBits(gen, base+1)
-			}
-			pass[base] = passKill
-			setSingleDef(gen, base, d)
-		}
-	}
+		// Precompute exact per-block GEN/PASS transfer functions once before the
+		// worklist: out[b][r] = blockGen[b][r] | (in[b][r] & passMask(blockPass[b][r])).
+		scratch.blockPassSlab = allocZeroed(scratch.blockPassSlab, numBlocks*registerCount, 512)
+		blockPassSlab := scratch.blockPassSlab
+		slabWords := numBlocks * totalWords
+		needWords := slabWords*3 + totalWords*4
+		scratch.bitsSlab = allocZeroed(scratch.bitsSlab, needWords, 512)
+		bitsSlab := scratch.bitsSlab
+		blockGenSlab := bitsSlab[:slabWords]
+		reachInSlab = bitsSlab[slabWords : slabWords*2]
+		reachOutSlab := bitsSlab[slabWords*2 : slabWords*3]
+		entryState := bitsSlab[slabWords*3 : slabWords*3+totalWords]
+		merged := bitsSlab[slabWords*3+totalWords : slabWords*3+totalWords*2]
+		outBuf := bitsSlab[slabWords*3+totalWords*2 : slabWords*3+totalWords*3]
+		st = bitsSlab[slabWords*3+totalWords*3 : needWords]
 
-	// Precompute exact per-handler entry sources (normal predecessors, static
-	// local-def GEN from protected blocks, and per-block IN-state PASS masks).
-	type handlerProtSource struct {
-		block int
-		pass  []uint8
-	}
-	hasHandlers := false
-	for _, block := range l.method.Blocks {
-		if block.Handler && block.Reachable {
-			hasHandlers = true
-			break
-		}
-	}
-	var handlerStaticGen [][]uint64
-	var handlerNormalPreds [][]int
-	var handlerProtSources [][]handlerProtSource
-	var protectedHandlersByBlock [][]int
-	if hasHandlers {
-		handlerStaticGen = make([][]uint64, numBlocks)
-		handlerNormalPreds = make([][]int, numBlocks)
-		handlerProtSources = make([][]handlerProtSource, numBlocks)
-		protectedHandlersByBlock = make([][]int, numBlocks)
-		protectedSeen := make([]map[int]bool, numBlocks)
-		addHandlerTarget := func(b, h int) {
-			if b < 0 || b >= numBlocks || !l.method.Blocks[b].Reachable {
-				return
-			}
-			if protectedSeen[b] == nil {
-				protectedSeen[b] = make(map[int]bool)
-			}
-			if !protectedSeen[b][h] {
-				protectedSeen[b][h] = true
-				protectedHandlersByBlock[b] = append(protectedHandlersByBlock[b], h)
-			}
-		}
-		tmpPass := make([]uint8, registerCount)
-		tmpGen := make([]uint64, totalWords)
-		for blockIdx, block := range l.method.Blocks {
-			if !block.Handler || !block.Reachable {
+		for b, block := range l.method.Blocks {
+			if !block.Reachable {
 				continue
 			}
-			for _, pred := range block.Predecessors {
-				addHandlerTarget(pred, blockIdx)
+			pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
+			gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
+			for _, idx := range block.Instructions {
+				d := defByInsn[idx]
+				if d < 0 {
+					continue
+				}
+				base := defs[d].reg
+				if base > 0 {
+					if pass[base-1] == passAll {
+						pass[base-1] = passNarrowOnly
+					}
+					clearWideBits(gen, base-1)
+				}
+				if defs[d].width == 2 && int(base)+1 < registerCount {
+					pass[base+1] = passKill
+					clearRegBits(gen, base+1)
+				}
+				pass[base] = passKill
+				setSingleDef(gen, base, d)
 			}
-			if len(block.Protected) == 0 {
+		}
+
+		// Precompute exact per-handler entry sources (normal predecessors, static
+		// local-def GEN from protected blocks, and per-block IN-state PASS masks).
+		type handlerProtSource struct {
+			block int
+			pass  []uint8
+		}
+		hasHandlers := false
+		for _, block := range l.method.Blocks {
+			if block.Handler && block.Reachable {
+				hasHandlers = true
+				break
+			}
+		}
+		var handlerStaticGen [][]uint64
+		var handlerNormalPreds [][]int
+		var handlerProtSources [][]handlerProtSource
+		var protectedHandlersByBlock [][]int
+		if hasHandlers {
+			handlerStaticGen = make([][]uint64, numBlocks)
+			handlerNormalPreds = make([][]int, numBlocks)
+			handlerProtSources = make([][]handlerProtSource, numBlocks)
+			protectedHandlersByBlock = make([][]int, numBlocks)
+			protectedSeen := make([]map[int]bool, numBlocks)
+			addHandlerTarget := func(b, h int) {
+				if b < 0 || b >= numBlocks || !l.method.Blocks[b].Reachable {
+					return
+				}
+				if protectedSeen[b] == nil {
+					protectedSeen[b] = make(map[int]bool)
+				}
+				if !protectedSeen[b][h] {
+					protectedSeen[b][h] = true
+					protectedHandlersByBlock[b] = append(protectedHandlersByBlock[b], h)
+				}
+			}
+			tmpPass := make([]uint8, registerCount)
+			tmpGen := make([]uint64, totalWords)
+			for blockIdx, block := range l.method.Blocks {
+				if !block.Handler || !block.Reachable {
+					continue
+				}
 				for _, pred := range block.Predecessors {
-					if l.method.Blocks[pred].Reachable {
+					addHandlerTarget(pred, blockIdx)
+				}
+				if len(block.Protected) == 0 {
+					for _, pred := range block.Predecessors {
+						if l.method.Blocks[pred].Reachable {
+							handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
+						}
+					}
+					continue
+				}
+				byBlock := make(map[int]map[int]bool)
+				var protBlockOrder []int
+				for _, insnIdx := range block.Protected {
+					b := l.blockOfInstruction(insnIdx)
+					if b < 0 || !l.method.Blocks[b].Reachable {
+						continue
+					}
+					addHandlerTarget(b, blockIdx)
+					if byBlock[b] == nil {
+						byBlock[b] = make(map[int]bool)
+						protBlockOrder = append(protBlockOrder, b)
+					}
+					byBlock[b][insnIdx] = true
+				}
+				for _, pred := range block.Predecessors {
+					if !l.method.Blocks[pred].Reachable {
+						continue
+					}
+					if byBlock[pred] == nil || l.blockHasNormalEdgeTo(pred, blockIdx) {
 						handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
 					}
 				}
-				continue
-			}
-			byBlock := make(map[int]map[int]bool)
-			var protBlockOrder []int
-			for _, insnIdx := range block.Protected {
-				b := l.blockOfInstruction(insnIdx)
-				if b < 0 || !l.method.Blocks[b].Reachable {
-					continue
-				}
-				addHandlerTarget(b, blockIdx)
-				if byBlock[b] == nil {
-					byBlock[b] = make(map[int]bool)
-					protBlockOrder = append(protBlockOrder, b)
-				}
-				byBlock[b][insnIdx] = true
-			}
-			for _, pred := range block.Predecessors {
-				if !l.method.Blocks[pred].Reachable {
-					continue
-				}
-				if byBlock[pred] == nil || l.blockHasNormalEdgeTo(pred, blockIdx) {
-					handlerNormalPreds[blockIdx] = append(handlerNormalPreds[blockIdx], pred)
-				}
-			}
-			staticGen := make([]uint64, totalWords)
-			for _, b := range protBlockOrder {
-				wanted := byBlock[b]
-				clear(tmpPass)
-				clear(tmpGen)
-				accumPass := make([]uint8, registerCount)
-				for r := range accumPass {
-					accumPass[r] = passKill
-				}
-				hasInContrib := false
-				for _, insnIdx := range l.method.Blocks[b].Instructions {
-					if wanted[insnIdx] {
-						for w := 0; w < totalWords; w++ {
-							staticGen[w] |= tmpGen[w]
-						}
-						for r := 0; r < registerCount; r++ {
-							if tmpPass[r] < accumPass[r] {
-								accumPass[r] = tmpPass[r]
-								hasInContrib = true
+				staticGen := make([]uint64, totalWords)
+				for _, b := range protBlockOrder {
+					wanted := byBlock[b]
+					clear(tmpPass)
+					clear(tmpGen)
+					accumPass := make([]uint8, registerCount)
+					for r := range accumPass {
+						accumPass[r] = passKill
+					}
+					hasInContrib := false
+					for _, insnIdx := range l.method.Blocks[b].Instructions {
+						if wanted[insnIdx] {
+							for w := 0; w < totalWords; w++ {
+								staticGen[w] |= tmpGen[w]
+							}
+							for r := 0; r < registerCount; r++ {
+								if tmpPass[r] < accumPass[r] {
+									accumPass[r] = tmpPass[r]
+									hasInContrib = true
+								}
 							}
 						}
-					}
-					if d := defByInsn[insnIdx]; d >= 0 {
-						base := defs[d].reg
-						if base > 0 {
-							if tmpPass[base-1] == passAll {
-								tmpPass[base-1] = passNarrowOnly
+						if d := defByInsn[insnIdx]; d >= 0 {
+							base := defs[d].reg
+							if base > 0 {
+								if tmpPass[base-1] == passAll {
+									tmpPass[base-1] = passNarrowOnly
+								}
+								clearWideBits(tmpGen, base-1)
 							}
-							clearWideBits(tmpGen, base-1)
+							if defs[d].width == 2 && int(base)+1 < registerCount {
+								tmpPass[base+1] = passKill
+								clearRegBits(tmpGen, base+1)
+							}
+							tmpPass[base] = passKill
+							setSingleDef(tmpGen, base, d)
 						}
-						if defs[d].width == 2 && int(base)+1 < registerCount {
-							tmpPass[base+1] = passKill
-							clearRegBits(tmpGen, base+1)
-						}
-						tmpPass[base] = passKill
-						setSingleDef(tmpGen, base, d)
+					}
+					if hasInContrib {
+						handlerProtSources[blockIdx] = append(handlerProtSources[blockIdx], handlerProtSource{
+							block: b,
+							pass:  accumPass,
+						})
 					}
 				}
-				if hasInContrib {
-					handlerProtSources[blockIdx] = append(handlerProtSources[blockIdx], handlerProtSource{
-						block: b,
-						pass:  accumPass,
-					})
-				}
+				handlerStaticGen[blockIdx] = staticGen
 			}
-			handlerStaticGen[blockIdx] = staticGen
 		}
-	}
 
-	reachInSlab := bitsSlab[slabWords : slabWords*2]
-	reachOutSlab := bitsSlab[slabWords*2 : needWords]
-	entryState := make([]uint64, totalWords)
-	for _, p := range params {
-		if id := entryDefByReg[p.reg]; id >= 0 {
-			setSingleDef(entryState, p.reg, id)
+		for _, p := range params {
+			if id := entryDefByReg[p.reg]; id >= 0 {
+				setSingleDef(entryState, p.reg, id)
+			}
 		}
-	}
-	copy(reachInSlab[:totalWords], entryState)
+		copy(reachInSlab[:totalWords], entryState)
 
-	inQueue := make([]bool, numBlocks)
-	worklist := make([]int, 0, numBlocks)
-	for i := range l.method.Blocks {
-		if l.method.Blocks[i].Reachable {
-			inQueue[i] = true
-			worklist = append(worklist, i)
+		scratch.inQueue = allocZeroed(scratch.inQueue, numBlocks, 32)
+		inQueue := scratch.inQueue
+		worklist := allocSliceCap(scratch.worklist, numBlocks, 32)
+		for i := range l.method.Blocks {
+			if l.method.Blocks[i].Reachable {
+				inQueue[i] = true
+				worklist = append(worklist, i)
+			}
 		}
-	}
-	merged := make([]uint64, totalWords)
-	outBuf := make([]uint64, totalWords)
-	maxSteps := numBlocks*32 + 512
-	steps := 0
-	for head := 0; head < len(worklist); head++ {
-		steps++
-		if steps > maxSteps {
-			return false
-		}
-		b := worklist[head]
-		inQueue[b] = false
-		if hasHandlers && l.method.Blocks[b].Handler {
-			if sg := handlerStaticGen[b]; sg != nil {
-				copy(merged, sg)
-			} else {
-				clear(merged)
+		maxSteps := numBlocks*32 + 512
+		steps := 0
+		for head := 0; head < len(worklist); head++ {
+			steps++
+			if steps > maxSteps {
+				scratch.worklist = worklist
+				return false
 			}
-			for _, pred := range handlerNormalPreds[b] {
-				predOut := reachOutSlab[pred*totalWords : (pred+1)*totalWords]
-				for w := 0; w < totalWords; w++ {
-					merged[w] |= predOut[w]
+			b := worklist[head]
+			inQueue[b] = false
+			if hasHandlers && l.method.Blocks[b].Handler {
+				if sg := handlerStaticGen[b]; sg != nil {
+					copy(merged, sg)
+				} else {
+					clear(merged)
 				}
-			}
-			for _, ps := range handlerProtSources[b] {
-				srcIn := reachInSlab[ps.block*totalWords : (ps.block+1)*totalWords]
-				for r := 0; r < registerCount; r++ {
-					p := ps.pass[r]
-					if p == passKill {
-						continue
-					}
-					start, end := regOffset[r], regOffset[r+1]
-					if p == passAll {
-						for w := start; w < end; w++ {
-							merged[w] |= srcIn[w]
-						}
-					} else {
-						for w := start; w < end; w++ {
-							merged[w] |= srcIn[w] &^ regWideMask[w]
-						}
-					}
-				}
-			}
-		} else {
-			clear(merged)
-			for _, pred := range l.method.Blocks[b].Predecessors {
-				if l.method.Blocks[pred].Reachable {
+				for _, pred := range handlerNormalPreds[b] {
 					predOut := reachOutSlab[pred*totalWords : (pred+1)*totalWords]
 					for w := 0; w < totalWords; w++ {
 						merged[w] |= predOut[w]
 					}
 				}
+				for _, ps := range handlerProtSources[b] {
+					srcIn := reachInSlab[ps.block*totalWords : (ps.block+1)*totalWords]
+					for r := 0; r < registerCount; r++ {
+						p := ps.pass[r]
+						if p == passKill {
+							continue
+						}
+						start, end := regOffset[r], regOffset[r+1]
+						if p == passAll {
+							for w := start; w < end; w++ {
+								merged[w] |= srcIn[w]
+							}
+						} else {
+							for w := start; w < end; w++ {
+								merged[w] |= srcIn[w] &^ regWideMask[w]
+							}
+						}
+					}
+				}
+			} else {
+				clear(merged)
+				for _, pred := range l.method.Blocks[b].Predecessors {
+					if l.method.Blocks[pred].Reachable {
+						predOut := reachOutSlab[pred*totalWords : (pred+1)*totalWords]
+						for w := 0; w < totalWords; w++ {
+							merged[w] |= predOut[w]
+						}
+					}
+				}
 			}
-		}
-		if b == 0 {
+			if b == 0 {
+				for w := 0; w < totalWords; w++ {
+					merged[w] |= entryState[w]
+				}
+			}
+			inSlice := reachInSlab[b*totalWords : (b+1)*totalWords]
+			inChanged := false
 			for w := 0; w < totalWords; w++ {
-				merged[w] |= entryState[w]
-			}
-		}
-		inSlice := reachInSlab[b*totalWords : (b+1)*totalWords]
-		inChanged := false
-		for w := 0; w < totalWords; w++ {
-			if inSlice[w] != merged[w] {
-				inSlice[w] = merged[w]
-				inChanged = true
-			}
-		}
-		pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
-		gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
-		for r := 0; r < registerCount; r++ {
-			start, end := regOffset[r], regOffset[r+1]
-			switch pass[r] {
-			case passAll:
-				for w := start; w < end; w++ {
-					outBuf[w] = inSlice[w]
-				}
-			case passNarrowOnly:
-				for w := start; w < end; w++ {
-					outBuf[w] = inSlice[w] &^ regWideMask[w]
-				}
-			default:
-				for w := start; w < end; w++ {
-					outBuf[w] = gen[w]
+				if inSlice[w] != merged[w] {
+					inSlice[w] = merged[w]
+					inChanged = true
 				}
 			}
-		}
-		outSlice := reachOutSlab[b*totalWords : (b+1)*totalWords]
-		outChanged := false
-		for w := 0; w < totalWords; w++ {
-			if outSlice[w] != outBuf[w] {
-				outSlice[w] = outBuf[w]
-				outChanged = true
-			}
-		}
-		if outChanged {
-			for _, succ := range l.method.Blocks[b].Successors {
-				if l.method.Blocks[succ].Reachable && !inQueue[succ] {
-					inQueue[succ] = true
-					worklist = append(worklist, succ)
+			pass := blockPassSlab[b*registerCount : (b+1)*registerCount]
+			gen := blockGenSlab[b*totalWords : (b+1)*totalWords]
+			for r := 0; r < registerCount; r++ {
+				start, end := regOffset[r], regOffset[r+1]
+				switch pass[r] {
+				case passAll:
+					for w := start; w < end; w++ {
+						outBuf[w] = inSlice[w]
+					}
+				case passNarrowOnly:
+					for w := start; w < end; w++ {
+						outBuf[w] = inSlice[w] &^ regWideMask[w]
+					}
+				default:
+					for w := start; w < end; w++ {
+						outBuf[w] = gen[w]
+					}
 				}
 			}
-		}
-		if hasHandlers && (inChanged || outChanged) {
-			for _, h := range protectedHandlersByBlock[b] {
-				if !inQueue[h] {
-					inQueue[h] = true
-					worklist = append(worklist, h)
+			outSlice := reachOutSlab[b*totalWords : (b+1)*totalWords]
+			outChanged := false
+			for w := 0; w < totalWords; w++ {
+				if outSlice[w] != outBuf[w] {
+					outSlice[w] = outBuf[w]
+					outChanged = true
+				}
+			}
+			if outChanged {
+				for _, succ := range l.method.Blocks[b].Successors {
+					if l.method.Blocks[succ].Reachable && !inQueue[succ] {
+						inQueue[succ] = true
+						worklist = append(worklist, succ)
+					}
+				}
+			}
+			if hasHandlers && (inChanged || outChanged) {
+				for _, h := range protectedHandlersByBlock[b] {
+					if !inQueue[h] {
+						inQueue[h] = true
+						worklist = append(worklist, h)
+					}
 				}
 			}
 		}
+		scratch.worklist = worklist
 	}
 
 	// Build Union-Find webs across all instruction uses.
-	ufParent := make([]int, len(defs))
-	webWidth := make([]int, len(defs))
-	webHasInstDef := make([]bool, len(defs))
-	webTraits := make([]webSlotTraits, len(defs))
+	if arena != nil {
+		arena.ufParent = allocZeroed(arena.ufParent, len(defs), 64)
+		ufParent = arena.ufParent
+	} else {
+		ufParent = make([]int, len(defs))
+	}
+	scratch.webWidth = allocZeroed(scratch.webWidth, len(defs), 64)
+	webWidth := scratch.webWidth
+	scratch.webHasInstDef = allocZeroed(scratch.webHasInstDef, len(defs), 64)
+	webHasInstDef := scratch.webHasInstDef
+	scratch.webTraits = allocZeroed(scratch.webTraits, len(defs), 64)
+	webTraits := scratch.webTraits
 	for i, d := range defs {
 		ufParent[i] = i
 		webWidth[i] = d.width
@@ -755,7 +816,7 @@ func (l *methodLowerer) assignWebs() bool {
 		if webHasInstDef[rb] {
 			webHasInstDef[ra] = true
 		}
-		aTraits, bTraits := &webTraits[ra], webTraits[rb]
+		aTraits, bTraits := &webTraits[ra], &webTraits[rb]
 		aTraits.sameReg = aTraits.sameReg && bTraits.sameReg && defs[ra].reg == defs[rb].reg
 		aTraits.hasAllocation = aTraits.hasAllocation || bTraits.hasAllocation
 		aTraits.refConflict = aTraits.refConflict || bTraits.refConflict
@@ -772,8 +833,14 @@ func (l *methodLowerer) assignWebs() bool {
 		return ra
 	}
 
-	useSpans := make([]useWebSpan, len(l.method.Instructions))
-	useEntries := make([]useWebEntry, 0, len(l.method.Instructions)*2)
+	if arena != nil {
+		arena.useSpans = allocZeroed(arena.useSpans, len(l.method.Instructions), 64)
+		useSpans = arena.useSpans
+		useEntries = allocSliceCap(arena.useEntries, len(l.method.Instructions)*2, 128)
+	} else {
+		useSpans = make([]useWebSpan, len(l.method.Instructions))
+		useEntries = make([]useWebEntry, 0, len(l.method.Instructions)*2)
+	}
 	lookupLocalUse := func(index int, reg uint16) (int, bool) {
 		sp := useSpans[index]
 		end := int(sp.start) + int(sp.count)
@@ -784,7 +851,6 @@ func (l *methodLowerer) assignWebs() bool {
 		}
 		return 0, false
 	}
-	st := make([]uint64, totalWords)
 	for blockIdx, block := range l.method.Blocks {
 		if !block.Reachable {
 			continue
@@ -848,11 +914,15 @@ func (l *methodLowerer) assignWebs() bool {
 			transferBits(idx, st)
 		}
 	}
+	if arena != nil {
+		arena.useEntries = useEntries
+	}
 
 	// Collect per-web and per-pinned-register concrete kind masks so untyped
 	// zero constants stay consistent with their web and mixed-kind webs or
 	// pinned registers get separate JVM locals per LocalKind.
-	webKindMask := make([]uint8, len(defs))
+	scratch.webKindMask = allocZeroed(scratch.webKindMask, len(defs), 64)
+	webKindMask := scratch.webKindMask
 	for idx, mask := range l.method.PolyZeroDefinitions {
 		def, ok := l.method.DefinitionAt(idx)
 		if ok {
@@ -861,11 +931,16 @@ func (l *methodLowerer) assignWebs() bool {
 			}
 		}
 	}
-	webHasWide := make([]bool, len(defs))
-	webHasBits32 := make([]bool, len(defs))
-	pinnedNarrowMask := make([]uint8, registerCount)
-	pinnedHasWide := make([]bool, registerCount)
-	pinnedHasBits32 := make([]bool, registerCount)
+	scratch.webHasWide = allocZeroed(scratch.webHasWide, len(defs), 64)
+	webHasWide := scratch.webHasWide
+	scratch.webHasBits32 = allocZeroed(scratch.webHasBits32, len(defs), 64)
+	webHasBits32 := scratch.webHasBits32
+	scratch.pinnedNarrowMask = allocZeroed(scratch.pinnedNarrowMask, registerCount, 32)
+	pinnedNarrowMask := scratch.pinnedNarrowMask
+	scratch.pinnedHasWide = allocZeroed(scratch.pinnedHasWide, registerCount, 32)
+	pinnedHasWide := scratch.pinnedHasWide
+	scratch.pinnedHasBits32 = allocZeroed(scratch.pinnedHasBits32, registerCount, 32)
+	pinnedHasBits32 := scratch.pinnedHasBits32
 	for _, p := range params {
 		d := entryDefByReg[p.reg]
 		if d < 0 {
@@ -970,17 +1045,30 @@ func (l *methodLowerer) assignWebs() bool {
 	}
 
 	// Assign JVM slots to webs and fallback homes for pinned/unreachable registers.
-	l.directParamSlots = make([]int, registerCount)
-	l.paramPrologueSlot = make([]int, registerCount)
+	if arena != nil {
+		arena.directParamSlots = allocZeroed(arena.directParamSlots, registerCount, 32)
+		l.directParamSlots = arena.directParamSlots
+		arena.paramPrologueSlot = allocZeroed(arena.paramPrologueSlot, registerCount, 32)
+		l.paramPrologueSlot = arena.paramPrologueSlot
+		arena.webSlots = allocZeroed(arena.webSlots, len(defs), 64)
+		webSlots = arena.webSlots
+		arena.webAssigned = allocZeroed(arena.webAssigned, len(defs), 64)
+		webAssigned = arena.webAssigned
+	} else {
+		l.directParamSlots = make([]int, registerCount)
+		l.paramPrologueSlot = make([]int, registerCount)
+		webSlots = make([]uint16, len(defs))
+		webAssigned = make([]bool, len(defs))
+	}
 	for i := range l.directParamSlots {
 		l.directParamSlots[i] = -1
 		l.paramPrologueSlot[i] = -1
 	}
 
-	webSlots := make([]uint16, len(defs))
-	webAssigned := make([]bool, len(defs))
-	directParamRootKind := make(map[int]classfilebuilder.LocalKind)
-	directWideParam := make([]bool, registerCount)
+	scratch.directParamRootKind = allocZeroed(scratch.directParamRootKind, len(defs), 64)
+	directParamRootKind := scratch.directParamRootKind
+	scratch.directWideParam = allocZeroed(scratch.directWideParam, registerCount, 32)
+	directWideParam := scratch.directWideParam
 	next := 0
 
 	// First assign parameter entry webs (direct incoming local if it matches the
@@ -1003,7 +1091,7 @@ func (l *methodLowerer) assignWebs() bool {
 			webSlots[root] = p.jvmLocal
 			webAssigned[root] = true
 			l.directParamSlots[p.reg] = int(p.jvmLocal)
-			directParamRootKind[root] = p.lk
+			directParamRootKind[root] = uint8(p.lk) + 1
 			if p.words == 2 {
 				directWideParam[p.reg] = true
 			}
@@ -1022,7 +1110,8 @@ func (l *methodLowerer) assignWebs() bool {
 	// Reserve allocation and alias homes after ordinary webs, retaining the
 	// slot order of methods where an allocation owns its register throughout.
 	// Only the web carrying the uninitialized object needs this reservation.
-	var ordinary, allocations []int
+	ordinary := allocSliceCap(scratch.ordinary, len(defs), 64)
+	allocations := allocSliceCap(scratch.allocations, 16, 16)
 	for i := range defs {
 		root := ufFind(i)
 		if root != i || pinned[defs[i].reg] || webAssigned[root] {
@@ -1034,25 +1123,49 @@ func (l *methodLowerer) assignWebs() bool {
 			ordinary = append(ordinary, root)
 		}
 	}
+	scratch.ordinary = ordinary
+	scratch.allocations = allocations
+
 	// A use joins all reaching definitions of its register. Distinct ordinary
 	// webs of the same register can therefore reuse a home of the same JVM kind.
 	// Each new home reserves its entire width, including a wide local's upper word.
-	shared := make(map[webShareKey]uint16)
-	for _, root := range append(ordinary, allocations...) {
+	var shared map[webShareKey]uint16
+	if len(ordinary)+len(allocations) > 1 {
+		if scratch.shared == nil {
+			scratch.shared = make(map[webShareKey]uint16, 16)
+		}
+		shared = scratch.shared
+	}
+	assignRoot := func(root int) bool {
 		key, reusable := webTraits[root].reusableKey(defs[root].reg, webWidth[root], webHasWide[root], webKindMask[root])
-		slot, found := shared[key]
+		var slot uint16
+		var found bool
+		if reusable && shared != nil {
+			slot, found = shared[key]
+		}
 		if !reusable || !found {
 			if int(l.homeBase)+next+webWidth[root] > math.MaxUint16 {
 				return false
 			}
 			slot = l.homeBase + uint16(next)
 			next += webWidth[root]
-			if reusable {
+			if reusable && shared != nil {
 				shared[key] = slot
 			}
 		}
 		webSlots[root] = slot
 		webAssigned[root] = true
+		return true
+	}
+	for _, root := range ordinary {
+		if !assignRoot(root) {
+			return false
+		}
+	}
+	for _, root := range allocations {
+		if !assignRoot(root) {
+			return false
+		}
 	}
 
 	// Allocate companion 1-word slots for webs that mix multiple narrow LocalKinds
@@ -1073,7 +1186,9 @@ func (l *methodLowerer) assignWebs() bool {
 			l.webPolyMask = make(map[int]uint8)
 		}
 		l.webPolyMask[root] = mask
-		directKind, hasDirectKind := directParamRootKind[root]
+		rawKind := directParamRootKind[root]
+		hasDirectKind := rawKind != 0
+		directKind := classfilebuilder.LocalKind(rawKind - 1)
 		reusedBase := false
 		if hasDirectKind && !webHasWide[root] {
 			for _, entry := range []struct {
@@ -1122,33 +1237,51 @@ func (l *methodLowerer) assignWebs() bool {
 
 	// Check which pinned registers can still be direct read-only parameters,
 	// and allocate homeSlots/polySlots for all pinned or unreachable-only registers.
-	writtenPinned := make([]bool, registerCount)
-	for idx := range l.method.Instructions {
-		_, effDefs := l.method.EffectsAt(idx)
-		for _, r := range effDefs {
-			if int(r) < registerCount {
-				writtenPinned[r] = true
-			}
-		}
-		if def, ok := l.method.DefinitionAt(idx); ok && def.Register >= 0 && int(def.Register) < registerCount {
-			writtenPinned[def.Register] = true
+	anyPinnedOrWide := false
+	for r := 0; r < registerCount; r++ {
+		if pinned[r] || directWideParam[r] {
+			anyPinnedOrWide = true
+			break
 		}
 	}
-	for _, p := range params {
-		if !pinned[p.reg] {
-			continue
+	var writtenPinned []bool
+	if anyPinnedOrWide {
+		scratch.writtenPinned = allocZeroed(scratch.writtenPinned, registerCount, 32)
+		writtenPinned = scratch.writtenPinned
+		for idx := range l.method.Instructions {
+			_, effDefs := l.method.EffectsAt(idx)
+			for _, r := range effDefs {
+				if int(r) < registerCount {
+					writtenPinned[r] = true
+				}
+			}
+			if def, ok := l.method.DefinitionAt(idx); ok && def.Register >= 0 && int(def.Register) < registerCount {
+				writtenPinned[def.Register] = true
+			}
 		}
-		if widths[p.reg] == p.words && !writtenPinned[p.reg] && (p.words == 1 || (!writtenPinned[p.reg+1] && widths[p.reg+1] == 1)) {
-			l.directParamSlots[p.reg] = int(p.jvmLocal)
-			if p.words == 2 {
-				directWideParam[p.reg] = true
+		for _, p := range params {
+			if !pinned[p.reg] {
+				continue
+			}
+			if widths[p.reg] == p.words && !writtenPinned[p.reg] && (p.words == 1 || (!writtenPinned[p.reg+1] && widths[p.reg+1] == 1)) {
+				l.directParamSlots[p.reg] = int(p.jvmLocal)
+				if p.words == 2 {
+					directWideParam[p.reg] = true
+				}
 			}
 		}
 	}
 
 	l.registerWidths = widths
-	l.homeSlots = make([]uint16, registerCount)
-	hasLegacyHome := make([]bool, registerCount)
+	if arena != nil {
+		arena.homeSlots = allocZeroed(arena.homeSlots, registerCount, 32)
+		l.homeSlots = arena.homeSlots
+		arena.hasLegacyHome = allocZeroed(arena.hasLegacyHome, registerCount, 32)
+		hasLegacyHome = arena.hasLegacyHome
+	} else {
+		l.homeSlots = make([]uint16, registerCount)
+		hasLegacyHome = make([]bool, registerCount)
+	}
 	for r := 0; r < registerCount; r++ {
 		if (!pinned[r] && !unreachableTouched[r]) || l.directParamSlots[r] >= 0 {
 			continue
@@ -1230,16 +1363,22 @@ func (l *methodLowerer) assignWebs() bool {
 			continue
 		}
 		if webKindMask[root] == ir.PolyZeroInt || webKindMask[root] == ir.PolyZeroFloat {
-			if l.webSingleZeroKind == nil {
-				l.webSingleZeroKind = make(map[int]ir.CategoryKind)
+			if webSingleZeroKind == nil {
+				if arena != nil {
+					arena.webSingleZeroKind = allocZeroed(arena.webSingleZeroKind, len(defs), 64)
+					webSingleZeroKind = arena.webSingleZeroKind
+				} else {
+					webSingleZeroKind = make([]ir.CategoryKind, len(defs))
+				}
 			}
 			k := ir.Int
 			if webKindMask[root] == ir.PolyZeroFloat {
 				k = ir.Float
 			}
-			l.webSingleZeroKind[root] = k
+			webSingleZeroKind[root] = k
 		}
 	}
+	l.webSingleZeroKind = webSingleZeroKind
 	for r := 0; r < registerCount; r++ {
 		if !pinned[r] || pinnedHasWide[r] {
 			continue
@@ -1280,7 +1419,9 @@ func (l *methodLowerer) assignWebs() bool {
 			var k ir.CategoryKind
 			if !pinned[r] {
 				if d := defByInsn[idx]; d >= 0 && defs[d].reg == r {
-					k = l.webSingleZeroKind[ufFind(d)]
+					if root := ufFind(d); root < len(l.webSingleZeroKind) {
+						k = l.webSingleZeroKind[root]
+					}
 				}
 			} else {
 				k = l.pinnedZeroKind[r]

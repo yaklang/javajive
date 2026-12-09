@@ -149,6 +149,7 @@ func classWithPolicyOnce(file *model.File, class *model.Class, options ClassOpti
 		return ClassResult{}, classDiagnostic(file, class, "class", fmt.Errorf("interface superclass must be java/lang/Object"))
 	}
 	builder := classfilebuilder.NewClass(className, superName, access)
+	defer builder.Release()
 	if version := classMinVersion(file, class, options.Hierarchy); version > classfilebuilder.VersionJava5 {
 		builder.SetVersion(version)
 	}
@@ -191,9 +192,9 @@ func classMinVersion(file *model.File, class *model.Class, hierarchy map[string]
 		}
 		return isInterfaceTarget(file.Methods[mh.TargetIndex].Class)
 	}
-	for _, method := range appendMethods(class.DirectMethods, class.VirtualMethods) {
+	scanMethod := func(method *model.EncodedMethod) bool {
 		if method.Code == nil {
-			continue
+			return false
 		}
 		methodVersion := version
 		raiseMethod := func(candidate uint16) {
@@ -201,7 +202,7 @@ func classMinVersion(file *model.File, class *model.Class, hierarchy map[string]
 				methodVersion = candidate
 			}
 		}
-		err := ir.ScanOpcodeIndices(method.Code, methodContext(file, class, &method), func(_ uint32, opcode byte, insIndex uint32) bool {
+		err := ir.ScanOpcodeIndices(method.Code, methodContext(file, class, method), func(_ uint32, opcode byte, insIndex uint32) bool {
 			if opcode == 0x6f || opcode == 0x75 {
 				if int(insIndex) < len(file.Methods) {
 					if index == nil {
@@ -245,11 +246,19 @@ func classMinVersion(file *model.File, class *model.Class, hierarchy map[string]
 		})
 		if err != nil {
 			// Let lowerMethod surface malformed code under the active FailurePolicy.
-			continue
+			return false
 		}
 		raise(methodVersion)
-		if version >= classfilebuilder.VersionJava8 {
-			break
+		return version >= classfilebuilder.VersionJava8
+	}
+	for i := range class.DirectMethods {
+		if scanMethod(&class.DirectMethods[i]) {
+			return version
+		}
+	}
+	for i := range class.VirtualMethods {
+		if scanMethod(&class.VirtualMethods[i]) {
+			return version
 		}
 	}
 	return version
@@ -263,17 +272,26 @@ func interfaceMinVersion(class *model.Class) uint16 {
 		return classfilebuilder.VersionJava5
 	}
 	version := classfilebuilder.VersionJava5
-	for _, method := range appendMethods(class.DirectMethods, class.VirtualMethods) {
-		if method.Method.Name == "<clinit>" {
-			continue
+	check := func(methods []model.EncodedMethod) bool {
+		for i := range methods {
+			method := &methods[i]
+			if method.Method.Name == "<clinit>" {
+				continue
+			}
+			if method.AccessFlags&dexPrivate != 0 {
+				version = classfilebuilder.VersionJava9
+				return true
+			}
+			if method.Code != nil || method.AccessFlags&dexStatic != 0 || method.AccessFlags&dexAbstract == 0 {
+				version = classfilebuilder.VersionJava8
+			}
 		}
-		if method.AccessFlags&dexPrivate != 0 {
-			return classfilebuilder.VersionJava9
-		}
-		if method.Code != nil || method.AccessFlags&dexStatic != 0 || method.AccessFlags&dexAbstract == 0 {
-			version = classfilebuilder.VersionJava8
-		}
+		return false
 	}
+	if check(class.DirectMethods) {
+		return version
+	}
+	check(class.VirtualMethods)
 	return version
 }
 
@@ -781,6 +799,9 @@ func addMethod(file *model.File, class *model.Class, method *model.EncodedMethod
 	var recoveryCause error
 	if !declarationOnly {
 		built, err = ir.Build(ir.Input{File: file, Class: class, Method: method, SkipFileValidation: options.FileValidated})
+		if built != nil {
+			defer built.Release()
+		}
 		if err != nil {
 			if report.IsUnsupported(err) && (policy == StubUnsupportedMethods || policy == Recover) {
 				var capability *report.CapabilityError

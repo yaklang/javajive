@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path"
 	"reflect"
@@ -26,16 +27,30 @@ type DEXSource struct {
 	Data          []byte
 }
 
+func bytesReaderAt(data []byte) io.ReaderAt {
+	return bytes.NewReader(data)
+}
+
 // ParseApplicationWithOptions classifies data and parses every DEX file it
 // contains. Identical classes repeated across split APKs or AAB modules are
 // collapsed; conflicting definitions are rejected.
 func ParseApplicationWithOptions(data []byte, name string, options Options) (*model.Application, inputkind.Kind, error) {
-	sources, kind, err := CollectDEXSources(data, name, options)
+	return ParseApplicationReaderAtWithOptions(bytes.NewReader(data), int64(len(data)), name, options)
+}
+
+// ParseApplicationReaderAtWithOptions classifies an io.ReaderAt (such as an
+// *os.File) and streams each embedded DEX file directly through the parser one
+// at a time without loading the full archive into memory.
+func ParseApplicationReaderAtWithOptions(r io.ReaderAt, size int64, name string, options Options) (*model.Application, inputkind.Kind, error) {
+	kind, err := inputkind.DetectReaderAt(r, size, name)
 	if err != nil {
+		return nil, kind, report.New(name, "", "", -1, "input", err)
+	}
+	builder := newDEXAppBuilder(options, kind == inputkind.APK)
+	if err := visitDEXSourcesReaderAt(r, size, name, kind, options, builder.addSource); err != nil {
 		return nil, kind, err
 	}
-	strict := kind == inputkind.APK
-	app, err := parseDEXSources(sources, options, strict)
+	app, err := builder.finish()
 	return app, kind, err
 }
 
@@ -43,33 +58,49 @@ func ParseApplicationWithOptions(data []byte, name string, options Options) (*mo
 // without parsing the DEX payloads.
 func CollectDEXSources(data []byte, name string, options Options) ([]DEXSource, inputkind.Kind, error) {
 	kind := inputkind.DetectBytes(data, name)
+	var sources []DEXSource
+	err := visitDEXSourcesReaderAt(bytes.NewReader(data), int64(len(data)), name, kind, options, func(source DEXSource) error {
+		sources = append(sources, source)
+		return nil
+	})
+	if err != nil {
+		return nil, kind, err
+	}
+	return sources, kind, nil
+}
+
+func visitDEXSourcesReaderAt(r io.ReaderAt, size int64, name string, kind inputkind.Kind, options Options, visit func(DEXSource) error) error {
 	switch kind {
 	case inputkind.DEX:
-		if int64(len(data)) > options.maxDEXSize() {
-			return nil, kind, report.New("classes.dex", "", "", 0, "input", fmt.Errorf("DEX size %d exceeds limit %d", len(data), options.maxDEXSize()))
+		if size > options.maxDEXSize() {
+			return report.New("classes.dex", "", "", 0, "input", fmt.Errorf("DEX size %d exceeds limit %d", size, options.maxDEXSize()))
 		}
-		return []DEXSource{{Entry: "classes.dex", MultidexIndex: 1, Canonical: false, Data: data}}, kind, nil
+		raw := make([]byte, int(size))
+		if size > 0 {
+			if _, err := io.ReadFull(io.NewSectionReader(r, 0, size), raw); err != nil {
+				return report.New("classes.dex", "", "", 0, "input", err)
+			}
+		}
+		return visit(DEXSource{Entry: "classes.dex", MultidexIndex: 1, Canonical: false, Data: raw})
 	case inputkind.APK:
-		sources, err := collectAPK(data, "", options, false)
-		return sources, kind, err
+		_, err := visitAPKReader(r, size, "", options, false, visit)
+		return err
 	case inputkind.APKS, inputkind.XAPK, inputkind.APKM:
-		sources, err := collectAPKS(data, kind, options)
-		return sources, kind, err
+		return visitAPKSReader(r, size, kind, options, visit)
 	case inputkind.AAB:
-		sources, err := collectAAB(data, options)
-		return sources, kind, err
+		return visitAABReader(r, size, options, visit)
 	default:
-		return nil, kind, report.New(name, "", "", -1, "input", fmt.Errorf("unsupported DEX input: detected %s", kind))
+		return report.New(name, "", "", -1, "input", fmt.Errorf("unsupported DEX input: detected %s", kind))
 	}
 }
 
-func collectAPK(data []byte, prefix string, options Options, allowEmpty bool) ([]DEXSource, error) {
-	if int64(len(data)) > options.maxAPKSize() {
-		return nil, report.New(prefix, "", "", -1, "APK", fmt.Errorf("archive size %d exceeds limit %d", len(data), options.maxAPKSize()))
+func visitAPKReader(r io.ReaderAt, size int64, prefix string, options Options, allowEmpty bool, visit func(DEXSource) error) (int, error) {
+	if size > options.maxAPKSize() {
+		return 0, report.New(prefix, "", "", -1, "APK", fmt.Errorf("archive size %d exceeds limit %d", size, options.maxAPKSize()))
 	}
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	reader, err := zip.NewReader(r, size)
 	if err != nil {
-		return nil, report.New(prefix, "", "", -1, "APK", err)
+		return 0, report.New(prefix, "", "", -1, "APK", err)
 	}
 	type entry struct {
 		index int
@@ -80,58 +111,59 @@ func collectAPK(data []byte, prefix string, options Options, allowEmpty bool) ([
 	for _, file := range reader.File {
 		index, canonical, indexErr := dexEntryIndex(file.Name)
 		if indexErr != nil {
-			return nil, report.New(qualifiedEntry(prefix, file.Name), "", "", -1, "APK entry", indexErr)
+			return 0, report.New(qualifiedEntry(prefix, file.Name), "", "", -1, "APK entry", indexErr)
 		}
 		if !canonical {
 			continue
 		}
 		if previous, exists := seenIndex[index]; exists {
-			return nil, report.New(qualifiedEntry(prefix, file.Name), "", "", -1, "APK entry", fmt.Errorf("duplicate multidex index %d also used by %q", index, previous))
+			return 0, report.New(qualifiedEntry(prefix, file.Name), "", "", -1, "APK entry", fmt.Errorf("duplicate multidex index %d also used by %q", index, previous))
 		}
 		seenIndex[index] = file.Name
 		entries = append(entries, entry{index: index, file: file})
 	}
 	if len(entries) == 0 {
 		if allowEmpty {
-			return nil, nil
+			return 0, nil
 		}
-		return nil, report.New(prefix, "", "", -1, "APK", errors.New("no classes*.dex entries"))
+		return 0, report.New(prefix, "", "", -1, "APK", errors.New("no classes*.dex entries"))
 	}
 	if len(entries) > options.maxDEXFiles() {
-		return nil, report.New(prefix, "", "", -1, "APK", fmt.Errorf("DEX file count %d exceeds limit %d", len(entries), options.maxDEXFiles()))
+		return 0, report.New(prefix, "", "", -1, "APK", fmt.Errorf("DEX file count %d exceeds limit %d", len(entries), options.maxDEXFiles()))
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].index < entries[j].index })
-	sources := make([]DEXSource, 0, len(entries))
 	var totalDEXSize uint64
 	for _, item := range entries {
 		if item.file.UncompressedSize64 > uint64(options.maxDEXSize()) || item.file.UncompressedSize64 > uint64(math.MaxInt) {
-			return nil, report.New(qualifiedEntry(prefix, item.file.Name), "", "", -1, "APK entry", fmt.Errorf("uncompressed size %d exceeds limit", item.file.UncompressedSize64))
+			return 0, report.New(qualifiedEntry(prefix, item.file.Name), "", "", -1, "APK entry", fmt.Errorf("uncompressed size %d exceeds limit", item.file.UncompressedSize64))
 		}
 		if item.file.UncompressedSize64 > uint64(options.maxTotalDEXSize())-totalDEXSize {
-			return nil, report.New(qualifiedEntry(prefix, item.file.Name), "", "", -1, "APK entry", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
+			return 0, report.New(qualifiedEntry(prefix, item.file.Name), "", "", -1, "APK entry", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
 		}
 		totalDEXSize += item.file.UncompressedSize64
 		contents, readErr := readZipEntry(item.file, options.maxDEXSize())
 		if readErr != nil {
-			return nil, report.New(qualifiedEntry(prefix, item.file.Name), "", "", -1, "APK entry", readErr)
+			return 0, report.New(qualifiedEntry(prefix, item.file.Name), "", "", -1, "APK entry", readErr)
 		}
-		sources = append(sources, DEXSource{
+		if err := visit(DEXSource{
 			Entry:         qualifiedEntry(prefix, item.file.Name),
 			MultidexIndex: item.index,
 			Canonical:     true,
 			Data:          contents,
-		})
+		}); err != nil {
+			return 0, err
+		}
 	}
-	return sources, nil
+	return len(entries), nil
 }
 
-func collectAPKS(data []byte, kind inputkind.Kind, options Options) ([]DEXSource, error) {
-	if int64(len(data)) > options.maxAPKSize() {
-		return nil, report.New("", "", "", -1, string(kind), fmt.Errorf("container size %d exceeds limit %d", len(data), options.maxAPKSize()))
+func visitAPKSReader(r io.ReaderAt, size int64, kind inputkind.Kind, options Options, visit func(DEXSource) error) error {
+	if size > options.maxAPKSize() {
+		return report.New("", "", "", -1, string(kind), fmt.Errorf("container size %d exceeds limit %d", size, options.maxAPKSize()))
 	}
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	reader, err := zip.NewReader(r, size)
 	if err != nil {
-		return nil, report.New("", "", "", -1, string(kind), err)
+		return report.New("", "", "", -1, string(kind), err)
 	}
 	nested := make([]*zip.File, 0)
 	hasUniversal := false
@@ -145,10 +177,10 @@ func collectAPKS(data []byte, kind inputkind.Kind, options Options) ([]DEXSource
 		}
 	}
 	if len(nested) == 0 {
-		return nil, report.New("", "", "", -1, string(kind), errors.New("no nested .apk entries"))
+		return report.New("", "", "", -1, string(kind), errors.New("no nested .apk entries"))
 	}
 	if len(nested) > options.maxNestedAPKs() {
-		return nil, report.New("", "", "", -1, string(kind), fmt.Errorf("nested APK count %d exceeds limit %d", len(nested), options.maxNestedAPKs()))
+		return report.New("", "", "", -1, string(kind), fmt.Errorf("nested APK count %d exceeds limit %d", len(nested), options.maxNestedAPKs()))
 	}
 	sort.SliceStable(nested, func(i, j int) bool { return nested[i].Name < nested[j].Name })
 
@@ -163,9 +195,9 @@ func collectAPKS(data []byte, kind inputkind.Kind, options Options) ([]DEXSource
 	}
 	selectedStandalone := ""
 
-	sources := make([]DEXSource, 0)
 	var totalAPKSize uint64
 	var totalDEXSize uint64
+	dexCount := 0
 	for _, file := range nested {
 		if hasUniversal && !strings.EqualFold(path.Base(file.Name), "universal.apk") {
 			continue
@@ -182,44 +214,45 @@ func collectAPKS(data []byte, kind inputkind.Kind, options Options) ([]DEXSource
 			}
 		}
 		if file.UncompressedSize64 > uint64(options.maxAPKSize()) || file.UncompressedSize64 > uint64(math.MaxInt) {
-			return nil, report.New(file.Name, "", "", -1, string(kind)+" entry", fmt.Errorf("uncompressed APK size %d exceeds limit", file.UncompressedSize64))
+			return report.New(file.Name, "", "", -1, string(kind)+" entry", fmt.Errorf("uncompressed APK size %d exceeds limit", file.UncompressedSize64))
 		}
 		if file.UncompressedSize64 > uint64(options.maxTotalAPKSize())-totalAPKSize {
-			return nil, report.New(file.Name, "", "", -1, string(kind)+" entry", fmt.Errorf("total nested APK size exceeds limit %d", options.maxTotalAPKSize()))
+			return report.New(file.Name, "", "", -1, string(kind)+" entry", fmt.Errorf("total nested APK size exceeds limit %d", options.maxTotalAPKSize()))
 		}
 		totalAPKSize += file.UncompressedSize64
 		raw, readErr := readZipEntry(file, options.maxAPKSize())
 		if readErr != nil {
-			return nil, report.New(file.Name, "", "", -1, string(kind)+" entry", readErr)
+			return report.New(file.Name, "", "", -1, string(kind)+" entry", readErr)
 		}
-		nestedSources, parseErr := collectAPK(raw, file.Name, options, true)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		for _, source := range nestedSources {
+		_, parseErr := visitAPKReader(bytes.NewReader(raw), int64(len(raw)), file.Name, options, true, func(source DEXSource) error {
 			totalDEXSize += uint64(len(source.Data))
 			if totalDEXSize > uint64(options.maxTotalDEXSize()) {
-				return nil, report.New(source.Entry, "", "", -1, string(kind)+" entry", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
+				return report.New(source.Entry, "", "", -1, string(kind)+" entry", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
 			}
-		}
-		sources = append(sources, nestedSources...)
-		if len(sources) > options.maxDEXFiles() {
-			return nil, report.New("", "", "", -1, string(kind), fmt.Errorf("DEX file count %d exceeds limit %d", len(sources), options.maxDEXFiles()))
+			dexCount++
+			if dexCount > options.maxDEXFiles() {
+				return report.New("", "", "", -1, string(kind), fmt.Errorf("DEX file count %d exceeds limit %d", dexCount, options.maxDEXFiles()))
+			}
+			return visit(source)
+		})
+		raw = nil
+		if parseErr != nil {
+			return parseErr
 		}
 	}
-	if len(sources) == 0 {
-		return nil, report.New("", "", "", -1, string(kind), errors.New("no classes*.dex entries in nested APKs"))
+	if dexCount == 0 {
+		return report.New("", "", "", -1, string(kind), errors.New("no classes*.dex entries in nested APKs"))
 	}
-	return sources, nil
+	return nil
 }
 
-func collectAAB(data []byte, options Options) ([]DEXSource, error) {
-	if int64(len(data)) > options.maxAPKSize() {
-		return nil, report.New("", "", "", -1, "aab", fmt.Errorf("container size %d exceeds limit %d", len(data), options.maxAPKSize()))
+func visitAABReader(r io.ReaderAt, size int64, options Options, visit func(DEXSource) error) error {
+	if size > options.maxAPKSize() {
+		return report.New("", "", "", -1, "aab", fmt.Errorf("container size %d exceeds limit %d", size, options.maxAPKSize()))
 	}
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	reader, err := zip.NewReader(r, size)
 	if err != nil {
-		return nil, report.New("", "", "", -1, "aab", err)
+		return report.New("", "", "", -1, "aab", err)
 	}
 	type entry struct {
 		module string
@@ -235,16 +268,16 @@ func collectAAB(data []byte, options Options) ([]DEXSource, error) {
 		}
 		key := fmt.Sprintf("%s#%d", module, index)
 		if previous, exists := seen[key]; exists {
-			return nil, report.New(file.Name, "", "", -1, "aab entry", fmt.Errorf("duplicate module DEX index %d also used by %q", index, previous))
+			return report.New(file.Name, "", "", -1, "aab entry", fmt.Errorf("duplicate module DEX index %d also used by %q", index, previous))
 		}
 		seen[key] = file.Name
 		entries = append(entries, entry{module: module, index: index, file: file})
 	}
 	if len(entries) == 0 {
-		return nil, report.New("", "", "", -1, "aab", errors.New("no <module>/dex/classes*.dex entries"))
+		return report.New("", "", "", -1, "aab", errors.New("no <module>/dex/classes*.dex entries"))
 	}
 	if len(entries) > options.maxDEXFiles() {
-		return nil, report.New("", "", "", -1, "aab", fmt.Errorf("DEX file count %d exceeds limit %d", len(entries), options.maxDEXFiles()))
+		return report.New("", "", "", -1, "aab", fmt.Errorf("DEX file count %d exceeds limit %d", len(entries), options.maxDEXFiles()))
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].module != entries[j].module {
@@ -252,102 +285,133 @@ func collectAAB(data []byte, options Options) ([]DEXSource, error) {
 		}
 		return entries[i].index < entries[j].index
 	})
-	sources := make([]DEXSource, 0, len(entries))
 	var totalDEXSize uint64
 	for _, item := range entries {
 		if item.file.UncompressedSize64 > uint64(options.maxDEXSize()) || item.file.UncompressedSize64 > uint64(math.MaxInt) {
-			return nil, report.New(item.file.Name, "", "", -1, "aab entry", fmt.Errorf("uncompressed size %d exceeds limit", item.file.UncompressedSize64))
+			return report.New(item.file.Name, "", "", -1, "aab entry", fmt.Errorf("uncompressed size %d exceeds limit", item.file.UncompressedSize64))
 		}
 		if item.file.UncompressedSize64 > uint64(options.maxTotalDEXSize())-totalDEXSize {
-			return nil, report.New(item.file.Name, "", "", -1, "aab entry", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
+			return report.New(item.file.Name, "", "", -1, "aab entry", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
 		}
 		totalDEXSize += item.file.UncompressedSize64
 		contents, readErr := readZipEntry(item.file, options.maxDEXSize())
 		if readErr != nil {
-			return nil, report.New(item.file.Name, "", "", -1, "aab entry", readErr)
+			return report.New(item.file.Name, "", "", -1, "aab entry", readErr)
 		}
-		sources = append(sources, DEXSource{
+		if err := visit(DEXSource{
 			Entry:         item.module + "/dex/" + path.Base(item.file.Name),
 			MultidexIndex: item.index,
 			Canonical:     true,
 			Data:          contents,
-		})
+		}); err != nil {
+			return err
+		}
 	}
-	return sources, nil
+	return nil
 }
 
-func parseDEXSources(sources []DEXSource, options Options, strictDuplicates bool) (*model.Application, error) {
-	if len(sources) == 0 {
+type dexAppBuilder struct {
+	options          Options
+	strictDuplicates bool
+	app              *model.Application
+	seen             map[string]*model.Class
+	seenEntry        map[string]string
+	totalDEXSize     uint64
+	sourceCount      int
+	firstErr         error
+}
+
+func newDEXAppBuilder(options Options, strictDuplicates bool) *dexAppBuilder {
+	b := &dexAppBuilder{
+		options:          options,
+		strictDuplicates: strictDuplicates,
+		app:              &model.Application{},
+		seenEntry:        make(map[string]string),
+	}
+	if !strictDuplicates {
+		b.seen = make(map[string]*model.Class)
+	}
+	return b
+}
+
+func (b *dexAppBuilder) addSource(source DEXSource) error {
+	b.sourceCount++
+	if b.sourceCount > b.options.maxDEXFiles() {
+		return report.New("", "", "", -1, "input", fmt.Errorf("DEX file count %d exceeds limit %d", b.sourceCount, b.options.maxDEXFiles()))
+	}
+	if int64(len(source.Data)) > b.options.maxDEXSize() {
+		return report.New(source.Entry, "", "", 0, "input", fmt.Errorf("DEX size %d exceeds limit %d", len(source.Data), b.options.maxDEXSize()))
+	}
+	if uint64(len(source.Data)) > uint64(b.options.maxTotalDEXSize())-b.totalDEXSize {
+		return report.New(source.Entry, "", "", 0, "input", fmt.Errorf("total DEX size exceeds limit %d", b.options.maxTotalDEXSize()))
+	}
+	b.totalDEXSize += uint64(len(source.Data))
+	files, err := ParseDEXContainerWithOptions(source.Data, source.Entry, b.options)
+	// Parsed model data owns resolved values, not the original DEX byte slice.
+	// Drop the source reference promptly so multidex inputs can be reclaimed as
+	// parsing advances.
+	source.Data = nil
+	if err != nil {
+		if !b.options.TolerateCorruptDEXEntries {
+			return err
+		}
+		if b.firstErr == nil {
+			b.firstErr = err
+		}
+		b.app.ParseWarnings = append(b.app.ParseWarnings, model.ParseWarning{
+			Entry: source.Entry, Code: "dex.corrupt_entry", Action: "skip_dex",
+			Feature: "dex_container", Message: err.Error(),
+		})
+		return nil
+	}
+	if len(b.app.Files)+len(files) > b.options.maxDEXFiles() {
+		return report.New(source.Entry, "", "", -1, "input", fmt.Errorf("DEX file count %d exceeds limit %d", len(b.app.Files)+len(files), b.options.maxDEXFiles()))
+	}
+	for _, file := range files {
+		kept := file.Classes[:0]
+		for index := range file.Classes {
+			class := &file.Classes[index]
+			if prevEntry, exists := b.seenEntry[class.Descriptor]; exists {
+				if !b.strictDuplicates && reflect.DeepEqual(*b.seen[class.Descriptor], *class) {
+					continue
+				}
+				if b.options.TolerateCorruptDEXEntries {
+					b.app.ParseWarnings = append(b.app.ParseWarnings, model.ParseWarning{
+						Entry: file.Entry, Class: class.Descriptor, Code: "dex.duplicate_class",
+						Action: "skip_duplicate_class", Feature: "multidex",
+						Message: fmt.Sprintf("descriptor already defined in %q", prevEntry),
+					})
+					continue
+				}
+				return report.New(file.Entry, class.Descriptor, "", -1, "duplicate class", fmt.Errorf("descriptor already defined in %q", prevEntry))
+			}
+			if len(kept) != index {
+				kept = append(kept, *class)
+			} else {
+				kept = kept[:len(kept)+1]
+			}
+			if !b.strictDuplicates {
+				b.seen[class.Descriptor] = &kept[len(kept)-1]
+			}
+			b.seenEntry[class.Descriptor] = file.Entry
+		}
+		if len(kept) < len(file.Classes) {
+			clear(file.Classes[len(kept):])
+		}
+		file.Classes = kept
+		b.app.Files = append(b.app.Files, file)
+	}
+	return nil
+}
+
+func (b *dexAppBuilder) finish() (*model.Application, error) {
+	if b.sourceCount == 0 {
 		return nil, report.New("", "", "", -1, "input", errors.New("no DEX sources"))
 	}
-	if len(sources) > options.maxDEXFiles() {
-		return nil, report.New("", "", "", -1, "input", fmt.Errorf("DEX file count %d exceeds limit %d", len(sources), options.maxDEXFiles()))
+	if len(b.app.Files) == 0 && b.firstErr != nil {
+		return nil, b.firstErr
 	}
-	app := &model.Application{Files: make([]*model.File, 0, len(sources))}
-	seen := make(map[string]model.Class)
-	seenEntry := make(map[string]string)
-	var totalDEXSize uint64
-	var firstErr error
-	for index := range sources {
-		source := &sources[index]
-		if int64(len(source.Data)) > options.maxDEXSize() {
-			return nil, report.New(source.Entry, "", "", 0, "input", fmt.Errorf("DEX size %d exceeds limit %d", len(source.Data), options.maxDEXSize()))
-		}
-		if uint64(len(source.Data)) > uint64(options.maxTotalDEXSize())-totalDEXSize {
-			return nil, report.New(source.Entry, "", "", 0, "input", fmt.Errorf("total DEX size exceeds limit %d", options.maxTotalDEXSize()))
-		}
-		totalDEXSize += uint64(len(source.Data))
-		files, err := ParseDEXContainerWithOptions(source.Data, source.Entry, options)
-		// Parsed model data owns resolved values, not the original DEX byte slice.
-		// Drop the source reference promptly so multidex inputs can be reclaimed as
-		// parsing advances.
-		source.Data = nil
-		if err != nil {
-			if !options.TolerateCorruptDEXEntries {
-				return nil, err
-			}
-			if firstErr == nil {
-				firstErr = err
-			}
-			app.ParseWarnings = append(app.ParseWarnings, model.ParseWarning{
-				Entry: source.Entry, Code: "dex.corrupt_entry", Action: "skip_dex",
-				Feature: "dex_container", Message: err.Error(),
-			})
-			continue
-		}
-		if len(app.Files)+len(files) > options.maxDEXFiles() {
-			return nil, report.New(source.Entry, "", "", -1, "input", fmt.Errorf("DEX file count %d exceeds limit %d", len(app.Files)+len(files), options.maxDEXFiles()))
-		}
-		for _, file := range files {
-			kept := file.Classes[:0]
-			for index := range file.Classes {
-				class := &file.Classes[index]
-				if previous, exists := seen[class.Descriptor]; exists {
-					if !strictDuplicates && reflect.DeepEqual(previous, *class) {
-						continue
-					}
-					if options.TolerateCorruptDEXEntries {
-						app.ParseWarnings = append(app.ParseWarnings, model.ParseWarning{
-							Entry: file.Entry, Class: class.Descriptor, Code: "dex.duplicate_class",
-							Action: "skip_duplicate_class", Feature: "multidex",
-							Message: fmt.Sprintf("descriptor already defined in %q", seenEntry[class.Descriptor]),
-						})
-						continue
-					}
-					return nil, report.New(file.Entry, class.Descriptor, "", -1, "duplicate class", fmt.Errorf("descriptor already defined in %q", seenEntry[class.Descriptor]))
-				}
-				seen[class.Descriptor] = *class
-				seenEntry[class.Descriptor] = file.Entry
-				kept = append(kept, *class)
-			}
-			file.Classes = kept
-			app.Files = append(app.Files, file)
-		}
-	}
-	if len(app.Files) == 0 && firstErr != nil {
-		return nil, firstErr
-	}
-	return app, nil
+	return b.app, nil
 }
 
 // dexEntryIndex parses a root-level canonical classes*.dex name. The bool is

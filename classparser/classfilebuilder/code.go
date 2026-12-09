@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"sync"
 )
 
 // Label is an opaque symbolic bytecode position. Labels belong to one Code.
@@ -12,6 +13,24 @@ type Label struct {
 	owner *Code
 	id    int
 	bound bool
+}
+
+// ID returns this label's dense non-negative identifier within its owning Code,
+// or -1 for a nil label.
+func (l *Label) ID() int {
+	if l == nil {
+		return -1
+	}
+	return l.id
+}
+
+const (
+	inlineLabelCount = 16
+	labelChunkSize   = 32
+)
+
+type labelChunk struct {
+	items [labelChunkSize]Label
 }
 
 type instructionKind byte
@@ -31,21 +50,25 @@ const (
 	kindLookupSwitch
 )
 
+type switchPayload struct {
+	targets []*Label
+	keys    []int32
+}
+
 type instruction struct {
+	target     *Label
+	sw         *switchPayload
+	arg        int32
+	arg2       int32
 	kind       instructionKind
 	op         Opcode
-	arg        int
-	arg2       int
-	target     *Label
-	targets    []*Label
-	keys       []int32
 	wideBranch bool
 	expanded   bool
 }
 
 type codeNode struct {
 	label *Label
-	insn  *instruction
+	insn  instruction
 }
 
 type exceptionHandler struct {
@@ -107,6 +130,8 @@ type Code struct {
 	nodes        []codeNode
 	insnCount    int
 	nextLabel    int
+	inlineLabels [inlineLabelCount]Label
+	labelChunks  []*labelChunk
 	handlers     []exceptionHandler
 	lines        []lineNumber
 	locals       []localVariable
@@ -119,14 +144,93 @@ type Code struct {
 	maxLocals    *uint16
 }
 
-func newCode(pool *ConstantPool) *Code { return &Code{pool: pool} }
+const (
+	maxPooledCodeNodes    = 2048
+	maxPooledCodeAuxSlice = 1024
+)
+
+var codePool = sync.Pool{
+	New: func() any {
+		return &Code{
+			nodes: make([]codeNode, 0, 32),
+		}
+	},
+}
+
+func newCode(pool *ConstantPool) *Code {
+	c := codePool.Get().(*Code)
+	c.pool = pool
+	return c
+}
+
+func (c *Code) release() {
+	if c == nil {
+		return
+	}
+	c.pool = nil
+	if cap(c.nodes) > maxPooledCodeNodes {
+		c.nodes = make([]codeNode, 0, 32)
+	} else {
+		clear(c.nodes)
+		c.nodes = c.nodes[:0]
+	}
+	c.insnCount = 0
+	usedChunks := 0
+	if c.nextLabel > inlineLabelCount {
+		usedChunks = (c.nextLabel - inlineLabelCount + labelChunkSize - 1) / labelChunkSize
+		if usedChunks > len(c.labelChunks) {
+			usedChunks = len(c.labelChunks)
+		}
+	}
+	c.nextLabel = 0
+	clear(c.inlineLabels[:])
+	const maxPooledLabelChunks = 8
+	for i := 0; i < usedChunks && i < maxPooledLabelChunks; i++ {
+		clear(c.labelChunks[i].items[:])
+	}
+	if len(c.labelChunks) > maxPooledLabelChunks {
+		clear(c.labelChunks[maxPooledLabelChunks:])
+		c.labelChunks = c.labelChunks[:maxPooledLabelChunks]
+	}
+	if cap(c.handlers) > maxPooledCodeAuxSlice {
+		c.handlers = nil
+	} else {
+		clear(c.handlers)
+		c.handlers = c.handlers[:0]
+	}
+	if cap(c.lines) > maxPooledCodeAuxSlice {
+		c.lines = nil
+	} else {
+		clear(c.lines)
+		c.lines = c.lines[:0]
+	}
+	if cap(c.locals) > maxPooledCodeAuxSlice {
+		c.locals = nil
+	} else {
+		clear(c.locals)
+		c.locals = c.locals[:0]
+	}
+	if cap(c.frames) > maxPooledCodeAuxSlice {
+		c.frames = nil
+	} else {
+		clear(c.frames)
+		c.frames = c.frames[:0]
+	}
+	c.lineName = 0
+	c.localName = 0
+	c.stackMapName = 0
+	c.err = nil
+	c.maxStack = nil
+	c.maxLocals = nil
+	codePool.Put(c)
+}
 
 // InstructionCount returns the number of bytecode instructions appended so far.
 func (c *Code) InstructionCount() int {
 	return c.insnCount
 }
 
-func (c *Code) appendInsn(insn *instruction) *Code {
+func (c *Code) appendInsn(insn instruction) *Code {
 	c.nodes = append(c.nodes, codeNode{insn: insn})
 	c.insnCount++
 	return c
@@ -140,8 +244,21 @@ func (c *Code) fail(format string, args ...any) {
 
 // NewLabel creates an unbound label.
 func (c *Code) NewLabel() *Label {
-	label := &Label{owner: c, id: c.nextLabel}
+	id := c.nextLabel
 	c.nextLabel++
+	var label *Label
+	if id < inlineLabelCount {
+		label = &c.inlineLabels[id]
+	} else {
+		extra := id - inlineLabelCount
+		chunkIdx := extra / labelChunkSize
+		slotIdx := extra % labelChunkSize
+		if chunkIdx >= len(c.labelChunks) {
+			c.labelChunks = append(c.labelChunks, &labelChunk{})
+		}
+		label = &c.labelChunks[chunkIdx].items[slotIdx]
+	}
+	*label = Label{owner: c, id: id}
 	return label
 }
 
@@ -177,7 +294,7 @@ func (c *Code) Emit(op Opcode) *Code {
 		c.fail("opcode 0x%02x is not an operandless supported instruction", byte(op))
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindSimple, op: op})
+	return c.appendInsn(instruction{kind: kindSimple, op: op})
 }
 
 // Byte appends a supported instruction with one signed or unsigned byte
@@ -198,7 +315,7 @@ func (c *Code) Byte(op Opcode, operand int) *Code {
 		c.fail("opcode 0x%02x does not take a one-byte operand", byte(op))
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindByte, op: op, arg: operand})
+	return c.appendInsn(instruction{kind: kindByte, op: op, arg: int32(operand)})
 }
 
 // Short appends SIPUSH with a signed 16-bit operand.
@@ -211,7 +328,7 @@ func (c *Code) Short(op Opcode, operand int) *Code {
 		c.fail("SIPUSH operand %d is outside signed short range", operand)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindShort, op: op, arg: operand})
+	return c.appendInsn(instruction{kind: kindShort, op: op, arg: int32(operand)})
 }
 
 // CP appends a supported instruction with a u2 constant-pool operand.
@@ -236,7 +353,7 @@ func (c *Code) CP(op Opcode, index uint16) *Code {
 		c.fail("opcode 0x%02x cannot use constant pool index %d (tag %d)", byte(op), index, entry.tag)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindCP, op: op, arg: int(index)})
+	return c.appendInsn(instruction{kind: kindCP, op: op, arg: int32(index)})
 }
 
 // InvokeInterface appends invokeinterface. The count byte is derived from the
@@ -260,7 +377,7 @@ func (c *Code) InvokeInterface(index uint16) *Code {
 		c.fail("invokeinterface argument word count %d exceeds 255", args+1)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindInvokeInterface, op: INVOKEINTERFACE, arg: int(index), arg2: args + 1})
+	return c.appendInsn(instruction{kind: kindInvokeInterface, op: INVOKEINTERFACE, arg: int32(index), arg2: int32(args + 1)})
 }
 
 // InvokeDynamic appends invokedynamic referencing a CONSTANT_InvokeDynamic CP entry.
@@ -278,7 +395,7 @@ func (c *Code) InvokeDynamic(index uint16) *Code {
 		c.fail("invokedynamic descriptor %q: %v", entry.text, err)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindInvokeDynamic, op: INVOKEDYNAMIC, arg: int(index)})
+	return c.appendInsn(instruction{kind: kindInvokeDynamic, op: INVOKEDYNAMIC, arg: int32(index)})
 }
 
 // Load appends a typed local load, selecting compact or WIDE encoding.
@@ -288,7 +405,7 @@ func (c *Code) Load(kind LocalKind, index uint16) *Code {
 		c.fail("invalid local kind %d", kind)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindLocal, op: op, arg: int(index), arg2: localWidth(kind)})
+	return c.appendInsn(instruction{kind: kindLocal, op: op, arg: int32(index), arg2: int32(localWidth(kind))})
 }
 
 // Store appends a typed local store, selecting compact or WIDE encoding.
@@ -298,12 +415,12 @@ func (c *Code) Store(kind LocalKind, index uint16) *Code {
 		c.fail("invalid local kind %d", kind)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindLocal, op: op, arg: int(index), arg2: localWidth(kind)})
+	return c.appendInsn(instruction{kind: kindLocal, op: op, arg: int32(index), arg2: int32(localWidth(kind))})
 }
 
 // IInc appends iinc, selecting WIDE when either operand requires it.
 func (c *Code) IInc(index uint16, delta int16) *Code {
-	return c.appendInsn(&instruction{kind: kindIInc, op: IINC, arg: int(index), arg2: int(delta)})
+	return c.appendInsn(instruction{kind: kindIInc, op: IINC, arg: int32(index), arg2: int32(delta)})
 }
 
 // LDC appends ldc or ldc_w according to the final constant-pool index.
@@ -317,7 +434,7 @@ func (c *Code) LDC(index uint16) *Code {
 		c.fail("ldc does not support constant pool tag %d at index %d", entry.tag, index)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindLDC, op: LDC, arg: int(index)})
+	return c.appendInsn(instruction{kind: kindLDC, op: LDC, arg: int32(index)})
 }
 
 // LDC2 appends ldc2_w, which pushes a long or double constant.
@@ -331,7 +448,7 @@ func (c *Code) LDC2(index uint16) *Code {
 		c.fail("ldc2_w does not support constant pool tag %d at index %d", entry.tag, index)
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindCP, op: LDC2_W, arg: int(index)})
+	return c.appendInsn(instruction{kind: kindCP, op: LDC2_W, arg: int32(index)})
 }
 
 // Branch appends goto or a supported conditional branch. Goto is widened to
@@ -344,7 +461,7 @@ func (c *Code) Branch(op Opcode, target *Label) *Code {
 		c.fail("opcode 0x%02x is not a supported branch", byte(op))
 		return c
 	}
-	return c.appendInsn(&instruction{kind: kindBranch, op: op, target: target})
+	return c.appendInsn(instruction{kind: kindBranch, op: op, target: target})
 }
 
 // TableSwitch appends a tableswitch whose consecutive case values start at
@@ -367,9 +484,9 @@ func (c *Code) TableSwitch(low int32, defaultTarget *Label, targets ...*Label) *
 			return c
 		}
 	}
-	return c.appendInsn(&instruction{
-		kind: kindTableSwitch, op: TABLESWITCH, arg: int(low), target: defaultTarget,
-		targets: append([]*Label(nil), targets...),
+	return c.appendInsn(instruction{
+		kind: kindTableSwitch, op: TABLESWITCH, arg: low, target: defaultTarget,
+		sw: &switchPayload{targets: append([]*Label(nil), targets...)},
 	})
 }
 
@@ -392,9 +509,9 @@ func (c *Code) LookupSwitch(defaultTarget *Label, keys []int32, targets ...*Labe
 			return c
 		}
 	}
-	return c.appendInsn(&instruction{
+	return c.appendInsn(instruction{
 		kind: kindLookupSwitch, op: LOOKUPSWITCH, target: defaultTarget,
-		keys: append([]int32(nil), keys...), targets: append([]*Label(nil), targets...),
+		sw: &switchPayload{keys: append([]int32(nil), keys...), targets: append([]*Label(nil), targets...)},
 	})
 }
 
@@ -631,10 +748,10 @@ func (i *instruction) size(pc int) int {
 		return 5
 	case kindTableSwitch:
 		padding := (4 - (pc+1)%4) % 4
-		return 1 + padding + 12 + 4*len(i.targets)
+		return 1 + padding + 12 + 4*len(i.sw.targets)
 	case kindLookupSwitch:
 		padding := (4 - (pc+1)%4) % 4
-		return 1 + padding + 8 + 8*len(i.targets)
+		return 1 + padding + 8 + 8*len(i.sw.targets)
 	default:
 		return 0
 	}
@@ -668,6 +785,59 @@ type assembledLocal struct {
 	index            uint16
 }
 
+type codeAssembleScratch struct {
+	labelPC     []int
+	insnPC      []int
+	insnNodeIdx []int
+	depths      []int
+	queue       []int
+}
+
+const maxPooledCodeScratchCap = 16384
+
+var codeAssembleScratchPool = sync.Pool{
+	New: func() any { return &codeAssembleScratch{} },
+}
+
+func getCodeAssembleScratch() *codeAssembleScratch {
+	return codeAssembleScratchPool.Get().(*codeAssembleScratch)
+}
+
+func putCodeAssembleScratch(s *codeAssembleScratch) {
+	if cap(s.labelPC) > maxPooledCodeScratchCap {
+		s.labelPC = nil
+	}
+	if cap(s.insnPC) > maxPooledCodeScratchCap {
+		s.insnPC = nil
+	}
+	if cap(s.insnNodeIdx) > maxPooledCodeScratchCap {
+		s.insnNodeIdx = nil
+	}
+	if cap(s.depths) > maxPooledCodeScratchCap {
+		s.depths = nil
+	}
+	if cap(s.queue) > maxPooledCodeScratchCap {
+		s.queue = nil
+	}
+	codeAssembleScratchPool.Put(s)
+}
+
+func labelPCAt(labelPC []int, label *Label) (int, bool) {
+	if label == nil || label.id < 0 || label.id >= len(labelPC) {
+		return 0, false
+	}
+	pc := labelPC[label.id]
+	return pc, pc >= 0
+}
+
+func findInstructionIndex(pcs []int, pc int) (int, bool) {
+	idx := sort.SearchInts(pcs, pc)
+	if idx < len(pcs) && pcs[idx] == pc {
+		return idx, true
+	}
+	return -1, false
+}
+
 func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error) {
 	if c == nil {
 		return nil, fmt.Errorf("nil Code")
@@ -675,7 +845,10 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 	if c.err != nil {
 		return nil, c.err
 	}
-	labelPC, insnPC, codeLength, err := c.layout()
+	scratch := getCodeAssembleScratch()
+	defer putCodeAssembleScratch(scratch)
+
+	labelPC, insnPC, codeLength, err := c.layout(scratch)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +858,7 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 	if codeLength > 65535 {
 		return nil, fmt.Errorf("code_length %d exceeds 65535", codeLength)
 	}
-	maxStack, maxLocals, err := c.calculateFrames(descriptor, access, labelPC, insnPC)
+	maxStack, maxLocals, err := c.calculateFrames(descriptor, access, labelPC, insnPC, scratch)
 	if err != nil {
 		return nil, err
 	}
@@ -700,12 +873,12 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 	}
 	out := &byteWriter{data: make([]byte, 0, codeLength)}
 	insnIndex := 0
-	for _, node := range c.nodes {
-		if node.insn == nil {
+	for ni := range c.nodes {
+		if c.nodes[ni].label != nil {
 			continue
 		}
 		pc := insnPC[insnIndex]
-		if err := c.writeInstruction(out, node.insn, pc, labelPC); err != nil {
+		if err := c.writeInstruction(out, &c.nodes[ni].insn, pc, labelPC); err != nil {
 			return nil, err
 		}
 		insnIndex++
@@ -713,44 +886,53 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 	if len(out.data) != codeLength {
 		return nil, fmt.Errorf("internal assembler length mismatch: wrote %d, laid out %d", len(out.data), codeLength)
 	}
-	handlers := make([]assembledHandler, len(c.handlers))
-	for i, handler := range c.handlers {
-		start, ok1 := labelPC[handler.start]
-		end, ok2 := labelPC[handler.end]
-		entry, ok3 := labelPC[handler.handler]
-		if !ok1 || !ok2 || !ok3 {
-			return nil, fmt.Errorf("exception table entry %d contains an unbound label", i)
+	var handlers []assembledHandler
+	if len(c.handlers) > 0 {
+		handlers = make([]assembledHandler, len(c.handlers))
+		for i, handler := range c.handlers {
+			start, ok1 := labelPCAt(labelPC, handler.start)
+			end, ok2 := labelPCAt(labelPC, handler.end)
+			entry, ok3 := labelPCAt(labelPC, handler.handler)
+			if !ok1 || !ok2 || !ok3 {
+				return nil, fmt.Errorf("exception table entry %d contains an unbound label", i)
+			}
+			if start >= end {
+				return nil, fmt.Errorf("exception table entry %d has empty or reversed range [%d,%d)", i, start, end)
+			}
+			if end > codeLength || entry >= codeLength {
+				return nil, fmt.Errorf("exception table entry %d is outside code_length %d", i, codeLength)
+			}
+			handlers[i] = assembledHandler{uint16(start), uint16(end), uint16(entry), handler.catchType}
 		}
-		if start >= end {
-			return nil, fmt.Errorf("exception table entry %d has empty or reversed range [%d,%d)", i, start, end)
-		}
-		if end > codeLength || entry >= codeLength {
-			return nil, fmt.Errorf("exception table entry %d is outside code_length %d", i, codeLength)
-		}
-		handlers[i] = assembledHandler{uint16(start), uint16(end), uint16(entry), handler.catchType}
 	}
-	lines := make([]assembledLine, len(c.lines))
-	for i, line := range c.lines {
-		pc, ok := labelPC[line.at]
-		if !ok {
-			return nil, fmt.Errorf("line number entry %d contains an unbound label", i)
+	var lines []assembledLine
+	if len(c.lines) > 0 {
+		lines = make([]assembledLine, len(c.lines))
+		for i, line := range c.lines {
+			pc, ok := labelPCAt(labelPC, line.at)
+			if !ok {
+				return nil, fmt.Errorf("line number entry %d contains an unbound label", i)
+			}
+			if pc >= codeLength {
+				return nil, fmt.Errorf("line number entry %d is outside code_length %d", i, codeLength)
+			}
+			lines[i] = assembledLine{start: uint16(pc), line: line.line}
 		}
-		if pc >= codeLength {
-			return nil, fmt.Errorf("line number entry %d is outside code_length %d", i, codeLength)
-		}
-		lines[i] = assembledLine{start: uint16(pc), line: line.line}
 	}
-	locals := make([]assembledLocal, len(c.locals))
-	for i, local := range c.locals {
-		start, ok1 := labelPC[local.start]
-		end, ok2 := labelPC[local.end]
-		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("local variable entry %d contains an unbound label", i)
+	var locals []assembledLocal
+	if len(c.locals) > 0 {
+		locals = make([]assembledLocal, len(c.locals))
+		for i, local := range c.locals {
+			start, ok1 := labelPCAt(labelPC, local.start)
+			end, ok2 := labelPCAt(labelPC, local.end)
+			if !ok1 || !ok2 {
+				return nil, fmt.Errorf("local variable entry %d contains an unbound label", i)
+			}
+			if start >= end || end > codeLength {
+				return nil, fmt.Errorf("local variable entry %d has invalid range [%d,%d) for code_length %d", i, start, end, codeLength)
+			}
+			locals[i] = assembledLocal{start: uint16(start), length: uint16(end - start), name: local.name, descriptor: local.descriptor, index: local.index}
 		}
-		if start >= end || end > codeLength {
-			return nil, fmt.Errorf("local variable entry %d has invalid range [%d,%d) for code_length %d", i, start, end, codeLength)
-		}
-		locals[i] = assembledLocal{start: uint16(start), length: uint16(end - start), name: local.name, descriptor: local.descriptor, index: local.index}
 	}
 	var stackMapPayload []byte
 	if len(c.frames) > 0 {
@@ -766,7 +948,7 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 				case VerifyObject:
 					dst.u2(item.cpIndex)
 				case VerifyUninitialized:
-					newPC, ok := labelPC[item.newAt]
+					newPC, ok := labelPCAt(labelPC, item.newAt)
 					if !ok {
 						return fmt.Errorf("stack map frame %d has unbound uninitialized label", frameIndex)
 					}
@@ -780,7 +962,7 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 		}
 		resolvedFrames := make([]resolvedStackFrame, 0, len(c.frames))
 		for i, frame := range c.frames {
-			pc, ok := labelPC[frame.at]
+			pc, ok := labelPCAt(labelPC, frame.at)
 			if !ok {
 				return nil, fmt.Errorf("stack map frame %d contains an unbound target label", i)
 			}
@@ -831,28 +1013,48 @@ func (c *Code) assemble(descriptor string, access uint16) (*assembledCode, error
 	}, nil
 }
 
-func (c *Code) layout() (map[*Label]int, []int, int, error) {
+func (c *Code) layout(scratch *codeAssembleScratch) ([]int, []int, int, error) {
+	if cap(scratch.labelPC) < c.nextLabel {
+		scratch.labelPC = make([]int, c.nextLabel)
+	}
+	labelPC := scratch.labelPC[:c.nextLabel]
+	if cap(scratch.insnPC) < c.insnCount {
+		scratch.insnPC = make([]int, c.insnCount)
+	}
+	insnPC := scratch.insnPC[:c.insnCount]
+
 	for pass := 0; pass <= len(c.nodes)+1; pass++ {
-		labelPC := make(map[*Label]int)
-		insnPC := make([]int, 0)
+		for i := range labelPC {
+			labelPC[i] = -1
+		}
+		insnIndex := 0
 		pc := 0
-		for _, node := range c.nodes {
-			if node.label != nil {
-				labelPC[node.label] = pc
-			} else if node.insn != nil {
-				insnPC = append(insnPC, pc)
-				pc += node.insn.size(pc)
+		hasControl := false
+		for ni := range c.nodes {
+			if lbl := c.nodes[ni].label; lbl != nil {
+				labelPC[lbl.id] = pc
+			} else {
+				insn := &c.nodes[ni].insn
+				insnPC[insnIndex] = pc
+				insnIndex++
+				pc += insn.size(pc)
+				if insn.kind == kindBranch || insn.kind == kindTableSwitch || insn.kind == kindLookupSwitch {
+					hasControl = true
+				}
 			}
 		}
+		if !hasControl {
+			return labelPC, insnPC, pc, nil
+		}
 		changed := false
-		insnIndex := 0
-		for _, node := range c.nodes {
-			insn := node.insn
-			if insn == nil {
+		insnIndex = 0
+		for ni := range c.nodes {
+			if c.nodes[ni].label != nil {
 				continue
 			}
+			insn := &c.nodes[ni].insn
 			if insn.kind == kindBranch {
-				target, ok := labelPC[insn.target]
+				target, ok := labelPCAt(labelPC, insn.target)
 				if !ok {
 					return nil, nil, 0, fmt.Errorf("branch at instruction %d targets unbound label %d", insnIndex, insn.target.id)
 				}
@@ -865,9 +1067,11 @@ func (c *Code) layout() (map[*Label]int, []int, int, error) {
 					}
 				}
 			} else if insn.kind == kindTableSwitch || insn.kind == kindLookupSwitch {
-				targets := append([]*Label{insn.target}, insn.targets...)
-				for _, target := range targets {
-					if _, ok := labelPC[target]; !ok {
+				if _, ok := labelPCAt(labelPC, insn.target); !ok {
+					return nil, nil, 0, fmt.Errorf("switch at instruction %d targets unbound label %d", insnIndex, insn.target.id)
+				}
+				for _, target := range insn.sw.targets {
+					if _, ok := labelPCAt(labelPC, target); !ok {
 						return nil, nil, 0, fmt.Errorf("switch at instruction %d targets unbound label %d", insnIndex, target.id)
 					}
 				}
@@ -884,23 +1088,19 @@ func (c *Code) layout() (map[*Label]int, []int, int, error) {
 	return nil, nil, 0, fmt.Errorf("branch layout did not converge")
 }
 
-func (c *Code) validateControlTargets(labels map[*Label]int, instructionPCs []int) error {
-	instructionAt := make(map[int]struct{}, len(instructionPCs))
-	for _, pc := range instructionPCs {
-		instructionAt[pc] = struct{}{}
-	}
+func (c *Code) validateControlTargets(labelPC []int, instructionPCs []int) error {
 	validate := func(kind, role string, label *Label) error {
-		pc := labels[label]
-		if _, ok := instructionAt[pc]; !ok {
+		pc, _ := labelPCAt(labelPC, label)
+		if _, ok := findInstructionIndex(instructionPCs, pc); !ok {
 			return fmt.Errorf("%s %s label %d at offset %d is not an instruction", kind, role, label.id, pc)
 		}
 		return nil
 	}
-	for _, node := range c.nodes {
-		insn := node.insn
-		if insn == nil {
+	for ni := range c.nodes {
+		if c.nodes[ni].label != nil {
 			continue
 		}
+		insn := &c.nodes[ni].insn
 		switch insn.kind {
 		case kindBranch:
 			if err := validate("branch", "target", insn.target); err != nil {
@@ -910,7 +1110,7 @@ func (c *Code) validateControlTargets(labels map[*Label]int, instructionPCs []in
 			if err := validate("tableswitch", "default target", insn.target); err != nil {
 				return err
 			}
-			for index, target := range insn.targets {
+			for index, target := range insn.sw.targets {
 				if err := validate("tableswitch", fmt.Sprintf("case target %d", index), target); err != nil {
 					return err
 				}
@@ -919,8 +1119,8 @@ func (c *Code) validateControlTargets(labels map[*Label]int, instructionPCs []in
 			if err := validate("lookupswitch", "default target", insn.target); err != nil {
 				return err
 			}
-			for index, target := range insn.targets {
-				if err := validate("lookupswitch", fmt.Sprintf("key %d target", insn.keys[index]), target); err != nil {
+			for index, target := range insn.sw.targets {
+				if err := validate("lookupswitch", fmt.Sprintf("key %d target", insn.sw.keys[index]), target); err != nil {
 					return err
 				}
 			}
@@ -929,7 +1129,34 @@ func (c *Code) validateControlTargets(labels map[*Label]int, instructionPCs []in
 	return nil
 }
 
-func (c *Code) writeInstruction(out *byteWriter, i *instruction, pc int, labels map[*Label]int) error {
+func compactLocalOpcodeBase(op Opcode) byte {
+	switch op {
+	case ILOAD:
+		return 0x1a
+	case LLOAD:
+		return 0x1e
+	case FLOAD:
+		return 0x22
+	case DLOAD:
+		return 0x26
+	case ALOAD:
+		return 0x2a
+	case ISTORE:
+		return 0x3b
+	case LSTORE:
+		return 0x3f
+	case FSTORE:
+		return 0x43
+	case DSTORE:
+		return 0x47
+	case ASTORE:
+		return 0x4b
+	default:
+		return 0
+	}
+}
+
+func (c *Code) writeInstruction(out *byteWriter, i *instruction, pc int, labelPC []int) error {
 	switch i.kind {
 	case kindSimple:
 		out.u1(byte(i.op))
@@ -944,11 +1171,7 @@ func (c *Code) writeInstruction(out *byteWriter, i *instruction, pc int, labels 
 		out.u2(uint16(i.arg))
 	case kindLocal:
 		if i.arg <= 3 {
-			compactBase := map[Opcode]byte{
-				ILOAD: 0x1a, LLOAD: 0x1e, FLOAD: 0x22, DLOAD: 0x26, ALOAD: 0x2a,
-				ISTORE: 0x3b, LSTORE: 0x3f, FSTORE: 0x43, DSTORE: 0x47, ASTORE: 0x4b,
-			}[i.op]
-			out.u1(compactBase + byte(i.arg))
+			out.u1(compactLocalOpcodeBase(i.op) + byte(i.arg))
 		} else if i.arg <= math.MaxUint8 {
 			out.u1(byte(i.op))
 			out.u1(byte(i.arg))
@@ -977,7 +1200,7 @@ func (c *Code) writeInstruction(out *byteWriter, i *instruction, pc int, labels 
 			out.u2(uint16(i.arg))
 		}
 	case kindBranch:
-		target := labels[i.target]
+		target := labelPC[i.target.id]
 		if i.expanded {
 			out.u1(byte(inverseConditional(i.op)))
 			out.i2(8)
@@ -1009,22 +1232,22 @@ func (c *Code) writeInstruction(out *byteWriter, i *instruction, pc int, labels 
 		for padding := (4 - (pc+1)%4) % 4; padding > 0; padding-- {
 			out.u1(0)
 		}
-		out.i4(int32(labels[i.target] - pc))
-		out.i4(int32(i.arg))
-		out.i4(int32(int64(i.arg) + int64(len(i.targets)) - 1))
-		for _, target := range i.targets {
-			out.i4(int32(labels[target] - pc))
+		out.i4(int32(labelPC[i.target.id] - pc))
+		out.i4(i.arg)
+		out.i4(int32(int64(i.arg) + int64(len(i.sw.targets)) - 1))
+		for _, target := range i.sw.targets {
+			out.i4(int32(labelPC[target.id] - pc))
 		}
 	case kindLookupSwitch:
 		out.u1(byte(LOOKUPSWITCH))
 		for padding := (4 - (pc+1)%4) % 4; padding > 0; padding-- {
 			out.u1(0)
 		}
-		out.i4(int32(labels[i.target] - pc))
-		out.i4(int32(len(i.keys)))
-		for index, key := range i.keys {
+		out.i4(int32(labelPC[i.target.id] - pc))
+		out.i4(int32(len(i.sw.keys)))
+		for index, key := range i.sw.keys {
 			out.i4(key)
-			out.i4(int32(labels[i.targets[index]] - pc))
+			out.i4(int32(labelPC[i.sw.targets[index].id] - pc))
 		}
 	default:
 		return fmt.Errorf("unknown internal instruction kind %d", i.kind)

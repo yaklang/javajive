@@ -34,8 +34,8 @@ func TestConstantPoolFastPathsAndModifiedUTF8Parity(t *testing.T) {
 			t.Fatalf("UTF8(%q) dedup mismatch: %d vs %d (%v)", s, idx1, idx2, err)
 		}
 		entry, err := p.entry(idx1)
-		if err != nil || !bytes.Equal(entry.bytes, refBytes) {
-			t.Fatalf("UTF8(%q) bytes mismatch: got %x want %x", s, entry.bytes, refBytes)
+		if err != nil || !bytes.Equal([]byte(entry.text), refBytes) {
+			t.Fatalf("UTF8(%q) bytes mismatch: got %x want %x", s, entry.text, refBytes)
 		}
 		// UTF16 path must deduplicate with the exact same CONSTANT_Utf8 index.
 		idx3, err := p.UTF16(utf16.Encode([]rune(s)))
