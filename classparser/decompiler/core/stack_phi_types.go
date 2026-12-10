@@ -201,7 +201,9 @@ func (d *Decompiler) refineClosedStackPhiDefinitions() {
 		typ, valid := d.closedStackPhiValueType(seed, provider)
 		oldName, oldClass := types.RawClassFQN(ref.Type())
 		newName, newClass := types.RawClassFQN(typ)
-		if !valid || !oldClass || !newClass || !types.IsReferenceSubtypeBridged(oldName, newName, provider) {
+		seedVal := seed.GetValue()
+		seedIsNull := seedVal == values.JavaNull || values.IsNullLiteral(seedVal)
+		if !valid || !oldClass || !newClass || (!types.IsReferenceSubtypeBridged(oldName, newName, provider) && !(seedIsNull && oldName == "java.lang.Object")) {
 			continue
 		}
 		plans[ref] = typ

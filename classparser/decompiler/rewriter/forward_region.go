@@ -316,6 +316,30 @@ func findCommonForwardJoin(candidates []*core.Node, condition *core.Node, exclud
 	return best
 }
 
+func enclosingForwardRegionExits(manager *RewriteManager, condition *core.Node) map[*core.Node]*forwardRegion {
+	if manager == nil || condition == nil || len(manager.forwardRegions) == 0 {
+		return nil
+	}
+	var exits map[*core.Node]*forwardRegion
+	for owner, list := range manager.forwardRegions {
+		if owner == nil || owner == condition || !utils2.IsDominate(manager.DominatorMap, owner, condition) {
+			continue
+		}
+		for _, r := range list {
+			if r == nil || r.exit == nil || r.exit == condition {
+				continue
+			}
+			if exits == nil {
+				exits = map[*core.Node]*forwardRegion{}
+			}
+			if exits[r.exit] == nil {
+				exits[r.exit] = r
+			}
+		}
+	}
+	return exits
+}
+
 // An inner decision can reach a shared computation or bypass it and leave
 // an enclosing region. Dominance alone cannot turn both outcomes into normal
 // fall-through. Seal the bypass as a region break before collecting the arm;
@@ -351,6 +375,7 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 		pending = nil
 	}
 	for step := 0; step < maxSteps; step++ {
+		enclosingExits := enclosingForwardRegionExits(manager, condition)
 		var frontier []forwardEdge
 		seen := map[*core.Node]bool{}
 		queue := []*core.Node{condition}
@@ -384,7 +409,12 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 					rollbackPending()
 					return
 				}
-				if utils2.IsDominate(manager.DominatorMap, condition, next) {
+				// An exit already registered by an enclosing forward region
+				// cannot be absorbed into this inner condition's body even when
+				// this condition dominates all remaining edges into that exit:
+				// IfRewriter stops at pendingForwardRegionExits, so leaving the
+				// edge unsealed drops the branch into an empty arm.
+				if enclosingExits[next] == nil && utils2.IsDominate(manager.DominatorMap, condition, next) {
 					queue = append(queue, next)
 				} else {
 					frontier = append(frontier, forwardEdge{n, next})

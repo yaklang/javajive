@@ -92,6 +92,7 @@ type Decompiler struct {
 	effectfulStackPhiEdges         map[*OpCode]*statements.AssignStatement
 	carriedPrimitivePhiSeeds       map[*OpCode]*statements.AssignStatement
 	stackPhiSources                map[*values.SlotValue]*OpCode
+	pendingStackMergeSlots         map[*values.SlotValue]bool
 	stackPhiTypes                  map[*values.SlotValue]types.JavaType
 	stackPhiDefinitions            map[*values.JavaRef]*values.SlotValue
 	evaluationSnapshots            map[*OpCode][]EvaluationSnapshot
@@ -1177,12 +1178,15 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 	funcCtx := d.FunctionContext
 	checkAndConvertRef := func(value values.JavaValue) func(int) {
 		// Duplicate the null literal directly. Materializing an Object temporary would lose its assignment compatibility with narrower field types.
-
-		if lit, ok := UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
-			return func(int) {}
+		// Pending stack-merge slots hold only the first visited branch as a temporary seed until expression planning replaces the slot in place; never treat that seed as a bare null or local ref.
+		pendingMerge := d.isPendingStackMergeSlot(value)
+		if !pendingMerge {
+			if lit, ok := UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+				return func(int) {}
+			}
 		}
 
-		if _, ok := UnpackSoltValue(runtimeStackSimulation.Peek()).(*values.JavaRef); !ok {
+		if _, ok := UnpackSoltValue(runtimeStackSimulation.Peek()).(*values.JavaRef); !ok || pendingMerge {
 			val := runtimeStackSimulation.Pop().(values.JavaValue)
 			ref := runtimeStackSimulation.NewVar(val)
 			ref.MarkOriginalStackMaterialization(int(opcode.CurrentOffset), opcode.Instr.OpCode, val)
@@ -1940,13 +1944,16 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// shares the initialized object's identity (e.g. (x = new T()).mutate()).
 		// Duplicating the NewExpression there would allocate two objects,
 		// mutating a fresh copy while x still points to the untouched original.
-		peekVal := UnpackSoltValue(runtimeStackSimulation.Peek().(values.JavaValue))
+		top := runtimeStackSimulation.Peek().(values.JavaValue)
+		peekVal := UnpackSoltValue(top)
 		materialize := true
-		if allocation, ok := peekVal.(*values.NewExpression); ok && !allocation.IsArray() {
-			materialize = d.isInitializedAllocationAtDup(allocation, opcode)
+		if !d.isPendingStackMergeSlot(top) {
+			if allocation, ok := peekVal.(*values.NewExpression); ok && !allocation.IsArray() {
+				materialize = d.isInitializedAllocationAtDup(allocation, opcode)
+			}
 		}
 		if materialize {
-			checkAndConvertRef(runtimeStackSimulation.Peek().(values.JavaValue))(1)
+			checkAndConvertRef(top)(1)
 		}
 		runtimeStackSimulation.Push(runtimeStackSimulation.Peek())
 	case OP_DUP_X1:
@@ -2269,6 +2276,8 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	ternaryExpMergeNode := []*OpCode{}
 	ternaryExpMergeNodeSlot := map[*OpCode]*values.SlotValue{}
 	acyclicStackMergeSlot := map[*OpCode]*values.SlotValue{}
+	d.pendingStackMergeSlots = map[*values.SlotValue]bool{}
+	defer func() { d.pendingStackMergeSlots = nil }()
 	retainedReferenceJoins := map[*OpCode]*OpCode{}
 	carriedPrimitiveJoins := map[*OpCode]*OpCode{}
 	if !d.FunctionContext.IsStatic {
@@ -2621,6 +2630,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				slotVal := values.NewSlotValue(validSource.StackEntry.value, validSource.StackEntry.value.Type())
 				runtimeStackSimulation.Push(slotVal)
 				ternaryExpMergeNodeSlot[code] = slotVal
+				d.pendingStackMergeSlots[slotVal] = true
 				ternaryExpMergeNode = append(ternaryExpMergeNode, code)
 				mergeToIfNode[code] = append(mergeToIfNode[code], ifNodes...)
 			} else {
@@ -2631,6 +2641,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					if slotVal := d.prepareAcyclicStackMergeSlot(code, validSources, runtimeStackSimulation); slotVal != nil {
 						runtimeStackSimulation.ReplaceTop(slotVal)
 						acyclicStackMergeSlot[code] = slotVal
+						d.pendingStackMergeSlots[slotVal] = true
 					}
 				}
 			}
@@ -5011,6 +5022,13 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			currentNode.RemoveNext(nextNode)
 			nextNode.RemoveNext(nnext)
 			currentNode.AddNext(nnext)
+			currentNodeSource.ReplaceSwitchTarget(currentNode, nnext)
+			if currentNodeSource.JmpNode == currentNode {
+				currentNodeSource.JmpNode = nnext
+			}
+			if currentNodeSource.HideNext == currentNode {
+				currentNodeSource.HideNext = nnext
+			}
 			currentNodeSource.RemoveNext(currentNode)
 			currentNodeSource.AddNext(nnext)
 
@@ -5165,6 +5183,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 						beforeNode.ReplaceNextSliceKeepOrder(assignNode, []*Node{node})
 					} else {
 						beforeNode.ReplaceSwitchTarget(assignNode, node)
+						if beforeNode.JmpNode == assignNode {
+							beforeNode.JmpNode = node
+						}
+						if beforeNode.HideNext == assignNode {
+							beforeNode.HideNext = node
+						}
 						beforeNode.RemoveNext(assignNode)
 						beforeNode.AddNext(node)
 					}
@@ -5210,6 +5234,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 						}
 						if same {
 							source.ReplaceSwitchTarget(node, next[0])
+							if source.JmpNode == node {
+								source.JmpNode = next[0]
+							}
+							if source.HideNext == node {
+								source.HideNext = next[0]
+							}
 						}
 					}
 					for _, n := range next {
