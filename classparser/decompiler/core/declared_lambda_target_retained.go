@@ -94,21 +94,22 @@ func inferDeclaredSamInstantiationRetained(name, classSig, sig, erased, actual s
 			return nil
 		}
 	}
-	retTok := declared[len(declared)-1]
 	args := make([]types.JavaType, len(formals))
 	for i, f := range formals {
 		desc, bound := substitutions[f]
 		if !bound {
-			// Only a variable that occurs solely inside nested arguments may default.
-			// When it appears inside a parameterized return token (e.g. `Iterator<E> provide()`),
-			// defaulting to its erased bound (`Object`) makes the SAM return invariant
-			// (`Iterator<Object>`) and rejects any lambda returning `Iterator<Concrete>`;
-			// leave the target raw instead.
+			// When an unbound variable occurs inside any parameterized SAM token
+			// (parameter such as `Box<R>` or return such as `Iterator<E>`),
+			// defaulting to its erased bound (`Object`) makes that token invariant
+			// (`Box<Object>` / `Iterator<Object>`) and rejects concrete usages;
+			// leave the target raw so javac infers from the surrounding target type.
 			if !strings.Contains(body, "T"+f+";") || len(erasures[f]) == 0 {
 				return nil
 			}
-			if strings.Contains(retTok, "<") && strings.Contains(retTok, "T"+f+";") {
-				return nil
+			for _, tok := range declared {
+				if strings.Contains(tok, "<") && strings.Contains(tok, "T"+f+";") {
+					return nil
+				}
 			}
 			desc = "L" + strings.ReplaceAll(erasures[f], ".", "/") + ";"
 		}
@@ -328,6 +329,7 @@ func jdkFunctionalSamFromClassSignature(classSig string) (string, bool) {
 	}
 	return "", false
 }
+
 // formalBoundSignatures returns, per class formal, the raw Signature text of
 // its bounds (everything between `Name:` and the next formal or the closing '>').
 func formalBoundSignatures(classSig string) map[string]string {

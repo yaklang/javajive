@@ -111,6 +111,12 @@ func (n *Node) RemoveAllNext() {
 }
 func (n *Node) ReplaceNext(node1, node2 *Node) {
 	n.ReplaceSwitchTarget(node1, node2)
+	if n.JmpNode == node1 {
+		n.JmpNode = node2
+	}
+	if n.HideNext == node1 {
+		n.HideNext = node2
+	}
 	for i, next := range n.Next {
 		if next == node1 {
 			n.Next[i] = node2
@@ -188,6 +194,12 @@ func (n *Node) ReplaceNextSliceKeepOrder(oldNode *Node, news []*Node) {
 		}
 		if same {
 			n.ReplaceSwitchTarget(oldNode, news[0])
+			if n.JmpNode == oldNode {
+				n.JmpNode = news[0]
+			}
+			if n.HideNext == oldNode {
+				n.HideNext = news[0]
+			}
 		} else {
 			for _, target := range news {
 				delete(n.EncodedJumps, target)

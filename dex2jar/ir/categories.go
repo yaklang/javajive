@@ -699,7 +699,7 @@ func analyzeCategories(method *Method, file *model.File, allocations []Allocatio
 	// the successors, otherwise the value would arrive untyped.
 	numBlocks := len(method.Blocks)
 	var propagatedRegs [][]uint16
-	if numBlocks > 1 {
+	if numBlocks > 1 || (numBlocks == 1 && len(method.Blocks[0].Predecessors) > 0) {
 		words := (registerCount + 63) / 64
 		bwSize := numBlocks * words
 		if cap(arena.usedBeforeDef) >= bwSize {
@@ -997,7 +997,8 @@ func (s *categorySolverScratch) prepare(method *Method, registerCount int) {
 	for index := range s.entries {
 		s.entries[index] = s.entrySlab[index*registerCount : (index+1)*registerCount]
 	}
-	if numBlocks <= 1 {
+	hasBlock0Loop := numBlocks > 0 && len(method.Blocks[0].Predecessors) > 0
+	if numBlocks <= 1 && !hasBlock0Loop {
 		s.blockRuns = s.blockRuns[:0]
 		s.blockRunValid = s.blockRunValid[:0]
 		s.blockJoinErr = s.blockJoinErr[:0]
@@ -1058,8 +1059,9 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 	if numBlocks > 0 {
 		copy(entries[0], entry)
 	}
+	hasBlock0Loop := numBlocks > 0 && len(method.Blocks[0].Predecessors) > 0
 
-	if numBlocks > 1 {
+	if numBlocks > 1 || hasBlock0Loop {
 		// Cache walkBlock results per predecessor so each block is re-walked only
 		// when its entry state actually changes, and drive convergence via a dirty
 		// worklist instead of sweeping all blocks on every pass.
@@ -1089,6 +1091,10 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 		for i := 1; i < numBlocks; i++ {
 			inQueue[i] = true
 			worklist = append(worklist, i)
+		}
+		if hasBlock0Loop {
+			inQueue[0] = true
+			worklist = append(worklist, 0)
 		}
 		next := solver.next
 		type predecessorRun struct {
@@ -1137,6 +1143,11 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 			var localJoinErr error
 			for _, register := range registers {
 				merged := Category{}
+				if blockIndex == 0 {
+					// Block 0 is entered from the method entry with initial parameter
+					// categories in addition to any loop back-edges targeting PC 0.
+					merged = entry[register]
+				}
 				conflict := false
 				for _, predecessor := range runs {
 					incoming := predecessor.run.exit[register]
@@ -1174,7 +1185,7 @@ func solveCategories(method *Method, file *model.File, allocations []Allocation,
 				copy(entries[blockIndex], next)
 				blockRunValid[blockIndex] = false
 				for _, succ := range method.Blocks[blockIndex].Successors {
-					if succ > 0 && succ < numBlocks && !inQueue[succ] {
+					if succ >= 0 && succ < numBlocks && !inQueue[succ] {
 						inQueue[succ] = true
 						worklist = append(worklist, succ)
 					}

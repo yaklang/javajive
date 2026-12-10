@@ -1582,6 +1582,41 @@ func SubstituteTypeVars(t JavaType, sigma map[string]JavaType) JavaType {
 	}
 }
 
+// TypeHasOutOfScopeTypeVar reports whether t contains any signature-derived
+// type variable whose name is not present in allowed.
+func TypeHasOutOfScopeTypeVar(t JavaType, allowed map[string]bool) bool {
+	if t == nil {
+		return false
+	}
+	if wildcard, ok := t.(*JavaWildcardType); ok {
+		return TypeHasOutOfScopeTypeVar(wildcard.Bound, allowed)
+	}
+	switch rt := t.RawType().(type) {
+	case *JavaClass:
+		return rt.signatureVariable && !allowed[rt.Name]
+	case *JavaParameterizedType:
+		for _, ta := range rt.TypeArgs {
+			if TypeHasOutOfScopeTypeVar(ta, allowed) {
+				return true
+			}
+		}
+		for _, seg := range rt.OwnerSegments {
+			for _, ta := range seg.TypeArgs {
+				if TypeHasOutOfScopeTypeVar(ta, allowed) {
+					return true
+				}
+			}
+		}
+		return false
+	case *JavaArrayType:
+		return TypeHasOutOfScopeTypeVar(rt.JavaType, allowed)
+	case *JavaWildcardType:
+		return TypeHasOutOfScopeTypeVar(rt.Bound, allowed)
+	default:
+		return false
+	}
+}
+
 // ClassSigProvider yields a jar-internal class's raw generic signature info by binary internal name
 // (slash-separated, e.g. "pkg/CollectionType"). It returns ok=false for JDK/external
 // classes whose bytes are not in the jar (those are covered by the InstantiateJDKMethodParam table).

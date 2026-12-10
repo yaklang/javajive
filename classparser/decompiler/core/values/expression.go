@@ -1592,7 +1592,7 @@ func (f *FunctionCallExpression) ctorWildcardArgCast(i int, funcCtx *class_conte
 		return ""
 	}
 	arg := f.Arguments[i]
-	if lit, ok := UnpackSoltValue(arg).(*JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if IsNullLiteral(UnpackSoltValue(arg)) {
 		return "" // null is assignable to any reference type without a cast
 	}
 	vt := arg.Type()
@@ -1643,7 +1643,7 @@ func (f *FunctionCallExpression) thisCtorTypeVarArgCast(i int, funcCtx *class_co
 		return ""
 	}
 	arg := f.Arguments[i]
-	if lit, ok := UnpackSoltValue(arg).(*JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if IsNullLiteral(UnpackSoltValue(arg)) {
 		return "" // null is assignable to any type variable without a cast
 	}
 	vt := arg.Type()
@@ -1696,7 +1696,7 @@ func (f *FunctionCallExpression) sameClassStaticMethodTypeVarArgCast(i int, func
 		return ""
 	}
 	arg := f.Arguments[i]
-	if lit, ok := UnpackSoltValue(arg).(*JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if IsNullLiteral(UnpackSoltValue(arg)) {
 		return ""
 	}
 	vt := arg.Type()
@@ -4498,12 +4498,14 @@ func (f *FunctionCallExpression) witnessDescriptorArgCast(i int, arg JavaValue, 
 			if !witnessObjectNullNeedsCast(f) {
 				return ""
 			}
-			if f.Kind != InvokeStatic && f.Kind != InvokeSpecial && f.Kind != InvokeInterface && !f.IsSpecialInvoke {
+			isNonCtorInstance := f.Kind != InvokeStatic && f.Kind != InvokeInterface && f.FunctionName != "<init>"
+			if isNonCtorInstance {
 				switch proof {
 				case overloadCompete:
 					// pin Object-null when a competing same-arity overload exists
 				default:
-					// Unknown or unique instance methods keep source-level inference.
+					// Unknown or unique instance methods (including non-constructor
+					// super.m calls) keep source-level inference.
 					return ""
 				}
 			}

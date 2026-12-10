@@ -529,8 +529,7 @@ func nativeMemberBridgeSourceDummy(value any) bool {
 	if !ok {
 		return false
 	}
-	literal, ok := values.UnpackSoltValue(v).(*values.JavaLiteral)
-	return ok && literal != nil && literal.Data == "null" && len(literal.Units) == 0
+	return values.IsNullLiteral(values.UnpackSoltValue(v))
 }
 
 // A required diamond types constructor SAM operands, but must not introduce

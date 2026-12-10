@@ -26,10 +26,10 @@ func (s SlotKey) String() string {
 type OriginKind = core.SSAOriginKind
 
 const (
-	OriginTop = core.SSAOriginTop
+	OriginTop   = core.SSAOriginTop
 	OriginParam = core.SSAOriginParam
 	OriginInstr = core.SSAOriginInstr
-	OriginPhi = core.SSAOriginPhi
+	OriginPhi   = core.SSAOriginPhi
 	OriginConst = core.SSAOriginConst
 )
 
@@ -79,12 +79,41 @@ type Function struct {
 	EdgeStates   map[methodir.EdgeID]EdgeState
 	Instructions []InstructionValues
 	entryEdge    *methodir.Edge
-	incoming     map[uint16][]methodir.Edge
+	inEdges      []methodir.Edge
+	inOff        []int32
+	blockIdxByPC []int32
+	blockIdxMap  map[uint16]int
 	IR           *methodir.MethodIR
 	Blocks       []BlockFrame
 	Phis         []Phi
 	Params       []ValueID
 	Work         uint64
+}
+
+func (f *Function) blockIndexAtPC(pc uint16) int {
+	if f.blockIdxByPC != nil {
+		if int(pc) < len(f.blockIdxByPC) {
+			return int(f.blockIdxByPC[pc])
+		}
+		return -1
+	}
+	if f.blockIdxMap != nil {
+		if bi, ok := f.blockIdxMap[pc]; ok {
+			return bi
+		}
+	}
+	return -1
+}
+
+func (f *Function) incomingSlice(blockPC uint16) ([]methodir.Edge, bool) {
+	if f.inOff == nil {
+		return nil, false
+	}
+	bi := f.blockIndexAtPC(blockPC)
+	if bi < 0 || bi+1 >= len(f.inOff) {
+		return nil, true
+	}
+	return f.inEdges[f.inOff[bi]:f.inOff[bi+1]], true
 }
 
 func (f *Function) PhisOf(b methodir.BlockID) []Phi {
@@ -156,8 +185,8 @@ func (f *Function) Incoming(blockPC uint16) []methodir.Edge {
 	if f == nil || f.IR == nil {
 		return nil
 	}
-	if f.incoming != nil {
-		return append([]methodir.Edge(nil), f.incoming[blockPC]...)
+	if edges, ok := f.incomingSlice(blockPC); ok {
+		return append([]methodir.Edge(nil), edges...)
 	}
 	var out []methodir.Edge
 	if f.entryEdge != nil && uint16(f.entryEdge.To) == blockPC {
@@ -178,8 +207,7 @@ func (f *Function) IncomingWithCounter(blockPC uint16, counter WorkCounter) ([]m
 	if f == nil || f.IR == nil {
 		return nil, nil
 	}
-	if f.incoming != nil {
-		edges := f.incoming[blockPC]
+	if edges, ok := f.incomingSlice(blockPC); ok {
 		if err := charge(counter, uint64(len(edges))); err != nil {
 			return nil, err
 		}

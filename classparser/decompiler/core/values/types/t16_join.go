@@ -54,7 +54,7 @@ var reflectInternalAncestors = map[string][]string{
 	"java.lang.reflect.Field":              {"java.lang.reflect.AccessibleObject", "java.lang.reflect.Member"},
 	"java.lang.reflect.Constructor":        {"java.lang.reflect.AccessibleObject", "java.lang.reflect.Member"},
 	"java.lang.reflect.Executable":         {"java.lang.reflect.AccessibleObject", "java.lang.reflect.Member"},
-	"java.lang.reflect.AccessibleObject":   {"java.lang.Object"},
+	"java.lang.reflect.AccessibleObject":   {"java.lang.Object", "java.lang.reflect.AnnotatedElement"},
 	"java.lang.reflect.Member":             {"java.lang.Object"},
 	"java.lang.reflect.GenericDeclaration": {"java.lang.reflect.AnnotatedElement"},
 }

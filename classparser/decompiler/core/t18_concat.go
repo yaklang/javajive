@@ -282,6 +282,11 @@ func t18RenderOperand(v values.JavaValue, funcCtx *class_context.ClassContext) s
 		return "(Object)null"
 	}
 	if ref, ok := v.(*values.JavaRef); ok {
+		if ref != nil && ref.StackVar != nil {
+			if _, _, inlined := ref.OriginalInlinedDynamicOperandWitness(ref.StackVar); inlined {
+				return t18RenderOperand(ref.StackVar, funcCtx)
+			}
+		}
 		return t18RenderRef(ref, funcCtx)
 	}
 	s := ""
