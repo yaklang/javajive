@@ -556,6 +556,13 @@ func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_con
 		return nil
 	}
 
+	// JLS 15.12.2.6: if unchecked conversion is required for any argument
+	// (passing a raw generic type to a parameterized formal), javac erases the
+	// invocation's return type rather than returning the un-erased type variable.
+	if f.hasRawArgumentForParameterizedFormal(ctx, params, query) {
+		return nil
+	}
+
 	for _, name := range formals {
 		if javaTypeMentionsNames(ret, []string{name}) && bindings[name] == nil {
 			return nil
@@ -566,6 +573,46 @@ func (f *FunctionCallExpression) inferredGenericMethodReturnQuery(ctx *class_con
 		return nil
 	}
 	return cand
+}
+
+func (f *FunctionCallExpression) hasRawArgumentForParameterizedFormal(ctx *class_context.ClassContext, params []types.JavaType, query *receiverTypeQuery) bool {
+	if f == nil || ctx == nil || len(params) != len(f.Arguments) {
+		return false
+	}
+	for j, p := range params {
+		if p == nil || p.IsArray() {
+			continue
+		}
+		paramPT, isParam := types.AsParameterizedType(p)
+		if !isParam || len(paramPT.TypeArgs) == 0 {
+			continue
+		}
+		arg := f.Arguments[j]
+		if isNilJavaValue(arg) || IsNullLiteral(valueUnwrapSlot(arg)) {
+			continue
+		}
+		actual := sourceArgumentType(ctx, arg, query)
+		if actual == nil || actual.IsArray() {
+			continue
+		}
+		if _, actualParam := types.AsParameterizedType(actual); actualParam {
+			continue
+		}
+		if _, isTV := bareInScopeTypeVarName(ctx, actual); isTV {
+			continue
+		}
+		actualRaw, ok := types.RawClassFQN(actual)
+		if !ok || actualRaw == "" {
+			continue
+		}
+		if sameErasureClassName(actualRaw, paramPT.RawClassName) {
+			return true
+		}
+		if sig, known := invocationClassSignature(ctx, strings.ReplaceAll(actualRaw, ".", "/")); known && len(types.ClassFormalTypeParamNames(sig)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // Containers and arrays constrain invariant arguments before bare variables.

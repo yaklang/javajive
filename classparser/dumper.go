@@ -4973,18 +4973,19 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				c.Tab()
 				defer c.UnTab()
 				var res []string
+				var prevEmitted statements.Statement
 				for i, statement := range statementList {
-					if tail, ok := statement.(*statements.ReturnStatement); ok && i > 0 {
-						if region, ok := statementList[i-1].(*statements.TryCatchStatement); ok && rewriter.FinallyConsumesSharedReturn(region, tail) {
-							continue
-						}
-					}
 					if _, ok := statement.(*statements.MiddleStatement); ok {
 						continue
 					}
 					_, ok := statement.(*statements.StackAssignStatement)
 					if ok {
 						continue
+					}
+					if tail, ok := statement.(*statements.ReturnStatement); ok {
+						if region, ok := prevEmitted.(*statements.TryCatchStatement); ok && !region.PreserveExactDispatch && rewriter.FinallyConsumesSharedReturn(region, tail) {
+							continue
+						}
 					}
 					// A static initializer block (<clinit> -> `static {}`) cannot contain a `return`
 					// statement (javac: "return outside of method"). Source cannot express an early
@@ -5000,6 +5001,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						}
 					}
 					res = append(res, statementToString(statement))
+					prevEmitted = statement
 					// Drop unreachable trailing siblings: once an unconditional terminal
 					// (return/throw/break/continue) is emitted, anything after it in the same
 					// block is dead code that javac would reject (e.g. a synthetic `break;`
@@ -5389,6 +5391,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				c.interfaceInitializerHelpers = helpers
 				statementList = nil
 			}
+			var prevTopLevel statements.Statement
 			for i, statement := range statementList {
 				if c.nativeMemberSkipCheck(statement) {
 					continue
@@ -5402,6 +5405,11 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 						}
 					}
 					if inPrefix {
+						continue
+					}
+				}
+				if tail, ok := statement.(*statements.ReturnStatement); ok {
+					if region, ok := prevTopLevel.(*statements.TryCatchStatement); ok && !region.PreserveExactDispatch && rewriter.FinallyConsumesSharedReturn(region, tail) {
 						continue
 					}
 				}
@@ -5512,6 +5520,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					return nil, err
 				}
 				statementCodes = append(statementCodes, fmt.Sprintf("%s\n", statementStr))
+				prevTopLevel = statement
 			}
 
 			c.endLambdaMethodEmission(lambdaEmission, true)

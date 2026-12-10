@@ -1181,7 +1181,7 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		// Pending stack-merge slots hold only the first visited branch as a temporary seed until expression planning replaces the slot in place; never treat that seed as a bare null or local ref.
 		pendingMerge := d.isPendingStackMergeSlot(value)
 		if !pendingMerge {
-			if lit, ok := UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+			if values.IsNullLiteral(UnpackSoltValue(value)) {
 				return func(int) {}
 			}
 		}

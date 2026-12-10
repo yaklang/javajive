@@ -741,7 +741,7 @@ func uncheckedInvocation(funcCtx *class_context.ClassContext, params []types.Jav
 		if arg == nil {
 			continue
 		}
-		if lit, ok := values.UnpackSoltValue(arg).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+		if values.IsNullLiteral(values.UnpackSoltValue(arg)) {
 			continue // null is assignable to any parameterized type -> checked
 		}
 		at := arg.Type()
@@ -930,7 +930,7 @@ func ternaryArmNeedsTypeVarCast(t *values.TernaryExpression, typeVar string, fun
 		if a == nil {
 			return false
 		}
-		if lit, ok := a.(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+		if values.IsNullLiteral(a) {
 			continue // null is assignable to any type variable -> no constraint
 		}
 		at := a.Type()
@@ -1571,7 +1571,7 @@ func typeVarFieldStoreCast(funcCtx *class_context.ClassContext, left values.Java
 	if tv == "" {
 		return ""
 	}
-	if lit, ok := values.UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		// null is assignable to any type variable without a cast.
 		return ""
 	}
@@ -1641,7 +1641,7 @@ func wildcardFieldStoreCast(funcCtx *class_context.ClassContext, left, value val
 	if !mentionsTypeParam(fieldTypeStr, funcCtx.ClassTypeParams) {
 		return ""
 	}
-	if lit, ok := values.UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return ""
 	}
 	vt := value.Type()
@@ -1723,7 +1723,7 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 			return types.NewJavaClass(p.RawClassName).String(funcCtx)
 		}
 	}
-	if lit, ok := values.UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return ""
 	}
 	vt := value.Type()
@@ -1925,7 +1925,7 @@ func subtypeValueFieldStoreCast(funcCtx *class_context.ClassContext, left, value
 		}
 		return ""
 	}
-	if lit, ok := values.UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return ""
 	}
 	vt := value.Type()
@@ -2651,7 +2651,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		if rhsVal != a.JavaValue && a.LeftValue != nil && a.LeftValue.Type() != nil {
 			declType = a.LeftValue.Type()
 		}
-		if lit, ok := a.JavaValue.(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+		if values.IsNullLiteral(a.JavaValue) {
 			declType = a.LeftValue.Type()
 		}
 		// Method|Constructor slot later widened to Executable: IsFirst dump otherwise keeps the
@@ -3265,7 +3265,7 @@ func typeVarArrayReassignCast(funcCtx *class_context.ClassContext, left, value v
 			return ""
 		}
 	}
-	if lit, ok := values.UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return ""
 	}
 	vt := value.Type()
@@ -3318,7 +3318,7 @@ func valueNeedsTypeVarCast(funcCtx *class_context.ClassContext, value values.Jav
 	if value == nil || elem == "" {
 		return false
 	}
-	if lit, ok := values.UnpackSoltValue(value).(*values.JavaLiteral); ok && fmt.Sprint(lit.Data) == "null" {
+	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return false
 	}
 	vt := value.Type()

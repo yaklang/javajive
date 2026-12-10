@@ -158,12 +158,10 @@ func (j *JavaRef) ResetVarType(t types.JavaType) {
 // IsNullInitialized reports whether this variable's stored value is the `null` literal, i.e.
 // it was declared as `T x = null` with no committed concrete type yet.
 func (j *JavaRef) IsNullInitialized() bool {
-	lit, ok := j.Val.(*JavaLiteral)
-	if !ok || lit == nil {
+	if j == nil {
 		return false
 	}
-	s, ok := lit.Data.(string)
-	return ok && s == "null"
+	return IsNullLiteral(j.Val)
 }
 
 // MarkNullTypeAdopted records that this null-initialized ref has committed to a concrete reference
@@ -180,12 +178,16 @@ func (j *JavaRef) NullTypeAdopted() bool {
 }
 
 func IsNullLiteral(v JavaValue) bool {
+	if v == JavaNull {
+		return true
+	}
 	lit, ok := v.(*JavaLiteral)
-	if !ok || lit == nil {
+	if !ok || lit == nil || lit.isStringLiteral() {
 		return false
 	}
-	// Null literals are the string "null". Numbers and other values are not.
-	// fmt.Sprint here allocated on every literal and dominated ekp decompile CPU.
+	// Null literals carry the sentinel string "null" with a non-String type.
+	// A java.lang.String literal whose text is "null" has isStringLiteral()==true
+	// and must never be confused with the JVM null reference.
 	s, ok := lit.Data.(string)
 	return ok && s == "null"
 }
