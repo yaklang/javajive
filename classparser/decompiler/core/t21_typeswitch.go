@@ -268,10 +268,28 @@ func recoverPatternRegion(d *Decompiler, ops []*OpCode, byOff map[int]*OpCode, i
 		return out, false
 	}
 	expression := isReturnOp(merge.Instr.OpCode) && merge.Instr.OpCode != OP_RETURN
+	booleanResult := false
+	if expression && d.FunctionType != nil && d.FunctionType.ReturnType != nil {
+		if prim, ok := d.FunctionType.ReturnType.RawType().(*types.JavaPrimer); ok && prim != nil && prim.Name == types.JavaBoolean {
+			booleanResult = true
+		}
+	}
 	// An expression merge consumes exactly the yielded value. A statement merge starts with an empty stack.
 	arm := func(d *Decompiler, byOff map[int]*OpCode, start, merge, selector int, env map[int]string) (string, bool) {
 		if expression {
-			return evalExprToGoto(d, byOff, start, merge, selector, env)
+			expr, ok := evalExprToGoto(d, byOff, start, merge, selector, env)
+			if !ok {
+				return "", false
+			}
+			if booleanResult {
+				switch expr {
+				case "0":
+					expr = "false"
+				case "1":
+					expr = "true"
+				}
+			}
+			return expr, true
 		}
 		return state.block(d, byOff, start, merge, env, false)
 	}
@@ -741,6 +759,23 @@ func simExprOp(d *Decompiler, op *OpCode, stack *[]string, env map[int]string) b
 		}
 		return true
 	case OP_CHECKCAST:
+		if len(*stack) == 0 || d.constantPoolGetter == nil || len(op.Data) < 2 {
+			return false
+		}
+		v := d.constantPoolGetter(int(Convert2bytesToInt(op.Data)))
+		if cv, ok := v.(*values.JavaClassValue); ok && cv != nil && cv.JavaType != nil {
+			if name, ok := types.RawClassFQN(cv.JavaType); ok && name == "java.lang.Object" {
+				return true
+			}
+			ctx := d.FunctionContext
+			if ctx == nil {
+				ctx = &class_context.ClassContext{}
+			}
+			castType := strings.TrimSpace(cv.JavaType.String(ctx))
+			if castType != "" {
+				push("((" + castType + ")(" + pop() + "))")
+			}
+		}
 		return true
 	case OP_GETFIELD:
 		if len(*stack) < 1 {

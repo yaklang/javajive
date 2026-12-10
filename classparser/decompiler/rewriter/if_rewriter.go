@@ -281,6 +281,7 @@ func splitSharedFallthroughExpression(manager *RewriteManager, condition *core.N
 			target.IsCatchStart || target.IsCircle || target.IsInCircle || target.LoopBreak ||
 			len(target.EncodedJumps) != 0 || encodedJumpTo(condition, target) ||
 			utils2.IsDominate(manager.DominatorMap, condition, target) ||
+			isUnstructuredSwitchCaseEntry(manager, target) ||
 			!sameProtectedMembership(manager.RootNode, condition, target) {
 			continue
 		}

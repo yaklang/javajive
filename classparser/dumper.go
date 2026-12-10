@@ -970,6 +970,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// symbol". still applies inside nestedTypeShouldDot.
 	funcCtx.SiblingSuperTypes = c.buildSiblingSuperTypes()
 	funcCtx.SiblingClassAccessible = c.buildSiblingClassAccessible()
+	funcCtx.CanonicalRecordAccessor = c.buildCanonicalRecordAccessor()
 	funcCtx.SiblingClassSig = c.buildSiblingClassSig()
 	// Precompute the same-package simple names that must be rendered fully-qualified because the class
 	// also references a different-package type of the same simple name (whose import would shadow the
@@ -1747,6 +1748,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		c.FuncCtx.SourceBridgeTarget = c.buildSourceBridgeTargets()
 		c.FuncCtx.SiblingSuperTypes = c.buildSiblingSuperTypes()
 		c.FuncCtx.SiblingClassAccessible = c.buildSiblingClassAccessible()
+		c.FuncCtx.CanonicalRecordAccessor = c.buildCanonicalRecordAccessor()
 		c.FuncCtx.SiblingCtorSig = c.buildSiblingCtorSig()
 		c.FuncCtx.SiblingFieldSig = c.buildSiblingFieldSig()
 	}
@@ -3029,6 +3031,104 @@ func (c *ClassObjectDumper) buildSiblingClassAccessible() func(string) (bool, bo
 	}
 }
 
+func (c *ClassObjectDumper) buildCanonicalRecordAccessor() func(ownerInternal, name, descriptor string) bool {
+	if c.foldSiblingResolver == nil {
+		return nil
+	}
+	type accessorKey struct {
+		owner, name, desc string
+	}
+	cache := map[accessorKey]bool{}
+	return func(ownerInternal, name, descriptor string) bool {
+		if ownerInternal == "" || name == "" || descriptor == "" {
+			return false
+		}
+		ownerInternal = strings.ReplaceAll(ownerInternal, ".", "/")
+		selfInternal := strings.ReplaceAll(c.obj.GetClassName(), ".", "/")
+		if ownerInternal == selfInternal {
+			return false
+		}
+		// Only rewrite when the record is emitted as its own separate flat top-level
+		// source unit (not lexically nested inside this compilation unit, where
+		// private nestmate field access is already legal Java).
+		if c.FuncCtx != nil && c.FuncCtx.DeclarationSourceName != nil {
+			dotted := strings.ReplaceAll(ownerInternal, "/", ".")
+			if source, known := c.FuncCtx.DeclarationSourceName(dotted); known && source != dotted {
+				return false
+			}
+		}
+		key := accessorKey{owner: ownerInternal, name: name, desc: descriptor}
+		if res, ok := cache[key]; ok {
+			return res
+		}
+		res := false
+		defer func() { cache[key] = res }()
+		raw, ok := c.foldSiblingResolver(ownerInternal)
+		if !ok || len(raw) == 0 {
+			return false
+		}
+		obj, err := c.parseResolvedNamed(ownerInternal, raw)
+		if err != nil || obj == nil {
+			return false
+		}
+		// Must be a genuine final java.lang.Record class with matching component.
+		if obj.AccessFlags&0x0010 == 0 || strings.ReplaceAll(obj.GetSupperClassName(), "/", ".") != "java.lang.Record" {
+			return false
+		}
+		comps, ok := parseRecordComponents(obj)
+		if !ok {
+			return false
+		}
+		matchedComp := false
+		for _, comp := range comps {
+			if comp.Name == name && comp.Descriptor == descriptor {
+				matchedComp = true
+				break
+			}
+		}
+		if !matchedComp {
+			return false
+		}
+		// Verify the public non-static no-arg accessor method `name()descriptor` is
+		// literally the canonical 5-byte single-GETFIELD reader:
+		//   aload_0; getfield ownerInternal.name:descriptor; <x>return
+		wantDesc := "()" + descriptor
+		for _, m := range obj.Methods {
+			if m == nil || m.AccessFlags&0x0001 == 0 || m.AccessFlags&StaticFlag != 0 {
+				continue
+			}
+			mName, err1 := obj.getUtf8(m.NameIndex)
+			mDesc, err2 := obj.getUtf8(m.DescriptorIndex)
+			if err1 != nil || err2 != nil || mName != name || mDesc != wantDesc {
+				continue
+			}
+			code := methodCodeBytes(m)
+			if len(code) != 5 || code[0] != byte(core.OP_ALOAD_0) || code[1] != byte(core.OP_GETFIELD) {
+				return false
+			}
+			switch int(code[4]) {
+			case core.OP_IRETURN, core.OP_LRETURN, core.OP_FRETURN, core.OP_DRETURN, core.OP_ARETURN:
+			default:
+				return false
+			}
+			cpIdx := int(uint16(code[2])<<8 | uint16(code[3]))
+			if cpIdx <= 0 || cpIdx > len(obj.ConstantPool) {
+				return false
+			}
+			if _, ok := obj.ConstantPool[cpIdx-1].(*ConstantFieldrefInfo); !ok {
+				return false
+			}
+			mem, ok := GetValueFromCP(obj.ConstantPool, cpIdx).(*values.JavaClassMember)
+			if ok && mem != nil && strings.ReplaceAll(mem.Name, ".", "/") == ownerInternal && mem.Member == name && mem.Description == descriptor {
+				res = true
+				return true
+			}
+			return false
+		}
+		return false
+	}
+}
+
 func (c *ClassObjectDumper) buildSiblingSuperTypes() func(internalName string) ([]string, bool) {
 	metadata := c.buildInvocationMetadata()
 	target := c.options.TargetSourceVersion
@@ -3202,18 +3302,6 @@ func (c *ClassObjectDumper) formatAnnotationElementValue(element *ElementValuePa
 			valStr = strings.Replace(fallback, "/", ".", -1) + ".class"
 		} else {
 			typeStr := classTyp.String(c.FuncCtx)
-			// A PRIMITIVE class literal (void.class / int.class / boolean.class ...) must render the
-			// raw keyword: it is never imported and must NOT pass through ShortTypeName -> SafeIdentifier,
-			// which appends '_' to every Java keyword ("void" -> "void_"), emitting the uncompilable
-			// `void_.class`. Only reference
-			// (class) types get imported/short-named. Array types already bypass this branch below.
-			// restores the old (broken) path.
-			_, isPrimitive := classTyp.RawType().(*types.JavaPrimer)
-			primitiveClassLit := isPrimitive
-			if !classTyp.IsArray() && !primitiveClassLit {
-				c.FuncCtx.Import(typeStr)
-				typeStr = c.FuncCtx.ShortTypeName(typeStr)
-			}
 			valStr = typeStr + ".class"
 		}
 	case '@':
@@ -3402,17 +3490,12 @@ func (c *ClassObjectDumper) DumpAnnotation(anno *AnnotationAttribute) (string, e
 				fallback := strings.TrimSuffix(strings.TrimPrefix(descStr, "L"), ";")
 				valStr = strings.Replace(fallback, "/", ".", -1) + ".class"
 			} else {
+				// classTyp.String(c.FuncCtx) already imports the enclosing class and
+				// shortens nested types cleanly (e.g. `Outer.Inner`), and renders primitive
+				// keywords (`void`, `int`) verbatim. Passing the already-shortened string
+				// back into Import/ShortTypeName would corrupt `Outer.Inner` into `Inner`
+				// plus a bogus `import Outer.Inner;`.
 				typeStr := classTyp.String(c.FuncCtx)
-				// A PRIMITIVE class literal (void.class / int.class ...) must render the raw keyword:
-				// it is never imported and must NOT go through ShortTypeName -> SafeIdentifier, which
-				// mangles keywords ("void" -> "void_") into the uncompilable `void_.class`. See the
-				// twin branch in formatAnnotationElementValue..
-				_, isPrimitive := classTyp.RawType().(*types.JavaPrimer)
-				primitiveClassLit := isPrimitive
-				if !classTyp.IsArray() && !primitiveClassLit {
-					c.FuncCtx.Import(typeStr)
-					typeStr = c.FuncCtx.ShortTypeName(typeStr)
-				}
 				valStr = typeStr + ".class"
 			}
 		case '@':
@@ -4070,8 +4153,6 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	for _, attr := range method.Attributes {
 		if sigAttr, ok := attr.(*SignatureAttribute); ok {
 			if sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex); err == nil && sigStr != "" {
-				methodSigStr = sigStr
-
 				// Method formals shadow enclosing names before their bounds, header
 				// and body are rendered. Remove only the inherited erasure hints;
 				// sibling declarations continue to see the original class context.
@@ -4079,6 +4160,16 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				defer restore()
 
 				tps, sigParams, sigRet, sigThrows := types.ParseMethodSignatureFullWithThrows(sigStr, c.FuncCtx)
+				// In Java (JLS 8.1.2), a static method cannot reference type variables
+				// declared on an enclosing class unless redeclared as its own formal
+				// type parameters. Non-Java bytecode compilers can emit such signatures
+				// on static helper methods; fall back to the verifier-equivalent erased
+				// descriptor rather than emitting uncompilable source.
+				if method.AccessFlags&StaticFlag == StaticFlag &&
+					staticMethodSignatureUsesEnclosingTypeVar(sigStr, sigParams, sigRet, sigThrows) {
+					break
+				}
+				methodSigStr = sigStr
 				sigThrowsTypes = sigThrows
 				// Gate on sigRet (not sigParams): a zero-arg generic method like
 				// `()TK;` (Map.Entry.getKey) parses to (nil params, K return). The old
@@ -6617,6 +6708,38 @@ func (c *ClassObjectDumper) reconstructedPatternMethod(method *MemberInfo, name,
 		code: replaceMethodBody(header.code, body), bodyCode: body}
 }
 
+func staticMethodSignatureUsesEnclosingTypeVar(sigStr string, sigParams []types.JavaType, sigRet types.JavaType, sigThrows []types.JavaType) bool {
+	own := types.MethodFormalTypeParamNames(sigStr)
+	var allowed map[string]bool
+	if len(own) > 0 {
+		allowed = make(map[string]bool, len(own))
+		for _, n := range own {
+			allowed[n] = true
+		}
+		for _, bounds := range types.DeclaredFormalTypeParamBounds(sigStr) {
+			for _, b := range bounds {
+				if types.TypeHasOutOfScopeTypeVar(b, allowed) {
+					return true
+				}
+			}
+		}
+	}
+	if types.TypeHasOutOfScopeTypeVar(sigRet, allowed) {
+		return true
+	}
+	for _, p := range sigParams {
+		if types.TypeHasOutOfScopeTypeVar(p, allowed) {
+			return true
+		}
+	}
+	for _, th := range sigThrows {
+		if types.TypeHasOutOfScopeTypeVar(th, allowed) {
+			return true
+		}
+	}
+	return false
+}
+
 // dumpStubMethod builds a syntactically-valid placeholder for a method whose body could
 // not be decompiled. It reconstructs the signature purely from the access flags and the
 // method descriptor (independent of the bytecode), so a single un-decompilable method
@@ -6655,31 +6778,90 @@ func (c *ClassObjectDumper) renderStubMethod(method *MemberInfo, name, descripto
 	// Prefer the generic Signature attribute's parameter/return types over the erased descriptor: a stub
 	// built from the raw descriptor loses `<...>`, which can break OVERLOAD SPECIFICITY at the stub's call
 	// sites. Use the Signature when it starts with '(' and its parameter count
-	// matches the descriptor. The stub can reference class-scope type variables.
+	// matches the descriptor. The stub can reference class-scope type variables on non-static methods.
 	paramTypesForRender := ft.ParamTypes
 	returnTypeForRender := ft.ReturnType
+	var exceptions string
+	var sigThrowsTypes []types.JavaType
 
 	for _, attr := range method.Attributes {
-		sigAttr, ok := attr.(*SignatureAttribute)
-		if !ok {
-			continue
-		}
-		if sigStr, err := c.obj.getUtf8(sigAttr.SignatureIndex); err == nil && strings.HasPrefix(sigStr, "(") {
-			if _, sigParams, sigRet := types.ParseMethodSignatureFull(sigStr, funcCtx); sigRet != nil && len(sigParams) == len(ft.ParamTypes) {
-				allNonNil := true
-				for _, sp := range sigParams {
-					if sp == nil {
-						allNonNil = false
-						break
+		switch a := attr.(type) {
+		case *SignatureAttribute:
+			if sigStr, err := c.obj.getUtf8(a.SignatureIndex); err == nil && strings.HasPrefix(sigStr, "(") {
+				if _, sigParams, sigRet, sigThrows := types.ParseMethodSignatureFullWithThrows(sigStr, funcCtx); sigRet != nil && len(sigParams) == len(ft.ParamTypes) {
+					if funcCtx.IsStatic && staticMethodSignatureUsesEnclosingTypeVar(sigStr, sigParams, sigRet, sigThrows) {
+						continue
+					}
+					allNonNil := true
+					for _, sp := range sigParams {
+						if sp == nil {
+							allNonNil = false
+							break
+						}
+					}
+					if allNonNil {
+						paramTypesForRender = sigParams
+						returnTypeForRender = sigRet
+						sigThrowsTypes = sigThrows
 					}
 				}
-				if allNonNil {
-					paramTypesForRender = sigParams
-					returnTypeForRender = sigRet
+			}
+		case *ExceptionsAttribute:
+			expList := make([]string, 0, len(a.ExceptionIndexTable))
+			for _, u := range a.ExceptionIndexTable {
+				info, err := c.obj.getConstantInfo(u)
+				if err != nil {
+					continue
+				}
+				classInfo, ok := info.(*ConstantClassInfo)
+				if !ok || classInfo == nil {
+					continue
+				}
+				exName, err := c.obj.getUtf8(classInfo.NameIndex)
+				if err != nil {
+					continue
+				}
+				exName = strings.Replace(exName, "/", ".", -1)
+				funcCtx.Import(exName)
+				exName = funcCtx.ShortTypeName(exName)
+				if exName != "" {
+					expList = append(expList, exName)
 				}
 			}
+			if len(expList) > 0 {
+				exceptions = " throws " + strings.Join(expList, ", ")
+			}
 		}
-		break
+	}
+	if len(sigThrowsTypes) > 0 {
+		hasTypeVar := false
+		for _, th := range sigThrowsTypes {
+			if th == nil {
+				continue
+			}
+			if jc, ok := th.RawType().(*types.JavaClass); ok && funcCtx.IsTypeParam(jc.Name) {
+				hasTypeVar = true
+				break
+			}
+		}
+		if hasTypeVar {
+			expList := make([]string, 0, len(sigThrowsTypes))
+			for _, th := range sigThrowsTypes {
+				if th == nil {
+					continue
+				}
+				s := th.String(funcCtx)
+				if s != "" {
+					if jc, ok := th.RawType().(*types.JavaClass); ok && !funcCtx.IsTypeParam(jc.Name) {
+						funcCtx.Import(jc.Name)
+					}
+					expList = append(expList, s)
+				}
+			}
+			if len(expList) > 0 {
+				exceptions = " throws " + strings.Join(expList, ", ")
+			}
+		}
 	}
 
 	paramList := []string{}
@@ -6715,13 +6897,13 @@ func (c *ClassObjectDumper) renderStubMethod(method *MemberInfo, name, descripto
 	case "<clinit>":
 		src = fmt.Sprintf("static { /* %s undecompilable <clinit>: %s */ }", DecompileStubMarker, reason)
 	case "<init>":
-		src = fmt.Sprintf("%s%s(%s)%s", prefix, c.GetConstructorMethodName(), paramsStr, throwBody)
+		src = fmt.Sprintf("%s%s(%s)%s%s", prefix, c.GetConstructorMethodName(), paramsStr, exceptions, throwBody)
 	default:
 		safeName := class_context.SafeIdentifier(name)
 		if isAbstract {
-			src = fmt.Sprintf("%s%s %s(%s);", prefix, returnTypeForRender.String(funcCtx), safeName, paramsStr)
+			src = fmt.Sprintf("%s%s %s(%s)%s;", prefix, returnTypeForRender.String(funcCtx), safeName, paramsStr, exceptions)
 		} else {
-			src = fmt.Sprintf("%s%s %s(%s)%s", prefix, returnTypeForRender.String(funcCtx), safeName, paramsStr, throwBody)
+			src = fmt.Sprintf("%s%s %s(%s)%s%s", prefix, returnTypeForRender.String(funcCtx), safeName, paramsStr, exceptions, throwBody)
 		}
 	}
 	return &dumpedMethods{methodName: name, code: src, bodyCode: "stub", isStub: true}

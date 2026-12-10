@@ -696,11 +696,15 @@ func (j *RefMember) String(funcCtx *class_context.ClassContext) string {
 	//if j.Id == 0 {
 	//	return j.Member
 	//}
+	memberAccess := class_context.SafeIdentifier(j.Member)
+	if j.isCanonicalRecordAccessor(funcCtx) {
+		memberAccess += "()"
+	}
 	if receiver := j.sourceFieldReceiver(funcCtx); receiver != nil {
-		return fmt.Sprintf("%s.%s", receiver.String(funcCtx), class_context.SafeIdentifier(j.Member))
+		return fmt.Sprintf("%s.%s", receiver.String(funcCtx), memberAccess)
 	}
 	if castCls := j.objectReceiverFieldCast(funcCtx); castCls != "" {
-		return fmt.Sprintf("((%s)(%s)).%s", castCls, AssignmentOperand(j.Object, funcCtx), class_context.SafeIdentifier(j.Member))
+		return fmt.Sprintf("((%s)(%s)).%s", castCls, AssignmentOperand(j.Object, funcCtx), memberAccess)
 	}
 	obj := AssignmentOperand(j.Object, funcCtx)
 	// Parenthesize a conditional field receiver because member selection binds more tightly than
@@ -708,10 +712,10 @@ func (j *RefMember) String(funcCtx *class_context.ClassContext) string {
 
 	switch UnpackSoltValue(j.Object).(type) {
 	case *TernaryExpression, *JavaExpression:
-		return fmt.Sprintf("(%s).%s", obj, class_context.SafeIdentifier(j.Member))
+		return fmt.Sprintf("(%s).%s", obj, memberAccess)
 	}
 
-	return fmt.Sprintf("%s.%s", obj, class_context.SafeIdentifier(j.Member))
+	return fmt.Sprintf("%s.%s", obj, memberAccess)
 }
 
 type javaNull struct {

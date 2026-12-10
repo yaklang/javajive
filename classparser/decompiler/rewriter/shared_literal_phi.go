@@ -18,7 +18,7 @@ func splitSharedLiteralPhiStores(manager *RewriteManager, condition *core.Node) 
 	for _, target := range slices.Clone(condition.Next) {
 		assign, ok := target.Statement.(*statements.AssignStatement)
 		if !ok || assign.IsFirst || assign.IsDeclare || !assign.HasOriginPC || !target.HasOriginPC || assign.OriginPC != target.OriginPC || len(target.Source) < 2 || len(target.Next) != 1 ||
-			target.HideNext != nil || target.IsTryCatch || target.IsCatchStart || target.IsCircle || target.IsInCircle || target.LoopBreak || len(target.EncodedJumps) != 0 || encodedJumpTo(condition, target) || utils2.IsDominate(manager.DominatorMap, condition, target) {
+			target.HideNext != nil || target.IsTryCatch || target.IsCatchStart || target.IsCircle || target.IsInCircle || target.LoopBreak || len(target.EncodedJumps) != 0 || encodedJumpTo(condition, target) || utils2.IsDominate(manager.DominatorMap, condition, target) || isUnstructuredSwitchCaseEntry(manager, target) {
 			continue
 		}
 		ref, ok := assign.LeftValue.(*values.JavaRef)
@@ -102,4 +102,29 @@ func sharedLiteralStoreKeepsOriginalDomain(manager *RewriteManager, condition, s
 		}
 	}
 	return true
+}
+
+// isUnstructuredSwitchCaseEntry reports whether target is a direct case entry
+// of a switch that has not yet been wrapped. Splitting a case entry's first
+// statement onto a falling-through predecessor shatters the case entry's
+// dominance over the rest of its case body and orphans the tail outside the
+// switch.
+func isUnstructuredSwitchCaseEntry(manager *RewriteManager, target *core.Node) bool {
+	if manager == nil || target == nil || len(manager.SwitchNode) == 0 {
+		return false
+	}
+	for _, src := range target.Source {
+		if src == nil || !slices.Contains(manager.SwitchNode, src) {
+			continue
+		}
+		ms, ok := src.Statement.(*statements.MiddleStatement)
+		if !ok || ms == nil || ms.Flag != statements.MiddleSwitch {
+			continue
+		}
+		if src.MergeNode != nil && target == src.MergeNode {
+			continue
+		}
+		return true
+	}
+	return false
 }
