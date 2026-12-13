@@ -736,7 +736,7 @@ func (b *Budget) RenderGuarded() bool {
 	if b.limits.MaxOutputBytes > 0 || b.limits.MaxASTDepth > 0 {
 		return true
 	}
-	if b.ctx != nil && b.ctx.Err() != nil {
+	if b.ctx != nil && b.ctx.Done() != nil {
 		return true
 	}
 	return false

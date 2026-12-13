@@ -16,6 +16,12 @@ func replaceVarChild(v JavaValue, oldId, newId *utils.VariableId, visits *int) {
 	if isNilJavaValue(v) {
 		return
 	}
+	if visits != nil {
+		if *visits >= maxReplaceVisits {
+			return
+		}
+		*visits++
+	}
 	if br, ok := v.(budgetedReplaceVar); ok {
 		br.replaceVarBudget(oldId, newId, visits)
 		return

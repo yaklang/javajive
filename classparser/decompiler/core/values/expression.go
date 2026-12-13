@@ -421,76 +421,234 @@ func isJavaIdentPart(c byte) bool {
 
 func (j *JavaExpression) String(funcCtx *class_context.ClassContext) string {
 	guard := renderGuarded(funcCtx)
-	if guard {
-		if err := beginValueRender(funcCtx); err != nil {
-			return ""
-		}
-		defer endValueRender(funcCtx)
+	type renderTaskKind uint8
+	const (
+		taskLiteral renderTaskKind = iota
+		taskValue
+		taskLeave
+	)
+	type renderTask struct {
+		kind renderTaskKind
+		text string
+		val  JavaValue
 	}
-	if c1, c2, ok := j.boolConnectiveConds(); ok {
-		left := SimplifyConditionValue(c1).String(funcCtx)
-		right := SimplifyConditionValue(c2).String(funcCtx)
-		if guard && renderRejected(funcCtx) {
-			return ""
+
+	var sb strings.Builder
+	stack := make([]renderTask, 0, 16)
+	stack = append(stack, renderTask{kind: taskValue, val: j})
+
+	unwindGuards := func() {
+		if !guard {
+			return
 		}
-		out := fmt.Sprintf("(%s) %s (%s)", left, j.Op, right)
-		return finishExpressionRender(funcCtx, guard, out)
-	}
-	vs := []string{}
-	for _, value := range j.Values {
-		// JVM arithmetic and ordered comparisons consume computational
-		// words, including canonical Z reads. Convert only this use; numeric
-		// peers retain every bit and the original effect is evaluated once.
-		if j.consumesNumericWords(funcCtx) {
-			if _, ok := boolOperandCondition(value); ok {
-				value = booleanStackWord(value)
+		for i := len(stack) - 1; i >= 0; i-- {
+			if stack[i].kind == taskLeave {
+				endValueRender(funcCtx)
 			}
 		}
-		piece := value.String(funcCtx)
-		if guard && renderRejected(funcCtx) {
-			return ""
-		}
-		vs = append(vs, piece)
 	}
-	if len(vs) == 1 {
-		if j.Op == INC {
-			return finishExpressionRender(funcCtx, guard, fmt.Sprintf("++%s", incrementOperandText(vs[0])))
+
+	for len(stack) > 0 {
+		t := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		switch t.kind {
+		case taskLiteral:
+			sb.WriteString(t.text)
+			if guard {
+				n := int64(sb.Len())
+				if err := funcCtx.CheckAlloc(n); err != nil {
+					unwindGuards()
+					return ""
+				}
+				if err := funcCtx.PreflightOutput(n); err != nil {
+					unwindGuards()
+					return ""
+				}
+			}
+		case taskLeave:
+			if guard {
+				endValueRender(funcCtx)
+				if renderRejected(funcCtx) {
+					unwindGuards()
+					return ""
+				}
+			}
+		case taskValue:
+			expr, isExpr := t.val.(*JavaExpression)
+			if !isExpr || expr == nil {
+				if t.val != nil {
+					piece := t.val.String(funcCtx)
+					if guard && renderRejected(funcCtx) {
+						unwindGuards()
+						return ""
+					}
+					sb.WriteString(piece)
+					if guard {
+						n := int64(sb.Len())
+						if err := funcCtx.CheckAlloc(n); err != nil {
+							unwindGuards()
+							return ""
+						}
+						if err := funcCtx.PreflightOutput(n); err != nil {
+							unwindGuards()
+							return ""
+						}
+					}
+				}
+				continue
+			}
+			if guard {
+				if err := beginValueRender(funcCtx); err != nil {
+					unwindGuards()
+					return ""
+				}
+				stack = append(stack, renderTask{kind: taskLeave})
+			}
+			if c1, c2, ok := expr.boolConnectiveConds(); ok {
+				stack = append(stack,
+					renderTask{kind: taskLiteral, text: ")"},
+					renderTask{kind: taskValue, val: SimplifyConditionValue(c2)},
+					renderTask{kind: taskLiteral, text: ") " + expr.Op + " ("},
+					renderTask{kind: taskValue, val: SimplifyConditionValue(c1)},
+					renderTask{kind: taskLiteral, text: "("},
+				)
+				continue
+			}
+
+			// Prepare operands (wrapping canonical boolean words for numeric ops).
+			nVals := len(expr.Values)
+			numeric := expr.consumesNumericWords(funcCtx)
+			valAt := func(idx int) JavaValue {
+				v := expr.Values[idx]
+				if numeric {
+					if _, ok := boolOperandCondition(v); ok {
+						v = booleanStackWord(v)
+					}
+				}
+				return v
+			}
+
+			if nVals == 1 {
+				v0 := valAt(0)
+				if expr.Op == INC || expr.Op == DEC {
+					piece := v0.String(funcCtx)
+					if guard && renderRejected(funcCtx) {
+						unwindGuards()
+						return ""
+					}
+					if expr.Op == INC {
+						sb.WriteString("++")
+					} else {
+						sb.WriteString("--")
+					}
+					sb.WriteString(incrementOperandText(piece))
+					continue
+				}
+				stack = append(stack,
+					renderTask{kind: taskLiteral, text: ")"},
+					renderTask{kind: taskValue, val: v0},
+					renderTask{kind: taskLiteral, text: expr.Op + "("},
+				)
+				continue
+			}
+
+			if nVals < 2 {
+				continue
+			}
+			v0, v1 := valAt(0), valAt(1)
+			switch expr.Op {
+			case INC:
+				piece := v0.String(funcCtx)
+				if guard && renderRejected(funcCtx) {
+					unwindGuards()
+					return ""
+				}
+				sb.WriteString(incrementOperandText(piece))
+				sb.WriteString("++")
+			case DEC:
+				piece := v0.String(funcCtx)
+				if guard && renderRejected(funcCtx) {
+					unwindGuards()
+					return ""
+				}
+				sb.WriteString(incrementOperandText(piece))
+				sb.WriteString("--")
+			case ADD:
+				stack = append(stack,
+					renderTask{kind: taskLiteral, text: ")"},
+					renderTask{kind: taskValue, val: v1},
+					renderTask{kind: taskLiteral, text: ") + ("},
+					renderTask{kind: taskValue, val: v0},
+					renderTask{kind: taskLiteral, text: "("},
+				)
+			case GT, SUB:
+				stack = append(stack,
+					renderTask{kind: taskLiteral, text: ")"},
+					renderTask{kind: taskValue, val: v1},
+					renderTask{kind: taskLiteral, text: ") " + expr.Op + " ("},
+					renderTask{kind: taskValue, val: v0},
+					renderTask{kind: taskLiteral, text: "("},
+				)
+			default:
+				if expr.Op == EQ || expr.Op == NEQ {
+					if collapsed, ok := boolVsIntTernaryCollapse(expr.Values[0], expr.Values[1], expr.Op, funcCtx); ok {
+						if guard && renderRejected(funcCtx) {
+							unwindGuards()
+							return ""
+						}
+						sb.WriteString(collapsed)
+						continue
+					}
+					if collapsed, ok := boolVsIntOperandCollapse(expr.Values[0], expr.Values[1], expr.Op, funcCtx); ok {
+						if guard && renderRejected(funcCtx) {
+							unwindGuards()
+							return ""
+						}
+						sb.WriteString(collapsed)
+						continue
+					}
+					var leftPrefix, leftSuffix, rightPrefix, rightSuffix string
+					if raw, idx := expr.incomparableGenericFieldVsCallCast(funcCtx); raw != "" {
+						if idx == 0 {
+							leftPrefix = "(" + raw + ")(" + leftPrefix
+							leftSuffix += ")"
+						} else if idx == 1 {
+							rightPrefix = "(" + raw + ")(" + rightPrefix
+							rightSuffix += ")"
+						}
+					}
+					if raw, idx := expr.incomparableClassCmpRawCast(funcCtx); raw != "" {
+						if idx == 0 {
+							leftPrefix = "(" + raw + ")(" + leftPrefix
+							leftSuffix += ")"
+						} else if idx == 1 {
+							rightPrefix = "(" + raw + ")(" + rightPrefix
+							rightSuffix += ")"
+						}
+					}
+					if leftPrefix != "" || rightPrefix != "" {
+						stack = append(stack,
+							renderTask{kind: taskLiteral, text: rightSuffix + ")"},
+							renderTask{kind: taskValue, val: v1},
+							renderTask{kind: taskLiteral, text: leftSuffix + ") " + expr.Op + " (" + rightPrefix},
+							renderTask{kind: taskValue, val: v0},
+							renderTask{kind: taskLiteral, text: "(" + leftPrefix},
+						)
+						continue
+					}
+				}
+				stack = append(stack,
+					renderTask{kind: taskLiteral, text: ")"},
+					renderTask{kind: taskValue, val: v1},
+					renderTask{kind: taskLiteral, text: ") " + expr.Op + " ("},
+					renderTask{kind: taskValue, val: v0},
+					renderTask{kind: taskLiteral, text: "("},
+				)
+			}
 		}
-		if j.Op == DEC {
-			return finishExpressionRender(funcCtx, guard, fmt.Sprintf("--%s", incrementOperandText(vs[0])))
-		}
-		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("%s(%s)", j.Op, vs[0]))
 	}
-	switch j.Op {
-	case ADD:
-		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("(%s) + (%s)", vs[0], vs[1]))
-	case INC:
-		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("%s++", incrementOperandText(vs[0])))
-	case DEC:
-		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("%s--", incrementOperandText(vs[0])))
-	case GT, SUB:
-		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("(%s) %s (%s)", vs[0], j.Op, vs[1]))
-	default:
-		// A same-erasure generic invocation may infer arguments that make
-		// it incomparable with the other operand under JLS 15.21.3.
-		if j.Op == EQ || j.Op == NEQ {
-			// javac can materialize a boolean as 0 or 1 for integer comparison. Recover a boolean
-			// comparison when the other operand is already boolean.
-			if collapsed, ok := boolVsIntTernaryCollapse(j.Values[0], j.Values[1], j.Op, funcCtx); ok {
-				return finishExpressionRender(funcCtx, guard, collapsed)
-			}
-			if collapsed, ok := boolVsIntOperandCollapse(j.Values[0], j.Values[1], j.Op, funcCtx); ok {
-				return finishExpressionRender(funcCtx, guard, collapsed)
-			}
-			if raw, idx := j.incomparableGenericFieldVsCallCast(funcCtx); raw != "" {
-				vs[idx] = fmt.Sprintf("(%s)(%s)", raw, vs[idx])
-			}
-			if raw, idx := j.incomparableClassCmpRawCast(funcCtx); raw != "" {
-				vs[idx] = fmt.Sprintf("(%s)(%s)", raw, vs[idx])
-			}
-		}
-		return finishExpressionRender(funcCtx, guard, fmt.Sprintf("(%s) %s (%s)", vs[0], j.Op, vs[1]))
-	}
+	return finishExpressionRender(funcCtx, guard, sb.String())
 }
 
 func (j *JavaExpression) consumesNumericWords(ctx *class_context.ClassContext) bool {

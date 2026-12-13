@@ -14,11 +14,15 @@ type cacheEntry[T any] struct {
 	expireAt time.Time // zero means "never expires"
 }
 
-// CacheWithKey is a concurrency-safe key/value cache with optional per-instance TTL.
+const defaultMaxCacheEntries = 4096
+
+// CacheWithKey is a concurrency-safe key/value cache with optional per-instance TTL
+// and a bounded entry cap so long-running processes cannot grow unboundedly.
 type CacheWithKey[U comparable, T any] struct {
-	mu  sync.RWMutex
-	ttl time.Duration
-	m   map[U]cacheEntry[T]
+	mu         sync.RWMutex
+	ttl        time.Duration
+	maxEntries int
+	m          map[U]cacheEntry[T]
 }
 
 // Cache is a CacheWithKey keyed by string.
@@ -34,8 +38,9 @@ func NewTTLCacheWithKey[U comparable, T any](ttls ...time.Duration) *CacheWithKe
 		ttl = ttls[0]
 	}
 	return &CacheWithKey[U, T]{
-		ttl: ttl,
-		m:   make(map[U]cacheEntry[T]),
+		ttl:        ttl,
+		maxEntries: defaultMaxCacheEntries,
+		m:          make(map[U]cacheEntry[T]),
 	}
 }
 
@@ -48,9 +53,36 @@ func NewTTLCache[T any](ttls ...time.Duration) *Cache[T] {
 func (c *CacheWithKey[U, T]) Set(key U, value T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := time.Now()
+	if c.maxEntries > 0 && len(c.m) >= c.maxEntries {
+		if _, exists := c.m[key]; !exists {
+			// Sweep expired entries first; if still at cap, evict a batch so Set stays O(1) amortized.
+			if c.ttl > 0 {
+				for k, v := range c.m {
+					if !v.expireAt.IsZero() && now.After(v.expireAt) {
+						delete(c.m, k)
+					}
+				}
+			}
+			if len(c.m) >= c.maxEntries {
+				target := c.maxEntries / 4
+				if target < 1 {
+					target = 1
+				}
+				evicted := 0
+				for k := range c.m {
+					delete(c.m, k)
+					evicted++
+					if evicted >= target {
+						break
+					}
+				}
+			}
+		}
+	}
 	entry := cacheEntry[T]{value: value}
 	if c.ttl > 0 {
-		entry.expireAt = time.Now().Add(c.ttl)
+		entry.expireAt = now.Add(c.ttl)
 	}
 	c.m[key] = entry
 }

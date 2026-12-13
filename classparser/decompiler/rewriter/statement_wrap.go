@@ -749,80 +749,118 @@ func (s *RewriteManager) ScanCoreInfo() error {
 		nodeExtInfo[node] = info
 		return info
 	}
-	stack := utils.NewStack[*core.Node]()
-	//visited := NewRootNodeRoute()
+	// Iterative explicit worklist (replaces recursive walkIfStatement with a shared
+	// outer stack so deep 10,000+ if-chains cannot overflow the Go call stack and
+	// sibling frames never contaminate each other's pending nodes).
+	type walkFrame struct {
+		origin  *core.Node
+		route   *NodeRoute
+		pending []*core.Node
+		started bool
+	}
 	circleNodes := []*core.Node{}
 	ifNodes := []*core.Node{}
 	mergeNodesSet := utils.NewSet[*core.Node]()
 	tryNodesSet := utils.NewSet[*core.Node]()
 
-	var walkIfStatement func(node *core.Node, subNodeRoute *NodeRoute)
-	walkIfStatement = func(node *core.Node, subNodeRoute *NodeRoute) {
-		getNodeInfo(node).PreNodeRoute = subNodeRoute
-		stack.Push(node)
-		for stack.Len() > 0 {
-			current := stack.Pop()
-			getNodeInfo(current).AllPreNodeRoute = append(getNodeInfo(current).AllPreNodeRoute, subNodeRoute)
-			if m, ok := getNodeInfo(node).PreNodeRoute.Has(current); ok {
-				getNodeInfo(node).AllCircleRoute = append(getNodeInfo(node).AllCircleRoute, subNodeRoute)
-				route, _ := getNodeInfo(node).PreNodeRoute.HasPre(current)
-				if v := getNodeInfo(current).CircleRoute; v != nil {
-					getNodeInfo(current).CircleRoute = v.Or(route)
-				} else {
-					getNodeInfo(current).CircleRoute = route
-					core.WalkGraph[*core.Node](current, func(node *core.Node) ([]*core.Node, error) {
-						route.Add(node)
-						if len(node.Next) > 1 {
-							return nil, nil
-						}
-						return node.Next, nil
-					})
-				}
-				circleNodes = append(circleNodes, current)
-				_ = m
-				continue
-			}
-			skip := len(getNodeInfo(current).AllPreNodeRoute) > 1
-			getNodeInfo(node).PreNodeRoute.Add(current)
-			if skip {
-				mergeNodesSet.Add(current)
-				current.IsMerge = true
-				continue
-			}
+	subNodeRoute := NewRootNodeRoute()
+	frames := []walkFrame{{
+		origin:  s.RootNode,
+		route:   subNodeRoute,
+		pending: []*core.Node{s.RootNode},
+	}}
+	for len(frames) > 0 {
+		top := &frames[len(frames)-1]
+		if !top.started {
+			top.started = true
+			getNodeInfo(top.origin).PreNodeRoute = top.route
+		}
+		if len(top.pending) == 0 {
+			frames = frames[:len(frames)-1]
+			continue
+		}
+		if err := s.Work.Charge(workbudget.CounterGraphScans, 1); err != nil {
+			return err
+		}
+		current := top.pending[len(top.pending)-1]
+		top.pending = top.pending[:len(top.pending)-1]
+		node := top.origin
+		routeCur := top.route
 
-			if _, ok := current.Statement.(*statements.ConditionStatement); ok {
-				current.IsIf = true
-				ifNodes = append(ifNodes, current)
-				for _, n := range current.Next {
-					walkIfStatement(n, subNodeRoute.NewChild(current))
-				}
-				continue
-			} else if v, ok := current.Statement.(*statements.MiddleStatement); ok && v.Flag == statements.MiddleSwitch {
-				s.SwitchNode = append(s.SwitchNode, current)
-				for _, n := range current.Next {
-					newRoute := subNodeRoute.NewChild(current)
-					newRoute.ConditionNode = nil
-					newRoute.SwitchNode = current
-					walkIfStatement(n, newRoute)
-				}
-				continue
-			} else if v, ok := current.Statement.(*statements.MiddleStatement); ok && v.Flag == statements.MiddleTryStart {
-				tryNodesSet.Add(current)
-				for _, n := range current.Next {
-					newRoute := subNodeRoute.NewChild(current)
-					newRoute.ConditionNode = nil
-					newRoute.TryNode = current
-					walkIfStatement(n, newRoute)
-				}
+		getNodeInfo(current).AllPreNodeRoute = append(getNodeInfo(current).AllPreNodeRoute, routeCur)
+		if _, ok := getNodeInfo(node).PreNodeRoute.Has(current); ok {
+			getNodeInfo(node).AllCircleRoute = append(getNodeInfo(node).AllCircleRoute, routeCur)
+			route, _ := getNodeInfo(node).PreNodeRoute.HasPre(current)
+			if v := getNodeInfo(current).CircleRoute; v != nil {
+				getNodeInfo(current).CircleRoute = v.Or(route)
 			} else {
-				for _, n := range current.Next {
-					stack.Push(n)
-				}
+				getNodeInfo(current).CircleRoute = route
+				core.WalkGraph[*core.Node](current, func(node *core.Node) ([]*core.Node, error) {
+					route.Add(node)
+					if len(node.Next) > 1 {
+						return nil, nil
+					}
+					return node.Next, nil
+				})
+			}
+			circleNodes = append(circleNodes, current)
+			continue
+		}
+		skip := len(getNodeInfo(current).AllPreNodeRoute) > 1
+		getNodeInfo(node).PreNodeRoute.Add(current)
+		if skip {
+			mergeNodesSet.Add(current)
+			current.IsMerge = true
+			continue
+		}
+
+		pushChildren := func(nexts []*core.Node, makeRoute func() *NodeRoute) {
+			// Build routes in forward order (preserving NodeRoute.Children order)
+			// and push frames in reverse so DFS pops in forward order of current.Next.
+			routes := make([]*NodeRoute, len(nexts))
+			for i := range nexts {
+				routes[i] = makeRoute()
+			}
+			for i := len(nexts) - 1; i >= 0; i-- {
+				n := nexts[i]
+				frames = append(frames, walkFrame{
+					origin:  n,
+					route:   routes[i],
+					pending: []*core.Node{n},
+				})
+			}
+		}
+
+		if _, ok := current.Statement.(*statements.ConditionStatement); ok {
+			current.IsIf = true
+			ifNodes = append(ifNodes, current)
+			pushChildren(current.Next, func() *NodeRoute {
+				return routeCur.NewChild(current)
+			})
+			continue
+		} else if v, ok := current.Statement.(*statements.MiddleStatement); ok && v.Flag == statements.MiddleSwitch {
+			s.SwitchNode = append(s.SwitchNode, current)
+			pushChildren(current.Next, func() *NodeRoute {
+				nr := routeCur.NewChild(current)
+				nr.ConditionNode = nil
+				nr.SwitchNode = current
+				return nr
+			})
+			continue
+		} else if v, ok := current.Statement.(*statements.MiddleStatement); ok && v.Flag == statements.MiddleTryStart {
+			tryNodesSet.Add(current)
+			pushChildren(current.Next, func() *NodeRoute {
+				nr := routeCur.NewChild(current)
+				nr.ConditionNode = nil
+				nr.TryNode = current
+				return nr
+			})
+		} else {
+			for _, n := range current.Next {
+				top.pending = append(top.pending, n)
 			}
 		}
 	}
-	subNodeRoute := NewRootNodeRoute()
-	walkIfStatement(s.RootNode, subNodeRoute)
 	circleNodes = sortNodesByID(utils.NewSet[*core.Node](circleNodes).List())
 	// The route walk above is useful for finding candidate loop heads, but a node can be
 	// revisited by multiple paths through a forward-only diamond.  Only retain candidates

@@ -67,6 +67,9 @@ func applySecureGraphBounds(opts *DecompileOptions) {
 	if opts.Limits.MaxNodeCopies == 0 {
 		opts.Limits.MaxNodeCopies = derived
 	}
+	if opts.Limits.MaxASTDepth == 0 {
+		opts.Limits.MaxASTDepth = 512
+	}
 }
 
 // largeMethodWorkBudget installs the scaled graph caps for an explicit archive

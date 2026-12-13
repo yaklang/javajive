@@ -1997,33 +1997,34 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		pushReverse(items)
 		pushReverse(items)
 	case OP_DUP2_X1:
-		var addUser func(int)
-		runtimeStackSimulationPopN := func(n int) []values.JavaValue {
-			datas := []values.JavaValue{}
+		type dup2x1Item struct {
+			val     values.JavaValue
+			addUser func(int)
+		}
+		popItems := func(n int) []dup2x1Item {
+			items := []dup2x1Item{}
 			current := 0
-			for {
-				if current >= n {
-					break
-				}
-				addUser = checkAndConvertRef(runtimeStackSimulation.Peek().(values.JavaValue))
+			for current < n {
+				au := checkAndConvertRef(runtimeStackSimulation.Peek().(values.JavaValue))
 				v := runtimeStackSimulation.Pop()
 				current += GetTypeSize(v.(values.JavaValue).Type())
-				datas = append(datas, v)
+				items = append(items, dup2x1Item{val: v, addUser: au})
 			}
-			return datas
+			return items
 		}
-		runtimeStackSimulationPushReverse := func(datas []values.JavaValue) {
-			for i := len(datas) - 1; i >= 0; i-- {
-				runtimeStackSimulation.Push(datas[i])
-				addUser(1)
+		pushReverse := func(items []dup2x1Item) {
+			for i := len(items) - 1; i >= 0; i-- {
+				runtimeStackSimulation.Push(items[i].val)
+				items[i].addUser(1)
 			}
 		}
-		datas := runtimeStackSimulationPopN(2)
+		datas := popItems(2)
+		v1AddUser := checkAndConvertRef(runtimeStackSimulation.Peek().(values.JavaValue))
 		v1 := runtimeStackSimulation.Pop()
-		runtimeStackSimulationPushReverse(datas)
+		pushReverse(datas)
 		runtimeStackSimulation.Push(v1)
-		addUser(1)
-		runtimeStackSimulationPushReverse(datas)
+		v1AddUser(1)
+		pushReverse(datas)
 		//checkAndConvertRef(runtimeStackSimulation.Peek().(values.JavaValue))
 		//v1 := runtimeStackSimulation.Pop()
 		//checkAndConvertRef(runtimeStackSimulation.Peek().(values.JavaValue))

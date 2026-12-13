@@ -60,12 +60,19 @@ const maxStructuredContainers = 1_000_000
 // in a well-formed tree, so a repeat visit is always a defect; leaf statements are not tracked, so
 // shared leaf singletons (break/continue/...) never trigger a false positive.
 func AssertStatementsAcyclic(roots []statements.Statement) {
-	visited := make(map[statements.Statement]struct{})
+	// expanded maps each fully explored container statement to its exact
+	// tree-unrolled node count (1 + sum of child container unrolled sizes).
+	// Tracking exact expanded counts in O(V+E) rejects exponential shared-DAG
+	// bombs (e.g. 30 chained shared IfStatements -> 2^30 tree walks) while
+	// still allowing small harmless finite DAGs.
+	expanded := make(map[statements.Statement]int)
 	count := 0
-	// An ancestor on the active path is a cycle. A previously expanded subtree reached from another parent can be skipped.
+	totalExpanded := 0
 	type stackEntry struct {
-		st    statements.Statement
-		leave bool
+		st       statements.Statement
+		parent   statements.Statement
+		leave    bool
+		children [][]statements.Statement
 	}
 	ancestors := make(map[statements.Statement]struct{})
 	stack := make([]stackEntry, 0, len(roots))
@@ -77,6 +84,24 @@ func AssertStatementsAcyclic(roots []statements.Statement) {
 		stack = stack[:len(stack)-1]
 		if entry.leave {
 			delete(ancestors, entry.st)
+			size := 1
+			for _, body := range entry.children {
+				for _, child := range body {
+					if childSize, ok := expanded[child]; ok {
+						size += childSize
+						if size > maxStructuredContainers {
+							panic(fmt.Errorf("structured statement DAG expands to more than %d container visits; rejecting as pathological", maxStructuredContainers))
+						}
+					}
+				}
+			}
+			expanded[entry.st] = size
+			if entry.parent == nil {
+				totalExpanded += size
+				if totalExpanded > maxStructuredContainers {
+					panic(fmt.Errorf("structured statement DAG expands to more than %d container visits; rejecting as pathological", maxStructuredContainers))
+				}
+			}
 			continue
 		}
 		st := entry.st
@@ -110,33 +135,34 @@ func AssertStatementsAcyclic(roots []statements.Statement) {
 			// Leaf / non-container statement: nothing to descend into.
 			continue
 		}
-		// ancestors MUST be checked before visited: a node on the current DFS path is a TRUE cycle
+		// ancestors MUST be checked before expanded: a node on the current DFS path is a TRUE cycle
 		// (st is its own transitive ancestor) and drives recursive walkers into unbounded recursion,
-		// so it must panic. Since a node is added to BOTH visited and ancestors on first expansion,
-		// checking visited first would short-circuit a self-cycle (A whose body contains A: the child
-		// A is already in visited) and misclassify it as a harmless shared DAG, letting the cycle
-		// through to FoldAssertionGuards/rewriteVar and a fatal stack overflow.
+		// so it must panic.
 		if _, ok := ancestors[st]; ok {
 			panic(fmt.Errorf("cyclic container statement (%T) in structured tree; rejecting to avoid unbounded recursion", st))
 		}
-		if _, ok := visited[st]; ok {
-			// Visited but NOT on the current path: two independent parents reference the same
-			// Statement object - a finite DAG, not a cycle. Skip expanding its children (already
-			// done on the first visit) and continue, so the method decompiles instead of stubbing.
+		if size, ok := expanded[st]; ok {
+			// Already fully explored DAG node: do not re-expand, but count its unrolled
+			// size if reached directly from a root. (Parent containers sum it on leave.)
+			if entry.parent == nil {
+				totalExpanded += size
+				if totalExpanded > maxStructuredContainers {
+					panic(fmt.Errorf("structured statement DAG expands to more than %d container visits; rejecting as pathological", maxStructuredContainers))
+				}
+			}
 			continue
 		}
-		visited[st] = struct{}{}
 		ancestors[st] = struct{}{}
 		count++
 		if count > maxStructuredContainers {
 			panic(fmt.Errorf("structured statement tree has more than %d container nodes; rejecting as pathological", maxStructuredContainers))
 		}
-		// Push a leave marker so ancestors is cleaned up after all children are processed,
-		// then push the children. LIFO → children are processed first, leave marker last.
-		stack = append(stack, stackEntry{st: st, leave: true})
+		// Push a leave marker so ancestors is cleaned up and expanded[st] is
+		// finalized after all children finish.
+		stack = append(stack, stackEntry{st: st, parent: entry.parent, leave: true, children: children})
 		for _, body := range children {
 			for _, child := range body {
-				stack = append(stack, stackEntry{st: child, leave: false})
+				stack = append(stack, stackEntry{st: child, parent: st, leave: false})
 			}
 		}
 	}

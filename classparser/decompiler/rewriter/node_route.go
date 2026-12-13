@@ -23,10 +23,18 @@ func (s *NodeRoute) Add(node *core.Node) {
 func (s *NodeRoute) getMapList() []*NodeRoute {
 	var list []*NodeRoute
 	var buf [16]*NodeRoute
+	visited := make(map[*NodeRoute]struct{}, 16)
 	stack := append(buf[:0], s)
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		if current == nil {
+			continue
+		}
+		if _, seen := visited[current]; seen {
+			continue
+		}
+		visited[current] = struct{}{}
 		list = append(list, current)
 		stack = append(stack, current.Parent...)
 	}
@@ -50,11 +58,19 @@ func (s *NodeRoute) GetFirstSameParentCondition(m *NodeRoute) *core.Node {
 }
 func (s *NodeRoute) HasPre(node *core.Node) (*utils.Set[*core.Node], bool) {
 	var buf [16]*NodeRoute
+	visited := make(map[*NodeRoute]struct{}, 16)
 	stack := append(buf[:0], s)
 	var allRoutes []*NodeRoute
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		if current == nil {
+			continue
+		}
+		if _, seen := visited[current]; seen {
+			continue
+		}
+		visited[current] = struct{}{}
 		if current.NodeMap.Has(node) {
 			continue
 		}
@@ -69,6 +85,7 @@ func (s *NodeRoute) HasPre(node *core.Node) (*utils.Set[*core.Node], bool) {
 }
 func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
 	var buf [16]*NodeRoute
+	visited := make(map[*NodeRoute]struct{}, 16)
 	stack := append(buf[:0], s)
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
@@ -76,6 +93,10 @@ func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
 		if current == nil {
 			continue
 		}
+		if _, seen := visited[current]; seen {
+			continue
+		}
+		visited[current] = struct{}{}
 		if current.NodeMap == nil {
 			continue
 		}
@@ -88,10 +109,18 @@ func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
 }
 func (s *NodeRoute) Has(node *core.Node) (*NodeRoute, bool) {
 	var buf [16]*NodeRoute
+	visited := make(map[*NodeRoute]struct{}, 16)
 	stack := append(buf[:0], s)
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		if current == nil {
+			continue
+		}
+		if _, seen := visited[current]; seen {
+			continue
+		}
+		visited[current] = struct{}{}
 		if current.NodeMap.Has(node) {
 			return current, true
 		}
