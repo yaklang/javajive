@@ -9,7 +9,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/javajive.svg)](https://pkg.go.dev/github.com/yaklang/javajive)
 [![License: MIT](https://img.shields.io/badge/license-MIT-E23B2E.svg)](LICENSE)
 
-[English](README.md) | **简体中文** | [官网](https://yaklang.io/javajive/)
+[English](README.md) | **简体中文** | [官网](https://javajive.yaklang.com/)
 
 便携、**纯 Go** 的 Java 工具链——从 [yaklang](https://github.com/yaklang/yaklang)
 抽取并裁剪而来，专注四件事：
@@ -33,6 +33,24 @@
   JDK 序列化字节并验证 JavaJive；required PR CI 保持纯 Go，只消费 SHA-256 固定的
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
+
+## v1.4.0 GA 验证（Stage A 流式内存重构、148 万类长尾收敛、56/56 预言机与深度安全审计加固版）
+
+使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.0`，OpenJDK 21 + `android-36.jar`）实测，
+严格保持**零事后源码文本补丁**（`len(RegisteredSourceRewriteOrder()) == 0`、0 `JDEC_*` 开关、
+非测试 `.go` 代码 0 第三方库/应用名特判）。`v1.4.0 GA` 在 `v1.3.0`/`v1.3.1`（显式 `WriteObjectLayout`
+与无损 JVM Modified UTF-8 序列化）基础上，完成 Stage A 流式磁盘缓冲与 Slab 池化内存架构重构、
+**10 轮累计跨生态长尾盲测**（新增 +186 个未见生产构件，横跨 Java 6–21、Kotlin/Compose/R8、Scala 3、
+Clojure、ECJ 与古老 `jsr`/`ret` 字节码）以及 **5 大类深度安全与算法审计加固**（`MEM-03`、`REC-05`、
+`ALG-08`、`MEM-10`、`SEM-07`）。完整静态台账见
+[docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json)。
+
+| 维度 | 结果（`javajive 1.4.0` —— 默认 CLI，零源码补丁） |
+|---|---|
+| 1 · 350 个生产实测构件（`1,479,625` 类/文件） | 覆盖 **342 个独立生态家族**共 **350 个实测构件**（**98 款真实 Android APK**、**248 个 Maven JAR**、**3 个 AAR**、**1 个 JDK 21 JImage**），累计 **`1,479,625` 验证类/文件**，**`0` panic**、**`0` `VerifyError`**、**`0` `ClassFormatError`**、**`0` `javac` 语法错**；完整保持 28 核心纯 Java JAR **99.67%** 零补丁基线（纯 `Precision` **98.62%**、Wave-3 盲测 **100.0%**）。 |
+| 2 · 56 / 56 运行时差分预言机（含 6 款 Android APK 端到端） | 全部 **56 / 56 组在 `java -Xverify:all -ea` 下逐字节完全一致（`IDENTICAL=true`）**——新增 **31 组未见 v1.4.0 预言机**（25 个纯重编译 JAR 含 `HdrHistogram`、`eddsa`、`univocity-parsers`、`javapoet`、`failsafe`、`tagsoup`、`google-java-format`、`jenetics`、`zip4j`、`joni`、`oro`、`fastcsv` + **6 款真实 Android APK 端到端 DEX→JAR→Java→独立重编译执行预言机**：`OpenCamera`、`Markor`、`Tasks`、`Fossify Contacts`、`Podverse`、`PipePipe`）；捕获并根治包括字符串字面量 `"null"` 误判（`IsNullLiteral`）在内的 9 项 P0 静默语义错编缺陷。 |
+| 3 · Stage A 流式内存重构与最高 `6.92×` `pprof` 提速 | 在 11-DEX `myexpenses.apk`（36 MB / 34,904 类，2× 交替 A/B）实测：**峰值 RSS `966.80 → 436.01 MB`（`-54.9%`）**、**累计 `TotalAlloc` `10.35 → 2.18 GB`（`-78.9%`）**、**`Mallocs` `-84.6%`**、**耗时 `27.92s → 16.41s`（`1.70×`）**、**产物 JAR 逐字节完全一致（`cmp -s == 0`）**。Stage B 提速：**`jsqlparser-5.4` `6.92×`**（分配 `-80.7%`）、**`zio-streams_3` `6.85×`**（分配 `-82.6%` / `-9.47 GB`）、**`JarFS` Clock `2.08×`**、CSR SSA 与 Wave 2 降分配 `-25–31%`（`1.30–1.36×`，`diff -rq == 0`）。 |
+| 4 · 深度安全与算法审计加固（`MEM-03`/`REC-05`/`ALG-08`/`MEM-10`/`SEM-07`） | `jsr_inline.go` 克隆前 16 位字节码与复制上限预检；默认安全 `MaxASTDepth = 512`、`RenderGuarded()` 取消守卫、泛型/数组签名递归深度封顶（`<= 256`/`<= 255`）与带 `WorkBudget` 计费的迭代显式栈 `ScanCoreInfo()`；`JavaExpression.String` 迭代 O(N) `strings.Builder` 渲染、`replaceVarChild` 全局替换计数、`AssertStatementsAcyclic` 展开树 DAG 精确拒绝与 `NodeRoute` `visited` 集合；`javaClassTypeCache` 键克隆截断与有界 `CacheWithKey`；最小堆 `crossingSingleSpanCoverage` 与 `OP_DUP2_X1` 逐元素引用计数。5 项 GitHub Actions CI 门禁与 `-race` 全绿。 |
 
 ## v1.3.0 GA 验证（生产可用性加固、开箱即用默认 CLI、MR-JAR 缓存与 DEX / Java 21 / 序列化缺陷清零版）
 

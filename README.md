@@ -9,7 +9,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/javajive.svg)](https://pkg.go.dev/github.com/yaklang/javajive)
 [![License: MIT](https://img.shields.io/badge/license-MIT-E23B2E.svg)](LICENSE)
 
-**English** | [简体中文](README.zh-CN.md) | [Website](https://yaklang.io/javajive/)
+**English** | [简体中文](README.zh-CN.md) | [Website](https://javajive.yaklang.com/)
 
 A portable, **pure-Go** Java toolkit — extracted and trimmed from
 [yaklang](https://github.com/yaklang/yaklang) — focused on four things:
@@ -42,6 +42,27 @@ Built for portability and embedding:
   (see [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)).
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
+
+## Validation of v1.4.0 GA (Stage A Streaming Memory Overhaul, 1.48M-Class Long-Tail Ledger, 56/56 Runtime Oracles & Audit Hardening)
+
+Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.0`, OpenJDK 21 +
+`android-36.jar`), preserving **zero post-hoc source-text patches**
+(`len(RegisteredSourceRewriteOrder()) == 0`, `0` `JDEC_*` tokens, `0` third-party
+library/app names in non-test `.go` files). `v1.4.0 GA` builds on `v1.3.0`/`v1.3.1`
+(explicit `WriteObjectLayout` & lossless JVM Modified UTF-8 serialization) with a
+full Stage A streaming memory architecture, **10 cumulative unseen long-tail
+validation rounds** (+186 new artifacts across Java 6–21, Kotlin/Compose/R8,
+Scala 3, Clojure, ECJ, and legacy `jsr`/`ret`), and **5 classes of deep security &
+algorithmic audit hardening** (`MEM-03`, `REC-05`, `ALG-08`, `MEM-10`, `SEM-07`).
+Canonical static ledger:
+[docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json).
+
+| Dimension | Result (`javajive 1.4.0` — Default CLI, Zero Source Patches) |
+|---|---|
+| 1 · 350 Verified Production Artifacts (`1,479,625` Classes/Files) | **350 unique artifacts** across **342 families** (**98 real Android APKs**, **248 Maven JARs**, **3 AARs**, **1 JDK 21 JImage**) — **`1,479,625` verified classes/files**, **`0` panics**, **`0` `VerifyError`**, **`0` `ClassFormatError`**, **`0` `javac` syntax errors**; preserves the **99.67%** core 28-JAR zero-patch baseline (**98.62%** strict `Precision`, **100.0%** Wave-3 blind). |
+| 2 · 56 / 56 Differential Runtime Oracles (incl. 6 Android APK E2E) | **56 / 56 byte-identical (`IDENTICAL=true`)** under `java -Xverify:all -ea` with zero original JAR on classpath for rebuilt-only targets — adding **31 unseen v1.4.0 oracles** (25 JARs incl. `HdrHistogram`, `eddsa`, `univocity-parsers`, `javapoet`, `failsafe`, `tagsoup`, `google-java-format`, `jenetics`, `zip4j`, `joni`, `oro`, `fastcsv` + **6 full Android APK E2E DEX→JAR→Java→recompiled-only oracles**: `OpenCamera`, `Markor`, `Tasks`, `Fossify Contacts`, `Podverse`, `PipePipe`). Caught & fixed P0 silent semantic bugs including String literal `"null"` misclassification (`IsNullLiteral`) and 8 control-flow/type-coercion defects. |
+| 3 · Stage A Streaming Memory Overhaul & Up to `6.92×` `pprof` Speedups | On 11-DEX `myexpenses.apk` (36 MB / 34,904 classes, 2× alternating A/B): **peak RSS `966.80 → 436.01 MB` (`-54.9%`)**, **cumulative `TotalAlloc` `10.35 → 2.18 GB` (`-78.9%`)**, **`Mallocs` `-84.6%`**, **wall time `27.92s → 16.41s` (`1.70×`)**, **100% byte-identical JAR (`cmp -s == 0`)**. Stage B speedups: **`jsqlparser-5.4` `6.92×`** (`-80.7%` allocs), **`zio-streams_3` `6.85×`** (`-82.6%` / `-9.47 GB` allocs), **`JarFS` Clock `2.08×`**, CSR SSA & Wave 2 Stage B `-25–31%` allocs (`1.30–1.36×`, `diff -rq == 0`). |
+| 4 · Security & Algorithmic Audit Hardening (`MEM-03`, `REC-05`, `ALG-08`, `MEM-10`, `SEM-07`) | Pre-checked JSR 16-bit bytecode & copy ceiling (`jsr_inline.go`); default safe `MaxASTDepth = 512`, cancellable `RenderGuarded()`, bounded generic/array signature recursion (`<= 256`/`<= 255`), and iterative explicit-stack `ScanCoreInfo()` with `WorkBudget` charging; iterative O(N) `strings.Builder` `JavaExpression.String`, central `maxReplaceVisits`, exact expanded-tree DAG rejection (`AssertStatementsAcyclic`), and `visited` sets in `NodeRoute`; cloned/capped keys in `javaClassTypeCache` & bounded `CacheWithKey`; min-end heap `crossingSingleSpanCoverage` & per-element `OP_DUP2_X1` user tracking. All 5 GitHub Actions CI gates + `-race` green. |
 
 ## Validation of v1.3.0 GA (Production Resilience, Resilient CLI Defaults, MR-JAR Caching & DEX/Java 21/Serialization Hardening)
 
