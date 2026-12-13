@@ -57,17 +57,24 @@ var javaClassTypeCacheLen atomic.Int64
 // a benign race may let it overshoot slightly, which is harmless.
 const javaClassTypeCacheCap = 1 << 16
 
+const javaClassTypeCacheMaxKeyLen = 256
+
 func cachedClassType(internalName string) *JavaClass {
+	if len(internalName) > javaClassTypeCacheMaxKeyLen {
+		return &JavaClass{Name: SlashToDot(internalName)}
+	}
 	if v, ok := javaClassTypeCache.Load(internalName); ok {
 		return v.(*JavaClass)
 	}
-	jc := &JavaClass{Name: SlashToDot(internalName)}
+	// Clone key and value strings so caching never pins large constant-pool buffers.
+	clonedKey := strings.Clone(internalName)
+	jc := &JavaClass{Name: strings.Clone(SlashToDot(clonedKey))}
 	if javaClassTypeCacheLen.Load() >= javaClassTypeCacheCap {
 		// Cache is full; return a fresh (uncached) instance. Still immutable and correct,
 		// just not interned.
 		return jc
 	}
-	actual, loaded := javaClassTypeCache.LoadOrStore(internalName, jc)
+	actual, loaded := javaClassTypeCache.LoadOrStore(clonedKey, jc)
 	if !loaded {
 		javaClassTypeCacheLen.Add(1)
 	}
@@ -181,11 +188,24 @@ func ParseJavaDescription(descriptor string) (JavaType, string, error) {
 		}
 		return newJavaTypeWrap(cachedClassType(descriptor[1:endIndex])), descriptor[endIndex+1:], nil
 	case '[':
-		elemType, rest, err := ParseJavaDescription(descriptor[1:])
+		// JVMS §4.3.2 limits array descriptors to at most 255 dimensions.
+		// Counting iteratively prevents stack overflow on malformed 64 KiB "[[[[..." inputs.
+		dims := 0
+		for dims < len(descriptor) && descriptor[dims] == '[' {
+			dims++
+			if dims > 255 {
+				return nil, "", fmt.Errorf("array descriptor exceeds JVM 255-dimension limit")
+			}
+		}
+		elemType, rest, err := ParseJavaDescription(descriptor[dims:])
 		if err != nil {
 			return nil, "", err
 		}
-		return NewJavaArrayType(elemType), rest, nil
+		res := elemType
+		for i := 0; i < dims; i++ {
+			res = NewJavaArrayType(res)
+		}
+		return res, rest, nil
 	default:
 		return nil, "", fmt.Errorf("unknown type descriptor: %c", descriptor[0])
 	}

@@ -174,14 +174,19 @@ func (g *SemanticCFG) ValidateExceptionRegions() error {
 	return nil
 }
 
-type maxEndHeap []int
+type activeEndItem struct {
+	end int
+	key handlerCoverageKey
+}
 
-func (h *maxEndHeap) push(value int) {
-	*h = append(*h, value)
+type minEndHeap []activeEndItem
+
+func (h *minEndHeap) push(item activeEndItem) {
+	*h = append(*h, item)
 	index := len(*h) - 1
 	for index > 0 {
 		parent := (index - 1) / 2
-		if (*h)[parent] >= (*h)[index] {
+		if (*h)[parent].end <= (*h)[index].end {
 			break
 		}
 		(*h)[parent], (*h)[index] = (*h)[index], (*h)[parent]
@@ -189,7 +194,7 @@ func (h *maxEndHeap) push(value int) {
 	}
 }
 
-func (h *maxEndHeap) pop() int {
+func (h *minEndHeap) pop() activeEndItem {
 	top := (*h)[0]
 	last := len(*h) - 1
 	(*h)[0] = (*h)[last]
@@ -197,26 +202,27 @@ func (h *maxEndHeap) pop() int {
 	index := 0
 	for {
 		left, right := index*2+1, index*2+2
-		largest := index
-		if left < len(*h) && (*h)[left] > (*h)[largest] {
-			largest = left
+		smallest := index
+		if left < len(*h) && (*h)[left].end < (*h)[smallest].end {
+			smallest = left
 		}
-		if right < len(*h) && (*h)[right] > (*h)[largest] {
-			largest = right
+		if right < len(*h) && (*h)[right].end < (*h)[smallest].end {
+			smallest = right
 		}
-		if largest == index {
+		if smallest == index {
 			break
 		}
-		(*h)[index], (*h)[largest] = (*h)[largest], (*h)[index]
-		index = largest
+		(*h)[index], (*h)[smallest] = (*h)[smallest], (*h)[index]
+		index = smallest
 	}
 	return top
 }
 
 // crossingSingleSpanCoverage reports the first crossing pair when every
 // handler has one span. Intervals that start at the same rank are nested with
-// respect to each other, so only an earlier-starting live interval whose end
-// falls short of the group's maximum end can cross.
+// respect to each other, so a crossing pair exists iff some earlier-starting
+// live interval (start < groupStart <= end) ends strictly before groupMax —
+// equivalently, the minimum end among all live earlier intervals is < groupMax.
 func crossingSingleSpanCoverage(keys []handlerCoverageKey, byKey map[handlerCoverageKey]*handlerCoverage) (handlerCoverageKey, handlerCoverageKey, bool) {
 	type entry struct {
 		key   handlerCoverageKey
@@ -234,9 +240,7 @@ func crossingSingleSpanCoverage(keys []handlerCoverageKey, byKey map[handlerCove
 		}
 		return entries[i].end < entries[j].end
 	})
-	var active maxEndHeap
-	var activeKey handlerCoverageKey
-	haveActiveKey := false
+	var active minEndHeap
 	for index := 0; index < len(entries); {
 		start := entries[index].start
 		groupEnd := index
@@ -249,30 +253,17 @@ func crossingSingleSpanCoverage(keys []handlerCoverageKey, byKey map[handlerCove
 			}
 			groupEnd++
 		}
-		if len(active) > 0 && active[0] < start {
-			// Every remaining active interval ends before this group starts.
-			active = active[:0]
-			haveActiveKey = false
+		for len(active) > 0 && active[0].end < start {
+			active.pop()
 		}
-		if len(active) > 0 && active[0] < groupMax {
-			// The longest live interval starts earlier but ends inside this
-			// group while the group extends beyond it: neither contains the
-			// other.
-			if !haveActiveKey {
-				return groupMaxKey, groupMaxKey, true
-			}
-			return activeKey, groupMaxKey, true
-		}
-		prevTop := -1
-		if len(active) > 0 {
-			prevTop = active[0]
+		if len(active) > 0 && active[0].end < groupMax {
+			// The shortest still-live earlier interval overlaps this group
+			// (active[0].end >= start) yet ends before groupMax: neither
+			// interval contains the other.
+			return active[0].key, groupMaxKey, true
 		}
 		for _, item := range entries[index:groupEnd] {
-			active.push(item.end)
-		}
-		if !haveActiveKey || groupMax > prevTop {
-			activeKey = groupMaxKey
-			haveActiveKey = true
+			active.push(activeEndItem{end: item.end, key: item.key})
 		}
 		index = groupEnd
 	}

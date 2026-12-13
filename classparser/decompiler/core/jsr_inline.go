@@ -314,6 +314,21 @@ func (d *Decompiler) tryInlineJSR(ops []*OpCode) bool {
 	}
 	var excJobs []excCloneJob
 
+	// Pre-compute byte length of each subroutine's inlined body (+3 bytes for the
+	// tail OP_GOTO) so we can bail BEFORE cloning millions of *OpCode objects when
+	// an adversarial method has thousands of jsr call sites to a large subroutine.
+	subBodyBytes := make(map[*jsrSubroutine]int, len(subsByEntry))
+	for _, sub := range subsByEntry {
+		bytesLen := 3 // tail OP_GOTO (1 opcode + 2 offset bytes)
+		for k := sub.entryIdx + 1; k <= sub.retIdx-1; k++ {
+			bytesLen += opByteLen(ops[k])
+		}
+		subBodyBytes[sub] = bytesLen
+	}
+	const maxClonedOpsPerPass = 65536
+	estimatedBytes := 0
+	clonedOps := 0
+
 	for i := 0; i < n; i++ {
 		op := ops[i]
 		if op.Instr.OpCode == OP_START {
@@ -327,6 +342,17 @@ func (d *Decompiler) tryInlineJSR(ops []*OpCode) bool {
 			if i+1 >= n || inBody[i+1] {
 				bail("jsr return site is not ordinary code")
 				return false // return site must be ordinary survivor code
+			}
+			bodyOps := (sub.retIdx - sub.entryIdx - 1) + 1
+			estimatedBytes += subBodyBytes[sub]
+			clonedOps += bodyOps
+			if estimatedBytes >= 1<<16 {
+				bail("rewritten method exceeds 16-bit offset space")
+				return false
+			}
+			if clonedOps > maxClonedOpsPerPass {
+				bail("jsr inlining exceeds safe instruction copy cap")
+				return false
 			}
 			returnSite := ops[i+1]
 			// Clone the body interior [entry+1 .. ret-1] (drop the entry astore and the ret).
@@ -401,6 +427,11 @@ func (d *Decompiler) tryInlineJSR(ops []*OpCode) bool {
 			continue
 		}
 		// Ordinary survivor.
+		estimatedBytes += opByteLen(op)
+		if estimatedBytes >= 1<<16 {
+			bail("rewritten method exceeds 16-bit offset space")
+			return false
+		}
 		newOps = append(newOps, op)
 		if op.Instr.OpCode == OP_TABLESWITCH || op.Instr.OpCode == OP_LOOKUPSWITCH {
 			if job, ok := resolveSwitch(op); ok {

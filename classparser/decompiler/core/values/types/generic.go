@@ -601,10 +601,13 @@ func InstantiateJDKMethodParamType(rawClass, method string, argc, paramIndex int
 	return nil
 }
 
+// maxSigDepth bounds recursion when parsing adversarial JVM generic signatures.
+const maxSigDepth = 256
+
 // ParseSignature parses a JVM Signature attribute string and returns the
 // parameterized JavaType. Returns nil if parsing fails.
 func ParseSignature(sig string) JavaType {
-	t, _, ok := parseSigType(sig)
+	t, _, ok := parseSigTypeDepth(sig, 0)
 	if !ok {
 		return nil
 	}
@@ -612,14 +615,18 @@ func ParseSignature(sig string) JavaType {
 }
 
 func parseSigType(sig string) (JavaType, string, bool) {
-	if len(sig) == 0 {
+	return parseSigTypeDepth(sig, 0)
+}
+
+func parseSigTypeDepth(sig string, depth int) (JavaType, string, bool) {
+	if len(sig) == 0 || depth > maxSigDepth {
 		return nil, "", false
 	}
 	switch sig[0] {
 	case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z', 'V':
 		return NewJavaPrimer(primerForSig(sig[0])), sig[1:], true
 	case 'L':
-		return parseSigClassType(sig)
+		return parseSigClassTypeDepth(sig, depth+1)
 	case 'T':
 		end := strings.IndexByte(sig, ';')
 		if end < 0 {
@@ -627,17 +634,31 @@ func parseSigType(sig string) (JavaType, string, bool) {
 		}
 		return NewJavaTypeVariable(sig[1:end]), sig[end+1:], true
 	case '[':
-		elem, rest, ok := parseSigType(sig[1:])
+		dims := 0
+		for dims < len(sig) && sig[dims] == '[' {
+			dims++
+			if dims > maxSigDepth {
+				return nil, "", false
+			}
+		}
+		elem, rest, ok := parseSigTypeDepth(sig[dims:], depth+1)
 		if !ok {
 			return nil, "", false
 		}
-		return NewJavaArrayType(elem), rest, true
+		res := elem
+		for i := 0; i < dims; i++ {
+			res = NewJavaArrayType(res)
+		}
+		return res, rest, true
 	default:
 		return nil, "", false
 	}
 }
 
-func parseSigClassType(sig string) (JavaType, string, bool) {
+func parseSigClassTypeDepth(sig string, depth int) (JavaType, string, bool) {
+	if depth > maxSigDepth {
+		return nil, "", false
+	}
 	rest := sig[1:]
 	hasTypeArgs := false
 	lt := strings.IndexByte(rest, '<')
@@ -680,7 +701,7 @@ func parseSigClassType(sig string) (JavaType, string, bool) {
 					variant = "super"
 				}
 				rest = rest[1:]
-				ta, remaining, ok := parseSigType(rest)
+				ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
 				if !ok {
 					return nil, "", false
 				}
@@ -688,7 +709,7 @@ func parseSigClassType(sig string) (JavaType, string, bool) {
 				rest = remaining
 				continue
 			}
-			ta, remaining, ok := parseSigType(rest)
+			ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
 			if !ok {
 				return nil, "", false
 			}
@@ -724,7 +745,7 @@ func parseSigClassType(sig string) (JavaType, string, bool) {
 						variant = "super"
 					}
 					rest = rest[1:]
-					ta, remaining, ok := parseSigType(rest)
+					ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
 					if !ok {
 						return nil, "", false
 					}
@@ -732,7 +753,7 @@ func parseSigClassType(sig string) (JavaType, string, bool) {
 					rest = remaining
 					continue
 				}
-				ta, remaining, ok := parseSigType(rest)
+				ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
 				if !ok {
 					return nil, "", false
 				}
@@ -1115,7 +1136,11 @@ func erasureClassName(sig string) (string, bool) {
 // actually starts a type (never when it merely appears inside a class internal name like
 // Lcom/example/TestClass;). Returns the remaining string and whether parsing succeeded.
 func scanTypeVarRefs(sig string, out *[]string) (string, bool) {
-	if len(sig) == 0 {
+	return scanTypeVarRefsDepth(sig, out, 0)
+}
+
+func scanTypeVarRefsDepth(sig string, out *[]string, depth int) (string, bool) {
+	if len(sig) == 0 || depth > maxSigDepth {
 		return "", false
 	}
 	switch sig[0] {
@@ -1129,18 +1154,28 @@ func scanTypeVarRefs(sig string, out *[]string) (string, bool) {
 		*out = append(*out, sig[1:end])
 		return sig[end+1:], true
 	case '[':
-		return scanTypeVarRefs(sig[1:], out)
+		dims := 0
+		for dims < len(sig) && sig[dims] == '[' {
+			dims++
+			if dims > maxSigDepth {
+				return "", false
+			}
+		}
+		return scanTypeVarRefsDepth(sig[dims:], out, depth+1)
 	case 'L':
-		return scanClassTypeVarRefs(sig, out)
+		return scanClassTypeVarRefsDepth(sig, out, depth+1)
 	default:
 		return "", false
 	}
 }
 
-// scanClassTypeVarRefs consumes one ClassTypeSignature (Lpkg/Name<args>.Inner<args>;) and records the
+// scanClassTypeVarRefsDepth consumes one ClassTypeSignature (Lpkg/Name<args>.Inner<args>;) and records the
 // type-variable names found in its (possibly nested) type arguments. It does not record the class name
 // itself, which is never a type variable.
-func scanClassTypeVarRefs(sig string, out *[]string) (string, bool) {
+func scanClassTypeVarRefsDepth(sig string, out *[]string, depth int) (string, bool) {
+	if depth > maxSigDepth {
+		return "", false
+	}
 	rest := sig[1:]
 	lt := strings.IndexByte(rest, '<')
 	sc := strings.IndexByte(rest, ';')
@@ -1164,7 +1199,7 @@ func scanClassTypeVarRefs(sig string, out *[]string) (string, bool) {
 					continue
 				}
 			}
-			remaining, ok := scanTypeVarRefs(r, out)
+			remaining, ok := scanTypeVarRefsDepth(r, out, depth+1)
 			if !ok {
 				return "", false
 			}
