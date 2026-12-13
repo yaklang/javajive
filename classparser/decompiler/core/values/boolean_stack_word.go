@@ -46,7 +46,12 @@ func IsBooleanStackNarrowing(target types.JavaType, value JavaValue) bool {
 // NarrowBooleanStackWord implements JVMS putfield/putstatic/ireturn Z
 // narrowing: retain bit zero. Nonzero is incorrect for words such as 2 or -2.
 // The operand is evaluated once, including any checks or side effects.
+// Preserve a mutable SlotValue forwarding cell lazily so later stack-merge /
+// ternary reconstruction or web rebinding still reaches this consumer.
 func NarrowBooleanStackWord(value JavaValue) JavaValue {
+	if slot, ok := value.(*SlotValue); ok && slot != nil {
+		return &booleanStackView{operand: value, deferred: true}
+	}
 	if view, ok := BooleanStackConsumerView(value); ok {
 		return view
 	}
@@ -162,8 +167,9 @@ func BooleanLocalDefinitionView(value JavaValue) (JavaValue, bool) {
 // Neither a flag nor a closure's alleged capture list establishes this fact.
 // word converts Z to its computational int; the other view narrows I to Z.
 type booleanStackView struct {
-	operand JavaValue
-	word    bool
+	operand  JavaValue
+	word     bool
+	deferred bool
 }
 
 func (v *booleanStackView) Type() types.JavaType {
@@ -186,6 +192,17 @@ func (v *booleanStackView) String(ctx *class_context.ClassContext) string {
 			return ""
 		}
 		defer endValueRender(ctx)
+	}
+	if !v.word && v.deferred {
+		view, ok := BooleanStackConsumerView(v.operand)
+		if !ok {
+			return IncompleteSourceValue(ctx)
+		}
+		text := view.String(ctx)
+		if guard && renderRejected(ctx) {
+			return ""
+		}
+		return finishExpressionRender(ctx, guard, text)
 	}
 	text := v.operand.String(ctx)
 	if guard && renderRejected(ctx) {

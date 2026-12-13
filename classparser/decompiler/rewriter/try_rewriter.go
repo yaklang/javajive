@@ -61,7 +61,54 @@ func (manager *RewriteManager) extractCatchException(body []statements.Statement
 			}
 		}
 	}
+	if throwIdx, cv, ok := stackCarriedMonitorCleanupThrow(body); ok {
+		if t := cv.Type(); t != nil {
+			excType = t
+		}
+		ref := manager.newCatchExceptionRef(excType)
+		cloned := make([]statements.Statement, len(body))
+		copy(cloned, body)
+		throwCopy := *body[throwIdx].(*statements.CustomStatement)
+		throwCopy.ThrownValue = ref
+		cloned[throwIdx] = &throwCopy
+		return ref, cloned
+	}
 	return manager.newCatchExceptionRef(excType), rest
+}
+
+// stackCarriedMonitorCleanupThrow matches a catch body produced by
+// `aload lock; monitorexit; athrow`, where the handler-entry exception stays
+// on the operand stack until ATHROW and is not stored into a local slot first.
+func stackCarriedMonitorCleanupThrow(body []statements.Statement) (int, *values.CustomValue, bool) {
+	if len(body) < 2 {
+		return -1, nil, false
+	}
+	trimmed := finallyWithoutEnd(body)
+	if len(trimmed) != 2 {
+		return -1, nil, false
+	}
+	exit, ok := trimmed[0].(*statements.MiddleStatement)
+	if !ok || exit == nil || exit.Flag != "monitor_exit" {
+		return -1, nil, false
+	}
+	throwSt, ok := trimmed[1].(*statements.CustomStatement)
+	if !ok || throwSt == nil {
+		return -1, nil, false
+	}
+	thrown, ok := throwSt.SourceThrowOperand()
+	if !ok {
+		return -1, nil, false
+	}
+	cv, ok := core.UnpackSoltValue(thrown).(*values.CustomValue)
+	if !ok || cv == nil || cv.Flag != "exception" || !cv.IsSourceCaught() {
+		return -1, nil, false
+	}
+	for i := range body {
+		if body[i] == throwSt {
+			return i, cv, true
+		}
+	}
+	return -1, nil, false
 }
 
 // A synthetic catch entry value has its own identity, independent of any
@@ -73,6 +120,7 @@ func (manager *RewriteManager) newCatchExceptionRef(excType types.JavaType) *val
 	manager.syntheticCatchVarCounter++
 	name := fmt.Sprintf("ex%d", manager.syntheticCatchVarCounter)
 	ref := values.NewJavaRef(nil, nil, excType)
+	ref.VarUid = name
 	ref.CustomValue = values.NewCustomValue(func(funcCtx *class_context.ClassContext) string {
 		return name
 	}, func() types.JavaType {
@@ -94,6 +142,9 @@ func (manager *RewriteManager) newCatchExceptionRef(excType types.JavaType) *val
 func isCatchHandlerBody(body []statements.Statement) bool {
 	if len(body) == 0 {
 		return false
+	}
+	if _, _, ok := stackCarriedMonitorCleanupThrow(body); ok {
+		return true
 	}
 	assign, ok := body[0].(*statements.AssignStatement)
 	if !ok {
@@ -171,6 +222,10 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 				if typ == "Throwable" || typ == "java.lang.Throwable" {
 					cleanupRegion = true
 				}
+			}
+		} else if start.CatchHandler != nil && start.CatchHandler.CatchAll {
+			if ms, ok := start.Statement.(*statements.MiddleStatement); ok && ms.Flag == "monitor_exit" {
+				cleanupRegion = true
 			}
 		}
 	}

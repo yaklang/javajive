@@ -718,6 +718,17 @@ func (d *Decompiler) finishSourceLocalTypes() error {
 				if !preferJoined {
 					solvedType, err := types.ParseDescriptor(solved)
 					preferJoined = err == nil && values.ReferenceTypeDescriptor(joinWebTypes(solvedType, joined, d.FunctionContext.SiblingSuperTypes), d.FunctionContext) != solved
+					if preferJoined && local.web.SatisfiesUpperBounds && len(local.web.UpperClasses) > 0 {
+						if actualName, ok := types.RawClassFQN(joined); ok {
+							for _, upper := range local.web.UpperClasses {
+								upperDot := strings.ReplaceAll(upper, "/", ".")
+								if upperDot != "java.lang.Object" && !types.IsReferenceSubtypeBridged(actualName, upperDot, d.FunctionContext.SiblingSuperTypes) {
+									preferJoined = false
+									break
+								}
+							}
+						}
+					}
 				}
 				if preferJoined && !reflect.DeepEqual(ref.Type().RawType(), joined.RawType()) {
 					changed = true

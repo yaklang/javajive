@@ -303,8 +303,48 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 		return false, fmt.Errorf("unknown caller Exceptions metadata")
 	}
 	provider := c.FuncCtx.InvocationMetadata
-	rawOps, err := c.readOnlyCodeOpcodes(code)
-	if err != nil {
+	type checkedEscapeOp struct {
+		pc       uint16
+		cpIndex  uint16
+		opcode   uint8
+		hasIndex bool
+	}
+	var (
+		opIdx      int
+		first0Op   int
+		first0PC   uint16
+		first1Op   int
+		first1PC   uint16
+		first1Idx  uint16
+		first1Data bool
+		sites      []checkedEscapeOp
+	)
+	if err := core.ScanBytecode(code.Code, func(opcode int, pc uint16, isWide bool, data []byte) bool {
+		if opIdx == 0 {
+			first0Op = opcode
+			first0PC = pc
+		} else if opIdx == 1 {
+			first1Op = opcode
+			first1PC = pc
+			if len(data) >= 2 {
+				first1Idx = uint16(core.Convert2bytesToInt(data[:2]))
+				first1Data = true
+			}
+		}
+		opIdx++
+		switch opcode {
+		case core.OP_ATHROW:
+			sites = append(sites, checkedEscapeOp{pc: pc, opcode: uint8(opcode)})
+		case core.OP_INVOKEVIRTUAL, core.OP_INVOKESTATIC, core.OP_INVOKESPECIAL, core.OP_INVOKEINTERFACE:
+			s := checkedEscapeOp{pc: pc, opcode: uint8(opcode)}
+			if len(data) >= 2 {
+				s.cpIndex = uint16(core.Convert2bytesToInt(data[:2]))
+				s.hasIndex = true
+			}
+			sites = append(sites, s)
+		}
+		return true
+	}); err != nil {
 		return false, err
 	}
 	delegatePC := constructorDelegationPC(body)
@@ -319,12 +359,8 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 	// its exact raw prefix only when complete declaration metadata proves all
 	// checked exceptions are already declared by this caller. The implicit
 	// Java super() still runs first, preserving its effects and failures.
-	ops := rawOps
-	if len(ops) > 0 && ops[0] != nil && ops[0].Instr != nil && ops[0].Instr.OpCode == core.OP_START {
-		ops = ops[1:]
-	}
-	if delegatePC < 0 && len(ops) >= 2 && ops[0] != nil && ops[0].Instr != nil && ops[0].Instr.OpCode == core.OP_ALOAD_0 && ops[0].CurrentOffset == 0 && ops[1] != nil && ops[1].Instr != nil && ops[1].Instr.OpCode == core.OP_INVOKESPECIAL && len(ops[1].Data) >= 2 {
-		member, ok := GetValueFromCP(c.ConstantPool, int(core.Convert2bytesToInt(ops[1].Data[:2]))).(*values.JavaClassMember)
+	if delegatePC < 0 && opIdx >= 2 && first0Op == core.OP_ALOAD_0 && first0PC == 0 && first1Op == core.OP_INVOKESPECIAL && first1Data {
+		member, ok := GetValueFromCP(c.ConstantPool, int(first1Idx)).(*values.JavaClassMember)
 		if ok && member != nil && strings.ReplaceAll(member.Name, ".", "/") == c.obj.GetSupperClassName() && member.Member == "<init>" && member.Description == "()V" {
 			exceptions, complete := exactInvocationExceptions(provider, member.Name, member.Member, member.Description)
 			// Object() is a language-defined no-throws constructor; every
@@ -346,7 +382,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 				}
 			}
 			if complete {
-				delegatePC = int(ops[1].CurrentOffset)
+				delegatePC = int(first1PC)
 			}
 		}
 	}
@@ -359,9 +395,9 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 		}
 	}
 	permittedThrows := map[int]bool{}
-	for _, op := range rawOps {
-		if op != nil && op.Instr != nil && op.Instr.OpCode == core.OP_ATHROW {
-			pc := int(op.CurrentOffset)
+	for _, site := range sites {
+		if int(site.opcode) == core.OP_ATHROW {
+			pc := int(site.pc)
 			if name := thrownTypes[pc]; name != "" {
 				permitted := originalExceptionUnchecked(name, provider)
 				for _, allowed := range declared {
@@ -372,31 +408,23 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 		}
 	}
 	absorbing := typedAbsorbingHandlers(body, permittedThrows)
-	for _, op := range rawOps {
-		if op == nil || op.Instr == nil {
-			continue
-		}
+	for _, site := range sites {
 		var exceptions []string
 		invocationAllowed := declared
 		needsDelegateSourceThrows := false
-		if op.Instr.OpCode == core.OP_ATHROW {
+		if int(site.opcode) == core.OP_ATHROW {
 			// An invocation is not required for a checked object to escape.
 			// Pair the typed operand with the actual decoded ATHROW PC.
-			if exception := thrownTypes[int(op.CurrentOffset)]; exception != "" {
+			if exception := thrownTypes[int(site.pc)]; exception != "" {
 				exceptions = []string{exception}
 			} else {
 				continue
 			}
 		} else {
-			switch op.Instr.OpCode {
-			case core.OP_INVOKEVIRTUAL, core.OP_INVOKESTATIC, core.OP_INVOKESPECIAL, core.OP_INVOKEINTERFACE:
-			default:
-				continue
-			}
-			if len(op.Data) < 2 {
+			if !site.hasIndex {
 				return false, fmt.Errorf("truncated invoke witness")
 			}
-			member, ok := GetValueFromCP(c.ConstantPool, int(core.Convert2bytesToInt(op.Data[:2]))).(*values.JavaClassMember)
+			member, ok := GetValueFromCP(c.ConstantPool, int(site.cpIndex)).(*values.JavaClassMember)
 			if !ok || member == nil {
 				return false, fmt.Errorf("missing invoke member")
 			}
@@ -405,7 +433,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 			if !known {
 				continue
 			}
-			if functional != nil && int(op.CurrentOffset) == functional.call.OriginPC {
+			if functional != nil && int(site.pc) == functional.call.OriginPC {
 				if !functional.fresh() {
 					return false, fmt.Errorf("stale generic functional throws proof")
 				}
@@ -416,8 +444,8 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 				// concrete coverage, including when finite NEW inference is unknown.
 				needsDelegateSourceThrows = true
 			}
-			if sourcePlan != nil && sourcePlan.delegate != nil && int(op.CurrentOffset) == sourcePlan.pc {
-				receipt, admission := c.constructorInvocationThrowsAdmission(code, method, member, int(op.CurrentOffset), sourcePlan)
+			if sourcePlan != nil && sourcePlan.delegate != nil && int(site.pc) == sourcePlan.pc {
+				receipt, admission := c.constructorInvocationThrowsAdmission(code, method, member, int(site.pc), sourcePlan)
 				switch admission {
 				case constructorThrowsRefused:
 					return false, fmt.Errorf("generic constructor invocation lacks original source throws binding")
@@ -427,7 +455,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 				}
 				needsDelegateSourceThrows = true
 			} else if ordinary != nil && member.Member == "<init>" {
-				receipt, admission := ordinary.admit(member, int(op.CurrentOffset))
+				receipt, admission := ordinary.admit(member, int(site.pc))
 				switch admission {
 				case constructorThrowsRefused:
 					return false, fmt.Errorf("ordinary constructor invocation lacks original source throws binding")
@@ -454,7 +482,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 					return false, fmt.Errorf("constructor delegation requires original source throws metadata")
 				}
 				invocationAllowed = concrete
-				if sourcePlan != nil && int(op.CurrentOffset) == sourcePlan.pc {
+				if sourcePlan != nil && int(site.pc) == sourcePlan.pc {
 					if projected, proved := c.constructorCheckedSuperSource(sourcePlan, method); proved {
 						invocationAllowed = projected
 					}
@@ -469,7 +497,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 				continue
 			}
 			for _, entry := range code.ExceptionTable {
-				if entry == nil || entry.CatchType == 0 || op.CurrentOffset < entry.StartPc || op.CurrentOffset >= entry.EndPc || !absorbing[int(entry.HandlerPc)] {
+				if entry == nil || entry.CatchType == 0 || site.pc < entry.StartPc || site.pc >= entry.EndPc || !absorbing[int(entry.HandlerPc)] {
 					continue
 				}
 				catch, ok := GetValueFromCP(c.ConstantPool, int(entry.CatchType)).(*values.JavaClassValue)
@@ -484,13 +512,13 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 			if !covered {
 				name, _ := c.obj.getUtf8(method.NameIndex)
 				if name == "<init>" {
-					if sourcePlan != nil && sourcePlan.bridgeNames[int(op.CurrentOffset)] != "" {
+					if sourcePlan != nil && sourcePlan.bridgeNames[int(site.pc)] != "" {
 						continue
 					}
-					retainedPrefixOrder := c.options.RetainUnprovedSource && sourcePlan != nil && int(op.CurrentOffset) < delegatePC &&
+					retainedPrefixOrder := c.options.RetainUnprovedSource && sourcePlan != nil && int(site.pc) < delegatePC &&
 						(sourcePlan.omitExplicitSuper || sourcePlan.emitPrefixAfterSuper || sourcePlan.carrier != "")
-					if !retainedPrefixOrder && (delegatePC < 0 || int(op.CurrentOffset) <= delegatePC) {
-						if c.options.RetainUnprovedSource && delegatePC >= 0 && int(op.CurrentOffset) == delegatePC {
+					if !retainedPrefixOrder && (delegatePC < 0 || int(site.pc) <= delegatePC) {
+						if c.options.RetainUnprovedSource && delegatePC >= 0 && int(site.pc) == delegatePC {
 							continue
 						}
 						// Java requires this/super (including its argument effects)

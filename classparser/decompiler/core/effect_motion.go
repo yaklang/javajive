@@ -1354,7 +1354,7 @@ func isProvableNull(value values.JavaValue) bool {
 		}
 		switch v := value.(type) {
 		case *values.JavaLiteral:
-			return v != nil && (v.Data == nil || v.Data == "null")
+			return v != nil && (values.IsNullLiteral(v) || (v.Data == nil && v.Units == nil))
 		case *values.CastExpression:
 			if v == nil {
 				return false

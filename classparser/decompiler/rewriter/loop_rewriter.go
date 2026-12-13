@@ -1622,7 +1622,28 @@ func searchCircleEndNodeInBody(circleNode *core.Node, loopStart *core.Node, elem
 	if len(continuations) == 1 {
 		return continuations[0]
 	}
-	return commonLoopExit(continuations)
+	common := commonLoopExit(continuations)
+	if reducible && common != nil && utils.IsDominate(domTree, common, circleNode) {
+		// An enclosing loop header dominates this loop and can never serve as
+		// its normal break target. Exclude private arms whose only exit resumes
+		// that enclosing loop so the real post-loop continuation stays visible.
+		var normal []*core.Node
+		for _, out := range continuations {
+			if exclusiveEnclosingTransferBranchWithLive(out, circleNode, domTree, live) {
+				continue
+			}
+			normal = append(normal, out)
+		}
+		if len(normal) == 1 {
+			return normal[0]
+		}
+		if len(normal) > 1 && len(normal) < len(continuations) {
+			if refined := commonLoopExit(normal); refined != nil && !utils.IsDominate(domTree, refined, circleNode) {
+				return refined
+			}
+		}
+	}
+	return common
 }
 
 // Shared handler entries describe split protected intervals, not one lexical

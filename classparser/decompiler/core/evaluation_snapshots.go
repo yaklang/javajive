@@ -127,6 +127,19 @@ func (d *Decompiler) snapshotDynamicResult(op *OpCode, sim StackSimulation, valu
 		name, _ := types.RawClassFQN(value.Type())
 		return &values.CastExpression{Value: typed, TargetType: types.NewJavaClass(name), Binding: true, OriginPC: int(op.CurrentOffset)}
 	}
+	if d.canInlineImmediateAssertionConcat(op, value) {
+		for _, snapshot := range d.evaluationSnapshots[op] {
+			if !snapshot.Operand {
+				continue
+			}
+			source := snapshot.Value
+			ref := snapshot.Ref
+			ref.StackVar = source
+			ref.MarkOriginalDynamicOperandInline(int(op.CurrentOffset), source)
+		}
+		delete(d.evaluationSnapshots, op)
+		return value
+	}
 	d.preserveEarlierLambdaCaptureOperands(op, sim, value)
 	ref := sim.NewVar(value)
 	// This source temporary is the actual eager factory result, not a JVM
@@ -138,6 +151,68 @@ func (d *Decompiler) snapshotDynamicResult(op *OpCode, sim StackSimulation, valu
 	d.disFoldRef = append(d.disFoldRef, ref)
 	d.evaluationSnapshots[op] = append(d.evaluationSnapshots[op], EvaluationSnapshot{Ref: ref, Value: value, OriginPC: int(op.CurrentOffset)})
 	return ref
+}
+
+// canInlineImmediateAssertionConcat keeps a StringConcatFactory expression
+// inline when its sole adjacent consumer is `invokespecial AssertionError.<init>(Object)`
+// immediately followed by `athrow`. Inlining preserves left-to-right operand
+// evaluation order while allowing source assertion reconstruction to eliminate
+// synthetic `$assertionsDisabled` declarations on Java 9+ classfiles.
+func (d *Decompiler) canInlineImmediateAssertionConcat(op *OpCode, value values.JavaValue) bool {
+	cv, ok := value.(*values.CustomValue)
+	if !ok || cv == nil || cv.Flag != "concat" || !cv.CapturesKnown || d == nil || d.constantPoolGetter == nil ||
+		op == nil || op.Instr == nil || op.Instr.OpCode != OP_INVOKEDYNAMIC {
+		return false
+	}
+	if len(op.Target) != 1 {
+		return false
+	}
+	next := op.Target[0]
+	if next == nil || next.Instr == nil || next.Instr.OpCode != OP_INVOKESPECIAL ||
+		len(next.Source) != 1 || next.Source[0] != op ||
+		int(next.CurrentOffset) != int(op.CurrentOffset)+1+len(op.Data) ||
+		!sameIntSlice(d.handlersAt(op), d.handlersAt(next)) || len(next.Data) < 2 {
+		return false
+	}
+	if len(next.Target) != 1 {
+		return false
+	}
+	throwOp := next.Target[0]
+	if throwOp == nil || throwOp.Instr == nil || throwOp.Instr.OpCode != OP_ATHROW ||
+		len(throwOp.Source) != 1 || throwOp.Source[0] != next {
+		return false
+	}
+	member, ok := d.constantPoolGetter(int(Convert2bytesToInt(next.Data))).(*values.JavaClassMember)
+	if !ok || member == nil || normalizeJavaClassName(member.Name) != "java/lang/AssertionError" ||
+		member.Member != "<init>" || member.Description != "(Ljava/lang/Object;)V" {
+		return false
+	}
+	snapshots := d.evaluationSnapshots[op]
+	allPure := true
+	for _, snapshot := range snapshots {
+		if !snapshot.Operand || snapshot.Ref == nil || snapshot.OriginPC != int(op.CurrentOffset) || snapshot.Value == nil {
+			return false
+		}
+		if snapshot.ExpectedType != nil {
+			if wantP, ok := snapshot.ExpectedType.RawType().(*types.JavaPrimer); ok && wantP != nil && wantP.Name != types.JavaString {
+				valType := snapshot.Value.Type()
+				if valType == nil || valType.IsArray() {
+					return false
+				}
+				gotP, ok := valType.RawType().(*types.JavaPrimer)
+				if !ok || gotP == nil || gotP.Name != wantP.Name {
+					return false
+				}
+			}
+		}
+		if !values.IsPure(snapshot.Value) {
+			allPure = false
+		}
+	}
+	if len(snapshots) > 1 && !allPure {
+		return false
+	}
+	return true
 }
 
 // canInlineImmediateMethodRef keeps a method reference as a poly expression

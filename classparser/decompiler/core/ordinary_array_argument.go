@@ -90,6 +90,49 @@ func (d *Decompiler) ordinaryInvocationArraySourceView(call *values.FunctionCall
 	return found == 1
 }
 
+// genericStaticVarargsArraySourceView proves a unique static varargs method
+// whose final parameter is a 1-D reference array (for example Arrays.asList).
+// Unlike ordinaryInvocationArraySourceView, the declaration may be generic:
+// branchArrayKeepsArgumentView separately proves the synthetic DUP local has
+// the exact same concrete array type as its allocation, so inlining preserves
+// type inference and overload resolution identically.
+func (d *Decompiler) genericStaticVarargsArraySourceView(call *values.FunctionCallExpression, invoke *OpCode) bool {
+	if d == nil || d.FunctionContext == nil || d.FunctionContext.InvocationMetadata == nil || call == nil ||
+		!call.IsStatic || call.Kind != values.InvokeStatic || call.IsSpecialInvoke || !call.HasOriginPC ||
+		call.FunctionName == "<init>" || call.FunctionName == "<clinit>" || call.FuncType == nil ||
+		len(call.Arguments) == 0 || len(call.Arguments) > 128 || len(call.Descriptor) > 8192 || len(call.ClassName) > 65535 ||
+		invoke == nil || invoke.Instr == nil || invoke.Instr.OpCode != OP_INVOKESTATIC ||
+		int(invoke.CurrentOffset) != call.OriginPC || !sameBranchArrayInvocation(d.invokeFuncCall[invoke], call) ||
+		!d.delegationArrayCallOperands(call, invoke) {
+		return false
+	}
+	if d.Work != nil && (d.Work.CheckAlloc(int64(len(call.Descriptor)+len(call.ClassName)+len(call.Arguments)+1)*64) != nil ||
+		d.Work.Charge(workbudget.CounterGraphScans, int64(len(call.Descriptor))+1) != nil) {
+		return false
+	}
+	params, result, err := callbinding.Descriptor(call.Descriptor)
+	if err != nil || len(params) != len(call.Arguments) || len(params) != len(call.FuncType.ParamTypes) {
+		return false
+	}
+	lastParam := params[len(params)-1]
+	if !strings.HasPrefix(lastParam, "[L") || !strings.HasSuffix(lastParam, ";") {
+		return false
+	}
+	ctx := d.FunctionContext
+	for i, param := range call.FuncType.ParamTypes {
+		if descriptor, known := values.SourceTypeErasure(param, ctx); !known || descriptor != params[i] {
+			return false
+		}
+	}
+	if descriptor, known := values.SourceTypeErasure(call.FuncType.ReturnType, ctx); !known || descriptor != result {
+		return false
+	}
+	owner := strings.ReplaceAll(call.ClassName, ".", "/")
+	family, err := callbinding.FamilyOf(callbinding.Witness{Owner: owner, Name: call.FunctionName, Desc: call.Descriptor}, ctx.InvocationMetadata)
+	return err == nil && family.Complete && family.Proof == callbinding.Unique &&
+		family.Target != nil && family.Target.Static && family.Target.Varargs && !family.Target.Bridge
+}
+
 // Reopen the entire original allocation/fill/use packet before bypassing the
 // general DUP prohibition. Removed initializer stores are the only extra uses;
 // no source local, publication, extra call, changed effect window or alternate
@@ -100,7 +143,7 @@ func (d *Decompiler) ordinaryInvocationArrayPacket(call *values.FunctionCallExpr
 		return false
 	}
 	allocation, invoke := d.opcodeAtOffset(array.OriginPC), d.opcodeAtOffset(call.OriginPC)
-	if !d.ordinaryInvocationArraySourceView(call, invoke) || allocation == nil || len(allocation.Target) != 1 ||
+	if (!d.ordinaryInvocationArraySourceView(call, invoke) && !d.genericStaticVarargsArraySourceView(call, invoke)) || allocation == nil || len(allocation.Target) != 1 ||
 		!d.privateCompletedArrayAtUse(array, ref, allocation.Target[0], invoke, 0, map[*values.NewExpression]bool{}, 0) {
 		return false
 	}

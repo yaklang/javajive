@@ -22,3 +22,11 @@ func (d *Decompiler) isInitializedAllocationAtDup(allocation *values.NewExpressi
 	}
 	return initializer != nil && initializer.CurrentOffset < dup.CurrentOffset && branchArraySinglePath(d, initializer, dup)
 }
+
+func (d *Decompiler) isPendingStackMergeSlot(value values.JavaValue) bool {
+	if d == nil || len(d.pendingStackMergeSlots) == 0 {
+		return false
+	}
+	slot, ok := value.(*values.SlotValue)
+	return ok && slot != nil && d.pendingStackMergeSlots[slot]
+}

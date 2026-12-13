@@ -482,6 +482,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	// Set.List() iterates a Go map; the next block picks endNodes[:1] as the switch merge point, so an
 	// unsorted order makes merge-node selection (and the whole post-switch structuring) non-deterministic.
 	endNodes = sortNodesByID(utils2.NewSet[*core.Node](endNodes).List())
+	domJoins := endNodes
 	if len(endNodes) > 1 {
 		// Multiple joins can be a normal case continuation followed by the
 		// enclosing loop step. Allocation IDs are unrelated to that order.
@@ -505,6 +506,12 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		def != nil && countOtherCasesExitingTo(manager, node, def, startNodes) >= 2
 	sharedTail := mergeNode != nil && def != nil && (promoteDefault || !manager.ownsNode(node, def)) &&
 		countOtherCasesExitingTo(manager, node, mergeNode, startNodes) >= 2 && switchTailReaches(manager, node, mergeNode, def)
+	if !sharedTail && encodeSwitchSharedInternalRegions(manager, node, startNodes, def, promoteDefault, domJoins) {
+		node.SwitchHasProvedMerge = true
+		node.MergeNode = nil
+		node.SwitchPrepared = true
+		return nil
+	}
 	if sharedTail {
 		// The default skips the shared tail. Give this bypass its own lexical
 		// destination before detaching the ordinary case-to-tail edges.
@@ -989,6 +996,20 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 			caseItems = append(caseItems, caseItem)
 			continue
 		}
+		if region := switchForwardRegionForExit(manager, node, startNode); region != nil {
+			transfer := statements.NewSourceTransferStatement("break", region.label)
+			caseItem.Body = []statements.Statement{transfer}
+			caseExits := []*core.Node{startNode}
+			endNodes = append(endNodes, startNode)
+			bodyNodes = append(bodyNodes, &core.Node{
+				Statement:    transfer,
+				Next:         []*core.Node{startNode},
+				EncodedJumps: map[*core.Node]bool{startNode: true},
+			})
+			caseExitsMap[caseItem] = caseExits
+			caseItems = append(caseItems, caseItem)
+			continue
+		}
 		if caseItem.IsDefault {
 			switchNode.RemoveNext(startNode)
 		}
@@ -1257,4 +1278,134 @@ func switchCaseNodes(data []any, node *core.Node) (*omap.OrderedMap[switchLabel,
 		add(switchLabel{Default: true}, def.Index)
 	}
 	return cases, invalid
+}
+
+func switchForwardRegionForExit(manager *RewriteManager, owner, exit *core.Node) *forwardRegion {
+	if manager == nil || owner == nil || exit == nil {
+		return nil
+	}
+	for _, r := range manager.forwardRegions[owner] {
+		if r != nil && r.exit == exit {
+			return r
+		}
+	}
+	return nil
+}
+
+// encodeSwitchSharedInternalRegions handles switches where two or more case
+// bodies branch into a shared switch-dominated internal tail (not itself a
+// case entry, e.g. a single-lookupswitch string switch when two labels share a
+// body) while other cases exit directly to an outer continuation or a shared
+// default body. Leaving such an internal join unencoded lets SwitchRewriter1
+// rewrite its exit into a bare `break`, while SwitchRewriter leaves the
+// unowned join outside the switch (emitting `break` outside switch and
+// silently corrupting fall-through). Encoding the internal shared tail(s),
+// shared default (when promoted), and outer continuation as nested
+// forwardRegions preserves exact semantics through finishForwardRegion.
+func encodeSwitchSharedInternalRegions(
+	manager *RewriteManager,
+	owner *core.Node,
+	startNodes []*core.Node,
+	def *core.Node,
+	promoteDefault bool,
+	domJoins []*core.Node,
+) bool {
+	if manager == nil || owner == nil || len(domJoins) == 0 || len(domJoins) > 8 {
+		return false
+	}
+	var outerExit *core.Node
+	if ext := externalSharedSwitchContinuation(manager, owner, startNodes); ext != nil {
+		outerExit = ext
+	} else if len(domJoins) >= 2 {
+		// Find a unique dominated join reachable from all other dominated joins
+		// that does not reach any of them.
+		for _, cand := range domJoins {
+			if cand == nil || cand.IsCircle || cand.IsInCircle || cand.IsCatchStart {
+				continue
+			}
+			ok := true
+			for _, other := range domJoins {
+				if other == cand {
+					continue
+				}
+				if !switchTailReaches(manager, owner, other, cand) || switchTailReaches(manager, owner, cand, other) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				if outerExit != nil {
+					return false
+				}
+				outerExit = cand
+			}
+		}
+	}
+	if outerExit == nil {
+		return false
+	}
+	var innerTails []*core.Node
+	for _, t := range domJoins {
+		if t == nil || t == outerExit {
+			continue
+		}
+		if t == def || t.IsCircle || t.IsInCircle || t.IsCatchStart {
+			return false
+		}
+		if countOtherCasesExitingTo(manager, owner, t, startNodes) < 2 {
+			return false
+		}
+		if !switchTailReaches(manager, owner, t, outerExit) {
+			return false
+		}
+		innerTails = append(innerTails, t)
+	}
+	if len(innerTails) == 0 {
+		return false
+	}
+	if promoteDefault && def != nil && def != outerExit && manager.ownsNode(owner, def) {
+		if def.IsCircle || def.IsInCircle || def.IsCatchStart {
+			return false
+		}
+		innerTails = append(innerTails, def)
+	}
+	// Reject cycles between competing inner tails.
+	for i := 0; i < len(innerTails); i++ {
+		for j := i + 1; j < len(innerTails); j++ {
+			if switchTailReaches(manager, owner, innerTails[i], innerTails[j]) &&
+				switchTailReaches(manager, owner, innerTails[j], innerTails[i]) {
+				return false
+			}
+		}
+	}
+	regions := make([]*forwardRegion, 0, len(innerTails)+1)
+	for _, t := range innerTails {
+		reg := switchForwardRegionForExit(manager, owner, t)
+		if reg == nil {
+			reg = manager.insertForwardRegion(owner, &forwardRegion{exit: t, label: manager.NewLoopLabel()})
+		}
+		regions = append(regions, reg)
+	}
+	outerReg := switchForwardRegionForExit(manager, owner, outerExit)
+	if outerReg == nil {
+		outerReg = manager.insertForwardRegion(owner, &forwardRegion{exit: outerExit, label: manager.NewLoopLabel()})
+	}
+	regions = append(regions, outerReg)
+
+	for _, reg := range regions {
+		target := reg.exit
+		for _, src := range slices.Clone(target.Source) {
+			if src == owner || !manager.ownsNode(owner, src) || encodedJumpTo(src, target) {
+				continue
+			}
+			if src == target || manager.ownsNode(target, src) {
+				continue
+			}
+			jump := manager.NewNode(statements.NewSourceTransferStatement("break", reg.label))
+			jump.AddNext(target)
+			jump.EncodedJumps = map[*core.Node]bool{target: true}
+			replaceNextInPlace(src, target, jump)
+		}
+	}
+	return true
 }

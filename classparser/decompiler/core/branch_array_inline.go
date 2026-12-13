@@ -131,7 +131,7 @@ func (d *Decompiler) RegisterNestedBranchArrayCalls() {
 					call = n.ConstructorCall
 				}
 				pending = append(pending, discovery{call, true})
-			} else if call != nil && d.ordinaryInvocationArraySourceView(call, op) {
+			} else if call != nil && (d.ordinaryInvocationArraySourceView(call, op) || d.genericStaticVarargsArraySourceView(call, op)) {
 				// Each ordinary call proves its own fixed source formals. This
 				// seed does not grant those formals to a nested invocation.
 				pending = append(pending, discovery{call, true})
@@ -182,7 +182,7 @@ func (d *Decompiler) RegisterNestedBranchArrayCalls() {
 		if n, ok := v.(*values.NewExpression); ok && n != nil && n.ConstructorCall != nil {
 			pending = append(pending, discovery{n.ConstructorCall, item.constructorOnly})
 		}
-		if call, ok := v.(*values.FunctionCallExpression); ok && call != nil && !seenCalls[call] && (!item.constructorOnly || call.IsSpecialInvoke && call.FunctionName == "<init>" || d.ordinaryInvocationArraySourceView(call, d.opcodeAtOffset(call.OriginPC))) {
+		if call, ok := v.(*values.FunctionCallExpression); ok && call != nil && !seenCalls[call] && (!item.constructorOnly || call.IsSpecialInvoke && call.FunctionName == "<init>" || d.ordinaryInvocationArraySourceView(call, d.opcodeAtOffset(call.OriginPC)) || d.genericStaticVarargsArraySourceView(call, d.opcodeAtOffset(call.OriginPC))) {
 			seenCalls[call] = true
 			original := d.opcodeAtOffset(call.OriginPC)
 			if original == nil || !sameBranchArrayInvocation(d.invokeFuncCall[original], call) {

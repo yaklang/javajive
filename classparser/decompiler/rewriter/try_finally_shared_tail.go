@@ -84,6 +84,7 @@ func FinallyConsumesSharedReturn(tr *statements.TryCatchStatement, tail *stateme
 // or a call/field access that might be evaluated again. Preserve literal type,
 // UTF-16 units and floating-point bits instead of comparing rendered text.
 func sameSharedReturnLiteral(a, b values.JavaValue) bool {
+	a, b = plainTryValue(a), plainTryValue(b)
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}

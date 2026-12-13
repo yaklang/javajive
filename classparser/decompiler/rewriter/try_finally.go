@@ -236,6 +236,7 @@ func (p *finallyProof) block(input []statements.Statement, mustExit bool, covere
 			end = len(body)
 		}
 	}
+	var exitingTransfer *statements.CustomStatement
 	if end > 0 {
 		terminal, _ := body[end-1].(*statements.ReturnStatement)
 		if terminal != nil {
@@ -244,6 +245,19 @@ func (p *finallyProof) block(input []statements.Statement, mustExit bool, covere
 				return nil, false, false
 			}
 			end--
+		} else if transfer, ok := body[end-1].(*statements.CustomStatement); ok && transfer != nil {
+			// A sealed break/continue targeting an enclosing loop or switch
+			// outside this try-finally exits the region just like a return, so
+			// its duplicated cleanup copy precedes the jump outside protected PCs.
+			// Inner-loop transfers remain inside the region and cannot discharge
+			// cleanup.
+			if kind, label, proved := transfer.SourceTransferProtocol(); proved && (kind == "break" || kind == "continue") {
+				exitsRegion := (label == "" && p.loopDepth == 0) || (label != "" && !slices.Contains(p.loopLabels, label))
+				if exitsRegion {
+					exitingTransfer = transfer
+					end--
+				}
+			}
 		}
 	}
 	if len(p.cleanup) > 0 && end >= len(p.cleanup) {
@@ -259,27 +273,30 @@ func (p *finallyProof) block(input []statements.Statement, mustExit bool, covere
 			}
 		}
 		if matched {
-			if !mustExit && ret == nil {
+			abruptExit := ret != nil || exitingTransfer != nil
+			if !mustExit && !abruptExit {
 				return nil, false, false // cleanup cannot precede a continuation
 			}
-			// A return exits this region even when nested in a loop whose
-			// other paths keep executing inside it. Its inert operand and
-			// original cleanup copy were proved above. A loop break/back edge
-			// alone cannot acquire this permission.
+			// A return or enclosing-loop break/continue exits this region even
+			// when nested inside an inner branch whose siblings keep executing
+			// inside it. An inner loop break/back edge alone cannot acquire this
+			// permission.
 			prefix, exits, ok := p.block(body[:end-len(p.cleanup)], false, covered)
 			if !ok || exits {
 				return nil, false, false
 			}
 			if ret != nil {
 				prefix = append(prefix, ret)
+			} else if exitingTransfer != nil {
+				prefix = append(prefix, exitingTransfer)
 			}
-			if ret == nil && !liftedContinuation {
+			if !abruptExit && !liftedContinuation {
 				p.normalWithoutContinuation = true
 			}
-			return prefix, ret != nil, true
+			return prefix, abruptExit, true
 		}
 	}
-	if ret != nil {
+	if ret != nil || exitingTransfer != nil {
 		return nil, false, false // normal exit without its proven cleanup copy
 	}
 	var out []statements.Statement
@@ -745,7 +762,7 @@ func (p *finallyCleanupComparison) statement(rows []core.HandlerRange, a, b stat
 			return false
 		}
 		self, sok := plainTryValue(lhs.Object).(*values.JavaRef)
-		return sok && self != nil && self.IsThis && sameTryLocal(rhs.Object, self) && sameFinallyStableValue(x.JavaValue, y.JavaValue, excluded, 0)
+		return sok && self != nil && sameFinallyStableValue(self, rhs.Object, excluded, 0) && sameFinallyStableValue(x.JavaValue, y.JavaValue, excluded, 0)
 	case *statements.IfStatement:
 		y, ok := b.(*statements.IfStatement)
 		if !ok || x == nil || y == nil || !(sameFinallyStableValue(x.Condition, y.Condition, excluded, 0) || sameFinallyEffectValue(rows, x.Condition, y.Condition, excluded, depth)) {

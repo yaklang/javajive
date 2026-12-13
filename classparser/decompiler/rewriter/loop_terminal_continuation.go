@@ -159,6 +159,128 @@ func exclusiveTerminalRegionWithLive(entry, owner *core.Node, dom map[*core.Node
 	return true
 }
 
+// exclusiveEnclosingTransferBranchWithLive reports whether entry is a private
+// single-entry region owned by owner whose every path terminates either at an
+// enclosing loop header dominating owner (e.g. a partitioned outer-loop step
+// feeding `continue LOOP_outer`) or at a method exit, without re-entering owner
+// or escaping to an unrelated continuation. Used only when commonLoopExit
+// otherwise collapses onto an enclosing loop header, which can never serve as
+// owner's normal break target.
+func exclusiveEnclosingTransferBranchWithLive(entry, owner *core.Node, dom map[*core.Node][]*core.Node, live func(*core.Node) bool) bool {
+	if entry == nil || owner == nil {
+		return false
+	}
+	if live == nil {
+		liveSet := domLiveSet(dom)
+		live = func(n *core.Node) bool {
+			_, ok := liveSet[n]
+			return ok
+		}
+	}
+	incoming := 0
+	for _, source := range entry.Source {
+		if live(source) {
+			incoming++
+		}
+	}
+	if incoming > 1 {
+		return false
+	}
+	isEnclosingHeader := func(n *core.Node) bool {
+		if n == nil || n == owner {
+			return false
+		}
+		_, loop := n.Statement.(*statements.DoWhileStatement)
+		return loop && utils.IsDominate(dom, n, owner)
+	}
+	if isEnclosingHeader(entry) {
+		return true
+	}
+	sawEnclosing := false
+	state := map[*core.Node]uint8{}
+	var visit func(*core.Node) bool
+	visit = func(n *core.Node) bool {
+		if n == nil || n == owner || len(state) > 512 {
+			return false
+		}
+		if isEnclosingHeader(n) {
+			sawEnclosing = true
+			return true
+		}
+		for target, abrupt := range n.EncodedJumps {
+			if abrupt && target == owner {
+				return false
+			}
+		}
+		if n.IsJmp {
+			succ := loopAnalysisSuccessors(n)
+			if len(succ) == 0 {
+				return false
+			}
+			allEnclosing := true
+			for _, target := range succ {
+				if target == owner {
+					return false
+				}
+				if !isEnclosingHeader(target) {
+					allEnclosing = false
+				}
+			}
+			if allEnclosing {
+				sawEnclosing = true
+				state[n] = 2
+				return true
+			}
+			return false
+		}
+		if state[n] != 0 {
+			if state[n] == 2 {
+				return true
+			}
+			_, nested := n.Statement.(*statements.DoWhileStatement)
+			return nested && n != entry
+		}
+		state[n] = 1
+		terminal := statementIsTerminal(n.Statement)
+		if loop, ok := n.Statement.(*statements.DoWhileStatement); ok && len(loop.Body) == 0 {
+			terminal = false
+		}
+		if !terminal {
+			next := loopAnalysisSuccessors(n)
+			if len(next) == 0 {
+				return false
+			}
+			for _, target := range next {
+				if !visit(target) {
+					return false
+				}
+			}
+		}
+		state[n] = 2
+		return true
+	}
+	if !visit(entry) || !sawEnclosing {
+		return false
+	}
+	for n := range state {
+		if n == entry {
+			continue
+		}
+		if len(n.Source) == 0 {
+			return false
+		}
+		for _, source := range n.Source {
+			if state[source] != 0 {
+				continue
+			}
+			if live(source) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Changing a terminal header's role is necessary only when an alternative
 // resumes an enclosing loop. Ordinary loops keep their canonical header exit;
 // turning every final return into an inline arm needlessly changes variable

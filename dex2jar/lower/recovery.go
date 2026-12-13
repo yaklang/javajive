@@ -257,6 +257,11 @@ func addShellInterfaces(class *model.Class, builder *classfilebuilder.Class) err
 func addShellFields(file *model.File, class *model.Class, builder *classfilebuilder.Class, metadata bool, recoveries *[]Recovery) (bool, error) {
 	seen := make(map[string]bool)
 	stubInitializer := false
+	var (
+		clinitChecked bool
+		clinitDecoded bool
+		clinitWrites  map[string]bool
+	)
 	addFields := func(fields []model.EncodedField, isStatic bool) error {
 		for index := range fields {
 			field := &fields[index]
@@ -285,10 +290,24 @@ func addShellFields(file *model.File, class *model.Class, builder *classfilebuil
 				return classDiagnostic(file, class, "class recovery field", fmt.Errorf("field %q: %w", field.Field.Name, err))
 			}
 			member := builder.AddField(access, field.Field.Name, field.Field.Type)
-			if isStatic && index < len(class.StaticValues) {
-				if valueErr := applyStaticValue(file, class, field, member, builder, class.StaticValues[index]); valueErr != nil {
+			hasVal := isStatic && index < len(class.StaticValues)
+			valueFailed := false
+			var staticVal model.EncodedValue
+			if hasVal {
+				staticVal = class.StaticValues[index]
+				if valueErr := applyStaticValue(file, class, field, member, builder, staticVal); valueErr != nil {
+					valueFailed = true
 					stubInitializer = true
 					*recoveries = append(*recoveries, Recovery{Code: "field.initializer_stubbed", Action: "stub_initializer", Scope: "field", Member: field.Field.Name, Descriptor: field.Field.Type, Feature: "static-initializer", Message: valueErr.Error()})
+				}
+			}
+			if isStatic && !valueFailed && needsDefaultZeroStaticConstant(field, hasVal, staticVal) {
+				if !clinitChecked {
+					clinitWrites, clinitDecoded = clinitWrittenStaticFields(file, class)
+					clinitChecked = true
+				}
+				if clinitDecoded && !clinitWrites[key] {
+					applyDefaultZeroStaticConstant(field, member, builder)
 				}
 			}
 			if !metadata {

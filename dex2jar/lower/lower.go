@@ -455,6 +455,11 @@ func addFields(file *model.File, class *model.Class, hierarchy map[string]*model
 			}
 		}
 	}
+	var (
+		clinitChecked bool
+		clinitDecoded bool
+		clinitWrites  map[string]bool
+	)
 	for index := range entries {
 		entry := entries[index]
 		field := entry.field
@@ -489,6 +494,15 @@ func addFields(file *model.File, class *model.Class, hierarchy map[string]*model
 		if entry.isStatic && entry.hasStaticVal {
 			if err := applyStaticValue(file, class, &entries[index].field, member, builder, entry.staticVal); err != nil {
 				return err
+			}
+		}
+		if entry.isStatic && needsDefaultZeroStaticConstant(&entries[index].field, entry.hasStaticVal, entry.staticVal) {
+			if !clinitChecked {
+				clinitWrites, clinitDecoded = clinitWrittenStaticFields(file, class)
+				clinitChecked = true
+			}
+			if clinitDecoded && !clinitWrites[key] {
+				applyDefaultZeroStaticConstant(&entries[index].field, member, builder)
 			}
 		}
 		if annotations := fieldAnnotationsOf(class, field.FieldIndex); len(annotations) > 0 {
@@ -722,6 +736,82 @@ func applyStaticValue(file *model.File, class *model.Class, field *model.Encoded
 		return classDiagnostic(file, class, "static-value", fmt.Errorf("field %q has unsupported initializer kind %#x", field.Field.Name, value.Type))
 	}
 	return nil
+}
+
+// needsDefaultZeroStaticConstant reports whether a static final primitive field
+// has no emitted ConstantValue yet because DEX omitted a trailing zero entry in
+// static_values_off or applyStaticValue skipped an explicit 0/false entry.
+func needsDefaultZeroStaticConstant(field *model.EncodedField, hasStaticVal bool, value model.EncodedValue) bool {
+	if field == nil || field.AccessFlags&(dexStatic|dexFinal) != dexStatic|dexFinal {
+		return false
+	}
+	switch field.Field.Type {
+	case "Z", "B", "C", "S", "I", "J", "F", "D":
+	default:
+		return false
+	}
+	if !hasStaticVal {
+		return true
+	}
+	switch value.Type {
+	case model.ValueBoolean:
+		return !value.Boolean
+	case model.ValueByte, model.ValueShort, model.ValueChar, model.ValueInt:
+		return value.Signed == 0 && value.Unsigned == 0
+	default:
+		return false
+	}
+}
+
+func applyDefaultZeroStaticConstant(field *model.EncodedField, member *classfilebuilder.Field, builder *classfilebuilder.Class) {
+	switch field.Field.Type {
+	case "J":
+		builder.SetConstantLong(member, 0)
+	case "F":
+		builder.SetConstantFloat(member, 0)
+	case "D":
+		builder.SetConstantDouble(member, 0)
+	default:
+		builder.SetConstantInt(member, 0)
+	}
+}
+
+// clinitWrittenStaticFields collects static fields of class written by sput*
+// instructions in <clinit>. Returns (_, false) when <clinit> exists but cannot
+// be decoded cleanly so callers fail closed rather than guessing.
+func clinitWrittenStaticFields(file *model.File, class *model.Class) (map[string]bool, bool) {
+	if file == nil || class == nil {
+		return nil, true
+	}
+	var clinit *model.EncodedMethod
+	for i := range class.DirectMethods {
+		m := &class.DirectMethods[i]
+		if m.Method.Name == "<clinit>" {
+			clinit = m
+			break
+		}
+	}
+	if clinit == nil {
+		return nil, true
+	}
+	if clinit.Code == nil {
+		return nil, false
+	}
+	insns, err := ir.Decode(clinit.Code, methodContext(file, class, clinit))
+	if err != nil {
+		return nil, false
+	}
+	written := make(map[string]bool)
+	for i := range insns {
+		op := insns[i].Opcode
+		if op >= 0x67 && op <= 0x6d && int(insns[i].Index) < len(file.Fields) {
+			f := file.Fields[insns[i].Index]
+			if f.Class == class.Descriptor {
+				written[f.Name+"\x00"+f.Type] = true
+			}
+		}
+	}
+	return written, true
 }
 
 // shrinkSigned narrows the encoded constant to the field's storage width so the
