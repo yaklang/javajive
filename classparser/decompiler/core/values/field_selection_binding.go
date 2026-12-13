@@ -127,3 +127,25 @@ func (f *RefMember) objectReceiverFieldCast(ctx *class_context.ClassContext) str
 	}
 	return ctx.ShortTypeName(owner)
 }
+
+// isCanonicalRecordAccessor reports whether this read-only GETFIELD accesses a
+// private record component on a separately emitted final record class whose
+// public accessor method is verified to perform the exact same GETFIELD.
+func (f *RefMember) isCanonicalRecordAccessor(ctx *class_context.ClassContext) bool {
+	if f == nil || ctx == nil || ctx.CanonicalRecordAccessor == nil ||
+		f.originalFieldRead == nil || f.originalFieldWrite != nil ||
+		!f.HasOriginPC || f.OriginPC < 0 || f.OriginPC > 65535 ||
+		class_context.SafeIdentifier(f.Member) != f.Member {
+		return false
+	}
+	w := f.originalFieldRead
+	if w.pc != f.OriginPC || w.name != f.Member || w.owner == "" || w.descriptor == "" {
+		return false
+	}
+	ownerInternal := strings.ReplaceAll(w.owner, ".", "/")
+	callerInternal := strings.ReplaceAll(ctx.ClassName, ".", "/")
+	if ownerInternal == callerInternal {
+		return false
+	}
+	return ctx.CanonicalRecordAccessor(ownerInternal, w.name, w.descriptor)
+}

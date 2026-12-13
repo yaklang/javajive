@@ -158,12 +158,10 @@ func (j *JavaRef) ResetVarType(t types.JavaType) {
 // IsNullInitialized reports whether this variable's stored value is the `null` literal, i.e.
 // it was declared as `T x = null` with no committed concrete type yet.
 func (j *JavaRef) IsNullInitialized() bool {
-	lit, ok := j.Val.(*JavaLiteral)
-	if !ok || lit == nil {
+	if j == nil {
 		return false
 	}
-	s, ok := lit.Data.(string)
-	return ok && s == "null"
+	return IsNullLiteral(j.Val)
 }
 
 // MarkNullTypeAdopted records that this null-initialized ref has committed to a concrete reference
@@ -180,12 +178,16 @@ func (j *JavaRef) NullTypeAdopted() bool {
 }
 
 func IsNullLiteral(v JavaValue) bool {
+	if v == JavaNull {
+		return true
+	}
 	lit, ok := v.(*JavaLiteral)
-	if !ok || lit == nil {
+	if !ok || lit == nil || lit.isStringLiteral() {
 		return false
 	}
-	// Null literals are the string "null". Numbers and other values are not.
-	// fmt.Sprint here allocated on every literal and dominated ekp decompile CPU.
+	// Null literals carry the sentinel string "null" with a non-String type.
+	// A java.lang.String literal whose text is "null" has isStringLiteral()==true
+	// and must never be confused with the JVM null reference.
 	s, ok := lit.Data.(string)
 	return ok && s == "null"
 }
@@ -696,11 +698,15 @@ func (j *RefMember) String(funcCtx *class_context.ClassContext) string {
 	//if j.Id == 0 {
 	//	return j.Member
 	//}
+	memberAccess := class_context.SafeIdentifier(j.Member)
+	if j.isCanonicalRecordAccessor(funcCtx) {
+		memberAccess += "()"
+	}
 	if receiver := j.sourceFieldReceiver(funcCtx); receiver != nil {
-		return fmt.Sprintf("%s.%s", receiver.String(funcCtx), class_context.SafeIdentifier(j.Member))
+		return fmt.Sprintf("%s.%s", receiver.String(funcCtx), memberAccess)
 	}
 	if castCls := j.objectReceiverFieldCast(funcCtx); castCls != "" {
-		return fmt.Sprintf("((%s)(%s)).%s", castCls, AssignmentOperand(j.Object, funcCtx), class_context.SafeIdentifier(j.Member))
+		return fmt.Sprintf("((%s)(%s)).%s", castCls, AssignmentOperand(j.Object, funcCtx), memberAccess)
 	}
 	obj := AssignmentOperand(j.Object, funcCtx)
 	// Parenthesize a conditional field receiver because member selection binds more tightly than
@@ -708,10 +714,10 @@ func (j *RefMember) String(funcCtx *class_context.ClassContext) string {
 
 	switch UnpackSoltValue(j.Object).(type) {
 	case *TernaryExpression, *JavaExpression:
-		return fmt.Sprintf("(%s).%s", obj, class_context.SafeIdentifier(j.Member))
+		return fmt.Sprintf("(%s).%s", obj, memberAccess)
 	}
 
-	return fmt.Sprintf("%s.%s", obj, class_context.SafeIdentifier(j.Member))
+	return fmt.Sprintf("%s.%s", obj, memberAccess)
 }
 
 type javaNull struct {

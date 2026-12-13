@@ -36,41 +36,48 @@ func (c *ClassObjectDumper) decodeInterfaceWrites(code *CodeAttribute, requirePa
 	if code == nil {
 		return nil, fmt.Errorf("interface initializer has no code")
 	}
-	decoder := core.NewDecompiler(code.Code, func(index int) values.JavaValue { return GetValueFromCP(c.ConstantPool, index) })
-	if err := decoder.ParseOpcode(); err != nil {
-		return nil, err
-	}
 	var writes []interfaceFieldWrite
-	for _, op := range decoder.Opcodes() {
-		if op == nil || op.Instr == nil || op.Instr.OpCode != core.OP_PUTSTATIC {
-			continue
+	var scanErr error
+	if err := core.ScanBytecode(code.Code, func(opcode int, pc uint16, isWide bool, data []byte) bool {
+		if scanErr != nil || opcode != core.OP_PUTSTATIC {
+			return true
 		}
-		if len(op.Data) != 2 {
-			return nil, fmt.Errorf("malformed interface putstatic")
+		if len(data) != 2 {
+			scanErr = fmt.Errorf("malformed interface putstatic")
+			return true
 		}
-		field, ok := GetValueFromCP(c.ConstantPool, int(core.Convert2bytesToInt(op.Data))).(*values.JavaClassMember)
+		field, ok := GetValueFromCP(c.ConstantPool, int(core.Convert2bytesToInt(data))).(*values.JavaClassMember)
 		if !ok || field == nil {
-			return nil, fmt.Errorf("unresolved interface putstatic")
+			scanErr = fmt.Errorf("unresolved interface putstatic")
+			return true
 		}
 		if normalizedInitializerOwner(field.Name) != normalizedInitializerOwner(c.obj.GetClassName()) {
 			if requirePartition {
-				return nil, fmt.Errorf("initializer writes a foreign static field")
+				scanErr = fmt.Errorf("initializer writes a foreign static field")
 			}
-			continue
+			return true
 		}
 		if requirePartition {
 			// Moving the store to a field declaration would move it out of
 			// these handlers. A helper cannot claim their original coverage.
 			for _, entry := range code.ExceptionTable {
 				if entry == nil || entry.StartPc >= entry.EndPc {
-					return nil, fmt.Errorf("invalid initializer exception coverage")
+					scanErr = fmt.Errorf("invalid initializer exception coverage")
+					return true
 				}
-				if op.CurrentOffset >= entry.StartPc && op.CurrentOffset < entry.EndPc {
-					return nil, fmt.Errorf("initializer field store is protected by a handler")
+				if pc >= entry.StartPc && pc < entry.EndPc {
+					scanErr = fmt.Errorf("initializer field store is protected by a handler")
+					return true
 				}
 			}
 		}
-		writes = append(writes, interfaceFieldWrite{field.Member, field.Description, int(op.CurrentOffset), field})
+		writes = append(writes, interfaceFieldWrite{field.Member, field.Description, int(pc), field})
+		return true
+	}); err != nil {
+		return nil, err
+	}
+	if scanErr != nil {
+		return nil, scanErr
 	}
 	return writes, nil
 }

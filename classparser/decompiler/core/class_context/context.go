@@ -156,6 +156,10 @@ type ClassContext struct {
 	// ConstructorInvokeBridge is scoped to a proved pre-initialization source
 	// boundary. The receiver and arguments remain evaluated at the caller.
 	ConstructorInvokeBridge func(owner, name, descriptor string, kind uint8, pc int) (string, bool)
+	// CanonicalRecordAccessor reports whether owner is a separately emitted final
+	// record class whose public no-arg accessor method `name()descriptor` is a
+	// pure canonical single-GETFIELD reader for its private record component.
+	CanonicalRecordAccessor func(ownerInternal, name, descriptor string) bool
 	// TraceRewriteVar emits optional variable-rewriting trace diagnostics for this request.
 	TraceRewriteVar func(className, methodName, format string, args ...any)
 	// Work is the request budget used to cap source construction before allocation.

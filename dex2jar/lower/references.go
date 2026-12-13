@@ -285,8 +285,12 @@ func (l *methodLowerer) validateReferenceUses() error {
 		inQueue[blockIndex] = false
 		block := l.method.Blocks[blockIndex]
 		inChanged := false
-		if blockIndex != 0 {
-			clear(merged)
+		if blockIndex != 0 || len(block.Predecessors) > 0 {
+			if blockIndex == 0 {
+				copy(merged, entry)
+			} else {
+				clear(merged)
+			}
 			if hasHandlers && block.Handler {
 				info := handlerInfos[blockIndex]
 				for _, pred := range info.normalPreds {

@@ -117,83 +117,101 @@ func nativeMemberSourceBindingNames(object *ClassObject, work *workbudget.Budget
 				if !attributes(a.Attributes, depth+1) {
 					return false
 				}
-				opcodes, _, decoded := decodeReadOnlyOpcodesCached(a.Code)
-				if !decoded {
+				if !nativeProofWork(work, 1) {
 					return false
 				}
-				for _, op := range opcodes {
-					if op == nil || op.Instr == nil || !nativeProofWork(work, 1) {
+				scanOK := true
+				if err := core.ScanBytecode(a.Code, func(opcode int, pc uint16, isWide bool, data []byte) bool {
+					if !nativeProofWork(work, 1) {
+						scanOK = false
 						return false
 					}
 					index, classOperand := uint16(0), false
-					switch op.Instr.OpCode {
+					switch opcode {
 					case core.OP_LDC:
-						if len(op.Data) != 1 {
+						if len(data) != 1 {
+							scanOK = false
 							return false
 						}
-						index = uint16(op.Data[0])
+						index = uint16(data[0])
 					case core.OP_LDC_W, core.OP_LDC2_W:
-						if len(op.Data) != 2 {
+						if len(data) != 2 {
+							scanOK = false
 							return false
 						}
-						index = binary.BigEndian.Uint16(op.Data)
+						index = binary.BigEndian.Uint16(data)
 					case core.OP_NEW, core.OP_ANEWARRAY, core.OP_CHECKCAST, core.OP_INSTANCEOF, core.OP_MULTIANEWARRAY:
 						length := 2
-						if op.Instr.OpCode == core.OP_MULTIANEWARRAY {
+						if opcode == core.OP_MULTIANEWARRAY {
 							length = 3
 						}
-						if len(op.Data) != length {
+						if len(data) != length {
+							scanOK = false
 							return false
 						}
-						index, classOperand = binary.BigEndian.Uint16(op.Data[:2]), true
+						index, classOperand = binary.BigEndian.Uint16(data[:2]), true
 					case core.OP_GETSTATIC, core.OP_PUTSTATIC, core.OP_GETFIELD, core.OP_PUTFIELD, core.OP_INVOKEVIRTUAL, core.OP_INVOKESPECIAL, core.OP_INVOKESTATIC:
-						if len(op.Data) != 2 {
+						if len(data) != 2 {
+							scanOK = false
 							return false
 						}
-						index = binary.BigEndian.Uint16(op.Data)
-						if op.Instr.OpCode <= core.OP_PUTFIELD {
+						index = binary.BigEndian.Uint16(data)
+						if opcode <= core.OP_PUTFIELD {
 							if !require(index, CONSTANT_Fieldref) {
+								scanOK = false
 								return false
 							}
-						} else if op.Instr.OpCode == core.OP_INVOKEVIRTUAL {
+						} else if opcode == core.OP_INVOKEVIRTUAL {
 							if !require(index, CONSTANT_Methodref) {
+								scanOK = false
 								return false
 							}
 						} else if !require(index, CONSTANT_Methodref, CONSTANT_InterfaceMethodref) {
+							scanOK = false
 							return false
 						}
-						continue
+						return true
 					case core.OP_INVOKEINTERFACE, core.OP_INVOKEDYNAMIC:
-						if len(op.Data) != 4 {
+						if len(data) != 4 {
+							scanOK = false
 							return false
 						}
-						index = binary.BigEndian.Uint16(op.Data[:2])
-						if op.Instr.OpCode == core.OP_INVOKEINTERFACE {
+						index = binary.BigEndian.Uint16(data[:2])
+						if opcode == core.OP_INVOKEINTERFACE {
 							if !require(index, CONSTANT_InterfaceMethodref) {
+								scanOK = false
 								return false
 							}
 						} else if !require(index, CONSTANT_InvokeDynamic) {
+							scanOK = false
 							return false
 						}
-						continue
+						return true
 					default:
-						continue
+						return true
 					}
 					if classOperand {
 						if !retain(index, false) {
+							scanOK = false
 							return false
 						}
-						continue
+						return true
 					}
-					if op.Instr.OpCode == core.OP_LDC2_W {
+					if opcode == core.OP_LDC2_W {
 						if !require(index, CONSTANT_Long, CONSTANT_Double, CONSTANT_Dynamic) {
+							scanOK = false
 							return false
 						}
 					} else if !require(index, CONSTANT_Integer, CONSTANT_Float, CONSTANT_String, CONSTANT_Class, CONSTANT_MethodType, CONSTANT_MethodHandle, CONSTANT_Dynamic) {
+						scanOK = false
 						return false
 					} else if _, isClass := object.ConstantPool[index-1].(*ConstantClassInfo); isClass && !retain(index, false) {
+						scanOK = false
 						return false
 					}
+					return true
+				}); err != nil || !scanOK {
+					return false
 				}
 			case *UnparsedAttribute:
 				if a == nil || !nativeProofWork(work, int64(len(a.Info))+1) {

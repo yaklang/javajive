@@ -1209,41 +1209,77 @@ func (d *Decompiler) foldDispatchMonitors() error {
 			return fail("unknown cleanup")
 		}
 		h := d.opcodeAtOffset(handler)
-		if h == nil || !isReferenceStoreOpcodeForDispatch(h) {
+		if h == nil {
 			return fail("cleanup binding")
 		}
-		slot := GetStoreIdx(h)
-		// astore caught; aload lock; monitorexit; aload caught; athrow
+		stackCarried := isReferenceLoadOpcode(h.Instr.OpCode)
+		if !stackCarried && !isReferenceStoreOpcodeForDispatch(h) {
+			return fail("cleanup binding")
+		}
+		slot := -1
+		steps := 5
+		if stackCarried {
+			steps = 3
+		} else {
+			slot = GetStoreIdx(h)
+		}
+		// Either `astore caught; aload lock; monitorexit; aload caught; athrow`
+		// or stack-carried `aload lock; monitorexit; athrow`.
 		cleanup := map[uint16]bool{}
 		n := h
-		for step := 0; step < 5; step++ {
+		for step := 0; step < steps; step++ {
 			pc := n.CurrentOffset
 			b := in.Blocks[index[pc]]
 			cleanup[pc] = true
-			switch step {
-			case 1:
-				if !isReferenceLoadOpcode(n.Instr.OpCode) {
-					return fail("cleanup lock load")
+			if stackCarried {
+				switch step {
+				case 0:
+					if !isReferenceLoadOpcode(n.Instr.OpCode) {
+						return fail("cleanup lock load")
+					}
+				case 1:
+					if n.Instr.OpCode != OP_MONITOREXIT || len(b.Ops) != 1 {
+						return fail("cleanup release")
+					}
+					exit, ok := b.Ops[0].(*statements.MiddleStatement)
+					if !ok {
+						return fail("cleanup release kind")
+					}
+					_, who, ok := exit.OriginalMonitor()
+					if !ok || who != owner {
+						return fail("cleanup owner")
+					}
+				case 2:
+					if n.Instr.OpCode != OP_ATHROW || len(in.Sites[pc].Effective) != 0 {
+						return fail("cleanup terminal")
+					}
 				}
-			case 2:
-				if n.Instr.OpCode != OP_MONITOREXIT || len(b.Ops) != 1 {
-					return fail("cleanup release")
-				}
-				exit, ok := b.Ops[0].(*statements.MiddleStatement)
-				if !ok {
-					return fail("cleanup release kind")
-				}
-				_, who, ok := exit.OriginalMonitor()
-				if !ok || who != owner {
-					return fail("cleanup owner")
-				}
-			case 3:
-				if !isReferenceLoadOpcode(n.Instr.OpCode) || GetRetrieveIdx(n) != slot {
-					return fail("cleanup caught load")
-				}
-			case 4:
-				if n.Instr.OpCode != OP_ATHROW || len(in.Sites[pc].Effective) != 0 {
-					return fail("cleanup terminal")
+			} else {
+				switch step {
+				case 1:
+					if !isReferenceLoadOpcode(n.Instr.OpCode) {
+						return fail("cleanup lock load")
+					}
+				case 2:
+					if n.Instr.OpCode != OP_MONITOREXIT || len(b.Ops) != 1 {
+						return fail("cleanup release")
+					}
+					exit, ok := b.Ops[0].(*statements.MiddleStatement)
+					if !ok {
+						return fail("cleanup release kind")
+					}
+					_, who, ok := exit.OriginalMonitor()
+					if !ok || who != owner {
+						return fail("cleanup owner")
+					}
+				case 3:
+					if !isReferenceLoadOpcode(n.Instr.OpCode) || GetRetrieveIdx(n) != slot {
+						return fail("cleanup caught load")
+					}
+				case 4:
+					if n.Instr.OpCode != OP_ATHROW || len(in.Sites[pc].Effective) != 0 {
+						return fail("cleanup terminal")
+					}
 				}
 			}
 			for _, row := range in.Sites[pc].Effective {
@@ -1251,7 +1287,7 @@ func (d *Decompiler) foldDispatchMonitors() error {
 					return fail("cleanup handler coverage")
 				}
 			}
-			if step < 4 {
+			if step < steps-1 {
 				if len(b.Edges) != 1 || b.Edges[0].Key.Kind != EdgeFallthrough || len(b.Edges[0].Moves) != 0 {
 					return fail("cleanup edge")
 				}

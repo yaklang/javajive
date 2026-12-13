@@ -44,14 +44,89 @@ func (e EdgeID) String() string {
 	return string(e.AppendString(buf[:0]))
 }
 
-// CompareEdgeIDLex compares a and b in exact EdgeID.String() lexicographical
-// order without heap allocations.
-func CompareEdgeIDLex(a, b EdgeID) int {
+func decimalWidth(v uint64) int {
+	switch {
+	case v < 10:
+		return 1
+	case v < 100:
+		return 2
+	case v < 1000:
+		return 3
+	case v < 10000:
+		return 4
+	case v < 100000:
+		return 5
+	default:
+		n := 5
+		for v >= 100000 {
+			v /= 10
+			n++
+		}
+		return n
+	}
+}
+
+func compareUintLexTerm(a, b uint64, term byte) int {
 	if a == b {
 		return 0
 	}
-	var ba, bb [64]byte
-	return bytes.Compare(a.AppendString(ba[:0]), b.AppendString(bb[:0]))
+	if decimalWidth(a) == decimalWidth(b) {
+		if a < b {
+			return -1
+		}
+		return 1
+	}
+	var ba, bb [24]byte
+	sa := strconv.AppendUint(ba[:0], a, 10)
+	sb := strconv.AppendUint(bb[:0], b, 10)
+	if term != 0 {
+		sa = append(sa, term)
+		sb = append(sb, term)
+	}
+	return bytes.Compare(sa, sb)
+}
+
+func compareIntLexTerm(a, b int64, term byte) int {
+	if a == b {
+		return 0
+	}
+	if a >= 0 && b >= 0 {
+		return compareUintLexTerm(uint64(a), uint64(b), term)
+	}
+	if a < 0 && b >= 0 {
+		return -1
+	}
+	if a >= 0 && b < 0 {
+		return 1
+	}
+	var ba, bb [24]byte
+	sa := strconv.AppendInt(ba[:0], a, 10)
+	sb := strconv.AppendInt(bb[:0], b, 10)
+	if term != 0 {
+		sa = append(sa, term)
+		sb = append(sb, term)
+	}
+	return bytes.Compare(sa, sb)
+}
+
+// CompareEdgeIDLex compares a and b in exact EdgeID.String() lexicographical
+// order without heap allocations. Because every field terminator ('>' and ':')
+// sorts strictly after '-' and '0'..'9', comparing only the first differing
+// field with its terminator reproduces EdgeID.String() order identically.
+func CompareEdgeIDLex(a, b EdgeID) int {
+	if a.From != b.From {
+		return compareUintLexTerm(uint64(a.From), uint64(b.From), '>')
+	}
+	if a.To != b.To {
+		return compareUintLexTerm(uint64(a.To), uint64(b.To), ':')
+	}
+	if a.Kind != b.Kind {
+		return compareUintLexTerm(uint64(a.Kind), uint64(b.Kind), ':')
+	}
+	if a.CaseValue != b.CaseValue {
+		return compareIntLexTerm(int64(a.CaseValue), int64(b.CaseValue), ':')
+	}
+	return compareIntLexTerm(int64(a.HandlerOrder), int64(b.HandlerOrder), 0)
 }
 
 type MethodMeta struct {

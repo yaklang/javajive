@@ -15,6 +15,9 @@ func HasKnownDirectSupertypes(name string, provider SuperTypeProvider) bool {
 	if _, known := jdkSuperEdges[name]; known {
 		return true
 	}
+	if _, known := reflectInternalAncestors[name]; known {
+		return true
+	}
 	if provider != nil {
 		_, known := provider(dotToInternal(name))
 		return known
@@ -87,8 +90,53 @@ func IsReferenceSubtypeBridged(sub, sup string, provider SuperTypeProvider) bool
 	if sub == sup {
 		return true
 	}
-	_, ok := bridgedAncestorDepths(sub, provider)[sup]
-	return ok
+	anc := bridgedAncestorDepths(sub, provider)
+	if _, ok := anc[sup]; ok {
+		return true
+	}
+	// Also honor JDK reflection ancestors omitted from the unconstrained source
+	// LUB table (e.g. Method/Field <: AccessibleObject <: AnnotatedElement) so
+	// upper-bound consumer checks prove assignability without changing default LUB.
+	var queue []string
+	for n := range anc {
+		if _, has := reflectInternalAncestors[n]; has {
+			queue = append(queue, n)
+		}
+	}
+	if len(queue) == 0 {
+		if _, has := reflectInternalAncestors[sub]; has {
+			queue = append(queue, sub)
+		}
+	}
+	if len(queue) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(queue)+4)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		for _, next := range reflectInternalAncestors[cur] {
+			if next == sup {
+				return true
+			}
+			if !seen[next] {
+				queue = append(queue, next)
+			}
+		}
+		for _, next := range jdkSuperEdges[cur] {
+			if next == sup {
+				return true
+			}
+			if !seen[next] {
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
 }
 
 // CrossClassDirectLUB returns the supertype arm when one of a,b is a (transitive) subtype of the other

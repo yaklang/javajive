@@ -232,6 +232,7 @@ func patternReferenceLocals(d *Decompiler, ops []*OpCode) map[int]string {
 			continue
 		}
 		typ := ""
+		needsShorten := false
 		switch prev.Instr.OpCode {
 		case OP_LDC, OP_LDC_W:
 			index := int(prev.Data[0])
@@ -241,6 +242,7 @@ func patternReferenceLocals(d *Decompiler, ops []*OpCode) map[int]string {
 			if d.ConstantPoolLiteralGetter != nil {
 				if _, ok := LiteralStringData(d.ConstantPoolLiteralGetter(index)); ok {
 					typ = "java.lang.String"
+					needsShorten = true
 				}
 			}
 		case OP_GETFIELD, OP_GETSTATIC, OP_INVOKESTATIC, OP_INVOKEVIRTUAL, OP_INVOKEINTERFACE:
@@ -256,6 +258,7 @@ func patternReferenceLocals(d *Decompiler, ops []*OpCode) map[int]string {
 		case OP_CHECKCAST:
 			if d.constantPoolGetter != nil && len(prev.Data) >= 2 {
 				typ = classNameFromValue(d.constantPoolGetter(int(Convert2bytesToInt(prev.Data))))
+				needsShorten = true
 			}
 		default:
 			source := GetRetrieveIdx(prev)
@@ -265,7 +268,7 @@ func patternReferenceLocals(d *Decompiler, ops []*OpCode) map[int]string {
 				typ = locals[source]
 			}
 		}
-		if strings.Contains(typ, ".") && !strings.Contains(typ, "[") {
+		if needsShorten && strings.Contains(typ, ".") && !strings.Contains(typ, "[") {
 			typ = shortType(d, typ)
 		}
 		if old, seen := locals[slot]; seen && old != typ {

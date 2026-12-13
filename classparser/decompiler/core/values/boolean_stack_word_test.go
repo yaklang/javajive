@@ -217,3 +217,45 @@ func TestStackLifetimeConsumerViewsFollowOriginalLoadTypeAndBinding(t *testing.T
 		t.Fatal("ordinary alias acquired forwarding proof")
 	}
 }
+
+func TestNarrowBooleanStackWordFollowsDeferredSlotRebind(t *testing.T) {
+	ctx := &class_context.ClassContext{}
+	seed := NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger))
+	slot := NewSlotValue(seed, types.NewJavaPrimer(types.JavaInteger))
+
+	narrowed := NarrowBooleanStackWord(slot)
+	if narrowed.Type().String(ctx) != "boolean" {
+		t.Fatalf("narrowed type = %q, want boolean", narrowed.Type().String(ctx))
+	}
+	if got := narrowed.String(ctx); got != "true" {
+		t.Fatalf("initial narrowed seed = %q, want true", got)
+	}
+
+	lhs := NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaPrimer(types.JavaInteger))
+	lhs.Id.SetName("count")
+	rhs := NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("java/lang/Object"))
+	rhs.Id.SetName("other")
+	cond := NewBinaryExpression(
+		NewBinaryExpression(lhs, NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger)), EQ, types.NewJavaPrimer(types.JavaBoolean)),
+		NewBinaryExpression(rhs, JavaNull, EQ, types.NewJavaPrimer(types.JavaBoolean)),
+		LOGICAL_AND,
+		types.NewJavaPrimer(types.JavaBoolean),
+	)
+	ternary := NewTernaryExpression(
+		cond,
+		NewJavaLiteral(1, types.NewJavaPrimer(types.JavaInteger)),
+		NewJavaLiteral(0, types.NewJavaPrimer(types.JavaInteger)),
+	)
+	slot.ResetValue(ternary)
+	got := narrowed.String(ctx)
+	if got == "true" || !strings.Contains(got, "count") || !strings.Contains(got, "other") {
+		t.Fatalf("deferred narrowed SlotValue stayed frozen or lost rebound ternary: %q", got)
+	}
+
+	word := NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaPrimer(types.JavaInteger))
+	word.Id.SetName("bits")
+	slot.ResetValue(word)
+	if got := narrowed.String(ctx); !strings.Contains(got, "bits") || !strings.Contains(got, "& 1") {
+		t.Fatalf("deferred narrowed SlotValue lost low-bit narrowing after integer rebind: %q", got)
+	}
+}
