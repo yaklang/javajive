@@ -4406,8 +4406,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		// class-only checks.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
-		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-			return fmt.Sprintf("(%s)(%s)", argTypeStr, argStr)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", argTypeStr, argStr))
 		}, func() types.JavaType {
 			return argType
 		})
@@ -4415,8 +4415,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		// A scalar reference needs an array view when the selected descriptor consumes an array.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
-		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-			return fmt.Sprintf("(%s)(%s)", argTypeStr, argStr)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", argTypeStr, argStr))
 		}, func() types.JavaType {
 			return argType
 		})
@@ -4424,8 +4424,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		// A reference array argument can require an unchecked conversion to a denotable bare formal.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
-		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-			return fmt.Sprintf("(%s)(%s)", argTypeStr, argStr)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", argTypeStr, argStr))
 		}, func() types.JavaType {
 			return argType
 		})
@@ -4435,8 +4435,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		// *JavaClass so the class-vs-class branch above never fires. Re-emit the erased `(E[])` cast.
 		argStr := arg.String(funcCtx)
 		argTypeStr := argType.String(funcCtx)
-		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-			return fmt.Sprintf("(%s)(%s)", argTypeStr, argStr)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", argTypeStr, argStr))
 		}, func() types.JavaType {
 			return argType
 		})
@@ -4463,8 +4463,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			// that makes the argument type match, so this fires only for the int-category gap.)
 			argStr := arg.String(funcCtx)
 			argTypeStr := expectPrim.Name
-			arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-				return fmt.Sprintf("(%s)(%s)", argTypeStr, argStr)
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)(%s)", argTypeStr, argStr))
 			}, func() types.JavaType {
 				return argType
 			})
@@ -4475,8 +4475,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 
 	if castType := f.nullArgDisambiguationCast(i, argType, arg, funcCtx); castType != "" {
 		argStr := arg.String(funcCtx)
-		arg = NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-			return fmt.Sprintf("(%s)(%s)", castType, argStr)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", castType, argStr))
 		}, func() types.JavaType {
 			return argType
 		})

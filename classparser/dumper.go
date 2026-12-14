@@ -115,9 +115,12 @@ type ClassObjectDumper struct {
 	nativeCaptureTypes                    map[string]types.JavaType
 	nativeOuterContext                    *class_context.ClassContext
 
-	options                 DecompileOptions
-	report                  *DecompileResult
-	recordReconstructionOK  bool
+	options                      DecompileOptions
+	report                       *DecompileResult
+	recordReconstructionOK       bool
+	inlineUnit                   *inlineUnitState
+	inlineUnitMember             *inlineUnitMember
+	hasCrossingExceptionHandlers bool
 	recordWork              *recordWork
 	patternReconstructionOK bool
 	Work                    *workbudget.Budget
@@ -300,6 +303,9 @@ func (c *ClassObjectDumper) GetConstructorMethodName() string {
 	}
 	if c.nativeMemberCurrent != nil {
 		return c.nativeMemberCurrent.name
+	}
+	if c.inlineUnitMember != nil {
+		return c.inlineUnitMember.simpleName
 	}
 	if c.PackageName == "" {
 		return c.ClassName
@@ -729,11 +735,14 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// The omitted profile is the public modern-javac alias. Legacy Dump and
 	// archive callers must enter the same proof/emission path as options APIs.
 	c.options.SourceCompiler = c.options.SourceCompiler.effective()
-	if source, committed, err := c.standaloneEnumSwitchSource(); committed || err != nil {
-		return source, err
-	}
-	if source, committed, err := c.standaloneAnonymousSource(); committed || err != nil {
-		return source, err
+	c.initInlineUnit()
+	if c.inlineUnit == nil {
+		if source, committed, err := c.standaloneEnumSwitchSource(); committed || err != nil {
+			return source, err
+		}
+		if source, committed, err := c.standaloneAnonymousSource(); committed || err != nil {
+			return source, err
+		}
 	}
 	// accessFlagsVerbose := c.obj.AccessFlagsVerbose
 	accessFlagsToCode := c.obj.AccessFlagsToCode
@@ -810,6 +819,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if c.nativeMemberCurrent != nil {
 		className = c.nativeMemberCurrent.name
 	}
+	if c.inlineUnitMember != nil {
+		className = c.inlineUnitMember.simpleName
+	}
 	// A flattened nested declaration can be public if its original InnerClasses flags record that
 	// visibility. Its public source name must match its file name, and protected is illegal at top
 	// level.
@@ -874,6 +886,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		case child.flags&4 != 0:
 			accessFlags = "protected " + accessFlags
 		}
+	}
+	if c.inlineUnitMember != nil {
+		accessFlags = formatInlineMemberAccessFlags(accessFlags, c.inlineUnitMember.innerFlags, isInterface, isEnum, classLooksLikeRecord(c.obj))
 	}
 	if c.nativeMethodLocalCurrent != nil {
 		for _, v := range []string{"public", "private", "protected", "static"} {
@@ -943,6 +958,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	c.wireNativeAnonymousSource()
 	c.wireNativeMemberSource()
 	c.wireNativeMethodLocalSource()
+	c.wireInlineUnit(funcCtx)
 
 	funcCtx.InvocationMetadata = c.buildInvocationMetadata()
 	funcCtx.OriginalFieldDeclarations = c.buildFieldBindingMetadata()
@@ -1839,6 +1855,13 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	if memberErr != nil && c.nativeMemberRoot != nil {
 		c.nativeMemberRoot.failed = true
 	}
+	if len(members) == 0 && c.inlineUnit != nil {
+		inlineMembers, inlineErr := c.renderInlineUnitMembers()
+		if inlineErr != nil {
+			return "", inlineErr
+		}
+		members = append(members, inlineMembers...)
+	}
 	if modifier, permits := c.sealedDeclaration(); modifier != "" {
 		if isInterface {
 			flags := slices.DeleteFunc(strings.Fields(accessFlags), func(s string) bool { return s == "abstract" || s == "interface" })
@@ -2001,6 +2024,11 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		methodOffset := len(packageSource) + len(importsStr) + len(result) - len(attrs) - 1
 		for i := range ordinaryMethodSpans {
 			ordinaryMethodSpans[i].start += methodOffset
+		}
+		if c.inlineUnitMember != nil {
+			// Inlined member declarations omit package/import headers; external
+			// imports are merged into the enclosing compilation unit.
+			return result
 		}
 		return packageSource + importsStr + result
 	}
@@ -5354,6 +5382,19 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				}
 			}
 			statementCodes := []string{}
+			if a, b, crossing := detectCrossingExceptionHandlers(codeAttr.ExceptionTable); crossing {
+				c.hasCrossingExceptionHandlers = true
+				c.appendDiagnostic(DecompileDiagnostic{
+					Code:    "crossing_exception_handlers",
+					Method:  name + desc,
+					Message: fmt.Sprintf("crossing exception handler ranges [%d,%d) and [%d,%d) cannot be structured as nested Java try-catch", a.StartPc, a.EndPc, b.StartPc, b.EndPc),
+				})
+				comment := fmt.Sprintf("%s/* javajive warning: crossing_exception_handlers [%d,%d) vs [%d,%d) — degraded try-catch structuring */\n", c.GetTabString(), a.StartPc, a.EndPc, b.StartPc, b.EndPc)
+				if err := c.holdOutput(int64(len(comment))); err != nil {
+					return nil, err
+				}
+				statementCodes = append(statementCodes, comment)
+			}
 			for _, declaration := range methodLocalDeclarations {
 				if err := c.holdOutput(int64(len(declaration) + 1)); err != nil {
 					return nil, err

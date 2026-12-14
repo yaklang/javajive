@@ -118,6 +118,13 @@ type DecompileOptions struct {
 	// EnableRecoveryEvidence records bounded, request-local observations of
 	// existing recovery rules. It grants no additional rewrite permission.
 	EnableRecoveryEvidence bool
+
+	// InlineInnerClasses resolves binary inner-class '$' references using
+	// InnerClasses / NestMembers attributes and inlines same-compilation-unit
+	// member classes (including static nested classes, enums, records, sealed
+	// hierarchies, and synthetic enum-switch tables) into the decompiled outer
+	// class so single-class source output compiles cleanly with javac.
+	InlineInnerClasses bool
 }
 
 type DecompileDiagnostic struct {
@@ -302,7 +309,7 @@ func decompileWithBudget(data []byte, options DecompileOptions) (result Decompil
 			Message: "external overload family was not fully resolved; reconstructed binding is unverified",
 		})
 	}
-	if len(result.StubMethods) > 0 || d.typeAnnosUnsupported || d.enumParameterMetadataUnsupported {
+	if len(result.StubMethods) > 0 || d.typeAnnosUnsupported || d.enumParameterMetadataUnsupported || d.hasCrossingExceptionHandlers {
 		if result.Status == "complete" {
 			result.Status = "partial"
 		}
