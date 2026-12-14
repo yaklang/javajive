@@ -330,7 +330,7 @@ func finallyHandlerCleanup(body []statements.Statement, primary *values.JavaRef,
 	}
 	last := len(body) - 1
 	if outsideThrow(body[last], primary) {
-		return body[:last], true
+		return stripTrailingPrimaryRethrows(body[:last], outsideThrow, primary, 0), true
 	}
 	x, ok := body[last].(*statements.IfStatement)
 	if !ok || x == nil {
@@ -363,6 +363,54 @@ func finallyHandlerCleanup(body []statements.Statement, primary *values.JavaRef,
 		return append(out, &clone), true
 	}
 	return nil, false
+}
+
+// When a catch-all handler ends with `throw primary;` and its preceding
+// statement is an IfStatement whose fall-through immediately reaches that same
+// rethrow, CFG structuring can duplicate the unprotected `throw primary;` at
+// the end of an inner branch (e.g. `if (a) { ... if (b) { c(); } else { throw e; } } throw e;`).
+// Stripping only those redundant trailing primary rethrows recovers the exact
+// cleanup tree without changing control flow or mutating the original AST.
+func stripTrailingPrimaryRethrows(body []statements.Statement, outsideThrow func(statements.Statement, *values.JavaRef) bool, primary *values.JavaRef, depth int) []statements.Statement {
+	if len(body) == 0 || depth > 8 {
+		return body
+	}
+	trimmed := finallyWithoutEnd(body)
+	if len(trimmed) == 0 {
+		return body
+	}
+	lastIdx := len(trimmed) - 1
+	if outsideThrow(trimmed[lastIdx], primary) {
+		if depth == 0 {
+			return body
+		}
+		return stripTrailingPrimaryRethrows(trimmed[:lastIdx], outsideThrow, primary, depth+1)
+	}
+	x, ok := trimmed[lastIdx].(*statements.IfStatement)
+	if !ok || x == nil {
+		return body
+	}
+	newIf := stripTrailingPrimaryRethrows(x.IfBody, outsideThrow, primary, depth+1)
+	newElse := stripTrailingPrimaryRethrows(x.ElseBody, outsideThrow, primary, depth+1)
+	if sameStatementSliceHeader(newIf, x.IfBody) && sameStatementSliceHeader(newElse, x.ElseBody) {
+		return body
+	}
+	clone := *x
+	clone.IfBody = newIf
+	clone.ElseBody = newElse
+	out := append([]statements.Statement(nil), trimmed...)
+	out[lastIdx] = &clone
+	return out
+}
+
+func sameStatementSliceHeader(a, b []statements.Statement) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return &a[0] == &b[0]
 }
 
 // A normal return may follow the completion arm of that same copied

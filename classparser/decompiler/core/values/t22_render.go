@@ -42,6 +42,9 @@ func literalExactOutputBytes(j *JavaLiteral, funcCtx *class_context.ClassContext
 	if j == nil || j.JavaType == nil {
 		return 0
 	}
+	if j.isNullLiteralValue() {
+		return 4
+	}
 	typeStr := j.Type().String(funcCtx)
 	switch typeStr {
 	case types.NewJavaPrimer(types.JavaBoolean).String(funcCtx):
@@ -67,7 +70,7 @@ func literalExactOutputBytes(j *JavaLiteral, funcCtx *class_context.ClassContext
 			return int64(JavaUnitCharLiteralLen(u))
 		}
 	}
-	if j.isStringLiteral() || typeStr == "java.lang.String" || typeStr == "String" {
+	if j.isStringLiteral() {
 		return int64(JavaStringLiteralOutputBytes(j.Data, j.Units))
 	}
 	if typeStr == types.NewJavaPrimer(types.JavaInteger).String(funcCtx) ||

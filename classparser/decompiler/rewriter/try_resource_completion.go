@@ -77,7 +77,7 @@ func prepareTypedResourceFinally(tr *statements.TryCatchStatement) *statements.A
 		return nil
 	}
 	primary := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("java.lang.Throwable"))
-	declaration := &statements.AssignStatement{LeftValue: primary, JavaValue: values.NewJavaLiteral("null", primary.Type().Copy()), IsFirst: true}
+	declaration := &statements.AssignStatement{LeftValue: primary, JavaValue: values.NewJavaLiteral("null", types.NewJavaClass("java.lang.Object")), IsFirst: true}
 	// This is an initialized source definition, not a bare declaration.
 	capture := &statements.AssignStatement{LeftValue: primary, JavaValue: tr.Exception[0]}
 	clone := *tr

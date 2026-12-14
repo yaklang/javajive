@@ -182,7 +182,13 @@ func IsNullLiteral(v JavaValue) bool {
 		return true
 	}
 	lit, ok := v.(*JavaLiteral)
-	if !ok || lit == nil || lit.isStringLiteral() {
+	if !ok || lit == nil {
+		return false
+	}
+	if lit.isNullLiteralValue() {
+		return true
+	}
+	if lit.isStringLiteral() {
 		return false
 	}
 	// Null literals carry the sentinel string "null" with a non-String type.
@@ -267,6 +273,7 @@ type JavaLiteral struct {
 	Data         any
 	Units        []uint16 // lossless; when non-nil, String() uses Units for String/char
 	isString     bool
+	isNull       bool
 }
 
 func isCharLiteralType(t types.JavaType) bool {
@@ -290,8 +297,16 @@ func isStringLiteralType(t types.JavaType) bool {
 	return false
 }
 
+func (j *JavaLiteral) isNullLiteralValue() bool {
+	if j == nil || !j.isNull {
+		return false
+	}
+	s, ok := j.Data.(string)
+	return ok && s == "null"
+}
+
 func (j *JavaLiteral) isStringLiteral() bool {
-	if j == nil {
+	if j == nil || j.isNullLiteralValue() {
 		return false
 	}
 	if j.isString {
@@ -349,6 +364,9 @@ func (j *JavaLiteral) String(funcCtx *class_context.ClassContext) string {
 			return ""
 		}
 	}
+	if j.isNullLiteralValue() {
+		return "null"
+	}
 	typeStr := j.Type().String(funcCtx)
 	switch typeStr {
 	case types.NewJavaPrimer(types.JavaBoolean).String(funcCtx):
@@ -373,7 +391,7 @@ func (j *JavaLiteral) String(funcCtx *class_context.ClassContext) string {
 			return JavaUnitToCharLiteral(u)
 		}
 	}
-	if j.isStringLiteral() || typeStr == "java.lang.String" || typeStr == "String" {
+	if j.isStringLiteral() {
 		if j.Units != nil {
 			return JavaUnitsToStringLiteral(j.Units)
 		}
@@ -430,10 +448,18 @@ func literalStaticCallPrefix(ctx *class_context.ClassContext) func(string, strin
 }
 
 func NewJavaLiteral(data any, typ types.JavaType) *JavaLiteral {
+	isStr := isStringLiteralType(typ)
+	isNull := false
+	if !isStr {
+		if s, ok := data.(string); ok && s == "null" {
+			isNull = true
+		}
+	}
 	return &JavaLiteral{
 		JavaType: typ,
 		Data:     data,
-		isString: isStringLiteralType(typ),
+		isString: isStr,
+		isNull:   isNull,
 	}
 }
 

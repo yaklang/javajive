@@ -159,14 +159,66 @@ func (d *Decompiler) singleUseStoreReachesOtherLoad(storeOp, soleUseOp *OpCode, 
 	if storeOp == nil || slot < 0 {
 		return false
 	}
-	visited := map[*OpCode]bool{storeOp: true}
-	queue := append([]*OpCode{}, storeOp.Target...)
+	if !d.reachDenseChecked {
+		d.reachDenseChecked = true
+		if len(d.opCodes) > 0 {
+			maxID := 0
+			dense := true
+			seenID := make([]bool, len(d.opCodes)*2+1)
+			for _, op := range d.opCodes {
+				if op == nil || op.Id < 0 || op.Id >= len(seenID) || seenID[op.Id] {
+					dense = false
+					break
+				}
+				seenID[op.Id] = true
+				if op.Id > maxID {
+					maxID = op.Id
+				}
+			}
+			if dense {
+				d.reachDenseOK = true
+				d.reachVisitStamp = make([]uint32, maxID+1)
+			}
+		}
+	}
+	useStamp := d.reachDenseOK && storeOp.Id >= 0 && storeOp.Id < len(d.reachVisitStamp)
+	var epoch uint32
+	var visited map[*OpCode]bool
+	if useStamp {
+		d.reachVisitEpoch++
+		if d.reachVisitEpoch == 0 {
+			clear(d.reachVisitStamp)
+			d.reachVisitEpoch = 1
+		}
+		epoch = d.reachVisitEpoch
+		d.reachVisitStamp[storeOp.Id] = epoch
+	} else {
+		visited = map[*OpCode]bool{storeOp: true}
+	}
+	queue := append(d.reachVisitQueue[:0], storeOp.Target...)
+	defer func() {
+		clear(queue)
+		d.reachVisitQueue = queue[:0]
+	}()
 	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
-		if cur == nil || cur.Instr == nil || visited[cur] {
+		if cur == nil || cur.Instr == nil {
 			continue
 		}
-		visited[cur] = true
+		if useStamp && cur.Id >= 0 && cur.Id < len(d.reachVisitStamp) {
+			if d.reachVisitStamp[cur.Id] == epoch {
+				continue
+			}
+			d.reachVisitStamp[cur.Id] = epoch
+		} else {
+			if visited == nil {
+				visited = map[*OpCode]bool{storeOp: true}
+			}
+			if visited[cur] {
+				continue
+			}
+			visited[cur] = true
+		}
 		if isLocalStoreOpcode(cur.Instr.OpCode) && GetStoreIdx(cur) == slot {
 			continue
 		}

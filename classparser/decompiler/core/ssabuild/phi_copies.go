@@ -192,9 +192,21 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 			}
 		}
 	}
-	// A snapshot can be a shorter prefix of another snapshot. Cache the
-	// longest rewritten view while its original backing is still in use.
-	rewritten := make(map[*Origin][]Origin)
+	// When called from Build (mem != nil), every origin slice in fn is
+	// Build-owned and alias replacements are already flattened to final
+	// representatives (idempotent across overlapping sub-slices), so rewriting
+	// in place avoids cloning gigabytes of unchanged/aliased slices while
+	// preserving exact sharing and retained memory. Direct callers (mem == nil)
+	// keep copy-on-write isolation for external snapshots.
+	var rewrittenLen map[*Origin]int
+	var rewritten map[*Origin][]Origin
+	if len(aliases) > 0 {
+		if mem != nil {
+			rewrittenLen = make(map[*Origin]int)
+		} else {
+			rewritten = make(map[*Origin][]Origin)
+		}
+	}
 	rewrite := func(field *[]Origin) error {
 		list := *field
 		if len(list) == 0 {
@@ -207,6 +219,23 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 			return nil
 		}
 		first := &list[0]
+		if mem != nil {
+			prev := rewrittenLen[first]
+			if prev >= len(list) {
+				return nil
+			}
+			for i := prev; i < len(list); i++ {
+				o := list[i]
+				if o.Kind != OriginPhi {
+					continue
+				}
+				if replacement, ok := lookupAlias(o); ok {
+					list[i] = replacement
+				}
+			}
+			rewrittenLen[first] = len(list)
+			return nil
+		}
 		out := rewritten[first]
 		if len(out) < len(list) {
 			out = nil
@@ -224,19 +253,9 @@ func simplifyPhiCopiesWithMemory(fn *Function, ctr WorkCounter, mem *retainedMem
 			if out == nil {
 				return nil
 			}
-			if mem == nil || mem.origins[first] > 1 {
-				rewritten[first] = out
-			}
+			rewritten[first] = out
 		}
 		*field = out[:len(list)]
-		if mem != nil {
-			if err := mem.check(replaceSlice(mem.origins, list, *field, 32)); err != nil {
-				return err
-			}
-			if mem.origins[first] == 0 {
-				delete(rewritten, first)
-			}
-		}
 		return nil
 	}
 	for i := range fn.Blocks {

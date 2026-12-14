@@ -126,6 +126,13 @@ type Decompiler struct {
 	// This constrains source preservation, without granting a factory role.
 	LambdaReceiverCapture bool
 	opcodeToSimulateStack map[*OpCode]*StackSimulationImpl
+	// Reusable BFS scratch for singleUseStoreReachesOtherLoad; avoids allocating
+	// a fresh map[*OpCode]bool and queue slice on every single-use fold check.
+	reachDenseChecked bool
+	reachDenseOK      bool
+	reachVisitEpoch   uint32
+	reachVisitStamp   []uint32
+	reachVisitQueue   []*OpCode
 	// opcodeByOffset is the unique real-opcode witness per PC, built once after
 	// stack simulation. Ambiguous PCs are recorded separately and fail closed.
 	// Tests that inject opcodeToSimulateStack directly leave this nil and use

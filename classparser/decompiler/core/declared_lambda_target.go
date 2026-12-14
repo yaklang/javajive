@@ -276,18 +276,25 @@ func retainErasedFunctionalValue(v *values.CustomValue, raw, target types.JavaTy
 	if v == nil || target == nil {
 		return v
 	}
+	if rawName, ok := types.RawClassFQN(raw); ok && rawName != "" {
+		if _, parameterized := types.AsParameterizedType(raw); parameterized {
+			raw = types.NewJavaClass(rawName)
+		}
+	}
 	if retained, known := v.RetainMethodReferenceTarget(raw, target, markers...); known {
 		return retained
 	}
 	copy := *v
+	rawCast := raw.Copy()
+	targetCast := target.Copy()
 	copy.TypeFunc = func() types.JavaType { return raw }
 	if write := v.WriteFunc; write != nil {
 		copy.WriteFunc = func(ctx *class_context.ClassContext, out *workbudget.Writer) error {
-			creation := target.String(ctx)
+			creation := targetCast.String(ctx)
 			for _, marker := range markers {
 				creation += " & " + marker.String(ctx)
 			}
-			if err := out.WriteString("(" + raw.String(ctx) + ") ((" + creation + ") ("); err != nil {
+			if err := out.WriteString("(" + rawCast.String(ctx) + ") ((" + creation + ") ("); err != nil {
 				return err
 			}
 			if err := write(ctx, out); err != nil {
@@ -298,7 +305,7 @@ func retainErasedFunctionalValue(v *values.CustomValue, raw, target types.JavaTy
 	} else if render := v.StringFunc; render != nil {
 		// Preserve the existing bounded-render rejection for string-only callbacks.
 		copy.StringFunc = func(ctx *class_context.ClassContext) string {
-			return "(" + raw.String(ctx) + ") ((" + target.String(ctx) + ") (" + render(ctx) + "))"
+			return "(" + rawCast.String(ctx) + ") ((" + targetCast.String(ctx) + ") (" + render(ctx) + "))"
 		}
 	}
 	return &copy

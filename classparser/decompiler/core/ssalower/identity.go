@@ -262,7 +262,12 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		}
 		keyIdxSlow[k] = idx
 	}
-	var mutateEpoch uint64
+	// overwriteEpoch increments only when an already-populated ValueInfo entry
+	// changes. Inserting brand-new keys (e.g. stack operands or instruction
+	// uses) cannot alter any previously registered local's ValueInfo, so
+	// registerFrame can keep reusing its shared-locals fast path across
+	// consecutive frames without redundant map lookups.
+	var overwriteEpoch uint64
 	addKey := func(k ValueKey) int {
 		if idx, ok := lookupKeyIdx(k); ok {
 			return idx
@@ -272,7 +277,6 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		keys = append(keys, k)
 		infos = append(infos, ValueInfo{})
 		hasInfo = append(hasInfo, false)
-		mutateEpoch++
 		return idx
 	}
 	var aliases map[ValueKey]ValueKey
@@ -288,7 +292,6 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			keys = append(keys, k)
 			infos = append(infos, ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o})
 			hasInfo = append(hasInfo, true)
-			mutateEpoch++
 			return
 		}
 		if hasInfo[idx] {
@@ -299,10 +302,12 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			if prev.Type.Kind == t.Kind && prev.Type.Class == t.Class && prev.Type.NewPC == t.NewPC && prev.Origin == o {
 				return
 			}
+			infos[idx] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
+			overwriteEpoch++
+			return
 		}
 		infos[idx] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
 		hasInfo[idx] = true
-		mutateEpoch++
 	}
 	var prevLocals []frametransfer.Type
 	var prevOrig []ssabuild.Origin
@@ -312,15 +317,16 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		if err := chargeWork(counter, uint64(len(f.Locals)+len(f.Stack))); err != nil {
 			return err
 		}
-		startEpoch := mutateEpoch
+		startEpoch := overwriteEpoch
 		nLoc := len(f.Locals)
-		canReusePrev := hasPrevLocals && mutateEpoch == prevLocalsEpoch && nLoc == len(prevLocals) && len(o) >= nLoc && len(prevOrig) >= nLoc
+		canReusePrev := hasPrevLocals && overwriteEpoch == prevLocalsEpoch && nLoc == len(prevLocals) && len(o) >= nLoc && len(prevOrig) >= nLoc
 		if canReusePrev && nLoc > 0 && &f.Locals[0] == &prevLocals[0] && &o[0] == &prevOrig[0] {
 			// Exact same backing locals and origins as the previous clean frame,
-			// and infos has not mutated since; every local registration is a no-op.
+			// and no existing ValueInfo was overwritten since; every local
+			// registration is a no-op.
 		} else if canReusePrev {
 			for i, t := range f.Locals {
-				if mutateEpoch == prevLocalsEpoch && o[i] == prevOrig[i] && t.Equal(prevLocals[i]) {
+				if overwriteEpoch == prevLocalsEpoch && o[i] == prevOrig[i] && t.Equal(prevLocals[i]) {
 					continue
 				}
 				register(o[i], t)
@@ -338,10 +344,10 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 				register(o[j], t)
 			}
 		}
-		if mutateEpoch == startEpoch && len(o) >= nLoc {
+		if overwriteEpoch == startEpoch && len(o) >= nLoc {
 			prevLocals = f.Locals
 			prevOrig = o
-			prevLocalsEpoch = mutateEpoch
+			prevLocalsEpoch = overwriteEpoch
 			hasPrevLocals = true
 		}
 		return nil

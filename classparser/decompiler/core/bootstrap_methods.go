@@ -593,13 +593,19 @@ func inferLambdaTypeFromInstantiated(rawType types.JavaType, instantiatedMethodT
 // standard JDK functional interface whose SAM returns a (possibly type-variable) value. -1 means
 // the FI's SAM returns void (Consumer/BiConsumer) and no return cast ever applies.
 var lambdaFIReturnPosition = map[string]int{
-	"java.util.function.Supplier":    0,
-	"java.util.function.Function":    1,
-	"java.util.function.BiFunction":  2,
-	"java.util.function.Predicate":   -1,
-	"java.util.function.Consumer":    -1,
-	"java.util.function.BiConsumer":  -1,
-	"java.util.function.BiPredicate": -1,
+	"java.util.function.Supplier":       0,
+	"java.util.function.Function":       1,
+	"java.util.function.BiFunction":     2,
+	"java.util.function.IntFunction":    0,
+	"java.util.function.LongFunction":   0,
+	"java.util.function.DoubleFunction": 0,
+	"java.util.function.UnaryOperator":  0,
+	"java.util.function.BinaryOperator": 0,
+	"java.util.concurrent.Callable":     0,
+	"java.util.function.Predicate":      -1,
+	"java.util.function.Consumer":       -1,
+	"java.util.function.BiConsumer":     -1,
+	"java.util.function.BiPredicate":    -1,
 }
 
 // lambdaReturnPositionTypevar returns the FI's raw class name when the lambda is a JDK

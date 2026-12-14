@@ -1,15 +1,13 @@
 package core
 
 // ifNodesFormSingleDecisionTree reports whether one of the candidate
-// conditions can reach every other candidate before the merge. Nested
-// ternary / short-circuit chains have such a root. Independent switch-arm
-// conditions do not: the switch dispatcher separates them, so no case arm can
-// reach a sibling arm's condition.
+// conditions can reach every other candidate and every incoming merge
+// predecessor before the merge. Nested ternary / short-circuit chains have
+// such a root. Independent switch-arm conditions do not — even when only one
+// arm contains a conditional — because the switch dispatcher separates sibling
+// arms, so no arm's condition can reach the other arms' edges into the merge.
 func ifNodesFormSingleDecisionTree(ifNodes []*OpCode, merge *OpCode) bool {
-	if len(ifNodes) <= 1 {
-		return true
-	}
-	if merge == nil || len(ifNodes) > 128 {
+	if len(ifNodes) == 0 || merge == nil || len(ifNodes) > 128 || len(merge.Source) == 0 {
 		return false
 	}
 	wanted := make(map[*OpCode]bool, len(ifNodes))
@@ -32,11 +30,21 @@ func ifNodesFormSingleDecisionTree(ifNodes []*OpCode, merge *OpCode) bool {
 			seen[node] = true
 			if wanted[node] {
 				found++
-				if found == len(wanted) {
-					return true
-				}
 			}
 			pending = append(pending, node.Target...)
+		}
+		if found != len(wanted) {
+			continue
+		}
+		allSourcesReached := true
+		for _, pred := range merge.Source {
+			if pred == nil || !seen[pred] {
+				allSourcesReached = false
+				break
+			}
+		}
+		if allSourcesReached {
+			return true
 		}
 	}
 	return false
