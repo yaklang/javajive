@@ -9,7 +9,7 @@ import "fmt"
 // capability boundary; the decompile request rejects them explicitly.
 const (
 	MinSupportedClassMajor = 45
-	MaxSupportedClassMajor = 65
+	MaxSupportedClassMajor = 69
 )
 
 // ValidateSupportedClassMajor rejects classfiles outside the range whose
