@@ -137,7 +137,7 @@ func TestAABDEX(t *testing.T) {
 }
 
 func TestKindGroups(t *testing.T) {
-	for _, kind := range []Kind{APK, APKS, XAPK, APKM, AAB} {
+	for _, kind := range []Kind{DEX, APK, APKS, XAPK, APKM, AAB} {
 		if !IsAndroid(kind) {
 			t.Fatalf("IsAndroid(%q) = false", kind)
 		}

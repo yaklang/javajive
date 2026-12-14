@@ -50,7 +50,7 @@ var (
 // pipeline can translate.
 func IsAndroid(kind Kind) bool {
 	switch kind {
-	case APK, APKS, XAPK, APKM, AAB:
+	case DEX, APK, APKS, XAPK, APKM, AAB:
 		return true
 	default:
 		return false

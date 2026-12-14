@@ -57,7 +57,7 @@ func TestDecompileClassfileMinorPolicy(t *testing.T) {
 
 func TestDecompileRejectsUnsupportedClassfileMajor(t *testing.T) {
 	seed := readValidationSeed(t)
-	for _, major := range []uint16{0, 1, 44, 45, 49, 52, 65, 66, 99, 255} {
+	for _, major := range []uint16{0, 1, 44, 45, 49, 52, 65, 66, 67, 68, 69, 70, 99, 255} {
 		major := major
 		t.Run(strconv.Itoa(int(major)), func(t *testing.T) {
 			raw := append([]byte(nil), seed...)
