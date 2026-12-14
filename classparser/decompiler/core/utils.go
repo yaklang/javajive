@@ -231,6 +231,57 @@ func WalkGraph[T comparable](node T, next func(T) ([]T, error)) error {
 	return nil
 }
 
+// walkOpCodes traverses an *OpCode graph in the exact LIFO DFS order of
+// WalkGraph[*OpCode]. When limit > 0, nodes with Id in [0, limit) are tracked
+// in a dense bitset (stack-backed up to 256 IDs) instead of a pointer hash map,
+// falling back seamlessly to an overflow map for any out-of-range ID.
+func walkOpCodes(root *OpCode, limit int, next func(*OpCode) ([]*OpCode, error)) error {
+	if root == nil {
+		return nil
+	}
+	if limit <= 0 {
+		return WalkGraph[*OpCode](root, next)
+	}
+	var stackBuf [16]*OpCode
+	stack := append(stackBuf[:0], root)
+	var inlineBits [4]uint64
+	var bits []uint64
+	words := (limit + 63) / 64
+	if words <= len(inlineBits) {
+		bits = inlineBits[:words]
+	} else {
+		bits = make([]uint64, words)
+	}
+	var overflow map[*OpCode]struct{}
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if current != nil && uint(current.Id) < uint(limit) {
+			word := uint(current.Id) >> 6
+			mask := uint64(1) << (uint(current.Id) & 63)
+			if bits[word]&mask != 0 {
+				continue
+			}
+			bits[word] |= mask
+		} else {
+			if overflow != nil {
+				if _, ok := overflow[current]; ok {
+					continue
+				}
+			} else {
+				overflow = make(map[*OpCode]struct{}, 4)
+			}
+			overflow[current] = struct{}{}
+		}
+		n, err := next(current)
+		if err != nil {
+			return err
+		}
+		stack = append(stack, n...)
+	}
+	return nil
+}
+
 func StatementsString(statements []statements.Statement, funcCtx *class_context.ClassContext) string {
 	var res strings.Builder
 	for _, statement := range statements {
@@ -355,15 +406,25 @@ func IsPopInstr(opcode int) bool {
 // again for every condition. Analysis-only exits never become value joins.
 func OpcodeMergePoints(opcodes []*OpCode, root *OpCode) map[*OpCode]*OpCode {
 	index := make(map[*OpCode]int, len(opcodes))
+	totalEdges := 0
 	for i, n := range opcodes {
 		index[n] = i
+		totalEdges += len(n.Target)
 	}
 	succs := make([][]int, len(opcodes))
+	flat := make([]int, 0, totalEdges)
 	for i, n := range opcodes {
+		if len(n.Target) == 0 {
+			continue
+		}
+		startOff := len(flat)
 		for _, next := range n.Target {
 			if j, ok := index[next]; ok {
-				succs[i] = append(succs[i], j)
+				flat = append(flat, j)
 			}
+		}
+		if len(flat) > startOff {
+			succs[i] = flat[startOff:len(flat):len(flat)]
 		}
 	}
 	start, ok := index[root]

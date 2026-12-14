@@ -409,7 +409,9 @@ func (d *Decompiler) InlinePrivateBranchArrayDefinitions() int {
 			valid = valid && known && effect&values.EffectOpaque == 0
 		}
 		allocation, invocation := d.opcodeAtOffset(array.OriginPC), d.opcodeAtOffset(call.OriginPC)
-		if !valid || allocation == nil || invocation == nil || !branchArraySinglePath(d, allocation, invocation) {
+		if !valid || allocation == nil || invocation == nil || allocation.Instr == nil ||
+			(allocation.Instr.OpCode != OP_ANEWARRAY && allocation.Instr.OpCode != OP_NEWARRAY) ||
+			!branchArraySinglePath(d, allocation, invocation) {
 			continue
 		}
 		if candidate.requiresInvocationSourceView && !d.ordinaryInvocationArrayPacket(call, ref, array) {
@@ -418,6 +420,17 @@ func (d *Decompiler) InlinePrivateBranchArrayDefinitions() int {
 		valid = d.branchArrayReceiverPrecedes(call, allocation)
 		for _, earlier := range call.Arguments[:candidate.argIndex] {
 			valid = valid && d.branchOperandPrecedesArray(earlier, allocation)
+		}
+		isAllocStore := func(opCode int) bool {
+			if allocation.Instr.OpCode == OP_ANEWARRAY {
+				return opCode == OP_AASTORE
+			}
+			switch opCode {
+			case OP_IASTORE, OP_LASTORE, OP_FASTORE, OP_DASTORE, OP_BASTORE, OP_CASTORE, OP_SASTORE:
+				return true
+			default:
+				return false
+			}
 		}
 		uses, stores := 0, 0
 		for _, op := range d.opCodes {
@@ -434,7 +447,7 @@ func (d *Decompiler) InlinePrivateBranchArrayDefinitions() int {
 				}
 				if op == invocation {
 					uses++
-				} else if op.Instr.OpCode == OP_AASTORE && index == 2 && int(op.CurrentOffset) > array.OriginPC && int(op.CurrentOffset) <= array.EvaluationEndPC {
+				} else if isAllocStore(op.Instr.OpCode) && index == 2 && int(op.CurrentOffset) > array.OriginPC && int(op.CurrentOffset) <= array.EvaluationEndPC {
 					stores++
 				} else {
 					valid = false

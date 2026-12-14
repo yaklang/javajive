@@ -31,12 +31,16 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 	// all of them for a try-catch node.
 	var tryNode *core.Node
 	var trySt *statements.TryCatchStatement
+	var leadingSts []statements.Statement
 	for _, n := range node.Next {
 		if tc, ok := n.Statement.(*statements.TryCatchStatement); ok {
 			trySt = tc
 			tryNode = n
 			break
 		}
+	}
+	if trySt == nil {
+		leadingSts, tryNode, trySt = collectLeadingTryForMonitor(node)
 	}
 	if trySt == nil {
 		return nil
@@ -47,18 +51,20 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 	var sourcePrefix []statements.Statement
 	foundTop := false
 	certified := false
-	if _, owner, known := entry.OriginalMonitor(); known && originalMonitorHandlerClosed(trySt, owner) {
-		var valid bool
-		bodySts, otherBody, valid = originalMonitorSourceBody(trySt.TryBody, owner)
-		if valid {
-			foundTop = true
-			certified = true
-		} else if prefix, held, tail, closed := originalMonitorSingleContinuation(trySt, owner); closed {
-			sourcePrefix, bodySts, otherBody = prefix, held, tail
-			foundTop, certified = true, true
-		} else if prefix, held, tail, closed := originalMonitorContinuations(trySt, owner); closed {
-			sourcePrefix, bodySts, otherBody = prefix, held, tail
-			foundTop, certified = true, true
+	if len(leadingSts) == 0 {
+		if _, owner, known := entry.OriginalMonitor(); known && originalMonitorHandlerClosed(trySt, owner) {
+			var valid bool
+			bodySts, otherBody, valid = originalMonitorSourceBody(trySt.TryBody, owner)
+			if valid {
+				foundTop = true
+				certified = true
+			} else if prefix, held, tail, closed := originalMonitorSingleContinuation(trySt, owner); closed {
+				sourcePrefix, bodySts, otherBody = prefix, held, tail
+				foundTop, certified = true, true
+			} else if prefix, held, tail, closed := originalMonitorContinuations(trySt, owner); closed {
+				sourcePrefix, bodySts, otherBody = prefix, held, tail
+				foundTop, certified = true, true
+			}
 		}
 	}
 	for i := 0; !foundTop && i < len(trySt.TryBody); i++ {
@@ -115,6 +121,9 @@ func SynchronizeRewriter(manager *RewriteManager, node *core.Node) error {
 		// Throw-only (or otherwise non-completing) synchronized bodies have no normal-path
 		// monitorexit; javac puts the only monitorexit in the synthetic catch-all.
 		bodySts = trySt.TryBody
+	}
+	if len(leadingSts) > 0 {
+		bodySts = append(append([]statements.Statement(nil), leadingSts...), bodySts...)
 	}
 	next := slices.Clone(currentNode.Next)
 	source := slices.Clone(node.Source)
@@ -310,6 +319,51 @@ func (scope *monitorExitScope) stripReleasedLoopExits(body []statements.Statemen
 		out = append(out, st)
 	}
 	return out, count, falls, !released
+}
+
+// collectLeadingTryForMonitor scans a bounded single-predecessor chain of
+// non-throwing pure local assignments immediately after monitor_enter to reach
+// the synthetic catch-all TryCatchStatement (e.g. aconst_null; astore N emitted
+// before the try range start).
+func collectLeadingTryForMonitor(enterNode *core.Node) ([]statements.Statement, *core.Node, *statements.TryCatchStatement) {
+	if enterNode == nil || len(enterNode.Next) != 1 {
+		return nil, nil, nil
+	}
+	var leading []statements.Statement
+	cur := enterNode.Next[0]
+	for steps := 0; steps < 8 && cur != nil; steps++ {
+		if len(cur.Source) != 1 {
+			return nil, nil, nil
+		}
+		if tc, ok := cur.Statement.(*statements.TryCatchStatement); ok {
+			if steps == 0 {
+				return nil, nil, nil
+			}
+			return leading, cur, tc
+		}
+		if cur.IsCatchStart || len(cur.Next) != 1 {
+			return nil, nil, nil
+		}
+		switch st := cur.Statement.(type) {
+		case *statements.GOTOStatement, *statements.SourceAnchorStatement:
+			cur = cur.Next[0]
+		case *statements.AssignStatement:
+			if st == nil || st.ArrayMember != nil || st.JavaValue == nil {
+				return nil, nil, nil
+			}
+			if _, isRef := values.UnpackSoltValue(st.LeftValue).(*values.JavaRef); !isRef {
+				return nil, nil, nil
+			}
+			if eff, _ := values.InspectValue(st.JavaValue); eff != 0 {
+				return nil, nil, nil
+			}
+			leading = append(leading, st)
+			cur = cur.Next[0]
+		default:
+			return nil, nil, nil
+		}
+	}
+	return nil, nil, nil
 }
 
 // collectTrailingMonitorExit scans a single-predecessor linear continuation

@@ -121,10 +121,10 @@ type ClassObjectDumper struct {
 	inlineUnit                   *inlineUnitState
 	inlineUnitMember             *inlineUnitMember
 	hasCrossingExceptionHandlers bool
-	recordWork              *recordWork
-	patternReconstructionOK bool
-	Work                    *workbudget.Budget
-	diagTruncated           bool
+	recordWork                   *recordWork
+	patternReconstructionOK      bool
+	Work                         *workbudget.Budget
+	diagTruncated                bool
 	// Set by actual degraded output, never by scanning user literals/comments.
 	sourceDegraded                  bool
 	overloadFamilyUnproven          bool
@@ -5344,11 +5344,7 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 					datas = append(datas, ret.InitVar.String(funcCtx))
 					datas = append(datas, fmt.Sprintf("%s", values.SimplifyConditionValue(ret.Condition.Condition).String(funcCtx)))
 					datas = append(datas, ret.EndExp.String(funcCtx))
-					var lines []string
-					for _, subStatement := range ret.SubStatements {
-						lines = append(lines, statementToString(subStatement))
-					}
-					s := fmt.Sprintf("%sfor(%s; %s; %s) {\n%s\n%s}", c.GetTabString(), datas[0], datas[1], datas[2], strings.Join(lines, "\n"), c.GetTabString())
+					s := fmt.Sprintf("%sfor(%s; %s; %s) {\n%s\n%s}", c.GetTabString(), datas[0], datas[1], datas[2], statementListToString(ret.SubStatements), c.GetTabString())
 					statementStr = s
 				case *statements.LabeledBlockStatement:
 					body := statementListToString(ret.Body)

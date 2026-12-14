@@ -63,7 +63,11 @@ func (e *missingTryBody) Error() string { return fmt.Sprintf("not found try body
 
 func (d *Decompiler) newStructuringAttempt() *Decompiler {
 	r := NewDecompiler(d.bytecodes, d.constantPoolGetter)
-	r.FunctionContext, r.FunctionType, r.BaseVarId = d.FunctionContext, d.FunctionType, d.BaseVarId
+	origFT := d.FunctionType
+	if d.originalFunctionType != nil {
+		origFT = d.originalFunctionType
+	}
+	r.FunctionContext, r.FunctionType, r.BaseVarId = d.FunctionContext, origFT, d.BaseVarId
 	r.ConstantPoolLiteralGetter, r.ConstantPoolInvokeDynamicInfo = d.ConstantPoolLiteralGetter, d.ConstantPoolInvokeDynamicInfo
 	r.ExceptionTable, r.BootstrapMethods = d.ExceptionTable, d.BootstrapMethods
 	r.RecordComponents, r.TypeSupertypes = d.RecordComponents, d.TypeSupertypes
@@ -75,7 +79,38 @@ func (d *Decompiler) newStructuringAttempt() *Decompiler {
 	r.RetainUnprovedSource, r.TargetSourceVersion, r.ClassMajor = d.RetainUnprovedSource, d.TargetSourceVersion, d.ClassMajor
 	r.Aggressive, r.EnableShadowIR, r.SSATier = d.Aggressive, d.EnableShadowIR, d.SSATier
 	r.CodeLimits, r.MaxAnalysisUpdates, r.Trace, r.Work = d.CodeLimits, d.MaxAnalysisUpdates, d.Trace, d.Work
+	if len(d.forcedLoweredStackPhis) > 0 {
+		r.forcedLoweredStackPhis = make(map[uint16]bool, len(d.forcedLoweredStackPhis))
+		for pc, forced := range d.forcedLoweredStackPhis {
+			r.forcedLoweredStackPhis[pc] = forced
+		}
+	}
 	return r
+}
+
+// TernaryMergePCForCondition returns the bytecode offset of the value-ternary
+// stack join that consumed the condition at condPC, if any.
+func (d *Decompiler) TernaryMergePCForCondition(condPC int) (uint16, bool) {
+	if d == nil || len(d.conditionToMergePC) == 0 {
+		return 0, false
+	}
+	mergePC, ok := d.conditionToMergePC[condPC]
+	return mergePC, ok
+}
+
+// PrepareForcedStackPhiAttempt returns a fresh decompilation attempt that
+// lowers mergePC via lowerClosedStackPhi instead of collapsing its routing
+// conditions into a value ternary. Bounded to at most 4 forced merges per method.
+func (d *Decompiler) PrepareForcedStackPhiAttempt(mergePC uint16) (*Decompiler, bool) {
+	if d == nil || len(d.forcedLoweredStackPhis) >= 4 || d.forcedLoweredStackPhis[mergePC] {
+		return nil, false
+	}
+	retry := d.newStructuringAttempt()
+	if retry.forcedLoweredStackPhis == nil {
+		retry.forcedLoweredStackPhis = map[uint16]bool{}
+	}
+	retry.forcedLoweredStackPhis[mergePC] = true
+	return retry, true
 }
 
 func (d *Decompiler) StructuringInput() *StructuringEvidence {
