@@ -11,6 +11,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 	"github.com/yaklang/javajive/internal/utils"
+	"github.com/yaklang/javajive/internal/workbudget"
 )
 
 // extractCatchException pulls the caught-exception variable out of a structured catch handler body
@@ -121,8 +122,8 @@ func (manager *RewriteManager) newCatchExceptionRef(excType types.JavaType) *val
 	name := fmt.Sprintf("ex%d", manager.syntheticCatchVarCounter)
 	ref := values.NewJavaRef(nil, nil, excType)
 	ref.VarUid = name
-	ref.CustomValue = values.NewCustomValue(func(funcCtx *class_context.ClassContext) string {
-		return name
+	ref.CustomValue = values.NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+		return out.WriteString(name)
 	}, func() types.JavaType {
 		return excType
 	})

@@ -300,8 +300,8 @@ func (m *RewriteManager) lowerProjection(in *core.StructuringEvidence, construct
 						catchAll = true
 						break
 					}
-					cond := values.NewCustomValue(func(ctx *class_context.ClassContext) string {
-						return ref.String(ctx) + " instanceof " + typ.String(ctx)
+					cond := values.NewStreamingCustomValue(func(ctx *class_context.ClassContext, out *workbudget.Writer) error {
+						return out.WriteString(ref.String(ctx) + " instanceof " + typ.String(ctx))
 					}, func() types.JavaType { return types.NewJavaPrimer(types.JavaBoolean) })
 					cond.CapturesKnown = true
 					cond.Captures = []values.JavaValue{ref}
