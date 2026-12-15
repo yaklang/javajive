@@ -114,6 +114,20 @@ func buildActiveSSA(req core.ShadowIRRequest) (*core.ActiveSSAPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Release heavy lowering, coalescing, type-solution, and per-instruction frame/origin
+	// slices before destinationBindings runs; destinationBindings only inspects IR structure,
+	// live EdgeStates keys, and instruction PCs.
+	low, co, ts = nil, nil, nil
+	fn.Blocks = nil
+	for i := range fn.Instructions {
+		fn.Instructions[i].Before = frametransfer.Frame{}
+		fn.Instructions[i].BeforeOrigins = nil
+		fn.Instructions[i].Uses = nil
+		fn.Instructions[i].Results = nil
+	}
+	for id := range fn.EdgeStates {
+		fn.EdgeStates[id] = ssabuild.EdgeState{}
+	}
 	owners, entry, err := destinationBindings(fn, plan, counter)
 	if err != nil {
 		return nil, err
@@ -719,7 +733,7 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 	slotStride := maxSlot + 1
 	var inputDense []int32
 	var inputMap map[blockSlot]int
-	if numBlocks > 0 && slotStride > 0 && int64(numBlocks)*int64(slotStride) <= 262144 {
+	if numBlocks > 0 && slotStride > 0 && int64(numBlocks)*int64(slotStride) <= 2097152 {
 		inputDense = make([]int32, numBlocks*slotStride)
 	} else {
 		inputMap = map[blockSlot]int{}

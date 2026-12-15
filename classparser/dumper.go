@@ -2823,7 +2823,7 @@ func (c *ClassObjectDumper) buildGenericDeclarationSignatures(platform bool) fun
 						// Synthetic captured/outer parameters may be absent from
 						// Signature. Never align constructor arguments by arity
 						// or inherit an ancestor's constructor declaration.
-						_, ps, _ := types.ParseMethodSignatureFull(sigStr, c.FuncCtx)
+						_, ps, _ := types.ParseMethodSignatureFull(sigStr, nil)
 						if len(ps) == len(methodParamFieldDescriptors(descriptor)) {
 							methodSigs[descKey] = sigStr
 						} else {
