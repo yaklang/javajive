@@ -726,12 +726,23 @@ func (z *JarFS) Close() error {
 	z.nativeMembersCache = nil
 	z.nativeMemberTransactions = nil
 	z.nativeMembersBytes = 0
+	z.nativeMembersIndex = nativeMemberIndex{}
 	z.nativeMembersMu.Unlock()
 
 	z.nativeAnonymousMu.Lock()
 	z.nativeAnonymousCache = nil
 	z.nativeAnonymousBytes = 0
 	z.nativeAnonymousMu.Unlock()
+
+	z.jarReleaseMu.Lock()
+	z.jarReleaseSelection = nil
+	z.jarReleaseBinding = nil
+	z.jarReleaseMu.Unlock()
+
+	z.sourceFieldMetadata = nil
+	z.sourceConstructorLowering = nil
+	z.sourceLambdaMetadata = nil
+	z.sourceOwnership = nil
 
 	z.releaseViewsMu.Lock()
 	views := z.releaseViews
@@ -747,14 +758,30 @@ func (z *JarFS) Close() error {
 			v.parsedClockHand = 0
 			v.parsedHashOrder = nil
 			v.parsedClassMu.Unlock()
+			v.nativeMembersMu.Lock()
+			v.nativeMembersCache = nil
+			v.nativeMemberTransactions = nil
+			v.nativeMembersBytes = 0
+			v.nativeMembersIndex = nativeMemberIndex{}
+			v.nativeMembersMu.Unlock()
+			v.desugaredSources.Store(nil)
+			clearSyncMap(&v.desugaredCandidates)
 		}
 	}
 	z.desugaredSources.Store(nil)
+	clearSyncMap(&z.desugaredCandidates)
 
 	if z.ZipFS == nil {
 		return nil
 	}
 	return z.ZipFS.Close()
+}
+
+func clearSyncMap(m *sync.Map) {
+	m.Range(func(k, _ any) bool {
+		m.Delete(k)
+		return true
+	})
 }
 
 func (z *JarFS) getNestedJarFS(jarPath string) (*filesys.UnifiedFS, error) {

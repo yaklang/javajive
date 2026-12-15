@@ -320,7 +320,35 @@ func (g *SemanticCFG) initAdjacency() {
 		g.nodeIndexes = idx
 		for mode := range g.successors {
 			includeException := mode == 1
+			counts := make([]int, len(g.Nodes))
+			total := 0
+			hasExceptionEdge := false
+			for _, e := range g.Edges {
+				if e.Kind == EdgeException {
+					hasExceptionEdge = true
+					if !includeException {
+						continue
+					}
+				}
+				if u, ok := idx[e.From]; ok {
+					if _, ok2 := idx[e.To]; ok2 {
+						counts[u]++
+						total++
+					}
+				}
+			}
 			succs := make([][]int, len(g.Nodes))
+			var slab []int
+			if total > 0 {
+				slab = make([]int, total)
+				off := 0
+				for u, c := range counts {
+					if c > 0 {
+						succs[u] = slab[off : off : off+c]
+						off += c
+					}
+				}
+			}
 			var seen []map[int]struct{}
 			for _, e := range g.Edges {
 				if !includeException && e.Kind == EdgeException {
@@ -364,6 +392,10 @@ func (g *SemanticCFG) initAdjacency() {
 				}
 			}
 			g.successors[mode] = succs
+			if mode == 0 && !hasExceptionEdge {
+				g.successors[1] = succs
+				break
+			}
 		}
 	})
 }
@@ -558,7 +590,13 @@ func reversePostorderInto(n int, succs [][]int, starts []int, scratch *dominator
 		clear(color)
 	}
 	post := scratch.post[:0]
+	if cap(post) < n {
+		post = make([]int, 0, n)
+	}
 	stack := scratch.frames[:0]
+	if cap(stack) < n {
+		stack = make([]rpoFrame, 0, n)
+	}
 	for _, s := range starts {
 		if s < 0 || s >= n || color[s] != 0 {
 			continue

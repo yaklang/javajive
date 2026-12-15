@@ -20,21 +20,53 @@ func (s *NodeRoute) AddParent(nodeMap *NodeRoute) {
 func (s *NodeRoute) Add(node *core.Node) {
 	s.NodeMap.Add(node)
 }
+
+// nodeRouteVisited tracks visited *NodeRoute pointers on the stack for the
+// common small graphs (<=16 distinct routes) and promotes lazily to a heap map
+// above 16, avoiding per-call map allocations while preserving cycle safety.
+type nodeRouteVisited struct {
+	small [16]*NodeRoute
+	n     int
+	large map[*NodeRoute]struct{}
+}
+
+func (v *nodeRouteVisited) mark(r *NodeRoute) bool {
+	if v.large != nil {
+		if _, seen := v.large[r]; seen {
+			return false
+		}
+		v.large[r] = struct{}{}
+		return true
+	}
+	for i := 0; i < v.n; i++ {
+		if v.small[i] == r {
+			return false
+		}
+	}
+	if v.n < len(v.small) {
+		v.small[v.n] = r
+		v.n++
+		return true
+	}
+	v.large = make(map[*NodeRoute]struct{}, 32)
+	for i := 0; i < v.n; i++ {
+		v.large[v.small[i]] = struct{}{}
+	}
+	v.large[r] = struct{}{}
+	return true
+}
+
 func (s *NodeRoute) getMapList() []*NodeRoute {
 	var list []*NodeRoute
 	var buf [16]*NodeRoute
-	visited := make(map[*NodeRoute]struct{}, 16)
+	var visited nodeRouteVisited
 	stack := append(buf[:0], s)
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if current == nil {
+		if current == nil || !visited.mark(current) {
 			continue
 		}
-		if _, seen := visited[current]; seen {
-			continue
-		}
-		visited[current] = struct{}{}
 		list = append(list, current)
 		stack = append(stack, current.Parent...)
 	}
@@ -58,19 +90,15 @@ func (s *NodeRoute) GetFirstSameParentCondition(m *NodeRoute) *core.Node {
 }
 func (s *NodeRoute) HasPre(node *core.Node) (*utils.Set[*core.Node], bool) {
 	var buf [16]*NodeRoute
-	visited := make(map[*NodeRoute]struct{}, 16)
+	var visited nodeRouteVisited
 	stack := append(buf[:0], s)
 	var allRoutes []*NodeRoute
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if current == nil {
+		if current == nil || !visited.mark(current) {
 			continue
 		}
-		if _, seen := visited[current]; seen {
-			continue
-		}
-		visited[current] = struct{}{}
 		if current.NodeMap.Has(node) {
 			continue
 		}
@@ -84,19 +112,28 @@ func (s *NodeRoute) HasPre(node *core.Node) (*utils.Set[*core.Node], bool) {
 	return res, false
 }
 func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
+	if s == nil {
+		return false
+	}
+	if s.NodeMap == nil {
+		return false
+	}
+	if s.NodeMap.Has(node) {
+		return true
+	}
+	if len(s.Children) == 0 {
+		return false
+	}
 	var buf [16]*NodeRoute
-	visited := make(map[*NodeRoute]struct{}, 16)
-	stack := append(buf[:0], s)
+	var visited nodeRouteVisited
+	visited.mark(s)
+	stack := append(buf[:0], s.Children...)
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if current == nil {
+		if current == nil || !visited.mark(current) {
 			continue
 		}
-		if _, seen := visited[current]; seen {
-			continue
-		}
-		visited[current] = struct{}{}
 		if current.NodeMap == nil {
 			continue
 		}
@@ -108,19 +145,25 @@ func (s *NodeRoute) ChildrenHas(node *core.Node) bool {
 	return false
 }
 func (s *NodeRoute) Has(node *core.Node) (*NodeRoute, bool) {
+	if s == nil {
+		return nil, false
+	}
+	if s.NodeMap.Has(node) {
+		return s, true
+	}
+	if len(s.Parent) == 0 {
+		return nil, false
+	}
 	var buf [16]*NodeRoute
-	visited := make(map[*NodeRoute]struct{}, 16)
-	stack := append(buf[:0], s)
+	var visited nodeRouteVisited
+	visited.mark(s)
+	stack := append(buf[:0], s.Parent...)
 	for len(stack) > 0 {
 		current := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if current == nil {
+		if current == nil || !visited.mark(current) {
 			continue
 		}
-		if _, seen := visited[current]; seen {
-			continue
-		}
-		visited[current] = struct{}{}
 		if current.NodeMap.Has(node) {
 			return current, true
 		}

@@ -110,6 +110,9 @@ func (d *Decompiler) buildSemanticCFGUnchecked() (*SemanticCFG, error) {
 		Work:         d.Work,
 		FunctionType: d.FunctionType,
 	}
+	if d.originalFunctionType != nil {
+		g.FunctionType = d.originalFunctionType
+	}
 	if d.FunctionContext != nil {
 		g.IsStatic = d.FunctionContext.IsStatic
 	}

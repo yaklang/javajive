@@ -13,10 +13,36 @@ import (
 )
 
 const (
-	jarParsedClassCacheMaxBytes   = 64 << 20
+	jarParsedClassCacheMaxBytes   = 32 << 20
 	jarParsedClassCacheMaxEntries = 131072
-	jarParsedClassMaxEntryBytes   = 2 << 20
+	jarParsedClassMaxEntryBytes   = 1 << 20
 )
+
+// estimatedParsedClassBytes approximates the real Go heap footprint of a
+// cached ClassObject plus its optional raw bytes so JarFS.parsedClasses stays
+// bounded by actual live heap rather than raw .class length (which amplifies
+// ~8-12x once constant pools, members, and attributes are decoded).
+func estimatedParsedClassBytes(obj *ClassObject, rawLen int, hasRaw bool) int64 {
+	if rawLen <= 0 {
+		return 0
+	}
+	est := int64(rawLen)
+	if obj != nil {
+		objEst := int64(len(obj.ConstantPool))*128 +
+			int64(len(obj.Methods)+len(obj.Fields))*512 +
+			int64(len(obj.Attributes))*256 + 2048
+		if hasRaw {
+			objEst += int64(rawLen)
+		}
+		if objEst > est {
+			est = objEst
+		}
+	}
+	if est > jarParsedClassMaxEntryBytes && rawLen <= jarParsedClassMaxEntryBytes {
+		est = jarParsedClassMaxEntryBytes
+	}
+	return est
+}
 
 type parsedHashRecord struct {
 	sum   [32]byte
@@ -182,6 +208,8 @@ func (z *JarFS) jarClassExists(internalName string) (present bool, ok bool) {
 	return true, true
 }
 
+var missingArchiveClassEntry = &jarParsedClassEntry{present: false}
+
 func (z *JarFS) cacheMissingArchiveClass(internalName string) {
 	z.parsedClassMu.Lock()
 	defer z.parsedClassMu.Unlock()
@@ -191,7 +219,7 @@ func (z *JarFS) cacheMissingArchiveClass(internalName string) {
 	if _, exists := z.parsedClasses[internalName]; exists || len(z.parsedClasses) >= jarParsedClassCacheMaxEntries {
 		return
 	}
-	z.parsedClasses[internalName] = &jarParsedClassEntry{present: false}
+	z.parsedClasses[internalName] = missingArchiveClassEntry
 }
 
 func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, raw []byte, rawLen int) {
@@ -211,21 +239,19 @@ func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, r
 	if haveSum && z.parsedByHash == nil {
 		z.parsedByHash = make(map[[32]byte]*ClassObject)
 	}
-	if existing, ok := z.parsedClasses[internalName]; ok {
+	need := estimatedParsedClassBytes(obj, rawLen, len(raw) > 0)
+	if existing, ok := z.parsedClasses[internalName]; ok && existing != missingArchiveClassEntry {
 		touchParsedEntry(existing)
+		targetBytes := estimatedParsedClassBytes(obj, rawLen, existing.raw != nil || len(raw) > 0)
 		delta := int64(0)
-		if existing.raw == nil && len(raw) > 0 {
-			if existing.cachedBytes == 0 {
-				delta = int64(len(raw))
-			}
-		} else if existing.cachedBytes == 0 {
-			delta = int64(rawLen)
+		if targetBytes > existing.cachedBytes {
+			delta = targetBytes - existing.cachedBytes
 		}
 		if delta > 0 {
 			z.evictParsedCacheLocked(delta, false)
 			existing, ok = z.parsedClasses[internalName]
 		}
-		if ok {
+		if ok && existing != missingArchiveClassEntry {
 			if existing.obj == nil {
 				existing.obj = obj
 				existing.valid = true
@@ -257,7 +283,6 @@ func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, r
 			return
 		}
 	}
-	need := int64(rawLen)
 	z.evictParsedCacheLocked(need, true)
 	if len(z.parsedClasses) >= jarParsedClassCacheMaxEntries || z.parsedClassBytes+need > jarParsedClassCacheMaxBytes {
 		return
@@ -317,14 +342,33 @@ func (z *JarFS) attachParsedByNameRaw(internalName string, data []byte, obj *Cla
 		return
 	}
 	z.parsedClassMu.Lock()
-	if entry := z.parsedClasses[internalName]; entry != nil && entry.obj == nil && len(entry.raw) == len(data) && &entry.raw[0] == &data[0] {
-		entry.obj = obj
-		entry.valid = true
-		entry.present = true
-		entry.rawLen = len(data)
-		touchParsedEntry(entry)
+	defer z.parsedClassMu.Unlock()
+	entry := z.parsedClasses[internalName]
+	if entry == nil || entry.obj != nil || len(entry.raw) != len(data) || &entry.raw[0] != &data[0] {
+		return
 	}
-	z.parsedClassMu.Unlock()
+	touchParsedEntry(entry)
+	targetBytes := estimatedParsedClassBytes(obj, len(data), true)
+	delta := int64(0)
+	if targetBytes > entry.cachedBytes {
+		delta = targetBytes - entry.cachedBytes
+	}
+	if delta > 0 {
+		z.evictParsedCacheLocked(delta, false)
+		entry = z.parsedClasses[internalName]
+		if entry == nil || entry.obj != nil || len(entry.raw) != len(data) || &entry.raw[0] != &data[0] {
+			return
+		}
+		if z.parsedClassBytes+delta > jarParsedClassCacheMaxBytes {
+			return
+		}
+		entry.cachedBytes += delta
+		z.parsedClassBytes += delta
+	}
+	entry.obj = obj
+	entry.valid = true
+	entry.present = true
+	entry.rawLen = len(data)
 }
 
 func (z *JarFS) cachedInvocationMetadata(internalName string, obj *ClassObject, samePackage bool, work *workbudget.Budget, build func() (callbinding.Class, bool)) (callbinding.Class, bool) {
@@ -421,7 +465,7 @@ func (z *JarFS) storeParsedByHash(sum [32]byte, obj *ClassObject, rawLen int) {
 	if _, exists := z.parsedByHash[sum]; exists {
 		return
 	}
-	need := int64(rawLen)
+	need := estimatedParsedClassBytes(obj, rawLen, false)
 	z.evictParsedCacheLocked(need, false)
 	if len(z.parsedByHash) >= jarParsedClassCacheMaxEntries || z.parsedClassBytes+need > jarParsedClassCacheMaxBytes {
 		return
@@ -487,18 +531,19 @@ func (z *JarFS) readCachedSiblingRaw(internalName string) ([]byte, bool) {
 			z.parsedClasses = make(map[string]*jarParsedClassEntry)
 		}
 		need := int64(len(raw))
-		if existing, ok := z.parsedClasses[internalName]; ok {
+		if existing, ok := z.parsedClasses[internalName]; ok && existing != missingArchiveClassEntry {
 			touchParsedEntry(existing)
 			if len(existing.raw) == 0 {
+				targetBytes := estimatedParsedClassBytes(existing.obj, len(raw), true)
 				delta := int64(0)
-				if existing.cachedBytes == 0 {
-					delta = need
+				if targetBytes > existing.cachedBytes {
+					delta = targetBytes - existing.cachedBytes
 				}
 				if delta > 0 {
 					z.evictParsedCacheLocked(delta, false)
 					existing, ok = z.parsedClasses[internalName]
 				}
-				if ok && len(existing.raw) == 0 && z.parsedClassBytes+delta <= jarParsedClassCacheMaxBytes {
+				if ok && existing != missingArchiveClassEntry && len(existing.raw) == 0 && z.parsedClassBytes+delta <= jarParsedClassCacheMaxBytes {
 					existing.raw = raw
 					existing.rawLen = len(raw)
 					existing.present = true

@@ -181,7 +181,7 @@ func (d *Decompiler) lowerClosedStackPhi(merge *OpCode, conditions []*OpCode, sl
 		if typ == nil {
 			typ = incomingType
 		} else if !reflect.DeepEqual(typ.RawType(), incomingType.RawType()) {
-			typ = types.BridgedCommonSuperType(typ, incomingType, provider)
+			typ = joinStackPhiTypes(typ, incomingType, provider)
 		}
 		if typ == nil {
 			return false

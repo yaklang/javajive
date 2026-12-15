@@ -187,6 +187,52 @@ func finallyCleanupConditionalBody(rows []core.HandlerRange, body []statements.S
 	return body
 }
 
+// factorCommonConditionalExitTransfer hoists an identical exiting break/continue
+// targeting an enclosing loop or switch when CFG structuring duplicated it onto
+// every branch of a terminal cleanup IfStatement (e.g. `if (a) { ... if (b) { c(); break; } else { break; } } else { break; }`).
+func factorCommonConditionalExitTransfer(st statements.Statement, loopDepth int, loopLabels []string, depth int) (statements.Statement, *statements.CustomStatement) {
+	x, ok := st.(*statements.IfStatement)
+	if !ok || x == nil || depth > 8 {
+		return st, nil
+	}
+	stripArm := func(arm []statements.Statement) ([]statements.Statement, *statements.CustomStatement, bool) {
+		trimmed := finallyWithoutEnd(arm)
+		if len(trimmed) == 0 {
+			return nil, nil, false
+		}
+		last := trimmed[len(trimmed)-1]
+		if tr, ok := last.(*statements.CustomStatement); ok && tr != nil {
+			if kind, label, proved := tr.SourceTransferProtocol(); proved && (kind == "break" || kind == "continue") {
+				exitsRegion := (label == "" && loopDepth == 0) || (label != "" && !slices.Contains(loopLabels, label))
+				if exitsRegion {
+					return trimmed[:len(trimmed)-1], tr, true
+				}
+			}
+			return nil, nil, false
+		}
+		if nested, lifted := factorCommonConditionalExitTransfer(last, loopDepth, loopLabels, depth+1); lifted != nil {
+			out := append([]statements.Statement(nil), trimmed...)
+			out[len(out)-1] = nested
+			return out, lifted, true
+		}
+		return nil, nil, false
+	}
+	ifBody, ifTr, okIf := stripArm(x.IfBody)
+	elseBody, elseTr, okElse := stripArm(x.ElseBody)
+	if !okIf || !okElse || ifTr == nil || elseTr == nil {
+		return st, nil
+	}
+	ik, il, _ := ifTr.SourceTransferProtocol()
+	ek, el, _ := elseTr.SourceTransferProtocol()
+	if ik != ek || il != el {
+		return st, nil
+	}
+	clone := *x
+	clone.IfBody = ifBody
+	clone.ElseBody = elseBody
+	return &clone, ifTr
+}
+
 type finallyProof struct {
 	cleanup      []statements.Statement
 	rows         []core.HandlerRange
@@ -237,7 +283,14 @@ func (p *finallyProof) block(input []statements.Statement, mustExit bool, covere
 		}
 	}
 	var exitingTransfer *statements.CustomStatement
-	if end > 0 {
+	if end > 0 && ret == nil && len(p.cleanup) > 0 {
+		if factored, lifted := factorCommonConditionalExitTransfer(body[end-1], p.loopDepth, p.loopLabels, 0); lifted != nil {
+			body = append([]statements.Statement{}, body...)
+			body[end-1] = factored
+			exitingTransfer = lifted
+		}
+	}
+	if end > 0 && exitingTransfer == nil {
 		terminal, _ := body[end-1].(*statements.ReturnStatement)
 		if terminal != nil {
 			ret = terminal
@@ -409,7 +462,7 @@ func (p *finallyProof) block(input []statements.Statement, mustExit bool, covere
 			}
 			st = &clone
 		case *statements.SwitchStatement:
-			if !p.internalSwitchCovered(x, covered) {
+			if !p.internalSwitchCoveredWithScopes(x, covered) {
 				return nil, false, false
 			}
 		case *statements.SynchronizedStatement:

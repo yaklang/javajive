@@ -220,6 +220,50 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	if opt.Shuffle {
 		rng = rand.New(rand.NewSource(opt.ShuffleSeed))
 	}
+	var rpoRank []int
+	useRPO := !opt.LIFO && !opt.Shuffle && len(ir.Blocks) > 1
+	if useRPO {
+		rpoRank = computeBlockRPORank(fn, ir, entryBI, denseInstrIDs, instrIdxByPC, outOff, outEdges, outgoingMap)
+	}
+	pushPending := func(bi int) {
+		if !useRPO {
+			pending = append(pending, bi)
+			return
+		}
+		pending = append(pending, bi)
+		idx := len(pending) - 1
+		for idx > 0 {
+			parent := (idx - 1) >> 1
+			if rpoRank[pending[parent]] <= rpoRank[pending[idx]] {
+				break
+			}
+			pending[parent], pending[idx] = pending[idx], pending[parent]
+			idx = parent
+		}
+	}
+	popRPO := func() int {
+		top := pending[0]
+		last := len(pending) - 1
+		pending[0] = pending[last]
+		pending = pending[:last]
+		idx := 0
+		for {
+			left := idx*2 + 1
+			if left >= len(pending) {
+				break
+			}
+			best := left
+			if right := left + 1; right < len(pending) && rpoRank[pending[right]] < rpoRank[pending[left]] {
+				best = right
+			}
+			if rpoRank[pending[idx]] <= rpoRank[pending[best]] {
+				break
+			}
+			pending[idx], pending[best] = pending[best], pending[idx]
+			idx = best
+		}
+		return top
+	}
 	records := make([]InstructionValues, len(ir.Instrs))
 	recorded := make([]bool, len(records))
 	var catchTypes map[uint16]frametransfer.Type
@@ -233,6 +277,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	if ir.Limits.Present {
 		frontier.maxStack = ir.Limits.MaxStack
 	}
+	mem.frontierHigh = frontier.high
 	for pendingHead < len(pending) {
 		if err := charge(ctr, 1); err != nil {
 			return nil, err
@@ -250,6 +295,8 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			}
 			bi = pending[qi]
 			pending = append(pending[:qi], pending[qi+1:]...)
+		} else if useRPO {
+			bi = popRPO()
 		} else {
 			bi = pending[pendingHead]
 			pendingHead++
@@ -398,7 +445,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 				tbi := fn.blockIndexAtPC(uint16(e.To))
 				if !inQ[tbi] {
 					inQ[tbi] = true
-					pending = append(pending, tbi)
+					pushPending(tbi)
 				}
 			}
 			cur = after
@@ -408,7 +455,16 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			return nil, err
 		}
 		bf.Out, bf.OutOrig = cur, curOrig
+		if len(frontier.high) > len(mem.origins)*2+64 {
+			for p := range frontier.high {
+				if mem.origins[p] == 0 {
+					delete(frontier.high, p)
+				}
+			}
+		}
 	}
+	mem.frontierHigh = nil
+	frontier.high = nil
 	fn.Instructions = records[:0]
 	for i, live := range recorded {
 		if live {
@@ -673,4 +729,78 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 	}
 	fn.Phis = phis
 	return nil
+}
+
+// computeBlockRPORank assigns deterministic reverse-postorder ranks from entryBI
+// so the SSA fixpoint worklist converges acyclic diamonds in one pass and loops
+// in minimal passes, avoiding repeated quadratic frame/origin reallocations.
+func computeBlockRPORank(
+	fn *Function,
+	ir *methodir.MethodIR,
+	entryBI int,
+	denseInstrIDs bool,
+	instrIdxByPC []int32,
+	outOff []int32,
+	outEdges []methodir.Edge,
+	outgoingMap map[methodir.InstrID][]methodir.Edge,
+) []int {
+	n := len(ir.Blocks)
+	rank := make([]int, n)
+	for i := range rank {
+		rank[i] = n + i
+	}
+	if entryBI < 0 || entryBI >= n {
+		return rank
+	}
+	seen := make([]bool, n)
+	type frame struct {
+		bi       int
+		instrPos int
+		edgePos  int
+	}
+	stack := make([]frame, 1, n)
+	stack[0] = frame{bi: entryBI}
+	seen[entryBI] = true
+	post := make([]int, 0, n)
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		b := ir.Blocks[top.bi]
+		advanced := false
+		for top.instrPos < len(b.InstrIDs) {
+			iid := b.InstrIDs[top.instrPos]
+			var outSlice []methodir.Edge
+			if denseInstrIDs {
+				if int(iid) < len(instrIdxByPC) && instrIdxByPC[iid] >= 0 {
+					ri := instrIdxByPC[iid]
+					outSlice = outEdges[outOff[ri]:outOff[ri+1]]
+				}
+			} else {
+				outSlice = outgoingMap[iid]
+			}
+			for top.edgePos < len(outSlice) {
+				e := outSlice[top.edgePos]
+				top.edgePos++
+				tbi := fn.blockIndexAtPC(uint16(e.To))
+				if tbi >= 0 && tbi < n && !seen[tbi] {
+					seen[tbi] = true
+					stack = append(stack, frame{bi: tbi})
+					advanced = true
+					break
+				}
+			}
+			if advanced {
+				break
+			}
+			top.instrPos++
+			top.edgePos = 0
+		}
+		if !advanced {
+			post = append(post, top.bi)
+			stack = stack[:len(stack)-1]
+		}
+	}
+	for i, bi := range post {
+		rank[bi] = len(post) - 1 - i
+	}
+	return rank
 }

@@ -87,7 +87,7 @@ func (value *CustomValue) RetainMethodReferenceTarget(raw, target types.JavaType
 		}
 	}
 	role := *value.sourceMethodReference
-	role.targets = append(append([]methodReferenceTarget(nil), role.targets...), methodReferenceTarget{raw: raw, target: target, markers: append([]types.JavaType(nil), markers...)})
+	role.targets = append(append([]methodReferenceTarget(nil), role.targets...), methodReferenceTarget{raw: raw.Copy(), target: target.Copy(), markers: append([]types.JavaType(nil), markers...)})
 	copy := *value
 	copy.sourceMethodReference, copy.WriteFunc = &role, role.write
 	copy.TypeFunc = func() types.JavaType { return raw }

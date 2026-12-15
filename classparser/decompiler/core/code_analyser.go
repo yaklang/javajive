@@ -113,8 +113,9 @@ type Decompiler struct {
 	RecordComponents func(typeName string) ([]RecordComponent, bool)
 	// TypeSupertypes resolves direct supertypes by internal name for nested
 	// record-pattern subtype proofs. Nil keeps the exact-type requirement.
-	TypeSupertypes func(internalName string) ([]string, bool)
-	FunctionType   *types.JavaFuncType
+	TypeSupertypes       func(internalName string) ([]string, bool)
+	FunctionType         *types.JavaFuncType
+	originalFunctionType *types.JavaFuncType
 	// StackPhiEvidenceCache is owned by the installed SSA provider. Core treats
 	// it as opaque so the core package does not import the SSA package.
 	StackPhiEvidenceCache any
@@ -126,6 +127,13 @@ type Decompiler struct {
 	// This constrains source preservation, without granting a factory role.
 	LambdaReceiverCapture bool
 	opcodeToSimulateStack map[*OpCode]*StackSimulationImpl
+	// Reusable BFS scratch for singleUseStoreReachesOtherLoad; avoids allocating
+	// a fresh map[*OpCode]bool and queue slice on every single-use fold check.
+	reachDenseChecked bool
+	reachDenseOK      bool
+	reachVisitEpoch   uint32
+	reachVisitStamp   []uint32
+	reachVisitQueue   []*OpCode
 	// opcodeByOffset is the unique real-opcode witness per PC, built once after
 	// stack simulation. Ambiguous PCs are recorded separately and fail closed.
 	// Tests that inject opcodeToSimulateStack directly leave this nil and use
@@ -137,11 +145,13 @@ type Decompiler struct {
 	varTable            map[int]*values.JavaRef
 	opcodeIdToRef       map[*OpCode][][2]any
 
-	branchArrayCalls    []branchArrayCall
-	branchArrayLeaves   []branchArrayLeaf
-	ternaryArmResults   map[*OpCode][]ternaryArmResult
-	valueTernaryMerges  map[*values.TernaryExpression]*OpCode
-	factoredValueRoutes map[*values.TernaryExpression]factoredValueRoute
+	branchArrayCalls       []branchArrayCall
+	branchArrayLeaves      []branchArrayLeaf
+	ternaryArmResults      map[*OpCode][]ternaryArmResult
+	valueTernaryMerges     map[*values.TernaryExpression]*OpCode
+	factoredValueRoutes    map[*values.TernaryExpression]factoredValueRoute
+	forcedLoweredStackPhis map[uint16]bool
+	conditionToMergePC     map[int]uint16
 	// refToCreatingStore identifies the originating assignment during expression folding.
 	refToCreatingStore map[*values.JavaRef]*OpCode
 	// dupConvertedRefValue records, per dup-family opcode and in the SAME order as the
@@ -176,8 +186,12 @@ type Decompiler struct {
 	// uint16 slice; Ids survive unreachable-code removal while slice positions
 	// do not.
 	opcodeOffsetsByID []uint16
-	ExceptionTable    []*ExceptionTableEntry
-	BootstrapMethods  []*BootstrapMethod
+	// denseOpcodeLimit is max(Id)+1 when every opcode in opCodes (plus CurrentId
+	// for synthetic OP_END) has a unique dense non-negative Id. Zero disables the
+	// bitset fast path and falls back to pointer-keyed WalkGraph.
+	denseOpcodeLimit int
+	ExceptionTable   []*ExceptionTableEntry
+	BootstrapMethods []*BootstrapMethod
 	// Original declaration metadata qualifies source-body rendering. A source
 	// request or a method-name convention cannot provide that permission.
 	OriginalLambdaDeclaration        func(owner, name, descriptor string) LambdaOriginalDeclaration
@@ -674,8 +688,16 @@ var startInstruction = Instruction{OpCode: OP_START}
 // change when unreachable code is removed, so Id is the only safe key.
 func (d *Decompiler) rebuildOpcodeOffsetsByID() {
 	maxID := d.CurrentId
+	denseOK := d.CurrentId >= 0
 	for _, op := range d.opCodes {
-		if op != nil && op.Id > maxID {
+		if op == nil {
+			continue
+		}
+		if op.Id < 0 {
+			denseOK = false
+			continue
+		}
+		if op.Id > maxID {
 			maxID = op.Id
 		}
 	}
@@ -683,13 +705,59 @@ func (d *Decompiler) rebuildOpcodeOffsetsByID() {
 		maxID = 0
 	}
 	offsets := make([]uint16, maxID+1)
+	var seen []uint64
+	if denseOK && maxID <= 1<<20 {
+		seen = make([]uint64, maxID/64+1)
+	} else {
+		denseOK = false
+	}
 	for _, op := range d.opCodes {
 		if op == nil || op.Id < 0 || op.Id >= len(offsets) {
 			continue
 		}
 		offsets[op.Id] = op.CurrentOffset
+		if denseOK {
+			word := uint(op.Id) >> 6
+			mask := uint64(1) << (uint(op.Id) & 63)
+			if seen[word]&mask != 0 {
+				denseOK = false
+			} else {
+				seen[word] |= mask
+			}
+			// scanJmpUnchecked synthesizes an OP_END with Id == d.CurrentId; if an
+			// unrelated opcode already occupies d.CurrentId, disable the bitset path.
+			if op.Id == d.CurrentId && (op.Instr == nil || op.Instr.OpCode != OP_END) {
+				denseOK = false
+			}
+		}
 	}
 	d.opcodeOffsetsByID = offsets
+	if denseOK {
+		d.denseOpcodeLimit = maxID + 1
+	} else {
+		d.denseOpcodeLimit = 0
+	}
+}
+
+func (d *Decompiler) walkOpCodes(root *OpCode, next func(*OpCode) ([]*OpCode, error)) error {
+	limit := 0
+	if d != nil {
+		limit = d.denseOpcodeLimit
+	}
+	return walkOpCodes(root, limit, next)
+}
+
+func (d *Decompiler) graphToList(root *OpCode) []*OpCode {
+	capHint := 0
+	if d != nil {
+		capHint = len(d.opCodes)
+	}
+	res := make([]*OpCode, 0, capHint)
+	_ = d.walkOpCodes(root, func(code *OpCode) ([]*OpCode, error) {
+		res = append(res, code)
+		return code.Target, nil
+	})
+	return res
 }
 
 func (d *Decompiler) opcodeOffsetByID(id int) (uint16, bool) {
@@ -725,7 +793,7 @@ func (d *Decompiler) scanJmpUnchecked() error {
 		}
 	}
 	// Plain map (single-goroutine walk) avoids the mutex + interface boxing of utils.Set.
-	visitNodeRecord := make(map[*OpCode]struct{})
+	visitNodeRecord := make(map[*OpCode]struct{}, len(opcodes))
 	walkedStart := make(map[int]struct{}, len(opcodes))
 	endOp := &OpCode{Instr: InstrInfos[OP_END], Id: d.CurrentId}
 	var walkNode func(start int)
@@ -906,20 +974,45 @@ func (d *Decompiler) anchorJumpEnteredTryCatch() {
 }
 func (d *Decompiler) DropUnreachableOpcode() error {
 	// DropUnreachableOpcode and nop
-	// Plain map (single-goroutine walk); WalkGraph copies the returned slice into its own
-	// stack and never mutates/retains it, so code.Target can be returned directly instead of
-	// allocating a per-node copy.
-	visitNodeRecord := make(map[*OpCode]struct{})
-	err := WalkGraph[*OpCode](d.opCodes[0], func(code *OpCode) ([]*OpCode, error) {
-		visitNodeRecord[code] = struct{}{}
+	// Track reachability in a dense bitset when opcode IDs are verified unique,
+	// falling back to a pointer map otherwise.
+	var inlineBits [4]uint64
+	var reachableBits []uint64
+	limit := d.denseOpcodeLimit
+	var visitNodeRecord map[*OpCode]struct{}
+	if limit > 0 {
+		words := (limit + 63) / 64
+		if words <= len(inlineBits) {
+			reachableBits = inlineBits[:words]
+		} else {
+			reachableBits = make([]uint64, words)
+		}
+	} else {
+		visitNodeRecord = make(map[*OpCode]struct{}, len(d.opCodes))
+	}
+	err := d.walkOpCodes(d.opCodes[0], func(code *OpCode) ([]*OpCode, error) {
+		if limit > 0 && code != nil && uint(code.Id) < uint(limit) {
+			reachableBits[uint(code.Id)>>6] |= uint64(1) << (uint(code.Id) & 63)
+		} else {
+			if visitNodeRecord == nil {
+				visitNodeRecord = make(map[*OpCode]struct{}, 4)
+			}
+			visitNodeRecord[code] = struct{}{}
+		}
 		return code.Target, nil
 	})
 	if err != nil {
 		return err
 	}
-	var newOpcodes []*OpCode
+	newOpcodes := make([]*OpCode, 0, len(d.opCodes))
 	for _, code := range d.opCodes {
-		if _, ok := visitNodeRecord[code]; !ok {
+		reachable := false
+		if limit > 0 && code != nil && uint(code.Id) < uint(limit) {
+			reachable = reachableBits[uint(code.Id)>>6]&(uint64(1)<<(uint(code.Id)&63)) != 0
+		} else if visitNodeRecord != nil {
+			_, reachable = visitNodeRecord[code]
+		}
+		if !reachable {
 			continue
 		}
 		if code.Instr.OpCode == OP_NOP && !code.IsTryCatchParent && !code.IsCatch && len(code.Target) == 1 && code.Target[0] != code {
@@ -2281,8 +2374,13 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	defer func() { d.pendingStackMergeSlots = nil }()
 	retainedReferenceJoins := map[*OpCode]*OpCode{}
 	carriedPrimitiveJoins := map[*OpCode]*OpCode{}
-	if !d.FunctionContext.IsStatic {
-		d.FunctionType.ParamTypes = append([]types.JavaType{types.NewJavaClass(d.FunctionContext.ClassName)}, d.FunctionType.ParamTypes...)
+	if !d.FunctionContext.IsStatic && d.FunctionType != nil {
+		if d.originalFunctionType == nil {
+			d.originalFunctionType = d.FunctionType
+		}
+		ftCopy := *d.originalFunctionType
+		ftCopy.ParamTypes = append([]types.JavaType{types.NewJavaClass(d.FunctionContext.ClassName)}, d.originalFunctionType.ParamTypes...)
+		d.FunctionType = &ftCopy
 	}
 
 	initMethodVar := func(runtimeSim StackSimulation) {
@@ -2373,23 +2471,43 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		}
 		return values.NewSlotValue(condition, types.NewJavaPrimer(types.JavaBoolean))
 	}
-	opcodes := GraphToList(d.RootOpCode)
-	ifOpcodes := lo.Filter(opcodes, func(code *OpCode, index int) bool {
-		return isIfNode(code)
-	})
+	opcodes := d.graphToList(d.RootOpCode)
+	var ifOpcodes []*OpCode
+	for _, code := range opcodes {
+		if isIfNode(code) {
+			ifOpcodes = append(ifOpcodes, code)
+		}
+	}
 
-	ifNodeToMergeNode := OpcodeMergePoints(opcodes, d.RootOpCode)
+	var ifNodeToMergeNode map[*OpCode]*OpCode
 	mergeNodeToIfNode := map[*OpCode][]*OpCode{}
-	//DumpOpcodesToDotExp(d.RootOpCode)
-	for _, opcode := range ifOpcodes {
-		mergeNode := ifNodeToMergeNode[opcode]
-		if mergeNode != nil {
-			ifNodeToMergeNode[opcode] = mergeNode
-			mergeNodeToIfNode[mergeNode] = append(mergeNodeToIfNode[mergeNode], opcode)
+	if len(ifOpcodes) > 0 {
+		ifNodeToMergeNode = OpcodeMergePoints(opcodes, d.RootOpCode)
+		//DumpOpcodesToDotExp(d.RootOpCode)
+		for _, opcode := range ifOpcodes {
+			mergeNode := ifNodeToMergeNode[opcode]
+			if mergeNode != nil {
+				ifNodeToMergeNode[opcode] = mergeNode
+				mergeNodeToIfNode[mergeNode] = append(mergeNodeToIfNode[mergeNode], opcode)
+			}
 		}
 	}
 	// One scope entry per opcode; pre-size to avoid rehash-growth garbage (see opcodeToSim).
 	nodeToVarScope := make(map[*OpCode]*Scope, len(d.opCodes))
+	scopeSlab := make([]Scope, len(d.opCodes))
+	scopeSlabIdx := 0
+	allocScope := func(varId *utils2.VariableId, vt map[int]*values.JavaRef) *Scope {
+		var s *Scope
+		if scopeSlabIdx < len(scopeSlab) {
+			s = &scopeSlab[scopeSlabIdx]
+			scopeSlabIdx++
+		} else {
+			s = &Scope{}
+		}
+		s.VarId = varId
+		s.VarTable = vt
+		return s
+	}
 	getVarScope := func(code *OpCode) *Scope {
 		if vt, ok := nodeToVarScope[code]; ok {
 			return vt
@@ -2430,7 +2548,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	projection := d.StructuringInput()
 	mergeConditions := newMergeConditionIndex()
 	varTable := map[int]*values.JavaRef{}
-	err := WalkGraph[*OpCode](d.RootOpCode, func(code *OpCode) ([]*OpCode, error) {
+	err := d.walkOpCodes(d.RootOpCode, func(code *OpCode) ([]*OpCode, error) {
 		dispatchCatch := projection != nil && projection.PerSite && projection.reachable[code] && projection.catchTypes[code.CurrentOffset] != nil
 		// NOTE: do not sort code.Target for switch opcodes. The previous sort.Slice used an
 		// invalid comparator (always returning true), which scrambled the case successor order
@@ -2662,7 +2780,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			runtimeStackSimulation.Push(value)
 			code.stackProduced = append(code.stackProduced, value)
 			if d.stackValueProducers == nil {
-				d.stackValueProducers = map[values.JavaValue]*OpCode{}
+				d.stackValueProducers = make(map[values.JavaValue]*OpCode, len(d.opCodes))
 			}
 			if value != nil && d.stackValueProducers[value] == nil {
 				d.stackValueProducers[value] = code
@@ -2744,16 +2862,13 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				strings.Join(consumed, ";"), traceVarTable(runtimeStackSimulation.varTable, d.FunctionContext))
 		}
 		code.StackEntry = runtimeStackSimulation.stackEntry
-		scope := NewScope()
-		scope.VarId = runtimeStackSimulation.currentVarId
-		scope.VarTable = varTable
-		setVarScope(code, scope)
+		setVarScope(code, allocScope(runtimeStackSimulation.currentVarId, varTable))
 		return code.Target, nil
 	})
 	if err != nil {
 		return err
 	}
-	d.opCodes = GraphToList(d.RootOpCode)
+	d.opCodes = d.graphToList(d.RootOpCode)
 	d.opcodeToSimulateStack = opcodeToSim
 	d.opcodeByOffset = nil
 	d.ambiguousOffsets = nil
@@ -3016,6 +3131,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		var rootNode *OpCode
 		arm = func(entry *OpCode) values.JavaValue {
 			cur := entry
+			var armChecks []*OpCode
 			for step := 0; cur != nil && step < (1<<16); step++ {
 				if failed {
 					return nil
@@ -3069,10 +3185,22 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 							}
 						}
 					}
+					for _, check := range armChecks {
+						if adoptedCasts[check] == nil && !d.inlineCheckcast[check] {
+							unadoptedBranchCast, failed = true, true
+							return nil
+						}
+					}
 					leafValues[cur] = value
 					return value
 				}
 				if isTernaryCondition(cur) {
+					for _, check := range armChecks {
+						if adoptedCasts[check] == nil && !d.inlineCheckcast[check] {
+							unadoptedBranchCast, failed = true, true
+							return nil
+						}
+					}
 					return probe(cur)
 				}
 				// An inner value ternary (diamond) computes a value that is consumed downstream (it is
@@ -3096,6 +3224,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				if isTernaryArmStore(cur.Instr.OpCode) && !isInlineArrayInitStore(cur) {
 					failed = true
 					return nil
+				}
+				if cur.Instr != nil && cur.Instr.OpCode == OP_CHECKCAST && !d.inlineCheckcast[cur] {
+					armChecks = append(armChecks, cur)
 				}
 				if len(cur.Target) != 1 {
 					failed = true
@@ -3327,6 +3458,16 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 	}
 	d.refineClosedStackPhiDefinitions()
 	defer func() { d.stackPhiSources, d.stackPhiTypes, d.stackPhiDefinitions = nil, nil, nil }()
+	d.conditionToMergePC = nil
+	recordConditionMerge := func(cond, merge *OpCode) {
+		if cond == nil || merge == nil {
+			return
+		}
+		if d.conditionToMergePC == nil {
+			d.conditionToMergePC = map[int]uint16{}
+		}
+		d.conditionToMergePC[int(cond.CurrentOffset)] = merge.CurrentOffset
+	}
 	for _, merge := range ternaryExpMergeNode {
 		if root := carriedPrimitiveJoins[merge]; root != nil {
 			if !d.lowerCarriedPrimitiveJoin(merge, root, ternaryExpMergeNodeSlot[merge]) {
@@ -3341,6 +3482,13 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			}
 			retained, _ := retainedJoinValue(root.StackEntry.value)
 			d.disFoldRef = append(d.disFoldRef, retained.(*values.JavaRef))
+			loweredStackPhis[merge] = true
+			continue
+		}
+		if d.forcedLoweredStackPhis[merge.CurrentOffset] {
+			if !d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) {
+				return fmt.Errorf("unsupported forced stack phi lowering at pc %d", merge.CurrentOffset)
+			}
 			loweredStackPhis[merge] = true
 			continue
 		}
@@ -3451,6 +3599,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				// at the value level by TernaryExpression.String's short-circuit fold.
 				for ifNode, t := range built {
 					d.recordTernaryArms(ifNode, code, t)
+					recordConditionMerge(ifNode, code)
 					t.ConditionFromOp = ifNode.Id
 					ifNode.TernaryChainArm = true
 					conditionUses[ifNode] = t
@@ -3637,6 +3786,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				for _, ifNode := range treeNodes {
 					t := built[ifNode]
 					d.recordTernaryArms(ifNode, code, t)
+					recordConditionMerge(ifNode, code)
 					t.ConditionFromOp = ifNode.Id
 					ifNode.TernaryChainArm = true
 					conditionUses[ifNode] = t
@@ -3710,6 +3860,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				trueFalseValuePair = []values.JavaValue{falseRouteEnd.StackEntry.value, trueRouteEnd.StackEntry.value}
 				ternaryValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), trueRouteEnd.StackEntry.value, falseRouteEnd.StackEntry.value)
 				d.recordTernaryArms(opCode, code, ternaryValue)
+				recordConditionMerge(opCode, code)
 				code.conditionOpId = opCode.Id
 				d.resetClosedStackPhiValue(ternaryExpMergeNodeSlot[code], ternaryValue)
 				conditionUses[opCode] = ternaryValue
@@ -3732,6 +3883,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					return code.Target, nil
 				})
 				if routeToCode {
+					recordConditionMerge(opCode, code)
 					if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
 						conditionUses[opCode] = defaultTarnaryValue
 					} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
@@ -3763,6 +3915,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 					return code.Target, nil
 				})
 				if routeToCode {
+					recordConditionMerge(opCode, code)
 					if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[1]) {
 						conditionUses[opCode] = defaultTarnaryValue
 					} else if GetRealValue(target.StackEntry.value) == GetRealValue(trueFalseValuePair[0]) {
@@ -4000,7 +4153,6 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 		}
 		return node
 	}
-	mapCodeToStackVarIndex := map[*OpCode]int{}
 	//DumpOpcodesToDotExp(d.RootOpCode)
 	if d.localBindings != nil {
 		if err := d.finishSourceLocalTypes(); err != nil {
@@ -4574,24 +4726,8 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 		return nil
 	}
 
-	err = WalkGraph[*OpCode](d.opCodes[0], func(code *OpCode) ([]*OpCode, error) {
-		var initN int
-		if len(code.Source) == 0 {
-			mapCodeToStackVarIndex[code] = 0
-		} else {
-			source := code.Source[0]
-			initN = mapCodeToStackVarIndex[source]
-			pushL := len(source.Instr.StackPushed)
-			initN = initN + pushL
-			mapCodeToStackVarIndex[code] = initN
-		}
-		return code.Target, nil
-	})
-	if err != nil {
-		return err
-	}
 	runCode = func(startNode *OpCode) error {
-		return WalkGraph[*OpCode](startNode, func(node *OpCode) ([]*OpCode, error) {
+		return d.walkOpCodes(startNode, func(node *OpCode) ([]*OpCode, error) {
 			err := parseOpcode(node)
 			if err != nil {
 				return nil, err
@@ -4616,7 +4752,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 		return nodes[i].Id < nodes[j].Id
 	})
 
-	idToNode := map[int]*Node{}
+	idToNode := make(map[int]*Node, len(nodes))
 	for _, node := range nodes {
 		idToNode[node.Id] = node
 	}

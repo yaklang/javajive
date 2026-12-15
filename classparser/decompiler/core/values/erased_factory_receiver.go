@@ -31,14 +31,14 @@ func (f *FunctionCallExpression) planErasedFactoryReceiver(ctx *class_context.Cl
 	producer, original := UnpackSoltValue(f.Object).(*FunctionCallExpression)
 	if !original || producer == nil || !producer.HasOriginPC || producer.OriginPC < 0 || producer.OriginPC > 65535 ||
 		producer.IsSpecialInvoke || !producer.IsStatic || producer.Kind != InvokeStatic || producer.FunctionName == "<init>" ||
-		len(producer.Arguments) != 0 || producer.FuncType == nil || producer.FuncType.ReturnType == nil {
+		len(producer.Arguments) > 1 || producer.FuncType == nil || producer.FuncType.ReturnType == nil {
 		return nil, false
 	}
 	params, result, err := callbinding.Descriptor(f.Descriptor)
 	owner := strings.ReplaceAll(f.ClassName, ".", "/")
 	receiver := "L" + owner + ";"
 	inputs, produced, factoryErr := callbinding.Descriptor(producer.Descriptor)
-	if err != nil || factoryErr != nil || len(params) == 0 || len(params) != len(f.Arguments) || len(inputs) != 0 ||
+	if err != nil || factoryErr != nil || len(params) == 0 || len(params) != len(f.Arguments) || len(inputs) != len(producer.Arguments) ||
 		callbinding.Reference(result) || produced != receiver || bindingType(producer.Type()) != receiver {
 		return nil, false
 	}
@@ -47,8 +47,26 @@ func (f *FunctionCallExpression) planErasedFactoryReceiver(ctx *class_context.Cl
 		return nil, false
 	}
 	proof, known := boundedErasedResultContext(ctx)
-	if !known || !erasedZeroInputFactoryDeclaration(producer, receiver, proof) {
+	if !known {
 		return nil, false
+	}
+	if len(producer.Arguments) == 0 {
+		if !erasedStaticFactoryDeclaration(producer, nil, receiver, proof) {
+			return nil, false
+		}
+	} else {
+		inner, innerOK := UnpackSoltValue(producer.Arguments[0]).(*FunctionCallExpression)
+		if !innerOK || inner == nil || !inner.HasOriginPC || inner.OriginPC < 0 || inner.OriginPC > 65535 ||
+			inner.IsSpecialInvoke || !inner.IsStatic || inner.Kind != InvokeStatic || inner.FunctionName == "<init>" ||
+			len(inner.Arguments) != 0 || inner.FuncType == nil || inner.FuncType.ReturnType == nil {
+			return nil, false
+		}
+		innerInputs, innerProduced, innerErr := callbinding.Descriptor(inner.Descriptor)
+		if innerErr != nil || len(innerInputs) != 0 || innerProduced != inputs[0] || bindingType(inner.Type()) != inputs[0] ||
+			!erasedStaticFactoryDeclaration(inner, nil, inputs[0], proof) ||
+			!erasedStaticFactoryDeclaration(producer, inputs, receiver, proof) {
+			return nil, false
+		}
 	}
 	declaring, classSig, signature := erasedInvocationDeclaration(proof, owner, f.FunctionName, f.Descriptor)
 	if declaring != owner || len(signature) > 8192 || !strings.HasPrefix(signature, "(") || strings.Contains(signature, "^") ||
@@ -124,7 +142,7 @@ func erasedFactoryFixedOperand(value JavaValue) bool {
 	}
 }
 
-func erasedZeroInputFactoryDeclaration(f *FunctionCallExpression, result string, ctx *class_context.ClassContext) bool {
+func erasedStaticFactoryDeclaration(f *FunctionCallExpression, expectedInputs []string, result string, ctx *class_context.ClassContext) bool {
 	owner := strings.ReplaceAll(f.ClassName, ".", "/")
 	declaring, classSig, signature := erasedInvocationDeclaration(ctx, owner, f.FunctionName, f.Descriptor)
 	if declaring != owner || len(signature) > 8192 || !strings.HasPrefix(signature, "<") || strings.Contains(signature, "^") ||
@@ -159,8 +177,13 @@ func erasedZeroInputFactoryDeclaration(f *FunctionCallExpression, result string,
 	}
 	erased, _, erasedOK := types.EraseLexicalOwnerMethodSignatureWithThrows(nil, signature)
 	_, parameters, ret := types.ParseMethodSignatureFull(signature, ctx)
-	if !valid || !erasedOK || erased != f.Descriptor || len(parameters) != 0 || ret == nil || bindingType(ret) != result || !methodTypeMentionsFormal(ret, owned) {
+	if !valid || !erasedOK || erased != f.Descriptor || len(parameters) != len(expectedInputs) || ret == nil || bindingType(ret) != result || !methodTypeMentionsFormal(ret, owned) {
 		return false
+	}
+	for i, exp := range expectedInputs {
+		if bindingType(parameters[i]) != exp {
+			return false
+		}
 	}
 	_, parameterized := types.AsParameterizedType(ret)
 	return parameterized

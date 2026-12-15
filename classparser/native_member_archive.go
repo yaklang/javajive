@@ -147,11 +147,6 @@ func (z *JarFS) originalMemberIndex() *nativeMemberIndex {
 				return fmt.Errorf("member index identity")
 			}
 			referencer := obj.GetClassName()
-			var cachedRaw []byte
-			if !policy.hasArchiveByteLimit() {
-				cachedRaw = raw
-			}
-			z.storeCachedArchiveClass(referencer, obj, cachedRaw, len(raw))
 			record := func(table map[string]map[string]bool, owner string) bool {
 				if table[owner][referencer] {
 					return true

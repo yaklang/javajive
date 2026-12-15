@@ -155,6 +155,12 @@ func (d *Decompiler) lowerAcyclicStackPhi(merge *OpCode, slot *values.SlotValue)
 	if d.FunctionContext != nil {
 		provider = d.FunctionContext.SiblingSuperTypes
 	}
+	hasBooleanArm := false
+	if slotType := slot.Type(); slotType != nil {
+		if primer, ok := slotType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaBoolean {
+			hasBooleanArm = true
+		}
+	}
 	for _, pred := range merge.Source {
 		if pred == nil || pred.Instr == nil || pred.StackEntry == nil || pred.StackEntry.parent == nil ||
 			pred.CurrentOffset >= merge.CurrentOffset || len(pred.Target) != 1 || pred.Target[0] != merge ||
@@ -175,38 +181,81 @@ func (d *Decompiler) lowerAcyclicStackPhi(merge *OpCode, slot *values.SlotValue)
 		} else if unwrapped == nil || unwrapped != values.OriginalStackLifetimeUse(first) {
 			allSame = false
 		}
-		// Null is assignable to every reference type and contributes no
-		// declaration type. A switch expression such as
-		// `case 0 -> null; case 1 -> "one"` must use the non-null arm type,
-		// not Object (which would make the shared return ill-typed).
 		if u := values.UnpackSoltValue(value); u == values.JavaNull || values.IsNullLiteral(u) {
 			continue
 		}
-		incomingType := values.TernaryArmRValueType(value)
-		if incomingType == nil {
-			return false
+		if incomingType := values.TernaryArmRValueType(value); incomingType != nil {
+			if primer, ok := incomingType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaBoolean {
+				hasBooleanArm = true
+			}
 		}
-		incomingType = incomingType.Copy()
-		if primer, ok := incomingType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaString {
-			incomingType = types.NewJavaClass("java.lang.String")
+	}
+	if allSame {
+		// Every edge carries the same already-evaluated word; no phi is needed.
+		return false
+	}
+	if hasBooleanArm {
+		coerced := make(map[*OpCode]values.JavaValue, len(incoming))
+		allBool := true
+		for _, pred := range merge.Source {
+			v := incoming[pred]
+			actual, ok := v.Type().RawType().(*types.JavaPrimer)
+			if !ok || (actual.Name != types.JavaBoolean && actual.Name != types.JavaInteger) {
+				allBool = false
+				break
+			}
+			if actual.Name == types.JavaInteger {
+				lit, isLit := values.UnpackSoltValue(v).(*values.JavaLiteral)
+				if !isLit {
+					allBool = false
+					break
+				}
+				n, isInt := lit.Data.(int)
+				if !isInt || (n != 0 && n != 1) {
+					allBool = false
+					break
+				}
+				v = values.NewJavaLiteral(n != 0, types.NewJavaPrimer(types.JavaBoolean))
+			}
+			coerced[pred] = v
 		}
-		if typ == nil {
-			typ = incomingType
-		} else if !reflect.DeepEqual(typ.RawType(), incomingType.RawType()) {
-			typ = types.BridgedCommonSuperType(typ, incomingType, provider)
+		if allBool {
+			incoming = coerced
+			typ = types.NewJavaPrimer(types.JavaBoolean)
 		}
-		if typ == nil {
-			return false
+	}
+	if typ == nil {
+		for _, pred := range merge.Source {
+			value := incoming[pred]
+			// Null is assignable to every reference type and contributes no
+			// declaration type. A switch expression such as
+			// `case 0 -> null; case 1 -> "one"` must use the non-null arm type,
+			// not Object (which would make the shared return ill-typed).
+			if u := values.UnpackSoltValue(value); u == values.JavaNull || values.IsNullLiteral(u) {
+				continue
+			}
+			incomingType := values.TernaryArmRValueType(value)
+			if incomingType == nil {
+				return false
+			}
+			incomingType = incomingType.Copy()
+			if primer, ok := incomingType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaString {
+				incomingType = types.NewJavaClass("java.lang.String")
+			}
+			if typ == nil {
+				typ = incomingType
+			} else if !reflect.DeepEqual(typ.RawType(), incomingType.RawType()) {
+				typ = joinStackPhiTypes(typ, incomingType, provider)
+			}
+			if typ == nil {
+				return false
+			}
 		}
 	}
 	if typ == nil {
 		// Every incoming value is null. Any reference declaration can hold it;
 		// Object is the least-specific legal sink.
 		typ = types.NewJavaClass("java.lang.Object")
-	}
-	if allSame {
-		// Every edge carries the same already-evaluated word; no phi is needed.
-		return false
 	}
 	if evidence, known := stackPhiEvidence(d, merge); known && !stackPhiKindMatches(typ, evidence) {
 		d.unsupportedStackJoin = fmt.Sprintf("ssa stack join type mismatch at pc %d", merge.CurrentOffset)
@@ -216,6 +265,7 @@ func (d *Decompiler) lowerAcyclicStackPhi(merge *OpCode, slot *values.SlotValue)
 	ref.ResetVarType(typ)
 	ref.WebDeclType = typ.Copy()
 	ref.MarkStackMergePhi()
+	slot.TmpType = typ.Copy()
 	slot.ResetValue(ref)
 	if d.effectfulStackPhiEdges == nil {
 		d.effectfulStackPhiEdges = map[*OpCode]*statements.AssignStatement{}
@@ -309,4 +359,40 @@ func stackPhiKindMatches(typ types.JavaType, evidence StackPhiEvidence) bool {
 	default:
 		return true
 	}
+}
+
+// joinStackPhiTypes joins two distinct incoming types at a JVM operand-stack
+// phi. For sub-int numeric primitives (byte/short/char/int — all sharing the
+// JVM int verification category), apply exact JLS widening so mixed arms such
+// as `char` + `bipush` int literals widen cleanly instead of failing the phi
+// and silently losing case arms. Reference and array types delegate to
+// BridgedCommonSuperType.
+func joinStackPhiTypes(a, b types.JavaType, provider types.SuperTypeProvider) types.JavaType {
+	if a == nil || b == nil {
+		return nil
+	}
+	pa, aPrim := a.RawType().(*types.JavaPrimer)
+	pb, bPrim := b.RawType().(*types.JavaPrimer)
+	if aPrim && bPrim && pa != nil && pb != nil {
+		isIntegralNumeric := func(name string) bool {
+			switch name {
+			case types.JavaByte, types.JavaShort, types.JavaChar, types.JavaInteger:
+				return true
+			default:
+				return false
+			}
+		}
+		if isIntegralNumeric(pa.Name) && isIntegralNumeric(pb.Name) {
+			if pa.Name == pb.Name {
+				return a.Copy()
+			}
+			if (pa.Name == types.JavaByte && pb.Name == types.JavaShort) ||
+				(pa.Name == types.JavaShort && pb.Name == types.JavaByte) {
+				return types.NewJavaPrimer(types.JavaShort)
+			}
+			return types.NewJavaPrimer(types.JavaInteger)
+		}
+		return nil
+	}
+	return types.BridgedCommonSuperType(a, b, provider)
 }

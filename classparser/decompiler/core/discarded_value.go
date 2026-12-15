@@ -38,9 +38,13 @@ func (d *Decompiler) materializeDiscardedValue(opcode *OpCode, value values.Java
 		// try structurer relies on to distinguish sibling handlers.
 		return nil
 	}
-	switch values.UnpackSoltValue(value).(type) {
-	case *values.FunctionCallExpression, *values.NewExpression:
+	switch v := values.UnpackSoltValue(value).(type) {
+	case *values.FunctionCallExpression:
 		return nil
+	case *values.NewExpression:
+		if !v.IsArray() {
+			return nil
+		}
 	}
 	if isSideEffectFreeDiscard(value) {
 		return nil

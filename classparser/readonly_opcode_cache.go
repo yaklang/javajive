@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	readOnlyOpcodeCacheSlots      = 256
+	readOnlyOpcodeCacheSlots      = 64
 	readOnlyOpcodeCacheMaxPC      = 2048
-	readOnlyOpcodeLargeCacheSlots = 16
-	readOnlyOpcodeLargeCacheMaxPC = 32768
+	readOnlyOpcodeLargeCacheSlots = 4
+	readOnlyOpcodeLargeCacheMaxPC = 8192
 
 	lambdaSummarySmallSlots = 4096
 	lambdaSummarySmallMaxPC = 2048

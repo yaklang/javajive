@@ -13,8 +13,31 @@ import (
 	"github.com/yaklang/javajive/internal/utils"
 )
 
+type collapsedConditionBranchOverflowError struct {
+	condPC      int
+	hasOriginPC bool
+	nodeID      int
+	srcID       int
+}
+
+func (e *collapsedConditionBranchOverflowError) Error() string {
+	return fmt.Sprintf("collapsed ternary condition %d (pc %d) retains multiple distinct successors into conditional predecessor %d", e.nodeID, e.condPC, e.srcID)
+}
+
 func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, err error) {
-	res, err = parseBytesCodeAttempt(decompiler)
+	for {
+		res, err = parseBytesCodeAttempt(decompiler)
+		var overflow *collapsedConditionBranchOverflowError
+		if err != nil && decompiler != nil && decompiler.Work.Err() == nil && errors.As(err, &overflow) && overflow.hasOriginPC {
+			if mergePC, ok := decompiler.TernaryMergePCForCondition(overflow.condPC); ok {
+				if retry, ok := decompiler.PrepareForcedStackPhiAttempt(mergePC); ok {
+					*decompiler = *retry
+					continue
+				}
+			}
+		}
+		break
+	}
 	var multiSucc *rewriter.MultipleNormalSuccessorsError
 	input := decompiler.StructuringInput()
 	if err != nil && decompiler != nil && decompiler.ActiveSSA != nil && decompiler.Work.Err() == nil &&
@@ -106,13 +129,33 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 			if v.Callback != nil {
 				v.Callback(v.Condition)
 				allNext := slices.Clone(node.Next)
-				if len(allNext) == 1 || len(allNext) == 2 && allNext[0] == allNext[1] {
-					rewriter.RetargetCollapsedConditionBoundary(protectedRegions, node, allNext[0])
+				uniqueNext := make([]*core.Node, 0, len(allNext))
+				for _, nxt := range allNext {
+					if !slices.Contains(uniqueNext, nxt) {
+						uniqueNext = append(uniqueNext, nxt)
+					}
+				}
+				if len(uniqueNext) == 1 {
+					rewriter.RetargetCollapsedConditionBoundary(protectedRegions, node, uniqueNext[0])
 				}
 				for _, nextNode := range allNext {
 					node.RemoveNext(nextNode)
 				}
 				for _, sourceNode := range slices.Clone(node.Source) {
+					// A collapsed condition that still owns >1 distinct successor
+					// (due to surviving statements on an arm) cannot be spliced into
+					// a binary ConditionStatement predecessor without shifting
+					// TrueNode/FalseNode or silently dropping the third branch.
+					if len(uniqueNext) > 1 {
+						if _, srcIsCond := sourceNode.Statement.(*statements.ConditionStatement); srcIsCond {
+							return nil, &collapsedConditionBranchOverflowError{
+								condPC:      node.OriginPC,
+								hasOriginPC: node.HasOriginPC,
+								nodeID:      node.Id,
+								srcID:       sourceNode.Id,
+							}
+						}
+					}
 					// Splice the collapsed condition's successors into the predecessor at the
 					// collapsed node's ORIGINAL position, preserving Next order. A plain
 					// remove-then-append rewiring silently swaps an if-node's two branches

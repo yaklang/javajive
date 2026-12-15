@@ -14,11 +14,12 @@ type AllocCounter interface {
 const DefaultMaxRetainedBytes int64 = 256 << 20
 
 type retainedMemory struct {
-	types   map[*frametransfer.Type]int
-	origins map[*Origin]int
-	bytes   int64
-	limit   int64
-	counter AllocCounter
+	types        map[*frametransfer.Type]int
+	origins      map[*Origin]int
+	frontierHigh map[*Origin]int
+	bytes        int64
+	limit        int64
+	counter      AllocCounter
 }
 
 func newRetainedMemory(limit int64, ctr WorkCounter) *retainedMemory {
@@ -31,18 +32,20 @@ func newRetainedMemory(limit int64, ctr WorkCounter) *retainedMemory {
 
 // All retained views start at the beginning of their allocation and preserve
 // its capacity, including prefixes left by popping stack slots.
-func replaceSlice[T any](refs map[*T]int, old, next []T, elementBytes int64) int64 {
+func replaceSlice[T any](refs map[*T]int, old, next []T, elementBytes int64) (int64, *T) {
 	old, next = old[:cap(old)], next[:cap(next)]
 	if len(old) == len(next) && (len(old) == 0 || &old[0] == &next[0]) {
-		return 0
+		return 0, nil
 	}
 	var delta int64
+	var freed *T
 	if len(old) > 0 {
 		p := &old[0]
 		refs[p]--
 		if refs[p] == 0 {
 			delete(refs, p)
 			delta -= int64(len(old)) * elementBytes
+			freed = p
 		}
 	}
 	if len(next) > 0 {
@@ -52,22 +55,32 @@ func replaceSlice[T any](refs map[*T]int, old, next []T, elementBytes int64) int
 		}
 		refs[p]++
 	}
+	return delta, freed
+}
+
+func (m *retainedMemory) replaceOrigins(old, next []Origin) int64 {
+	delta, freed := replaceSlice(m.origins, old, next, 32)
+	if freed != nil && m.frontierHigh != nil {
+		delete(m.frontierHigh, freed)
+	}
 	return delta
 }
 
 func (m *retainedMemory) frameDelta(old, next frametransfer.Frame) int64 {
-	return replaceSlice(m.types, old.Locals, next.Locals, 64) + replaceSlice(m.types, old.Stack, next.Stack, 64)
+	d1, _ := replaceSlice(m.types, old.Locals, next.Locals, 64)
+	d2, _ := replaceSlice(m.types, old.Stack, next.Stack, 64)
+	return d1 + d2
 }
 
 func (m *retainedMemory) replaceState(old, next frametransfer.Frame, prev, origins []Origin) error {
-	return m.check(m.frameDelta(old, next) + replaceSlice(m.origins, prev, origins, 32))
+	return m.check(m.frameDelta(old, next) + m.replaceOrigins(prev, origins))
 }
 
 func (m *retainedMemory) replaceRecord(old, next InstructionValues) error {
 	delta := m.frameDelta(old.Before, next.Before)
-	delta += replaceSlice(m.origins, old.BeforeOrigins, next.BeforeOrigins, 32)
-	delta += replaceSlice(m.origins, old.Uses, next.Uses, 32)
-	delta += replaceSlice(m.origins, old.Results, next.Results, 32)
+	delta += m.replaceOrigins(old.BeforeOrigins, next.BeforeOrigins)
+	delta += m.replaceOrigins(old.Uses, next.Uses)
+	delta += m.replaceOrigins(old.Results, next.Results)
 	return m.check(delta)
 }
 
