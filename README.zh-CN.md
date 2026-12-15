@@ -34,6 +34,25 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.4.1 验证（Stage B RSS 内存重构降峰 `69%–72%`、379 构件 / 160 万类、72/72 预言机、Java 22–24 与同单元内部类内联）
+
+使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.1`，OpenJDK 21 + `android-36.jar`）实测，
+严格保持**零事后源码文本补丁**（`len(RegisteredSourceRewriteOrder()) == 0`、0 `JDEC_*` 开关、
+非测试 `.go` 代码 0 第三方库/应用名特判）。`v1.4.1` 在 `v1.4.0 GA` 基础上落地 **Stage B RSS 内存与确定性重构**
+（根治 `ssabuild.Build` `frontier.high` 滞留泄漏、默认切换确定性 RPO 最小堆工作表、SSA 管线分阶段释放、
+`JarFS.parsedClasses` 真实堆权重计账、缺失类只读共享哨兵、`JarFS.Close()` 全量释放归档索引以及跨类构造签名导入泄漏修复）、
+**第 11–12 轮纯 GitHub 长尾盲测收敛**（新增 +29 个生产构件，覆盖 Java 6–24、Kotlin/Compose/R8、Clojure AOT 与
+Java 21 `SwitchBootstraps`/Records）、**`InlineInnerClasses` 同单元内部类内联与交叉异常表诊断**，以及
+**Java 22–24 classfile（major 66–68）与独立 DEX 魔数检测支持**。完整静态台账见
+[docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json)。
+
+| 维度 | 结果（`javajive 1.4.1` —— 默认 CLI，零源码补丁） |
+|---|---|
+| 1 · 379 个生产实测构件（`1,604,659` 类/文件） | 覆盖 **371 个独立生态家族**共 **379 个实测构件**（**106 款真实 Android APK**、**269 个 JAR**、**3 个 AAR**、**1 个 JDK 21 JImage**），累计 **`1,604,659` 验证类/文件**，**`0` panic**、**`0` `VerifyError`**、**`0` `ClassFormatError`**、**`0` `javac` 语法错**；完整保持 28 核心纯 Java JAR **99.67%** 零补丁基线（纯 `Precision` **98.62%**、Wave-3 盲测 **100.0%**）。 |
+| 2 · 72 / 72 运行时差分预言机（含 8 款 Android APK 端到端） | 全部 **72 / 72 组在 `java -Xverify:all -ea` 下逐字节完全一致（`IDENTICAL=true`）**——新增 **16 组纯 GitHub v1.4.1 预言机**（14 个独立重编译 JAR 含 `dev-mccue-json` Java 21 Records/`SwitchBootstraps`、`luaj-core`、`yamlbeans`、`json-java`、`automaton`、`ed25519`、`exp4j`、`jchardet`、`jcommander`、`jmustache`、`jsemver`、`minimal-json`、`parsii`、`qr-code-gen` + **2 款全新 Android APK 端到端预言机**：`SD Maid SE`、`AdAway` → **累计 8 款 APK 端到端**）。 |
+| 3 · Stage B RSS 内存重构（峰值降 `69%–72%`，逐字节一致） | 40,209 个真实类同机 `CGO_ENABLED=0` CLI 实测（`diff -rq == 0`）：**`TwidereX.jar`**（16,661 类 / 30.9 MB）**峰值 RSS `1,793.41 → 507.63 MB`（`-71.7%` / `3.53×` 下降）**、活跃峰值堆 `701.1 → 169.6 MB`（`-75.8%`）、结束 GC 后堆 `83.1 → 19.8 MB`（`-76.2%`）、耗时 `171.24s → 154.60s`（`1.11×`）；**`smarttube.jar`**（23,481 类 / 67.2 MB）**峰值 RSS `2,073.44 → 637.75 MB`（`-69.2%` / `3.25×` 下降，省 `1.40 GiB`）**；233 局部变量单类峰值堆 **`571.6 → 108.5 MB`（`-81.0%`）**、总分配 `-90.7%`、提速 `2.5–3.3×`。 |
+| 4 · Java 22–24 支持、`InlineInnerClasses` 与长尾缺陷清零 | 支持 Java 22–24 classfile（`major 66–68`）与独立 DEX 检测；新增 `DecompileOptions.InlineInnerClasses` 与交叉 `exception_table` 结构化诊断；根治 10 项 Round 11–12 P0/P1 缺陷（`aconst_null → "null"` 跨 4 款 APK 3,961 处静默错编、Java 14+ switch 表达式分支丢失、丢弃 `anewarray` 语法错、三目分支溢出、`for` 同步前缀、守卫/内部 `checkcast` 短路返回及跨类构造签名导入泄漏非确定性）。5 项 GitHub Actions CI 门禁与 `-race` 全绿。 |
+
 ## v1.4.0 GA 验证（Stage A 流式内存重构、148 万类长尾收敛、56/56 预言机与深度安全审计加固版）
 
 使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.0`，OpenJDK 21 + `android-36.jar`）实测，

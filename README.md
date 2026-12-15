@@ -43,6 +43,29 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v1.4.1 (Stage B RSS Overhaul `-69%` to `-72%`, 379 Artifacts / 1.60M Classes, 72/72 Runtime Oracles, Java 22–24 & Inner-Class Inlining)
+
+Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.1`, OpenJDK 21 +
+`android-36.jar`), preserving **zero post-hoc source-text patches**
+(`len(RegisteredSourceRewriteOrder()) == 0`, `0` `JDEC_*` tokens, `0` third-party
+library/app names in non-test `.go` files). `v1.4.1` builds on `v1.4.0 GA` with a
+**Stage B RSS memory & determinism overhaul** (fixing the `ssabuild.Build` `frontier.high`
+slice leak, adding a deterministic RPO min-heap worklist, staging SSA pipeline release,
+heap-weighting `JarFS.parsedClasses`, sharing a read-only missing-class sentinel, releasing
+all archive indices on `JarFS.Close()`, and eliminating sibling constructor signature import
+leaks), **2 additional GitHub-only unseen long-tail rounds** (+29 artifacts across Java 6–24,
+Kotlin/Compose/R8, Clojure AOT, and Java 21 `SwitchBootstraps`/Records), **same-unit
+`InlineInnerClasses` & crossing exception-table diagnostics**, and **Java 22–24 classfile
+support (`major 66–68`)**. Canonical static ledger:
+[docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json).
+
+| Dimension | Result (`javajive 1.4.1` — Default CLI, Zero Source Patches) |
+|---|---|
+| 1 · 379 Verified Production Artifacts (`1,604,659` Classes/Files) | **379 unique artifacts** across **371 families** (**106 real Android APKs**, **269 JARs**, **3 AARs**, **1 JDK 21 JImage**) — **`1,604,659` verified classes/files**, **`0` panics**, **`0` `VerifyError`**, **`0` `ClassFormatError`**, **`0` `javac` syntax errors**; preserves the **99.67%** core 28-JAR zero-patch baseline (**98.62%** strict `Precision`, **100.0%** Wave-3 blind). |
+| 2 · 72 / 72 Differential Runtime Oracles (incl. 8 Android APK E2E) | **72 / 72 byte-identical (`IDENTICAL=true`)** under `java -Xverify:all -ea` with zero original JAR on classpath for rebuilt-only targets — adding **16 unseen GitHub-only v1.4.1 oracles** (14 JARs incl. `dev-mccue-json` Java 21 Records/`SwitchBootstraps`, `luaj-core`, `yamlbeans`, `json-java`, `automaton`, `ed25519`, `exp4j`, `jchardet`, `jcommander`, `jmustache`, `jsemver`, `minimal-json`, `parsii`, `qr-code-gen` + **2 new Android APK E2E oracles**: `SD Maid SE`, `AdAway` → **8 total APK E2E**). |
+| 3 · Stage B RSS Memory Overhaul (`-69%` to `-72%` Peak RSS, Byte-Exact) | `CGO_ENABLED=0` CLI A/B across 40,209 real classes (`diff -rq == 0`): **`TwidereX.jar`** (16,661 cls, 30.9 MB) **peak RSS `1,793.41 → 507.63 MB` (`-71.7%` / `3.53×`)**, live peak heap `701.1 → 169.6 MB` (`-75.8%`), end post-GC heap `83.1 → 19.8 MB` (`-76.2%`), wall `171.24s → 154.60s` (`1.11×`); **`smarttube.jar`** (23,481 cls, 67.2 MB) **peak RSS `2,073.44 → 637.75 MB` (`-69.2%` / `3.25×`, `-1.40 GiB`)**; 233-local serializer peak heap **`571.6 → 108.5 MB` (`-81.0%`)**, `TotalAlloc` `-90.7%`, `2.5–3.3×` faster. |
+| 4 · Java 22–24 Support, `InlineInnerClasses` & Long-Tail Correctness | Supports Java 22–24 classfiles (`major 66–68`) & standalone DEX detection; `DecompileOptions.InlineInnerClasses` & crossing `exception_table` diagnostics; fixed 10 Round 11–12 P0/P1 defects (silent `aconst_null → "null"` narrowing across 3,961 APK sites, Java 14+ switch-expression arm drops, discarded `anewarray`, ternary overflow, synchronized `for`-prefixes, guard/interior `checkcast` returns, and sibling constructor signature import-leak nondeterminism). All 5 GitHub Actions CI gates + `-race` green. |
+
 ## Validation of v1.4.0 GA (Stage A Streaming Memory Overhaul, 1.48M-Class Long-Tail Ledger, 56/56 Runtime Oracles & Audit Hardening)
 
 Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.0`, OpenJDK 21 +
