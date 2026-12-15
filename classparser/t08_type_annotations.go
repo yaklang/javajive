@@ -718,6 +718,18 @@ func fieldJavaType(obj *ClassObject, f *MemberInfo) types.JavaType {
 	return t
 }
 
+func methodHasSignatureAttr(m *MemberInfo) bool {
+	if m == nil {
+		return false
+	}
+	for _, attr := range m.Attributes {
+		if _, ok := attr.(*SignatureAttribute); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func validateTypeAnnotationPaths(obj *ClassObject) error {
 	if obj == nil {
 		return nil
@@ -740,6 +752,14 @@ func validateTypeAnnotationPaths(obj *ClassObject) error {
 		}
 	}
 	for _, m := range obj.Methods {
+		// Compilers copy generic TYPE_USE annotations (including TYPE_ARGUMENT
+		// and WILDCARD type_path steps) onto erased ACC_BRIDGE/ACC_SYNTHETIC
+		// methods that carry no generic Signature attribute. Binary type_path
+		// framing is still validated during parsing; skip target-type shape
+		// checks against the erased descriptor for such methods.
+		if m != nil && m.AccessFlags&(0x0040|0x1000) != 0 && !methodHasSignatureAttr(m) {
+			continue
+		}
 		ret, params := memberSignatureAndDescriptorTypes(obj, m)
 		for _, ta := range typeAnnosFrom(m.Attributes) {
 			if ta == nil || ta.CodeOffsetTarget {

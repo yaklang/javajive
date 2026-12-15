@@ -1162,6 +1162,7 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	// Retain them for enclosing-loop analysis without turning them into a
 	// second, unconditional transfer after normally completing cases.
 	markEncodedJumps(switchNode, bodyNodes)
+	propagateHiddenNext(switchNode, bodyNodes)
 
 	return finishForwardRegion(manager, node, switchNode)
 }

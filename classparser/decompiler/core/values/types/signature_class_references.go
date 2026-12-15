@@ -7,7 +7,7 @@ import "strings"
 // Type-variable identifiers are skipped by their T grammar tag, so a literal
 // dollar in a formal name cannot become a guessed class reference.
 func SignatureClassReferences(signature string) ([]string, bool) {
-	classes, _, _, ok := signatureReferences(signature)
+	classes, _, _, ok := signatureReferences(signature, true)
 	return classes, ok
 }
 
@@ -16,18 +16,23 @@ func SignatureClassReferences(signature string) ([]string, bool) {
 // a static member cannot inherit enclosing class variables merely because the
 // renderer knows their names.
 func SignatureTypeVariableReferences(signature string) (formals, references []string, valid bool) {
-	_, formals, references, valid = signatureReferences(signature)
+	_, formals, references, valid = signatureReferences(signature, false)
 	return
 }
 
-func signatureReferences(signature string) (classes, formals, references []string, valid bool) {
+func signatureReferences(signature string, collectClasses bool) (classes, formals, references []string, valid bool) {
 	if signature == "" || len(signature) > 65535 {
 		return nil, nil, nil, false
 	}
-	names := []string{}
-	seen := map[string]bool{}
-	declared := map[string]bool{}
+	var names []string
+	var seen map[string]bool
+	if collectClasses {
+		names = []string{}
+		seen = make(map[string]bool, 4)
+	}
+	var declared map[string]bool
 	cursor, work, retained := 0, 0, 0
+	exceededRetainedUpper := false
 	add := func(name string) bool {
 		name = SlashToDot(name)
 		if !seen[name] {
@@ -63,6 +68,7 @@ func signatureReferences(signature string) (classes, formals, references []strin
 			return typ(depth + 1)
 		case 'L':
 			binary := ""
+			binaryLen := 0
 			segments := 0
 			for {
 				segments++
@@ -70,8 +76,12 @@ func signatureReferences(signature string) (classes, formals, references []strin
 					return false
 				}
 				start := cursor
-				for cursor < len(signature) && !strings.ContainsRune("<.;", rune(signature[cursor])) {
-					if strings.ContainsRune("[:>()", rune(signature[cursor])) {
+				for cursor < len(signature) {
+					c := signature[cursor]
+					if c == '<' || c == '.' || c == ';' {
+						break
+					}
+					if c == '[' || c == ':' || c == '>' || c == '(' || c == ')' {
 						return false
 					}
 					cursor++
@@ -79,12 +89,26 @@ func signatureReferences(signature string) (classes, formals, references []strin
 				if cursor == start || cursor >= len(signature) {
 					return false
 				}
-				if binary != "" {
-					binary += "$"
-				}
-				binary += signature[start:cursor]
-				if !add(binary) {
-					return false
+				if collectClasses {
+					if segments == 1 {
+						binary = signature[start:cursor]
+					} else {
+						binary += "$" + signature[start:cursor]
+					}
+					if !add(binary) {
+						return false
+					}
+				} else {
+					if segments == 1 {
+						binaryLen = cursor - start
+					} else {
+						binaryLen += 1 + (cursor - start)
+					}
+					retained += binaryLen
+					if retained > 1<<20 {
+						exceededRetainedUpper = true
+						return false
+					}
 				}
 				if signature[cursor] == '<' {
 					cursor++
@@ -130,14 +154,35 @@ func signatureReferences(signature string) (classes, formals, references []strin
 				return nil, nil, nil, false
 			}
 			name := signature[cursor : cursor+colon]
-			if strings.ContainsAny(name, ".;[/<>():") {
-				return nil, nil, nil, false
+			for i := 0; i < len(name); i++ {
+				switch name[i] {
+				case '.', ';', '[', '/', '<', '>', '(', ')', ':':
+					return nil, nil, nil, false
+				}
 			}
 			work++
-			if declared[name] || work > 8192 {
+			if work > 8192 {
 				return nil, nil, nil, false
 			}
-			declared[name] = true
+			if declared != nil {
+				if declared[name] {
+					return nil, nil, nil, false
+				}
+				declared[name] = true
+			} else {
+				for _, prev := range formals {
+					if prev == name {
+						return nil, nil, nil, false
+					}
+				}
+				if len(formals) >= 8 {
+					declared = make(map[string]bool, len(formals)+4)
+					for _, prev := range formals {
+						declared[prev] = true
+					}
+					declared[name] = true
+				}
+			}
 			formals = append(formals, name)
 			cursor += colon
 			for cursor < len(signature) && signature[cursor] == ':' {
@@ -146,6 +191,9 @@ func signatureReferences(signature string) (classes, formals, references []strin
 					continue
 				}
 				if !typ(0) {
+					if exceededRetainedUpper {
+						return signatureReferences(signature, true)
+					}
 					return nil, nil, nil, false
 				}
 			}
@@ -162,6 +210,9 @@ func signatureReferences(signature string) (classes, formals, references []strin
 		cursor++
 		for cursor < len(signature) && signature[cursor] != ')' {
 			if !typ(0) {
+				if exceededRetainedUpper {
+					return signatureReferences(signature, true)
+				}
 				return nil, nil, nil, false
 			}
 		}
@@ -170,17 +221,26 @@ func signatureReferences(signature string) (classes, formals, references []strin
 		}
 		cursor++
 		if !typ(0) {
+			if exceededRetainedUpper {
+				return signatureReferences(signature, true)
+			}
 			return nil, nil, nil, false
 		}
 		for cursor < len(signature) && signature[cursor] == '^' {
 			cursor++
 			if !typ(0) {
+				if exceededRetainedUpper {
+					return signatureReferences(signature, true)
+				}
 				return nil, nil, nil, false
 			}
 		}
 	} else {
 		for cursor < len(signature) {
 			if !typ(0) {
+				if exceededRetainedUpper {
+					return signatureReferences(signature, true)
+				}
 				return nil, nil, nil, false
 			}
 		}

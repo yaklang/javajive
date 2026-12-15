@@ -50,7 +50,7 @@ func (c *ClassObjectDumper) buildDeclarationSourceNames() func(string) (string, 
 			if !ok {
 				return "", false
 			}
-			obj, err := c.parseResolved(raw)
+			obj, err := c.parseResolvedNamed(name, raw)
 			if err != nil || obj.GetClassName() != name {
 				return "", false
 			}

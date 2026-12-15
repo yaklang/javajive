@@ -28,7 +28,7 @@ func (c *ClassObjectDumper) computeInheritedMemberTypes() map[string]string {
 		if !ok || len(data) == 0 {
 			continue
 		}
-		super, err := c.parseResolved(data)
+		super, err := c.parseResolvedNamed(name, data)
 		if err != nil || super == nil || super.GetClassName() != name {
 			continue
 		}

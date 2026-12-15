@@ -2645,11 +2645,14 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			//}
 
 			size := -1
+			sourceSizeMismatch := false
 			for _, vs := range validSources {
 				vsScope := getVarScope(vs)
 				vsSize := NewStackSimulation(vs.StackEntry, vsScope.VarTable, vsScope.VarId).Size()
 				if size == -1 {
 					size = vsSize
+				} else if size != vsSize {
+					sourceSizeMismatch = true
 				}
 			}
 			if len(validSources) == 0 {
@@ -2664,7 +2667,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				return slices.Contains(mergeNodeToIfNode[code], item)
 			})
 			var isIfMergeNode bool
-			if len(ifNodes) > 0 {
+			if len(ifNodes) > 0 && code.Instr.OpCode != OP_END && !sourceSizeMismatch {
 				ifSize := -1
 				ifSizeMismatch := false
 				for _, ifNode := range ifNodes {
@@ -3845,6 +3848,8 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			if !isTernaryExp {
 				continue
 			}
+		} else if len(falseSource) == 0 || len(trueSource) == 0 {
+			continue
 		}
 		var defaultTarnaryValue *values.TernaryExpression
 		for i, opCode := range ifNodes {
@@ -3856,6 +3861,11 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				} else {
 					falseRouteEnd = source[1]
 					trueRouteEnd = source[0]
+				}
+				if falseRouteEnd == nil || trueRouteEnd == nil ||
+					falseRouteEnd.StackEntry == nil || falseRouteEnd.StackEntry.value == nil ||
+					trueRouteEnd.StackEntry == nil || trueRouteEnd.StackEntry.value == nil {
+					break
 				}
 				trueFalseValuePair = []values.JavaValue{falseRouteEnd.StackEntry.value, trueRouteEnd.StackEntry.value}
 				ternaryValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), trueRouteEnd.StackEntry.value, falseRouteEnd.StackEntry.value)

@@ -373,7 +373,7 @@ func (c *ClassObjectDumper) wirePrivateNestBridges() {
 		if !ok {
 			return nil, false
 		}
-		obj, err := c.parseResolved(data)
+		obj, err := c.parseResolvedNamed(name, data)
 		if err != nil || obj.GetClassName() != name {
 			return nil, false
 		}

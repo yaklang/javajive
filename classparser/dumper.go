@@ -438,7 +438,7 @@ func (c *ClassObjectDumper) superIsOwnFormalFlattenedSibling() bool {
 	if !ok || len(data) == 0 {
 		return false
 	}
-	sObj, err := c.parseResolved(data)
+	sObj, err := c.parseResolvedNamed(super, data)
 	if err != nil {
 		return false
 	}
@@ -2618,11 +2618,12 @@ func (c *ClassObjectDumper) collectInheritedThisMethodSignatures(classSigStr str
 		if rawName == "" {
 			continue
 		}
-		data, ok := c.foldSiblingResolver(strings.ReplaceAll(rawName, ".", "/"))
+		internal := strings.ReplaceAll(rawName, ".", "/")
+		data, ok := c.foldSiblingResolver(internal)
 		if !ok || len(data) == 0 {
 			continue // JDK / external supertype not in this jar (covered by InstantiateJDKMethodParam)
 		}
-		sObj, err := c.parseResolved(data)
+		sObj, err := c.parseResolvedNamed(internal, data)
 		if err != nil {
 			continue
 		}

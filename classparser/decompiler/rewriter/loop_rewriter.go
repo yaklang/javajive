@@ -886,7 +886,7 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 	for len(sc.stack) > 0 {
 		node := sc.stack[len(sc.stack)-1]
 		sc.stack = sc.stack[:len(sc.stack)-1]
-		for _, next := range loopAnalysisSuccessors(node) {
+		for _, next := range loopReachabilitySuccessors(node) {
 			nextIndex := indexOf(next)
 			sc.incoming[nextIndex]++
 			if !sc.discovered[nextIndex] {
@@ -911,7 +911,7 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 		}
 	}
 	for index, node := range sc.nodes {
-		for _, next := range loopAnalysisSuccessors(node) {
+		for _, next := range loopReachabilitySuccessors(node) {
 			target := sc.index[next]
 			reverseAdj[target] = append(reverseAdj[target], index)
 		}
@@ -970,7 +970,7 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 		if index == circleIndex {
 			continue
 		}
-		if !slices.Contains(loopAnalysisSuccessors(node), circleNode) {
+		if !slices.Contains(loopReachabilitySuccessors(node), circleNode) {
 			continue
 		}
 		if excludePreHeader && !utils.IsDominate(domTree, circleNode, node) {
@@ -1384,6 +1384,31 @@ func loopAnalysisSuccessors(node *core.Node) []*core.Node {
 		return []*core.Node{node.HideNext}
 	}
 	return node.Next
+}
+
+// loopReachabilitySuccessors extends loopAnalysisSuccessors with propagated
+// ExtraHideNext targets from absorbed break leaves so enclosing-loop body
+// discovery (circleBaseBodyInto) continues to see paths returning to the loop
+// header via a switch merge without exposing already-structured inner breaks as
+// rewritable direct exits in searchCircleEndNodeInBody.
+func loopReachabilitySuccessors(node *core.Node) []*core.Node {
+	if node.HideNext == nil && len(node.ExtraHideNext) == 0 {
+		return node.Next
+	}
+	if len(node.Next) == 0 && len(node.ExtraHideNext) == 0 {
+		return []*core.Node{node.HideNext}
+	}
+	out := make([]*core.Node, 0, len(node.Next)+1+len(node.ExtraHideNext))
+	out = append(out, node.Next...)
+	if node.HideNext != nil && !slices.Contains(out, node.HideNext) {
+		out = append(out, node.HideNext)
+	}
+	for _, h := range node.ExtraHideNext {
+		if h != nil && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // isReducibleCFG reports whether the (pristine) CFG rooted at root is a reducible flow graph, using the
