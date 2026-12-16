@@ -89,36 +89,49 @@ func methodHasPatternSwitch(obj *ClassObject, m *MemberInfo) bool {
 	if len(bms) == 0 {
 		return false
 	}
-	ops, err := core.DecodeOpcodesReadOnly(code)
-	if err != nil {
-		return false
-	}
-	for _, op := range ops {
-		if op == nil || op.Instr == nil || op.Instr.OpCode != core.OP_INVOKEDYNAMIC || len(op.Data) < 2 {
+	hasSwitchBSM := false
+	for _, bm := range bms {
+		if bm == nil {
 			continue
 		}
-		cpIdx := int(core.Convert2bytesToInt(op.Data))
+		if mem, ok := GetValueFromCP(obj.ConstantPool, int(bm.BootstrapMethodRef)).(*values.JavaClassMember); ok && mem != nil {
+			if id, err := core.IdentityFromMember(mem); err == nil && (id.Equal(core.IdentityTypeSwitch) || id.Equal(core.IdentityEnumSwitch)) {
+				hasSwitchBSM = true
+				break
+			}
+		}
+	}
+	if !hasSwitchBSM {
+		return false
+	}
+	found := false
+	err := core.ScanBytecode(code, func(opcode int, _ uint16, _ bool, data []byte) bool {
+		if found || opcode != core.OP_INVOKEDYNAMIC || len(data) < 2 {
+			return true
+		}
+		cpIdx := int(core.Convert2bytesToInt(data))
 		if cpIdx <= 0 || cpIdx > len(obj.ConstantPool) {
-			continue
+			return true
 		}
 		ind, ok := obj.ConstantPool[cpIdx-1].(*ConstantInvokeDynamicInfo)
 		if !ok || ind == nil {
-			continue
+			return true
 		}
 		name, _ := getNameAndType(obj.ConstantPool, ind.NameAndTypeIndex)
 		if name != "typeSwitch" && name != "enumSwitch" {
-			continue
+			return true
 		}
 		if int(ind.BootstrapMethodAttrIndex) >= 0 && int(ind.BootstrapMethodAttrIndex) < len(bms) && bms[ind.BootstrapMethodAttrIndex] != nil {
 			if mem, ok := GetValueFromCP(obj.ConstantPool, int(bms[ind.BootstrapMethodAttrIndex].BootstrapMethodRef)).(*values.JavaClassMember); ok && mem != nil {
 				id, err := core.IdentityFromMember(mem)
 				if err == nil && (name == "typeSwitch" && id.Equal(core.IdentityTypeSwitch) || name == "enumSwitch" && id.Equal(core.IdentityEnumSwitch)) {
-					return true
+					found = true
 				}
 			}
 		}
-	}
-	return false
+		return true
+	})
+	return err == nil && found
 }
 
 // recordComponentsForType resolves a record type through the same archive

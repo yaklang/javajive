@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -408,4 +409,283 @@ func patternDeconstructionPrefix(start *OpCode, byOff map[int]*OpCode, bindSlot,
 		op = nextOp(op, byOff)
 	}
 	return invokes >= 2
+}
+
+// splitCompilerDeconstructionHandlers clones javac's compiler-generated
+// record-deconstruction MatchException handler when multiple disjoint
+// single-accessor ExceptionTable entries share one terminal handler block:
+//
+//	astore_k
+//	new java/lang/MatchException
+//	dup
+//	aload_k
+//	invokevirtual java/lang/Throwable.toString()Ljava/lang/String;
+//	aload_k
+//	invokespecial java/lang/MatchException.<init>(Ljava/lang/String;Ljava/lang/Throwable;)V
+//	athrow
+//
+// In Java 21 record-pattern switches (especially guarded, nested, generic, or
+// loop-enclosed switches that fall back from recoverPatternRegion), javac emits
+// one shared handler at the end of the method covering every disjoint component
+// accessor across switch arms and loops, reusing an arbitrary dead local slot.
+// Giving each protected accessor its own private copy of the 8-instruction
+// terminal handler with a fresh unused local slot is 100% semantically
+// identical and eliminates cross-arm/cross-loop shared-handler failures.
+func (d *Decompiler) splitCompilerDeconstructionHandlers() {
+	if d == nil || d.constantPoolGetter == nil || len(d.ExceptionTable) < 2 || len(d.opCodes) < 10 || d.opcodeCodeLength <= 0 {
+		return
+	}
+	byHandler := make(map[uint16][]int)
+	for i, entry := range d.ExceptionTable {
+		if entry == nil {
+			continue
+		}
+		byHandler[entry.HandlerPc] = append(byHandler[entry.HandlerPc], i)
+	}
+	handlerPCs := make([]int, 0, len(byHandler))
+	for h, rows := range byHandler {
+		if len(rows) >= 2 {
+			handlerPCs = append(handlerPCs, int(h))
+		}
+	}
+	if len(handlerPCs) == 0 {
+		return
+	}
+	sort.Ints(handlerPCs)
+
+	type splitPlan struct {
+		rows     []int
+		blockOps []*OpCode
+		lengths  [8]int
+		totalLen int
+	}
+	var plans []splitPlan
+	totalBytes := 0
+
+	for _, hInt := range handlerPCs {
+		h := uint16(hInt)
+		rows := byHandler[h]
+		idx, ok := d.offsetToOpcodeIndex[h]
+		if !ok || idx < 2 || idx+7 >= len(d.opCodes) {
+			continue
+		}
+		blockOps := d.opCodes[idx : idx+8]
+		if !d.isCompilerDeconstructionHandlerBlock(blockOps) {
+			continue
+		}
+		// Require every entry targeting this handler to catch java.lang.Throwable
+		// around a single invokevirtual/invokeinterface component accessor.
+		validRows := true
+		for _, rIdx := range rows {
+			entry := d.ExceptionTable[rIdx]
+			if entry.CatchType == 0 || classNameFromValue(d.constantPoolGetter(int(entry.CatchType))) != "java.lang.Throwable" {
+				validRows = false
+				break
+			}
+			sIdx, ok := d.offsetToOpcodeIndex[entry.StartPc]
+			if !ok || sIdx+1 >= len(d.opCodes) {
+				validRows = false
+				break
+			}
+			getter := d.opCodes[sIdx]
+			next := d.opCodes[sIdx+1]
+			if getter == nil || getter.Instr == nil ||
+				(getter.Instr.OpCode != OP_INVOKEVIRTUAL && getter.Instr.OpCode != OP_INVOKEINTERFACE) ||
+				next == nil || next.CurrentOffset != entry.EndPc {
+				validRows = false
+				break
+			}
+		}
+		if !validRows {
+			continue
+		}
+		blockEndPC := blockOps[7].CurrentOffset
+		// Handler must not be reachable via fall-through, normal branch/switch, or nested exception range.
+		if !deconstructionPrevIsTerminator(d.opCodes[idx-1]) {
+			continue
+		}
+		if d.hasBranchIntoRange(h, blockEndPC) || d.hasExceptionRangeOverlapping(h, blockEndPC) {
+			continue
+		}
+		var lengths [8]int
+		planBytes := 0
+		validLengths := true
+		for i := 0; i < 7; i++ {
+			delta := int(blockOps[i+1].CurrentOffset) - int(blockOps[i].CurrentOffset)
+			if delta <= 0 {
+				validLengths = false
+				break
+			}
+			lengths[i] = delta
+			planBytes += delta
+		}
+		if !validLengths {
+			continue
+		}
+		lengths[7] = 1 // athrow
+		planBytes++
+
+		sortedRows := append([]int(nil), rows...)
+		sort.Slice(sortedRows, func(i, j int) bool {
+			return d.ExceptionTable[sortedRows[i]].StartPc < d.ExceptionTable[sortedRows[j]].StartPc
+		})
+		plans = append(plans, splitPlan{rows: sortedRows, blockOps: blockOps, lengths: lengths, totalLen: planBytes})
+		totalBytes += len(sortedRows) * planBytes
+	}
+	if len(plans) == 0 {
+		return
+	}
+
+	nextPC := d.opcodeCodeLength
+	if nextPC+totalBytes > 65530 {
+		return
+	}
+
+	totalClones := 0
+	for _, plan := range plans {
+		totalClones += len(plan.rows)
+	}
+	newTable := make([]*ExceptionTableEntry, len(d.ExceptionTable))
+	for i, entry := range d.ExceptionTable {
+		if entry != nil {
+			cp := *entry
+			newTable[i] = &cp
+		}
+	}
+	newOps := make([]*OpCode, len(d.opCodes), len(d.opCodes)+totalClones*8)
+	copy(newOps, d.opCodes)
+
+	nextID := d.CurrentId
+	for _, plan := range plans {
+		for _, rIdx := range plan.rows {
+			cloneStartPC := uint16(nextPC)
+			for i, src := range plan.blockOps {
+				var dataCopy []byte
+				if len(src.Data) > 0 {
+					dataCopy = append([]byte(nil), src.Data...)
+				}
+				op := &OpCode{
+					Id:            nextID,
+					CurrentOffset: uint16(nextPC),
+					Instr:         src.Instr,
+					Data:          dataCopy,
+					IsWide:        src.IsWide,
+				}
+				nextID++
+				d.offsetToOpcodeIndex[op.CurrentOffset] = len(newOps)
+				newOps = append(newOps, op)
+				nextPC += plan.lengths[i]
+			}
+			newTable[rIdx].HandlerPc = cloneStartPC
+		}
+	}
+
+	d.opCodes = newOps
+	d.ExceptionTable = newTable
+	d.opcodeCodeLength = nextPC
+	d.CurrentId = nextID
+	d.rebuildOpcodeOffsetsByID()
+	d.deconstructionHandlersSplit = true
+}
+
+func (d *Decompiler) isCompilerDeconstructionHandlerBlock(ops []*OpCode) bool {
+	if len(ops) != 8 {
+		return false
+	}
+	for _, op := range ops {
+		if op == nil || op.Instr == nil {
+			return false
+		}
+	}
+	store, allocate, dup, msgRecv, msgCall, cause, ctor, throwOp := ops[0], ops[1], ops[2], ops[3], ops[4], ops[5], ops[6], ops[7]
+	switch store.Instr.OpCode {
+	case OP_ASTORE, OP_ASTORE_0, OP_ASTORE_1, OP_ASTORE_2, OP_ASTORE_3:
+	default:
+		return false
+	}
+	slot := GetStoreIdx(store)
+	if slot < 0 {
+		return false
+	}
+	switch msgRecv.Instr.OpCode {
+	case OP_ALOAD, OP_ALOAD_0, OP_ALOAD_1, OP_ALOAD_2, OP_ALOAD_3:
+	default:
+		return false
+	}
+	switch cause.Instr.OpCode {
+	case OP_ALOAD, OP_ALOAD_0, OP_ALOAD_1, OP_ALOAD_2, OP_ALOAD_3:
+	default:
+		return false
+	}
+	if !matchExceptionNew(d, allocate) || dup.Instr.OpCode != OP_DUP ||
+		GetRetrieveIdx(msgRecv) != slot ||
+		msgCall.Instr.OpCode != OP_INVOKEVIRTUAL || len(msgCall.Data) < 2 ||
+		GetRetrieveIdx(cause) != slot || !matchExceptionConstructor(d, ctor) ||
+		throwOp.Instr.OpCode != OP_ATHROW {
+		return false
+	}
+	m, ok := d.constantPoolGetter(int(Convert2bytesToInt(msgCall.Data))).(*values.JavaClassMember)
+	return ok && m != nil && strings.ReplaceAll(m.Name, "/", ".") == "java.lang.Throwable" &&
+		m.Member == "toString" && m.Description == "()Ljava/lang/String;"
+}
+
+func deconstructionPrevIsTerminator(op *OpCode) bool {
+	if op == nil || op.Instr == nil {
+		return false
+	}
+	switch op.Instr.OpCode {
+	case OP_GOTO, OP_GOTO_W, OP_ATHROW, OP_RETURN, OP_IRETURN, OP_LRETURN, OP_FRETURN, OP_DRETURN, OP_ARETURN, OP_TABLESWITCH, OP_LOOKUPSWITCH, OP_RET:
+		return true
+	}
+	return false
+}
+
+func (d *Decompiler) hasBranchIntoRange(lo, hi uint16) bool {
+	for _, op := range d.opCodes {
+		if op == nil || op.Instr == nil {
+			continue
+		}
+		code := op.Instr.OpCode
+		switch {
+		case (code >= OP_IFEQ && code <= OP_JSR) || code == OP_IFNULL || code == OP_IFNONNULL || code == OP_GOTO_W || code == OP_JSR_W:
+			target := ifBranchPC(op)
+			if code == OP_JSR_W && len(op.Data) >= 4 {
+				off := int32(Convert4bytesToInt(op.Data))
+				target = int(op.CurrentOffset) + int(off)
+			}
+			if target >= int(lo) && target <= int(hi) {
+				return true
+			}
+		case code == OP_TABLESWITCH || code == OP_LOOKUPSWITCH:
+			if int(op.SwitchDefaultOffset) >= int(lo) && int(op.SwitchDefaultOffset) <= int(hi) {
+				return true
+			}
+			hit := false
+			if op.SwitchJmpCase != nil {
+				op.SwitchJmpCase.ForEach(func(_ int, target int32) bool {
+					if int(target) >= int(lo) && int(target) <= int(hi) {
+						hit = true
+						return false
+					}
+					return true
+				})
+			}
+			if hit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Decompiler) hasExceptionRangeOverlapping(lo, hi uint16) bool {
+	for _, entry := range d.ExceptionTable {
+		if entry == nil {
+			continue
+		}
+		if entry.StartPc <= hi && entry.EndPc > lo {
+			return true
+		}
+	}
+	return false
 }

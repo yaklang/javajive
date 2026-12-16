@@ -132,6 +132,8 @@ func (w *refUseWalker) walkStatement(st statements.Statement) {
 		for _, body := range s.CatchBodies {
 			w.walkStatements(body)
 		}
+	case *statements.LabeledBlockStatement:
+		w.walkStatements(s.Body)
 	case *statements.SynchronizedStatement:
 		w.walkValue(s.Argument, refUse{kind: refUseMonitor})
 		w.walkStatements(s.Body)
@@ -150,7 +152,7 @@ func (w *refUseWalker) walkStatement(st statements.Statement) {
 			w.walkValue(s.ThrownValue, refUse{kind: refUseThrow})
 			return
 		}
-		if s.LoopTransferKind == "" {
+		if s.LoopTransferKind == "" && !s.SourceTransferOnly() {
 			w.uses = append(w.uses, refUse{kind: refUseOpaque})
 		}
 	}

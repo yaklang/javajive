@@ -105,7 +105,8 @@ type Decompiler struct {
 	// jsrInlined records that inlineJSRSubroutines replaced the opcode stream.
 	// ParseStatement may then reuse its pre-inline control-flow validation only
 	// when this is false.
-	jsrInlined bool
+	jsrInlined                  bool
+	deconstructionHandlersSplit bool
 	// RecordComponents supplies the declared component order and descriptors
 	// for a record type. Pattern-switch reconstruction uses it to distinguish a
 	// deconstruction accessor prefix from an ordinary method call in the case
@@ -561,6 +562,7 @@ func (d *Decompiler) ParseOpcode() (err error) {
 		}
 	}()
 	d.jsrInlined = false
+	d.deconstructionHandlersSplit = false
 	d.opcodeOffsetsSealed = false
 	d.opcodeByOffset = nil
 	d.ambiguousOffsets = nil
@@ -4027,10 +4029,11 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 	if err := d.inlineJSRSubroutines(); err != nil {
 		return err
 	}
-	// The encoded edges were validated before JSR inlining. If the inliner did
-	// not rewrite the stream, both graph builders can reuse that validation
-	// instead of rescanning every opcode, switch and exception entry twice.
-	if d.jsrInlined {
+	d.splitCompilerDeconstructionHandlers()
+	// The encoded edges were validated before JSR inlining or deconstruction-handler
+	// splitting. If neither rewrote the stream, both graph builders can reuse that
+	// validation instead of rescanning every opcode, switch and exception entry twice.
+	if d.jsrInlined || d.deconstructionHandlersSplit {
 		d.semanticCFG, err = d.buildSemanticCFG()
 	} else {
 		d.semanticCFG, err = d.buildSemanticCFGUnchecked()
@@ -4062,7 +4065,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 		d.captureShadowIR()
 	}
 	d.cachedSlotWebs = nil
-	if d.jsrInlined {
+	if d.jsrInlined || d.deconstructionHandlersSplit {
 		err = d.ScanJmp()
 	} else {
 		err = d.scanJmpUnchecked()

@@ -3201,6 +3201,8 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 	}
 
 	var formal types.JavaType
+	var methodFormals []string
+	var methodSignature string
 	constructor := f.FunctionName == "<init>"
 	if constructor {
 		if f.FuncType != nil && i < len(f.FuncType.ParamTypes) {
@@ -3220,18 +3222,21 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 		}
 	} else {
 		params, _, formals, declaration := f.genericMethodSignatureQuery(ctx, newReceiverTypeQuery())
-		if declaration.signature == "" || i >= len(params) || javaTypeMentionsNames(params[i], formals) {
+		if declaration.signature == "" || i >= len(params) {
 			return ""
 		}
 		formal = params[i]
+		methodFormals = formals
+		methodSignature = declaration.signature
 	}
 	if formal == nil || formal.IsArray() {
 		return ""
 	}
+	mentionsMethodFormal := !constructor && javaTypeMentionsNames(formal, methodFormals)
 	source := sourceArgumentType(ctx, arg, newReceiverTypeQuery())
 	if call, ok := UnpackSoltValue(arg).(*FunctionCallExpression); ok {
 		// A nested invocation can still receive a target type here.
-		if !call.HasInvariantInvocationReturnConflict(ctx, formal) {
+		if mentionsMethodFormal || !call.HasInvariantInvocationReturnConflict(ctx, formal) {
 			return ""
 		}
 		source = call.SourceInvocationResultType(ctx)
@@ -3243,14 +3248,14 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 	}
 	target, parameterized := types.AsParameterizedType(formal)
 	if !parameterized {
-		if constructor && ctx.RetainUnprovedSource && f.ClassName == ctx.SupperClassName &&
+		if !mentionsMethodFormal && constructor && ctx.RetainUnprovedSource && f.ClassName == ctx.SupperClassName &&
 			sameErasureClassName(raw, actual.RawClassName) && strings.Contains(source.String(ctx), "?") {
 			return ctx.ShortTypeName(raw)
 		}
 		return ""
 	}
 	if !sameErasureClassName(raw, actual.RawClassName) {
-		if !constructor || ctx.InvocationMetadata == nil {
+		if mentionsMethodFormal || !constructor || ctx.InvocationMetadata == nil {
 			return ""
 		}
 		projected, proved := types.ProjectInstantiatedSupertype(ctx, source, raw, ctx.InvocationMetadata)
@@ -3265,13 +3270,71 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 	if len(target.TypeArgs) != len(actual.TypeArgs) {
 		return ""
 	}
-	for i, required := range target.TypeArgs {
-		if required == nil || actual.TypeArgs[i] == nil || types.IsWildcardType(required) {
+	if mentionsMethodFormal {
+		return wildcardBoundedMethodFormalRawCast(ctx, methodSignature, methodFormals, raw, target, actual)
+	}
+	for pos, required := range target.TypeArgs {
+		if required == nil || actual.TypeArgs[pos] == nil || types.IsWildcardType(required) {
 			continue
 		}
-		provided := actual.TypeArgs[i].String(ctx)
+		provided := actual.TypeArgs[pos].String(ctx)
 		if strings.Contains(provided, "?") && provided != required.String(ctx) {
 			return ctx.ShortTypeName(raw)
+		}
+	}
+	return ""
+}
+
+// wildcardBoundedMethodFormalRawCast handles an invariant parameterized formal
+// `C<T>` where `T` is a method-level type parameter with a non-Object upper
+// bound (such as `<T extends Enum<T>> T getEnum(Class<T>, String)`), invoked
+// with a wildcard argument `C<?>` (or `C<? super ...>`, or `C<? extends U>`
+// whose upper bound `U` does not satisfy `T`'s declared bound). Capture
+// conversion of `?` yields `CAP#1 extends Object`, which fails JLS §18.5.2
+// bound inference unless the argument is viewed through its raw erasure `(C)`.
+func wildcardBoundedMethodFormalRawCast(ctx *class_context.ClassContext, methodSig string, methodFormals []string, raw string, target, actual *types.JavaParameterizedType) string {
+	var declaredBounds map[string][]types.JavaType
+	for pos, required := range target.TypeArgs {
+		if required == nil || actual.TypeArgs[pos] == nil {
+			continue
+		}
+		tvName, isTV := types.TypeVariableName(required)
+		if !isTV || !slices.Contains(methodFormals, tvName) {
+			continue
+		}
+		w, isWild := actual.TypeArgs[pos].(*types.JavaWildcardType)
+		if !isWild || w == nil {
+			continue
+		}
+		if declaredBounds == nil {
+			declaredBounds = types.DeclaredFormalTypeParamBounds(methodSig)
+		}
+		bounds := declaredBounds[tvName]
+		if len(bounds) == 0 {
+			continue
+		}
+		wildUpper := "java.lang.Object"
+		if w.Variant == "extends" && w.Bound != nil {
+			if uRaw, ok := types.RawClassFQN(w.Bound); ok && uRaw != "" {
+				wildUpper = uRaw
+			} else {
+				// Bound is a type variable or non-class; leave inference alone.
+				continue
+			}
+		}
+		for _, b := range bounds {
+			bRaw, ok := types.RawClassFQN(b)
+			if !ok || bRaw == "" || bRaw == "java.lang.Object" {
+				continue
+			}
+			if wildUpper == "java.lang.Object" {
+				return ctx.ShortTypeName(raw)
+			}
+			if wildUpper != bRaw && !types.IsReferenceSubtypeBridged(wildUpper, bRaw, ctx.SiblingSuperTypes) {
+				if types.HasKnownDirectSupertypes(wildUpper, ctx.SiblingSuperTypes) {
+					return ctx.ShortTypeName(raw)
+				}
+			}
 		}
 	}
 	return ""
