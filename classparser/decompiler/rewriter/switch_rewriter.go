@@ -504,7 +504,14 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	def := caseMap.GetMust(switchLabel{Default: true})
 	promoteDefault := externalSharedSwitchDefaultContinuation(manager, node, def) ||
 		def != nil && countOtherCasesExitingTo(manager, node, def, startNodes) >= 2
-	sharedTail := mergeNode != nil && def != nil && (promoteDefault || !manager.ownsNode(node, def)) &&
+	// A switch can have a common tail reached by >=2 cases (mergeNode) that
+	// then flows into the default target (def), while default (and/or other
+	// cases) skips mergeNode to jump directly to def. Even when the switch
+	// dominates def, def is a post-tail continuation rather than an ordinary
+	// case body: wrap switch + mergeNode in a labeled forwardRegion exiting to
+	// def so bypassing labels emit labeled breaks instead of duplicating def or
+	// falling into mergeNode.
+	sharedTail := mergeNode != nil && def != nil && def != mergeNode && !def.IsCatchStart && !def.IsCircle &&
 		countOtherCasesExitingTo(manager, node, mergeNode, startNodes) >= 2 && switchTailReaches(manager, node, mergeNode, def)
 	if !sharedTail && encodeSwitchSharedInternalRegions(manager, node, startNodes, def, promoteDefault, domJoins) {
 		node.SwitchHasProvedMerge = true
@@ -520,7 +527,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			region = manager.insertForwardRegion(node, &forwardRegion{exit: def, label: manager.NewLoopLabel()})
 		}
 		for _, src := range slices.Clone(def.Source) {
-			if !manager.ownsNode(node, src) || manager.ownsNode(mergeNode, src) || encodedJumpTo(src, def) {
+			if !manager.ownsNode(node, src) || src == mergeNode || manager.ownsNode(mergeNode, src) || encodedJumpTo(src, def) {
 				continue
 			}
 			jump := manager.NewNode(statements.NewSourceTransferStatement("break", region.label))
@@ -939,7 +946,10 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		// into one exit. They are not necessarily adjacent physical labels:
 		// moving their single body to the last label would make earlier ones
 		// fall through into intervening cases. Each keeps its own break.
-		if k == node.MergeNode && (node.SwitchEmptyCaseMerge || node.SwitchEmptyDefaultMerge) {
+		if k == node.MergeNode && (node.SwitchEmptyCaseMerge || node.SwitchEmptyDefaultMerge || (node.SwitchHasProvedMerge && !switchLabelsShareKnownOffset(v, valueToBodyOffset))) {
+			return true
+		}
+		if switchForwardRegionForExit(manager, node, k) != nil && !switchLabelsShareKnownOffset(v, valueToBodyOffset) {
 			return true
 		}
 		if !node.SwitchHasProvedMerge && k != nil && !slices.Contains(manager.DominatorMap[startSwitchNode], k) && !switchLabelsShareKnownOffset(v, valueToBodyOffset) {

@@ -301,16 +301,28 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 			manager.qualifyLoopTransfer(node, circleNode)
 			return nil, nil
 		}
+		if !utils.IsDominate(manager.DominatorMap, circleNode, node) {
+			return nil, nil
+		}
 		// A structured if is already a closed region: its arms carry their own
 		// transfers. The one edge it may still owe this loop is its sole normal
 		// fall-through when that edge is the loop's boundary and every other
-		// edge is an abrupt transfer (a continue). Nothing else is rewritten.
+		// edge is an abrupt transfer (a continue). When it does not directly
+		// exit the loop, do not rewrite its edges, but continue walking any
+		// normal fall-through successor dominated by this loop so downstream
+		// loop exits/back-edges after this if are not skipped.
 		_, structuredIf := node.Statement.(*statements.IfStatement)
 		if structuredIf && !structuredIfOwesLoopBreak(manager, circleNode, node, loopEnd) {
-			return nil, nil
-		}
-		if !utils.IsDominate(manager.DominatorMap, circleNode, node) {
-			return nil, nil
+			var nextList []*core.Node
+			for _, next := range node.Next {
+				if encodedJumpTo(node, next) || next == circleNode || next == loopEnd {
+					continue
+				}
+				if utils.IsDominate(manager.DominatorMap, circleNode, next) {
+					nextList = append(nextList, next)
+				}
+			}
+			return nextList, nil
 		}
 		nextList := []*core.Node{}
 		allNext := slices.Clone(node.Next)

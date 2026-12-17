@@ -424,7 +424,11 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 	}
 	for _, rec := range low.SSA.Instructions {
 		ins, _ := low.IR.InstrByID(methodir.InstrID(rec.PC))
-		if len(rec.Results) == 1 {
+		// OP_IINC's sole SSA result is the updated local slot (recorded in
+		// StoreWebByPC below), not an operand-stack push. Recording it in
+		// ResultWebByPC causes per-site dispatch result materialization to alias
+		// a pre-increment stack snapshot with the post-increment local web.
+		if len(rec.Results) == 1 && ins.Opcode != core.OP_IINC {
 			resID, err := low.Values.Origin(rec.Results[0])
 			if err != nil {
 				return nil, err

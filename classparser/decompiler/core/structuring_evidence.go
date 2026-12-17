@@ -550,6 +550,9 @@ func (d *Decompiler) checkDispatchRethrow(op *OpCode, site *StructuringSite) err
 // Capture a throwing stack expression at its producer. Its consumers see only
 // the local, even when they execute under a different exception table prefix.
 func (d *Decompiler) materializeDispatchResult(op *OpCode, sim *StackSimulationImpl) error {
+	if op.Instr.OpCode == OP_IINC {
+		return nil
+	}
 	in := d.StructuringInput()
 	resWeb := 0
 	if d.ActiveSSA != nil {
