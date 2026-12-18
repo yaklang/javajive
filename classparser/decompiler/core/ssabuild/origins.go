@@ -14,6 +14,7 @@ import (
 // arithmetic and checked results have stable (PC, result index) identities.
 type InstructionValues struct {
 	PC                uint16
+	BeforeLocalsGen   uint32
 	Before            frametransfer.Frame
 	BeforeOrigins     []Origin
 	Uses, Results     []Origin
@@ -86,12 +87,13 @@ type originFrontier struct {
 // TransferOrigins propagates operand identities through a verified instruction.
 // The returned origins can share an immutable prefix with before.
 func TransferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr) ([]Origin, InstructionValues, error) {
-	return transferOrigins(before, beforeF, afterF, ins, nil)
+	out, rec, _, err := transferOrigins(before, beforeF, afterF, ins, nil)
+	return out, rec, err
 }
 
-func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr, frontier *originFrontier) ([]Origin, InstructionValues, error) {
+func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins methodir.Instr, frontier *originFrontier) ([]Origin, InstructionValues, bool, error) {
 	record := InstructionValues{PC: ins.PC}
-	fail := func(err error) ([]Origin, InstructionValues, error) { return nil, record, err }
+	fail := func(err error) ([]Origin, InstructionValues, bool, error) { return nil, record, false, err }
 	if len(before) != len(beforeF.Locals)+len(beforeF.Stack) {
 		return fail(fmt.Errorf("invalid_input: missing origins at pc %d", ins.PC))
 	}
@@ -222,10 +224,11 @@ func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	}
 	n := len(afterF.Locals)
 	unchanged := sameLocalOrigins(beforeF.Locals, afterF.Locals)
+	localsIdentical := unchanged && write.width == 0 && sameBackingLocals(beforeF.Locals, afterF.Locals)
 	// A pop can share a shorter immutable view of exactly the same array.
 	// Keep its backing capacity so the retained-byte counter accounts for it.
 	if unchanged && write.width == 0 && len(encoded) <= len(beforeF.Stack) && slices.Equal(encoded, before[n:n+len(encoded)]) {
-		return before[:n+len(encoded)], record, nil
+		return before[:n+len(encoded)], record, localsIdentical, nil
 	}
 	// A pure monotonic push into a Build-owned backing array writes strictly
 	// past its high-water mark, so every existing view (len <= high) stays an
@@ -238,7 +241,7 @@ func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 			out := before[:n+len(encoded)]
 			copy(out[len(before):], encoded[len(beforeF.Stack):])
 			frontier.high[base] = len(out)
-			return out, record, nil
+			return out, record, localsIdentical, nil
 		}
 	}
 	outLen := n + len(encoded)
@@ -268,7 +271,14 @@ func transferOrigins(before []Origin, beforeF, afterF frametransfer.Frame, ins m
 	if frontier != nil && len(out) > 0 && cap(out) > len(out) {
 		frontier.high[&out[0]] = len(out)
 	}
-	return out, record, nil
+	return out, record, localsIdentical, nil
+}
+
+func sameBackingLocals(before, after []frametransfer.Type) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	return len(before) == 0 || &before[0] == &after[0]
 }
 
 // Constructor initialization preserves identities. Only newly unavailable

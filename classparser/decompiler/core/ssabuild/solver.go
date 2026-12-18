@@ -206,7 +206,16 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	fn.inEdges = inEdges
 	fn.inOff = inOff
 
-	entryState := EdgeState{Frame: entry.ShareClone(), Origins: ParameterOrigins(entry)}
+	var nextLocalsGen uint32 = 1
+	allocLocalsGen := func() uint32 {
+		if nextLocalsGen == 0 {
+			return 0
+		}
+		g := nextLocalsGen
+		nextLocalsGen++
+		return g
+	}
+	entryState := EdgeState{Frame: entry.ShareClone(), Origins: ParameterOrigins(entry), LocalsGen: allocLocalsGen()}
 	if err := mem.replaceState(frametransfer.Frame{}, entryState.Frame, nil, entryState.Origins); err != nil {
 		return nil, err
 	}
@@ -314,6 +323,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		var joined frametransfer.Frame
 		var origins []Origin
 		contributors := 0
+		var singleLocalsGen uint32
 		inSlice, _ := fn.incomingSlice(b.FirstPC)
 		for _, e := range inSlice {
 			state, available := fn.EdgeStates[e.ID]
@@ -328,6 +338,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if contributors == 1 {
 				joined = fr.ShareCloneAll()
 				origins = og
+				singleLocalsGen = state.LocalsGen
 				continue
 			}
 			if err := joined.JoinInPlaceShared(&fr); err != nil {
@@ -355,6 +366,10 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		if bf.Reachable && bf.In.Equal(joined) && originsEqual(bf.InOrig, origins) {
 			continue
 		}
+		curLocalsGen := singleLocalsGen
+		if contributors > 1 || curLocalsGen == 0 {
+			curLocalsGen = allocLocalsGen()
+		}
 		cur := joined.ShareCloneAll()
 		if err := mem.replaceState(bf.In, joined, bf.InOrig, origins); err != nil {
 			return nil, err
@@ -362,6 +377,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 		bf.Reachable = true
 		bf.In = joined
 		bf.InOrig = origins
+		bf.InLocalsGen = curLocalsGen
 		curOrig := origins
 		for _, iid := range b.InstrIDs {
 			if err := charge(ctr, uint64(1+len(curOrig))); err != nil {
@@ -398,12 +414,17 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			if err != nil {
 				return nil, err
 			}
-			afterOrig, record, err := transferOrigins(beforeOrig, cur, after, ins, &frontier)
+			afterOrig, record, localsIdentical, err := transferOrigins(beforeOrig, cur, after, ins, &frontier)
 			if err != nil {
 				return nil, err
 			}
+			afterLocalsGen := curLocalsGen
+			if !localsIdentical || afterLocalsGen == 0 {
+				afterLocalsGen = allocLocalsGen()
+			}
 			record.Before = cur
 			record.BeforeOrigins = beforeOrig
+			record.BeforeLocalsGen = curLocalsGen
 			if err := mem.replaceRecord(records[ri], record); err != nil {
 				return nil, err
 			}
@@ -414,6 +435,7 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 				}
 				var fr frametransfer.Frame
 				var og []Origin
+				var edgeGen uint32
 				old, exists := fn.EdgeStates[e.ID]
 				if e.Kind == core.EdgeException {
 					if ex == nil {
@@ -431,17 +453,23 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 					if exists && old.Frame.Equal(fr) && originsEqual(old.Origins, og) {
 						continue
 					}
+					if sameBackingLocals(cur.Locals, fr.Locals) && sameLocalOrigins(cur.Locals, fr.Locals) {
+						edgeGen = curLocalsGen
+					} else {
+						edgeGen = allocLocalsGen()
+					}
 				} else {
 					if exists && old.Frame.Equal(after) && originsEqual(old.Origins, afterOrig) {
 						continue
 					}
 					fr = after.ShareCloneAll()
 					og = afterOrig
+					edgeGen = afterLocalsGen
 				}
 				if err := mem.replaceState(old.Frame, fr, old.Origins, og); err != nil {
 					return nil, err
 				}
-				fn.EdgeStates[e.ID] = EdgeState{Frame: fr, Origins: og}
+				fn.EdgeStates[e.ID] = EdgeState{Frame: fr, Origins: og, LocalsGen: edgeGen}
 				tbi := fn.blockIndexAtPC(uint16(e.To))
 				if !inQ[tbi] {
 					inQ[tbi] = true
@@ -450,11 +478,12 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 			}
 			cur = after
 			curOrig = afterOrig
+			curLocalsGen = afterLocalsGen
 		}
 		if err := mem.replaceState(bf.Out, cur, bf.OutOrig, curOrig); err != nil {
 			return nil, err
 		}
-		bf.Out, bf.OutOrig = cur, curOrig
+		bf.Out, bf.OutOrig, bf.OutLocalsGen = cur, curOrig, curLocalsGen
 		if len(frontier.high) > len(mem.origins)*2+64 {
 			for p := range frontier.high {
 				if mem.origins[p] == 0 {
@@ -465,6 +494,9 @@ func Build(ir *methodir.MethodIR, opt Options) (*Function, error) {
 	}
 	mem.frontierHigh = nil
 	frontier.high = nil
+	if nextLocalsGen > 1 {
+		fn.MaxLocalsGen = nextLocalsGen - 1
+	}
 	fn.Instructions = records[:0]
 	for i, live := range recorded {
 		if live {

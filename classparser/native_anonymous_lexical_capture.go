@@ -87,7 +87,7 @@ func nativeAnonymousForestCaptureNameType(forest *nativeAnonymousForest, object 
 }
 
 func nativeAnonymousForestVersion(object *ClassObject, work *workbudget.Budget) bool {
-	if !nativeAccessorVersion(object, work) {
+	if !nativeAccessorVersion(object, work) && !nativeModernSourceNestVersion(object, work) {
 		return false
 	}
 	if object.MajorVersion >= 52 {

@@ -600,17 +600,25 @@ func (c *ClassObjectDumper) computeTypeRefsBySimple() map[string][]string {
 	bySimple := map[string]map[string]struct{}{}
 	c.forEachReferencedTypeName(func(binary string) {
 		dotted := strings.ReplaceAll(binary, "/", ".")
-		_, simple := class_context.SplitPackageClassName(dotted)
+		pkg, simple := class_context.SplitPackageClassName(dotted)
+		if c.FuncCtx != nil {
+			pkg, simple = c.FuncCtx.ImportedSimpleName(dotted)
+		} else if simple != "" {
+			simple = class_context.SafeIdentifier(simple)
+		}
 		if simple == "" {
 			return
 		}
-		simple = class_context.SafeIdentifier(simple)
+		effectiveBinary := binary
+		if pkg != "" {
+			effectiveBinary = strings.ReplaceAll(pkg, ".", "/") + "/" + simple
+		}
 		set := bySimple[simple]
 		if set == nil {
 			set = map[string]struct{}{}
 			bySimple[simple] = set
 		}
-		set[binary] = struct{}{}
+		set[effectiveBinary] = struct{}{}
 	})
 	out := map[string][]string{}
 	for simple, set := range bySimple {
@@ -639,10 +647,14 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 	c.forEachReferencedTypeName(func(binary string) {
 		dotted := strings.ReplaceAll(binary, "/", ".")
 		pkg, simple := class_context.SplitPackageClassName(dotted)
+		if c.FuncCtx != nil {
+			pkg, simple = c.FuncCtx.ImportedSimpleName(dotted)
+		} else if simple != "" {
+			simple = class_context.SafeIdentifier(simple)
+		}
 		if simple == "" {
 			return
 		}
-		simple = class_context.SafeIdentifier(simple)
 		m := pkgsBySimple[simple]
 		if m == nil {
 			m = map[string]struct{}{}

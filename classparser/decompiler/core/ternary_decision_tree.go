@@ -1,5 +1,7 @@
 package core
 
+import "slices"
+
 // ifNodesFormSingleDecisionTree reports whether one of the candidate
 // conditions can reach every other candidate and every incoming merge
 // predecessor before the merge. Nested ternary / short-circuit chains have
@@ -126,28 +128,105 @@ func (d *Decompiler) commonSwitchAncestor(merge *OpCode) bool {
 }
 
 // acyclicPhiHasCatchAncestor reports whether any incoming edge is produced on a
-// catch-handler path. Such a merge is owned by the protected stack-store
-// lowering; a synthetic edge assignment would be dropped or reordered by the
-// try/catch structurer.
+// catch-handler path belonging to an unclosed try/catch spanning this join.
+// Such a merge is owned by the protected stack-store lowering; a synthetic edge
+// assignment would be dropped or reordered by the try/catch structurer.
+// Earlier completed try/catch blocks preceding the join's dominating fork (or
+// an enclosing catch block containing the entire fork-join region) do not own
+// this merge and must not disable stack-phi lowering.
 func acyclicPhiHasCatchAncestor(merge *OpCode) bool {
-	if merge == nil || len(merge.Source) > 512 {
+	if merge == nil || len(merge.Source) < 2 || len(merge.Source) > 512 {
 		return true
 	}
+	anyCatch := false
+	var common map[*OpCode]bool
 	for _, pred := range merge.Source {
+		if pred == nil || pred.Instr == nil {
+			return true
+		}
+		anc := map[*OpCode]bool{}
 		seen := map[*OpCode]bool{}
 		pending := []*OpCode{pred}
-		for steps := 0; len(pending) > 0 && steps < 4096; steps++ {
+		steps := 0
+		for len(pending) > 0 {
+			if steps >= 4096 {
+				return true
+			}
+			steps++
 			node := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
 			if node == nil || node.Instr == nil || seen[node] || node == merge {
 				continue
 			}
+			seen[node] = true
+			if node.CurrentOffset < merge.CurrentOffset {
+				anc[node] = true
+			}
 			if node.IsCatch {
-				return true
+				anyCatch = true
+			}
+			pending = append(pending, node.Source...)
+		}
+		if common == nil {
+			common = anc
+		} else {
+			for candidate := range common {
+				if !anc[candidate] {
+					delete(common, candidate)
+				}
+			}
+		}
+	}
+	if !anyCatch {
+		return false
+	}
+	if len(common) == 0 {
+		return true
+	}
+	candidates := make([]*OpCode, 0, len(common))
+	for node := range common {
+		candidates = append(candidates, node)
+	}
+	slices.SortFunc(candidates, func(a, b *OpCode) int {
+		if a.CurrentOffset != b.CurrentOffset {
+			return int(b.CurrentOffset) - int(a.CurrentOffset)
+		}
+		return b.Id - a.Id
+	})
+	limit := len(candidates)
+	if limit > 32 {
+		limit = 32
+	}
+	for _, dom := range candidates[:limit] {
+		if dom.IsCatch || dom.IsTryCatchParent {
+			continue
+		}
+		seen := map[*OpCode]bool{}
+		pending := make([]*OpCode, len(merge.Source))
+		copy(pending, merge.Source)
+		closed := true
+		steps := 0
+		for len(pending) > 0 {
+			if steps >= 4096 {
+				closed = false
+				break
+			}
+			steps++
+			node := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			if node == nil || node.Instr == nil || seen[node] || node == merge || node == dom {
+				continue
+			}
+			if node.IsCatch || len(node.Source) == 0 {
+				closed = false
+				break
 			}
 			seen[node] = true
 			pending = append(pending, node.Source...)
 		}
+		if closed {
+			return false
+		}
 	}
-	return false
+	return true
 }

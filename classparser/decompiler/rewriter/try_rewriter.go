@@ -415,6 +415,9 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	if layered, ok := restoreHandlerLayers(tryCatchSt, manager.handlerEntryNext); ok {
 		*tryCatchSt = *layered
 	}
+	if inverted, ok := restoreInvertedOuterTry(tryCatchSt, manager.handlerEntryNext); ok {
+		*tryCatchSt = *inverted
+	}
 	endNodes = lo.Filter(endNodes, func(item *core.Node, index int) bool {
 		return item != tryNode && !IsEndNode(item)
 	})
