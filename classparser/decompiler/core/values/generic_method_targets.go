@@ -420,7 +420,7 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 		if !methodSignatureAgrees(ctx, ownerSig, sig, f.Descriptor) {
 			return nil, nil, nil, declaration
 		}
-		if len(types.ClassFormalTypeParamNames(ownerSig)) == 0 {
+		if !types.HasClassFormalTypeParams(ownerSig) {
 			_, params, ret := types.ParseMethodSignatureFull(sig, ctx)
 			return params, ret, types.MethodFormalTypeParamNames(sig), calleeMethodDeclaration{signature: sig}
 		}
@@ -430,7 +430,7 @@ func (f *FunctionCallExpression) genericMethodSignatureQuery(ctx *class_context.
 		// A non-generic owner can still declare generic methods. Its exact
 		// descriptor is sufficient; a raw GENERIC owner must remain erased.
 		if owner, ok := types.RawClassFQN(f.Object.Type()); ok {
-			if sig, known := invocationClassSignature(ctx, strings.ReplaceAll(owner, ".", "/")); known && len(types.ClassFormalTypeParamNames(sig)) == 0 {
+			if sig, known := invocationClassSignature(ctx, strings.ReplaceAll(owner, ".", "/")); known && !types.HasClassFormalTypeParams(sig) {
 				raw = owner
 			}
 		}

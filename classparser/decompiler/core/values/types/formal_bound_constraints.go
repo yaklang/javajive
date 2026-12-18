@@ -26,7 +26,7 @@ func FormalBoundConstraints(signature string) (map[string][]JavaType, map[int]st
 		if rest[0] == 'V' {
 			return nil, nil, false
 		}
-		_, remaining, valid := parseSigType(rest)
+		remaining, valid := skipSigType(rest)
 		if !valid || remaining == rest {
 			return nil, nil, false
 		}

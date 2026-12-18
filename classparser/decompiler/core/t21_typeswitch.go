@@ -20,10 +20,13 @@ func init() {
 }
 
 type TypeSwitchLabel struct {
-	Constant  string
-	EnumOwner string
-	IsNull    bool
-	TypeName  string
+	Constant      string
+	EnumOwner     string
+	IsNull        bool
+	TypeName      string
+	StringLiteral *values.JavaLiteral
+	HasIntConst   bool
+	IntConst      int32
 }
 
 func typeSwitchAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, resultType types.JavaType) DispatchResult {
@@ -54,22 +57,59 @@ func enumSwitchAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, 
 	return okDispatch(req, FamilyEnumSwitch, renderTypeSwitchIndex(selector, restart, labels, resultType), values.EffectCall|values.EffectReadMemory)
 }
 
+func stringLiteralFromTypeSwitchArg(arg values.JavaValue) *values.JavaLiteral {
+	lit, ok := values.UnpackSoltValue(arg).(*values.JavaLiteral)
+	if !ok || lit == nil || values.IsNullLiteral(lit) {
+		return nil
+	}
+	if _, ok := LiteralStringUnits(lit); ok {
+		return lit
+	}
+	return nil
+}
+
+func intConstantFromTypeSwitchArg(arg values.JavaValue) (int32, bool) {
+	lit, ok := values.UnpackSoltValue(arg).(*values.JavaLiteral)
+	if !ok || lit == nil || values.IsNullLiteral(lit) {
+		return 0, false
+	}
+	if lit.JavaType != nil {
+		if prim, ok := lit.JavaType.RawType().(*types.JavaPrimer); !ok || prim == nil || prim.Name != types.JavaInteger {
+			return 0, false
+		}
+	}
+	switch v := lit.Data.(type) {
+	case int32:
+		return v, true
+	case int:
+		return int32(v), true
+	case int64:
+		return int32(v), true
+	default:
+		return 0, false
+	}
+}
+
 func ParseTypeSwitchLabels(staticArgs []values.JavaValue) ([]TypeSwitchLabel, error) {
 	out := make([]TypeSwitchLabel, 0, len(staticArgs))
 	for i, arg := range staticArgs {
-		if arg == nil || arg == values.JavaNull {
+		if arg == nil || arg == values.JavaNull || values.IsNullLiteral(arg) {
 			out = append(out, TypeSwitchLabel{IsNull: true})
 			continue
 		}
-		name := classNameFromValue(arg)
-		if name == "" {
-			if lit, ok := LiteralStringData(arg); ok && lit == "" {
-				out = append(out, TypeSwitchLabel{IsNull: true})
-				continue
-			}
-			return nil, fmt.Errorf("typeSwitch label %d is not a Class or null", i)
+		if name := classNameFromValue(arg); name != "" {
+			out = append(out, TypeSwitchLabel{TypeName: name})
+			continue
 		}
-		out = append(out, TypeSwitchLabel{TypeName: name})
+		if lit := stringLiteralFromTypeSwitchArg(arg); lit != nil {
+			out = append(out, TypeSwitchLabel{StringLiteral: lit})
+			continue
+		}
+		if n, ok := intConstantFromTypeSwitchArg(arg); ok {
+			out = append(out, TypeSwitchLabel{HasIntConst: true, IntConst: n})
+			continue
+		}
+		return nil, fmt.Errorf("typeSwitch label %d is not a Class, String, Integer, or null", i)
 	}
 	return out, nil
 }
@@ -100,6 +140,15 @@ func renderTypeSwitchIndex(selector, restart values.JavaValue, labels []TypeSwit
 		for i, lab := range labels {
 			if lab.IsNull {
 				parts = append(parts, fmt.Sprintf("((%s) <= %d && (%s) == null) ? %d", rst, i, sel, i))
+				continue
+			}
+			if lab.StringLiteral != nil {
+				parts = append(parts, fmt.Sprintf("((%s) <= %d && %s.equals(%s)) ? %d", rst, i, lab.StringLiteral.String(funcCtx), sel, i))
+				continue
+			}
+			if lab.HasIntConst {
+				parts = append(parts, fmt.Sprintf("((%s) <= %d && (((%s) instanceof Number && ((Number)(%s)).intValue() == %d) || ((%s) instanceof Character && ((Character)(%s)).charValue() == %d))) ? %d",
+					rst, i, sel, sel, lab.IntConst, sel, sel, lab.IntConst, i))
 				continue
 			}
 			if lab.Constant != "" {
@@ -308,6 +357,10 @@ func recoverPatternRegion(d *Decompiler, ops []*OpCode, byOff map[int]*OpCode, i
 	for i, lab := range labels {
 		if lab.IsNull {
 			out.Reason = "null type label combined with -1 encoding is unsupported"
+			return out, false
+		}
+		if lab.StringLiteral != nil || lab.HasIntConst {
+			out.Reason = "constant typeSwitch labels fall back to index expression"
 			return out, false
 		}
 		target, ok := sw.SwitchJmpCase.Get(i)

@@ -49,7 +49,7 @@ func EraseClassBoundMethodSignatureWithThrows(classSignature, methodSignature st
 		if rest[0] != 'L' {
 			return "", nil, false
 		}
-		_, after, ok := parseSigType(rest)
+		after, ok := skipSigType(rest)
 		if !ok {
 			return "", nil, false
 		}
@@ -162,7 +162,7 @@ func EraseLexicalMethodSignatureWithThrows(classSignature, methodSignature strin
 			if rest[0] != 'L' {
 				return "", nil, false
 			}
-			_, after, ok := parseSigType(rest)
+			after, ok := skipSigType(rest)
 			if !ok {
 				return "", nil, false
 			}
@@ -242,7 +242,7 @@ func signatureConcreteFormalBounds(signature string, formals []string) (map[stri
 				return nil, nil, "", false
 			}
 			before := rest
-			_, after, ok := parseSigType(rest)
+			after, ok := skipSigType(rest)
 			if !ok {
 				return nil, nil, "", false
 			}
@@ -316,7 +316,7 @@ func signatureReferenceArgumentsValid(signature string, variables map[string]str
 					return false
 				}
 			}
-			_, after, known := parseSigType(rest)
+			after, known := skipSigType(rest)
 			if !known {
 				return false
 			}

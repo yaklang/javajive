@@ -18,6 +18,58 @@ import (
 // byte-at-a-time loop was measurably slower than strings.Replace, so don't "simplify" to
 // one.)
 func SlashToDot(s string) string {
+	switch s {
+	case "java/lang/Object":
+		return "java.lang.Object"
+	case "java/lang/String":
+		return "java.lang.String"
+	case "java/lang/Integer":
+		return "java.lang.Integer"
+	case "java/lang/Long":
+		return "java.lang.Long"
+	case "java/lang/Boolean":
+		return "java.lang.Boolean"
+	case "java/lang/Double":
+		return "java.lang.Double"
+	case "java/lang/Float":
+		return "java.lang.Float"
+	case "java/lang/Number":
+		return "java.lang.Number"
+	case "java/lang/Class":
+		return "java.lang.Class"
+	case "java/lang/Enum":
+		return "java.lang.Enum"
+	case "java/lang/Throwable":
+		return "java.lang.Throwable"
+	case "java/lang/Exception":
+		return "java.lang.Exception"
+	case "java/lang/Comparable":
+		return "java.lang.Comparable"
+	case "java/lang/CharSequence":
+		return "java.lang.CharSequence"
+	case "java/lang/Iterable":
+		return "java.lang.Iterable"
+	case "java/lang/Void":
+		return "java.lang.Void"
+	case "java/util/List":
+		return "java.util.List"
+	case "java/util/Map":
+		return "java.util.Map"
+	case "java/util/Set":
+		return "java.util.Set"
+	case "java/util/Collection":
+		return "java.util.Collection"
+	case "java/util/Optional":
+		return "java.util.Optional"
+	case "java/util/function/Function":
+		return "java.util.function.Function"
+	case "java/util/function/Predicate":
+		return "java.util.function.Predicate"
+	case "java/util/function/Supplier":
+		return "java.util.function.Supplier"
+	case "java/util/function/Consumer":
+		return "java.util.function.Consumer"
+	}
 	i := strings.IndexByte(s, '/')
 	if i < 0 {
 		return s

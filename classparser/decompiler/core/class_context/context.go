@@ -804,6 +804,12 @@ func (f *ClassContext) GetAllImported() []string {
 			return true
 		}
 		for _, className := range classes {
+			if f.SiblingClassAccessible != nil && pkg != f.PackageName && className != "*" {
+				fullBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
+				if accessible, known := f.SiblingClassAccessible(fullBin); known && !accessible {
+					continue
+				}
+			}
 			// Named external members are referenced through their source owner, which is imported. A
 			// flattened archive unit is imported by the same binary name used in its source declaration.
 			if strings.Contains(className, "$") {
@@ -830,6 +836,12 @@ func (f *ClassContext) GetAllImported() []string {
 						outer = src[:i]
 					}
 					className = outer
+					if f.SiblingClassAccessible != nil && pkg != f.PackageName {
+						outerBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
+						if accessible, known := f.SiblingClassAccessible(outerBin); known && !accessible {
+							continue
+						}
+					}
 				}
 				// Keep the flat binary name when the source declaration uses it.
 			}
@@ -849,6 +861,29 @@ func (f *ClassContext) GetAllImported() []string {
 	slices.Sort(imports)
 	return imports
 }
+
+// ImportedSimpleName returns the package and single-type-import simple name
+// that ShortTypeName would bind for a dotted binary type name. For an external
+// dotted nested type (e.g. "java.util.Map$Entry"), this returns ("java.util", "Map").
+func (f *ClassContext) ImportedSimpleName(dotted string) (string, string) {
+	pkg, className := SplitPackageClassName(dotted)
+	if className == "" {
+		return pkg, ""
+	}
+	if className != "*" {
+		className = SafeIdentifier(className)
+	}
+	if pkg != "" && strings.Contains(className, "$") && f.nestedTypeShouldDot(pkg, className) {
+		if src, ok := binaryNestedNameToSource(className); ok {
+			if i := strings.IndexByte(src, '.'); i >= 0 {
+				return pkg, src[:i]
+			}
+			return pkg, src
+		}
+	}
+	return pkg, className
+}
+
 func (f *ClassContext) Import(name string) {
 	if f.DeclarationSourceName != nil {
 		if _, known := f.DeclarationSourceName(name); known {
@@ -867,6 +902,27 @@ func (f *ClassContext) Import(name string) {
 	}
 	if className != "*" {
 		className = SafeIdentifier(className)
+		// External dotted nested types emit `import <pkg>.<outer>;` in GetAllImported.
+		// Track and deduplicate by the outer simple name so a nested type like
+		// java.util.Map$Entry collides properly with another package's Map
+		// instead of emitting duplicate single-type imports for `Map`.
+		if strings.Contains(className, "$") && f.nestedTypeShouldDot(pkg, className) {
+			if src, ok := binaryNestedNameToSource(className); ok {
+				outer := src
+				if i := strings.IndexByte(src, '.'); i >= 0 {
+					outer = src[:i]
+				}
+				className = outer
+				name = pkg + "." + outer
+			}
+		}
+		// JLS 7.5.1 forbids importing a non-accessible type from another package.
+		if f.SiblingClassAccessible != nil && pkg != f.PackageName {
+			fullBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
+			if accessible, known := f.SiblingClassAccessible(fullBin); known && !accessible {
+				return
+			}
+		}
 	}
 	if f.KeySet.Has(className) {
 		return
@@ -1023,13 +1079,19 @@ func (f *ClassContext) ShortTypeName(name string) string {
 		// simple name (JLS 6.4.1, 8.5). Only the qualified spelling is stable.
 		return SafePackageName(pkg) + "." + dotted
 	}
+	importName := name
+	importSimple := className
+	if dotted != className {
+		importSimple = first
+		importName = pkg + "." + first
+	}
 	if pkg == f.PackageName || pkg == "java.lang" {
 		// A same-package (or java.lang) type is normally reachable by its bare simple name with no
 		// import. But when this class ALSO references a DIFFERENT-package type of the same simple name,
 		// that type gets a single-type-import which SHADOWS the same-package/java.lang one, so the bare
 		// name would bind to the wrong type. In that case emit the fully-qualified name instead. The
 		// clashing set is precomputed from the constant pool by the dumper (render-order independent).
-		if f.SamePkgFQNames != nil && f.SamePkgFQNames[className] {
+		if f.SamePkgFQNames != nil && f.SamePkgFQNames[importSimple] {
 			// Package a.k is not a package qualifier when type a is in scope.
 			// Keep the same-package simple name and leave the foreign type qualified.
 			if pkg == f.PackageName && f.packageNameObscured() {
@@ -1041,9 +1103,9 @@ func (f *ClassContext) ShortTypeName(name string) string {
 		// original CP. Check its declaration identity too, rather than relying
 		// on the precomputed inventory of original type references.
 		if pkg == "java.lang" && f.InvocationMetadata != nil {
-			own := className
+			own := importSimple
 			if f.PackageName != "" {
-				own = strings.ReplaceAll(f.PackageName, ".", "/") + "/" + className
+				own = strings.ReplaceAll(f.PackageName, ".", "/") + "/" + importSimple
 			}
 			if declaration, known := f.InvocationMetadata(own); known && declaration.Name == own {
 				return SafePackageName(pkg) + "." + dotted
@@ -1055,22 +1117,22 @@ func (f *ClassContext) ShortTypeName(name string) string {
 	// spelled fully qualified because its package root is a type in scope (JLS
 	// 6.5.5.1). That owner must take the single-type import; every other owner
 	// stays fully qualified (legal, or it would be the forced one).
-	if owner := f.typeImportOwner(className); owner != "" && dotted == className {
-		if owner == name {
-			f.Import(name)
+	if owner := f.typeImportOwner(importSimple); owner != "" {
+		if owner == importName {
+			f.Import(importName)
 			return dotted
 		}
 		return SafePackageName(pkg) + "." + dotted
 	}
-	if f.SamePkgFQNames != nil && f.SamePkgFQNames[className] && f.packageNameObscured() {
+	if f.SamePkgFQNames != nil && f.SamePkgFQNames[importSimple] && f.packageNameObscured() {
 		return SafePackageName(pkg) + "." + dotted
 	}
-	f.Import(name)
+	f.Import(importName)
 	if f.BuildInLibsMap == nil {
 		f.BuildInLibsMap = omap.NewEmptyOrderedMap[string, []string]()
 	}
 	libs := f.BuildInLibsMap.GetMust(pkg)
-	if len(libs) > 0 && (slices.Contains(libs, className) || libs[0] == "*") {
+	if len(libs) > 0 && (slices.Contains(libs, importSimple) || libs[0] == "*") {
 		return dotted
 	}
 	//f.BuildInLibsMap.Set(pkg, append(f.BuildInLibsMap.GetMust(pkg), className))

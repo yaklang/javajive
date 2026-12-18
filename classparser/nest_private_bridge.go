@@ -283,16 +283,10 @@ func (c *ClassObjectDumper) buildPrivateNestPlan(owner *ClassObject, load func(s
 				if work > 1<<20 {
 					return nil, nil
 				}
-				decoder := core.NewDecompiler(code.Code, nil)
-				if err := decoder.ParseOpcode(); err != nil {
-					return nil, nil
-				}
-				for _, op := range decoder.Opcodes() {
-					if op == nil || op.Instr == nil {
-						continue
-					}
+				badOp := false
+				if err := core.ScanBytecode(code.Code, func(opcode int, pc uint16, _ bool, data []byte) bool {
 					var kind values.InvokeKind
-					switch op.Instr.OpCode {
+					switch opcode {
 					case core.OP_INVOKEVIRTUAL:
 						kind = values.InvokeVirtual
 					case core.OP_INVOKESPECIAL:
@@ -300,25 +294,30 @@ func (c *ClassObjectDumper) buildPrivateNestPlan(owner *ClassObject, load func(s
 					case core.OP_INVOKEINTERFACE:
 						kind = values.InvokeInterface
 					default:
-						continue
+						return true
 					}
-					if len(op.Data) < 2 {
-						return nil, nil
+					if len(data) < 2 {
+						badOp = true
+						return false
 					}
-					callee, ok := GetValueFromCP(member.ConstantPool, int(core.Convert2bytesToInt(op.Data[:2]))).(*values.JavaClassMember)
+					cpIdx := int(core.Convert2bytesToInt(data[:2]))
+					callee, ok := GetValueFromCP(member.ConstantPool, cpIdx).(*values.JavaClassMember)
 					if !ok || callee == nil || strings.ReplaceAll(callee.Name, ".", "/") != owner.GetClassName() {
-						continue
+						return true
 					}
 					target := privateNestTarget{callee.Member, callee.Description}
 					if private[target] == nil {
-						continue
+						return true
 					}
-					if (owner.AccessFlags&0x200 != 0) != (kind == values.InvokeInterface || kind == values.InvokeSpecial && nestInterfaceMemberRef(member, int(core.Convert2bytesToInt(op.Data[:2])))) {
+					if (owner.AccessFlags&0x200 != 0) != (kind == values.InvokeInterface || kind == values.InvokeSpecial && nestInterfaceMemberRef(member, cpIdx)) {
 						// A virtual class invocation cannot witness an interface member.
-						continue
+						return true
 					}
 					used[target] = true
-					plan.sites[privateNestSite{member.GetClassName(), methodName, methodDesc, int(op.CurrentOffset), uint8(kind), target}] = true
+					plan.sites[privateNestSite{member.GetClassName(), methodName, methodDesc, int(pc), uint8(kind), target}] = true
+					return true
+				}); err != nil || badOp {
+					return nil, nil
 				}
 			}
 		}
@@ -373,7 +372,7 @@ func (c *ClassObjectDumper) wirePrivateNestBridges() {
 		if !ok {
 			return nil, false
 		}
-		obj, err := c.parseResolved(data)
+		obj, err := c.parseResolvedNamed(name, data)
 		if err != nil || obj.GetClassName() != name {
 			return nil, false
 		}

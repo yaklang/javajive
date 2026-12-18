@@ -3,7 +3,6 @@ package javaclassparser
 import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
-	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/internal/workbudget"
 )
 
@@ -229,18 +228,23 @@ func nativeAnonymousEnclosingFieldRead(obj *ClassObject, field, owner string, wo
 			if code == nil || bodies != 1 || !nativeProofWork(work, int64(len(code.Code))) {
 				return false
 			}
-			decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(obj.ConstantPool, i) })
-			decoder.Work = work
-			if decoder.ParseOpcode() != nil {
-				return false
-			}
-			for _, op := range constructorMotionOps(decoder) {
+			failed := false
+			if err := core.ScanBytecode(code.Code, func(opcode int, _ uint16, _ bool, data []byte) bool {
+				if opcode == core.OP_NOP {
+					return true
+				}
 				if !nativeProofWork(work, 1) {
+					failed = true
 					return false
 				}
-				if ref := constructorMotionMember(obj, op, core.OP_GETFIELD); ref != nil && ref.Name == obj.GetClassName() && ref.Member == field && ref.Description == "L"+owner+";" {
-					found = true
+				if opcode == core.OP_GETFIELD && len(data) == 2 {
+					if className, memberName, memberDesc, ok := constructorMotionMemberStrings(obj, core.OP_GETFIELD, core.Convert2bytesToInt(data)); ok && className == obj.GetClassName() && memberName == field && memberDesc == "L"+owner+";" {
+						found = true
+					}
 				}
+				return true
+			}); err != nil || failed {
+				return false
 			}
 		}
 	}
@@ -302,34 +306,41 @@ func nativeAnonymousOriginalContext(owner, child *ClassObject, lexical string, w
 			if code == nil || !nativeProofWork(work, int64(len(code.Code))) {
 				return false, false
 			}
-			decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(owner.ConstantPool, i) })
-			decoder.Work = work
-			if decoder.ParseOpcode() != nil {
-				return false, false
-			}
 			news, calls := 0, 0
-			for _, op := range constructorMotionOps(decoder) {
-				if !nativeProofWork(work, 1) {
-					return false, false
+			failed := false
+			if err := core.ScanBytecode(code.Code, func(opcode int, _ uint16, _ bool, data []byte) bool {
+				if opcode == core.OP_NOP {
+					return true
 				}
-				if op.Instr.OpCode == core.OP_NEW {
-					if len(op.Data) != 2 {
-						return false, false
+				if !nativeProofWork(work, 1) {
+					failed = true
+					return false
+				}
+				if opcode == core.OP_NEW {
+					if len(data) != 2 {
+						failed = true
+						return false
 					}
-					n, known := sourceBridgeClassName(owner, core.Convert2bytesToInt(op.Data))
+					n, known := sourceBridgeClassName(owner, core.Convert2bytesToInt(data))
 					if !known {
-						return false, false
+						failed = true
+						return false
 					}
 					if n == child.GetClassName() {
 						news++
 					}
-				}
-				if ref := constructorMotionMember(owner, op, core.OP_INVOKESPECIAL); ref != nil && ref.Name == child.GetClassName() && ref.Member == "<init>" {
-					if ref.Description != constructor {
-						return false, false
+				} else if opcode == core.OP_INVOKESPECIAL && len(data) == 2 {
+					if className, memberName, memberDesc, ok := constructorMotionMemberStrings(owner, core.OP_INVOKESPECIAL, core.Convert2bytesToInt(data)); ok && className == child.GetClassName() && memberName == "<init>" {
+						if memberDesc != constructor {
+							failed = true
+							return false
+						}
+						calls++
 					}
-					calls++
 				}
+				return true
+			}); err != nil || failed {
+				return false, false
 			}
 			if news == 0 && calls == 0 {
 				continue

@@ -438,7 +438,7 @@ func (c *ClassObjectDumper) superIsOwnFormalFlattenedSibling() bool {
 	if !ok || len(data) == 0 {
 		return false
 	}
-	sObj, err := c.parseResolved(data)
+	sObj, err := c.parseResolvedNamed(super, data)
 	if err != nil {
 		return false
 	}
@@ -600,17 +600,25 @@ func (c *ClassObjectDumper) computeTypeRefsBySimple() map[string][]string {
 	bySimple := map[string]map[string]struct{}{}
 	c.forEachReferencedTypeName(func(binary string) {
 		dotted := strings.ReplaceAll(binary, "/", ".")
-		_, simple := class_context.SplitPackageClassName(dotted)
+		pkg, simple := class_context.SplitPackageClassName(dotted)
+		if c.FuncCtx != nil {
+			pkg, simple = c.FuncCtx.ImportedSimpleName(dotted)
+		} else if simple != "" {
+			simple = class_context.SafeIdentifier(simple)
+		}
 		if simple == "" {
 			return
 		}
-		simple = class_context.SafeIdentifier(simple)
+		effectiveBinary := binary
+		if pkg != "" {
+			effectiveBinary = strings.ReplaceAll(pkg, ".", "/") + "/" + simple
+		}
 		set := bySimple[simple]
 		if set == nil {
 			set = map[string]struct{}{}
 			bySimple[simple] = set
 		}
-		set[binary] = struct{}{}
+		set[effectiveBinary] = struct{}{}
 	})
 	out := map[string][]string{}
 	for simple, set := range bySimple {
@@ -639,10 +647,14 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 	c.forEachReferencedTypeName(func(binary string) {
 		dotted := strings.ReplaceAll(binary, "/", ".")
 		pkg, simple := class_context.SplitPackageClassName(dotted)
+		if c.FuncCtx != nil {
+			pkg, simple = c.FuncCtx.ImportedSimpleName(dotted)
+		} else if simple != "" {
+			simple = class_context.SafeIdentifier(simple)
+		}
 		if simple == "" {
 			return
 		}
-		simple = class_context.SafeIdentifier(simple)
 		m := pkgsBySimple[simple]
 		if m == nil {
 			m = map[string]struct{}{}
@@ -2618,11 +2630,12 @@ func (c *ClassObjectDumper) collectInheritedThisMethodSignatures(classSigStr str
 		if rawName == "" {
 			continue
 		}
-		data, ok := c.foldSiblingResolver(strings.ReplaceAll(rawName, ".", "/"))
+		internal := strings.ReplaceAll(rawName, ".", "/")
+		data, ok := c.foldSiblingResolver(internal)
 		if !ok || len(data) == 0 {
 			continue // JDK / external supertype not in this jar (covered by InstantiateJDKMethodParam)
 		}
-		sObj, err := c.parseResolved(data)
+		sObj, err := c.parseResolvedNamed(internal, data)
 		if err != nil {
 			continue
 		}

@@ -112,18 +112,18 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 	// the shared return into per-arm returns keeps the condition as a real if. Runs before the callback
 	// collapse so split conditions keep their structure instead of being spliced into the ternary.
 	statementManager.SplitTernaryReturnArms(decompiler.FunctionContext)
-	allNodes := []*core.Node{}
-	core.WalkGraph[*core.Node](decompiler.RootNode, func(node *core.Node) ([]*core.Node, error) {
-		allNodes = append(allNodes, node)
-		return node.Next, nil
-	})
+	// Collapse deferred ternary conditions in true post-order (children before
+	// parents). Reversing a pre-order DFS does not guarantee child-before-parent
+	// order on reconverging DAGs (e.g., `(a ? b : c) && (d ? e : f)`), causing a
+	// parent condition to observe 2 distinct successors before the shared child
+	// condition has collapsed to the common merge node.
+	allNodes := postOrderNodes(decompiler.RootNode)
 	protectedRegions := []*core.Node{}
 	for _, node := range allNodes {
 		if node.HasProtectedRange {
 			protectedRegions = append(protectedRegions, node)
 		}
 	}
-	slices.Reverse(allNodes)
 	for _, node := range allNodes {
 		if v, ok := node.Statement.(*statements.ConditionStatement); ok {
 			if v.Callback != nil {
@@ -261,4 +261,39 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 	sts = rewriter.NormalizeLoopForms(sts)
 	rewriter.AssertStatementsAcyclic(sts)
 	return sts, nil
+}
+
+func postOrderNodes(root *core.Node) []*core.Node {
+	if root == nil {
+		return nil
+	}
+	type frame struct {
+		node  *core.Node
+		leave bool
+	}
+	seen := map[*core.Node]bool{}
+	stack := []frame{{node: root}}
+	out := make([]*core.Node, 0, 16)
+	for len(stack) > 0 {
+		top := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if top.leave {
+			out = append(out, top.node)
+			continue
+		}
+		if top.node == nil || seen[top.node] {
+			continue
+		}
+		seen[top.node] = true
+		stack = append(stack, frame{node: top.node, leave: true})
+		// Push successors in forward order so higher-index branches finish
+		// first, matching reverse pre-order on trees while strictly placing
+		// every DAG child before every DAG parent.
+		for _, next := range top.node.Next {
+			if next != nil && !seen[next] {
+				stack = append(stack, frame{node: next})
+			}
+		}
+	}
+	return out
 }

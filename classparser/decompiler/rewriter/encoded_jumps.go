@@ -45,3 +45,46 @@ func markEncodedJumps(owner *core.Node, body []*core.Node) {
 		}
 	}
 }
+
+// propagateHiddenNext preserves semantic jump destinations carried by absorbed
+// break leaves (HideNext) on the structured container so enclosing-loop body
+// analysis continues to see paths back into the loop via a switch merge or
+// outer-loop continuation.
+func propagateHiddenNext(owner *core.Node, body []*core.Node) {
+	if owner == nil || len(body) == 0 {
+		return
+	}
+	inside := make(map[*core.Node]bool, len(body)+1)
+	inside[owner] = true
+	for _, node := range body {
+		if node != nil {
+			inside[node] = true
+		}
+	}
+	seen := make(map[*core.Node]bool, len(owner.Next)+2)
+	for _, next := range owner.Next {
+		seen[next] = true
+	}
+	if owner.HideNext != nil {
+		seen[owner.HideNext] = true
+	}
+	for _, extra := range owner.ExtraHideNext {
+		seen[extra] = true
+	}
+	addTarget := func(target *core.Node) {
+		if target == nil || inside[target] || seen[target] || IsEndNode(target) {
+			return
+		}
+		seen[target] = true
+		owner.ExtraHideNext = append(owner.ExtraHideNext, target)
+	}
+	for _, node := range body {
+		if node == nil {
+			continue
+		}
+		addTarget(node.HideNext)
+		for _, extra := range node.ExtraHideNext {
+			addTarget(extra)
+		}
+	}
+}

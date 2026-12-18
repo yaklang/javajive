@@ -263,11 +263,11 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		keyIdxSlow[k] = idx
 	}
 	// overwriteEpoch increments only when an already-populated ValueInfo entry
-	// changes. Inserting brand-new keys (e.g. stack operands or instruction
-	// uses) cannot alter any previously registered local's ValueInfo, so
-	// registerFrame can keep reusing its shared-locals fast path across
-	// consecutive frames without redundant map lookups.
-	var overwriteEpoch uint64
+	// changes. Starting at 1 reserves 0 for unseen LocalsGen entries. Inserting
+	// brand-new keys (e.g. stack operands or instruction uses) cannot alter any
+	// previously registered local's ValueInfo, so registerFrame can skip already
+	// registered LocalsGen snapshots in O(1) without scanning all nLoc locals.
+	overwriteEpoch := uint64(1)
 	addKey := func(k ValueKey) int {
 		if idx, ok := lookupKeyIdx(k); ok {
 			return idx
@@ -309,32 +309,71 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		infos[idx] = ValueInfo{Type: t.DropValue(), Width: t.Width(), Origin: o}
 		hasInfo[idx] = true
 	}
+	var genSeenEpoch []uint64
+	var genLocalsPtr []*frametransfer.Type
+	var genLocalsLen []int
+	if fn.MaxLocalsGen > 0 && fn.MaxLocalsGen <= 1<<20 {
+		sz := int(fn.MaxLocalsGen) + 1
+		genSeenEpoch = make([]uint64, sz)
+		genLocalsPtr = make([]*frametransfer.Type, sz)
+		genLocalsLen = make([]int, sz)
+	}
 	var prevLocals []frametransfer.Type
 	var prevOrig []ssabuild.Origin
 	var prevLocalsEpoch uint64
 	hasPrevLocals := false
-	registerFrame := func(f frametransfer.Frame, o []ssabuild.Origin) error {
+	registerFrame := func(f frametransfer.Frame, o []ssabuild.Origin, localsGen uint32) error {
 		if err := chargeWork(counter, uint64(len(f.Locals)+len(f.Stack))); err != nil {
 			return err
 		}
 		startEpoch := overwriteEpoch
 		nLoc := len(f.Locals)
-		canReusePrev := hasPrevLocals && overwriteEpoch == prevLocalsEpoch && nLoc == len(prevLocals) && len(o) >= nLoc && len(prevOrig) >= nLoc
-		if canReusePrev && nLoc > 0 && &f.Locals[0] == &prevLocals[0] && &o[0] == &prevOrig[0] {
-			// Exact same backing locals and origins as the previous clean frame,
-			// and no existing ValueInfo was overwritten since; every local
-			// registration is a no-op.
-		} else if canReusePrev {
-			for i, t := range f.Locals {
-				if overwriteEpoch == prevLocalsEpoch && o[i] == prevOrig[i] && t.Equal(prevLocals[i]) {
-					continue
-				}
-				register(o[i], t)
-			}
+		var locPtr *frametransfer.Type
+		if nLoc > 0 {
+			locPtr = &f.Locals[0]
+		}
+		genValid := localsGen > 0 && int(localsGen) < len(genSeenEpoch) && len(o) >= nLoc
+		if genValid && genSeenEpoch[localsGen] == overwriteEpoch && genLocalsLen[localsGen] == nLoc && genLocalsPtr[localsGen] == locPtr {
+			// Exact immutable locals generation already registered at this
+			// overwriteEpoch with identical backing locals array.
 		} else {
-			for i, t := range f.Locals {
-				if i < len(o) {
+			canReusePrev := hasPrevLocals && overwriteEpoch == prevLocalsEpoch && nLoc == len(prevLocals) && len(o) >= nLoc && len(prevOrig) >= nLoc
+			if canReusePrev && nLoc > 0 && locPtr == &prevLocals[0] && &o[0] == &prevOrig[0] {
+				// Exact same backing locals and origins as the previous clean frame,
+				// and no existing ValueInfo was overwritten since; every local
+				// registration is a no-op.
+			} else if canReusePrev && nLoc > 0 && locPtr == &prevLocals[0] {
+				// Exact same backing locals slice: types are identical by pointer,
+				// so only origins need comparison.
+				for i := 0; i < nLoc; i++ {
+					if overwriteEpoch == prevLocalsEpoch && o[i] == prevOrig[i] {
+						continue
+					}
+					register(o[i], f.Locals[i])
+				}
+			} else if canReusePrev {
+				for i, t := range f.Locals {
+					if overwriteEpoch == prevLocalsEpoch && o[i] == prevOrig[i] && t.Equal(prevLocals[i]) {
+						continue
+					}
 					register(o[i], t)
+				}
+			} else {
+				for i, t := range f.Locals {
+					if i < len(o) {
+						register(o[i], t)
+					}
+				}
+			}
+			if overwriteEpoch == startEpoch && len(o) >= nLoc {
+				prevLocals = f.Locals
+				prevOrig = o
+				prevLocalsEpoch = overwriteEpoch
+				hasPrevLocals = true
+				if genValid {
+					genSeenEpoch[localsGen] = overwriteEpoch
+					genLocalsPtr[localsGen] = locPtr
+					genLocalsLen[localsGen] = nLoc
 				}
 			}
 		}
@@ -344,12 +383,6 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 				register(o[j], t)
 			}
 		}
-		if overwriteEpoch == startEpoch && len(o) >= nLoc {
-			prevLocals = f.Locals
-			prevOrig = o
-			prevLocalsEpoch = overwriteEpoch
-			hasPrevLocals = true
-		}
 		return nil
 	}
 	for i := range fn.Blocks {
@@ -357,10 +390,10 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			return nil, err
 		}
 		b := &fn.Blocks[i]
-		if err := registerFrame(b.In, b.InOrig); err != nil {
+		if err := registerFrame(b.In, b.InOrig, b.InLocalsGen); err != nil {
 			return nil, err
 		}
-		if err := registerFrame(b.Out, b.OutOrig); err != nil {
+		if err := registerFrame(b.Out, b.OutOrig, b.OutLocalsGen); err != nil {
 			return nil, err
 		}
 	}
@@ -368,7 +401,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 		if err := chargeWork(counter, 1); err != nil {
 			return nil, err
 		}
-		if err := registerFrame(v.Frame, v.Origins); err != nil {
+		if err := registerFrame(v.Frame, v.Origins, v.LocalsGen); err != nil {
 			return nil, err
 		}
 	}
@@ -377,7 +410,7 @@ func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter)
 			return nil, err
 		}
 		v := &fn.Instructions[i]
-		if err := registerFrame(v.Before, v.BeforeOrigins); err != nil {
+		if err := registerFrame(v.Before, v.BeforeOrigins, v.BeforeLocalsGen); err != nil {
 			return nil, err
 		}
 		if len(v.Uses) > 0 {

@@ -249,11 +249,37 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 			// but the returned expression may contain a protected invocation.
 			// Expression folding similarly moves a whole protected expression
 			// onto the first emitted statement at the exclusive boundary.
+			// Keep that boundary statement inside the try body, but stop at
+			// its normal successor instead of clearing the boundary and
+			// absorbing subsequent unprotected statements into the handler.
+			advancedPastBoundary := false
 			if stopAt == next[i] {
-				stopAt = nil
+				if len(next[i].Next) == 1 && next[i].Next[0] != next[i] && !next[i].Next[0].IsCatchStart &&
+					next[i].HasOriginPC && node.HasProtectedRange && next[i].OriginPC >= node.ProtectedEndPC {
+					switch next[i].Statement.(type) {
+					case *statements.AssignStatement, *statements.ExpressionStatement:
+						stopAt = next[i].Next[0]
+						for seen := map[*core.Node]bool{}; stopAt != nil && !seen[stopAt]; {
+							seen[stopAt] = true
+							if _, jump := stopAt.Statement.(*statements.GOTOStatement); !jump || len(stopAt.Next) != 1 {
+								break
+							}
+							stopAt = stopAt.Next[0]
+						}
+						if stopAt == next[i] {
+							stopAt = nil
+						} else {
+							advancedPastBoundary = true
+						}
+					default:
+						stopAt = nil
+					}
+				} else {
+					stopAt = nil
+				}
 			}
 			if stopAt != nil {
-				if _, ret := stopAt.Statement.(*statements.ReturnStatement); ret {
+				if _, ret := stopAt.Statement.(*statements.ReturnStatement); ret && !advancedPastBoundary {
 					stopAt = nil
 				} else if middle, ok := stopAt.Statement.(*statements.MiddleStatement); ok && middle.Flag == "monitor_exit" {
 					// The protected range can end before the normal monitor exit. Include the exit marker in the synchronized body.
@@ -389,6 +415,9 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	if layered, ok := restoreHandlerLayers(tryCatchSt, manager.handlerEntryNext); ok {
 		*tryCatchSt = *layered
 	}
+	if inverted, ok := restoreInvertedOuterTry(tryCatchSt, manager.handlerEntryNext); ok {
+		*tryCatchSt = *inverted
+	}
 	endNodes = lo.Filter(endNodes, func(item *core.Node, index int) bool {
 		return item != tryNode && !IsEndNode(item)
 	})
@@ -396,6 +425,7 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 		tryNode.AddNext(c)
 	}
 	markEncodedJumps(tryNode, bodyNodes)
+	propagateHiddenNext(tryNode, bodyNodes)
 	tryCatchSt.EntryInitializers = resourceEntryInitializers(tryNode)
 	tail := factorFinallyFallthroughTail(tryCatchSt)
 	declaration := prepareTypedResourceFinally(tryCatchSt)

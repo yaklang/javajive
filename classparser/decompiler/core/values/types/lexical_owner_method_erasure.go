@@ -282,7 +282,7 @@ func eraseLexicalTypeScopes(scopes []LexicalTypeScope, accept func(map[string]*l
 						return "", nil, false
 					}
 					before := rest
-					_, after, valid := parseSigType(rest)
+					after, valid := skipSigType(rest)
 					if !valid || len(after) >= len(before) {
 						return "", nil, false
 					}
@@ -330,7 +330,7 @@ func eraseLexicalTypeScopes(scopes []LexicalTypeScope, accept func(map[string]*l
 				if tail[0] != 'L' {
 					return "", nil, false
 				}
-				_, after, valid := parseSigType(tail)
+				after, valid := skipSigType(tail)
 				if !valid || len(after) >= len(tail) {
 					return "", nil, false
 				}
