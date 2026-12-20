@@ -900,7 +900,9 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		}
 	}
 	if c.inlineUnitMember != nil {
-		accessFlags = formatInlineMemberAccessFlags(accessFlags, c.inlineUnitMember.innerFlags, isInterface, isEnum, classLooksLikeRecord(c.obj))
+		forceStatic := c.inlineUnitMember.innerFlags&0x0008 == 0 &&
+			inlineMemberNeedsStatic(c.obj, c.inlineUnitMember.outerBinary)
+		accessFlags = formatInlineMemberAccessFlags(accessFlags, c.inlineUnitMember.innerFlags, isInterface, isEnum, classLooksLikeRecord(c.obj), forceStatic)
 	}
 	if c.nativeMethodLocalCurrent != nil {
 		for _, v := range []string{"public", "private", "protected", "static"} {

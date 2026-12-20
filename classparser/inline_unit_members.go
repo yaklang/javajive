@@ -8,6 +8,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
 const (
@@ -695,12 +696,105 @@ func jvmOpcodeLen(code []byte, pc int) int {
 	}
 }
 
-func formatInlineMemberAccessFlags(existing string, innerFlags uint16, isInterface, isEnum, isRecord bool) string {
-	flags := existing
-	for _, v := range []string{"public", "private", "protected", "static"} {
-		flags = strings.TrimSpace(strings.ReplaceAll(flags, v, ""))
+func isSyntheticOuterThisFieldName(name string) bool {
+	if !strings.HasPrefix(name, "this$") || len(name) <= len("this$") {
+		return false
 	}
-	if !isInterface && !isEnum && !isRecord && innerFlags&0x0008 != 0 {
+	for i := len("this$"); i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func inlineMemberHasUnboundOuterTypeVar(obj *ClassObject) bool {
+	if obj == nil {
+		return false
+	}
+	classSigStr := ""
+	for _, attr := range obj.Attributes {
+		if s, ok := attr.(*SignatureAttribute); ok && s != nil {
+			if raw, err := obj.getUtf8(s.SignatureIndex); err == nil {
+				classSigStr = raw
+			}
+			break
+		}
+	}
+	own := types.ClassFormalTypeParamNames(classSigStr)
+	if len(own) == 0 {
+		return false
+	}
+	ownSet := make(map[string]bool, len(own))
+	for _, n := range own {
+		ownSet[n] = true
+	}
+	for _, ref := range types.FreeTypeVarRefsInClassSig(classSigStr) {
+		if ref != "" && !ownSet[ref] {
+			return true
+		}
+	}
+	for _, f := range obj.Fields {
+		if f == nil {
+			continue
+		}
+		for _, attr := range f.Attributes {
+			if s, ok := attr.(*SignatureAttribute); ok && s != nil {
+				if raw, err := obj.getUtf8(s.SignatureIndex); err == nil {
+					for _, ref := range types.TypeVarRefsInFieldSig(raw) {
+						if ref != "" && !ownSet[ref] {
+							return true
+						}
+					}
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+func inlineMemberNeedsStatic(obj *ClassObject, outerBinary string) bool {
+	if obj == nil || outerBinary == "" || inlineMemberHasUnboundOuterTypeVar(obj) {
+		return false
+	}
+	outerDesc := "L" + outerBinary + ";"
+	for _, f := range obj.Fields {
+		if f == nil {
+			continue
+		}
+		name, err1 := obj.getUtf8(f.NameIndex)
+		desc, err2 := obj.getUtf8(f.DescriptorIndex)
+		if err1 == nil && err2 == nil && desc == outerDesc && isSyntheticOuterThisFieldName(name) {
+			return true
+		}
+	}
+	ctorPrefix := "(" + outerDesc
+	for _, m := range obj.Methods {
+		if m == nil {
+			continue
+		}
+		name, err1 := obj.getUtf8(m.NameIndex)
+		desc, err2 := obj.getUtf8(m.DescriptorIndex)
+		if err1 == nil && err2 == nil && name == "<init>" && strings.HasPrefix(desc, ctorPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatInlineMemberAccessFlags(existing string, innerFlags uint16, isInterface, isEnum, isRecord, forceStatic bool) string {
+	var filtered []string
+	for _, tok := range strings.Fields(existing) {
+		switch tok {
+		case "public", "private", "protected", "static":
+			continue
+		default:
+			filtered = append(filtered, tok)
+		}
+	}
+	flags := strings.Join(filtered, " ")
+	if !isInterface && !isEnum && !isRecord && (innerFlags&0x0008 != 0 || forceStatic) {
 		flags = strings.TrimSpace("static " + flags)
 	}
 	switch {
