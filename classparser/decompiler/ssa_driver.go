@@ -424,7 +424,11 @@ func projectActiveSSA(co *ssalower.CoalescedPlan, ts *typesolve.Solution, dec *c
 	}
 	for _, rec := range low.SSA.Instructions {
 		ins, _ := low.IR.InstrByID(methodir.InstrID(rec.PC))
-		if len(rec.Results) == 1 {
+		// OP_IINC's sole SSA result is the updated local slot (recorded in
+		// StoreWebByPC below), not an operand-stack push. Recording it in
+		// ResultWebByPC causes per-site dispatch result materialization to alias
+		// a pre-increment stack snapshot with the post-increment local web.
+		if len(rec.Results) == 1 && ins.Opcode != core.OP_IINC {
 			resID, err := low.Values.Origin(rec.Results[0])
 			if err != nil {
 				return nil, err
@@ -619,10 +623,6 @@ func indexPhiStores(fn *ssabuild.Function, co *ssalower.CoalescedPlan, out map[u
 // local storage independently. Only live incoming SSA edges can supply a read;
 // exceptional edges carry the storage state before the throwing instruction.
 func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter ssabuild.WorkCounter) (map[uint16]int, map[int]bool, error) {
-	type blockSlot struct {
-		block int32
-		slot  int
-	}
 	numBlocks := len(fn.IR.Blocks)
 	maxPC := int(fn.IR.EntryPC)
 	for _, b := range fn.IR.Blocks {
@@ -642,15 +642,72 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 			}
 		}
 	}
+	for _, rec := range fn.Instructions {
+		if int(rec.PC) > maxPC {
+			maxPC = int(rec.PC)
+		}
+	}
+
+	// Permanent DSU IDs occupy [0, baseLen); temporary per-slot block-entry IDs
+	// occupy [baseLen, len(sets)). Attaching larger roots to smaller roots keeps
+	// root(i) <= i < baseLen for all permanent IDs, allowing temporary block
+	// entries to be reclaimed after each slot without losing cross-slot unions.
+	initSetsCap := len(p.StoreWebByPC) + len(p.LoadWebByPC) + 64
+	sets := make([]int, 0, initSetsCap)
+	newID := func() int {
+		id := len(sets)
+		sets = append(sets, id)
+		return id
+	}
+	root := func(i int) int {
+		for sets[i] != i {
+			sets[i] = sets[sets[i]]
+			i = sets[i]
+		}
+		return i
+	}
+	union := func(a, b int) {
+		ra, rb := root(a), root(b)
+		if ra == rb {
+			return
+		}
+		if ra < rb {
+			sets[rb] = ra
+		} else {
+			sets[ra] = rb
+		}
+	}
+
+	// ownerOfPC stores permanent DSU ID + 1 (0 means unassigned).
+	ownerOfPC := make([]int32, maxPC+1)
+	ownerPCs := make([]uint16, 0, len(p.StoreWebByPC)+len(p.LoadWebByPC))
+	for _, rec := range fn.Instructions {
+		if _, ok := p.StoreWebByPC[rec.PC]; ok {
+			if ownerOfPC[rec.PC] == 0 {
+				ownerPCs = append(ownerPCs, rec.PC)
+			}
+			ownerOfPC[rec.PC] = int32(newID() + 1)
+		}
+	}
+
 	// blockIdxOfPC maps PC -> dense block index + 1 (0 means absent).
 	blockIdxOfPC := make([]int32, maxPC+1)
-	writes := make(map[blockSlot][]uint16, len(p.StoreWebByPC))
 	maxSlot := -1
+	type writeEntry struct {
+		block int32
+		slot  int32
+		pc    uint16
+	}
+	writeEntries := make([]writeEntry, 0, len(p.StoreWebByPC))
 	for bi, b := range fn.IR.Blocks {
 		bIdx := int32(bi)
 		for _, pc := range b.InstrIDs {
 			blockIdxOfPC[pc] = bIdx + 1
 			if _, ok := p.StoreWebByPC[uint16(pc)]; ok {
+				if ownerOfPC[pc] == 0 {
+					ownerPCs = append(ownerPCs, uint16(pc))
+					ownerOfPC[pc] = int32(newID() + 1)
+				}
 				ins, _ := fn.IR.InstrByID(pc)
 				w := core.LocalAccessOf(ins.Opcode).Width
 				for i := 0; i < w; i++ {
@@ -658,12 +715,32 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 					if s > maxSlot {
 						maxSlot = s
 					}
-					key := blockSlot{bIdx, s}
-					writes[key] = append(writes[key], uint16(pc))
+					if s >= 0 {
+						writeEntries = append(writeEntries, writeEntry{block: bIdx, slot: int32(s), pc: uint16(pc)})
+					}
 				}
 			}
 		}
 	}
+
+	// Collect demanded loads and update maxSlot bound.
+	type loadEntry struct {
+		slot int32
+		pc   uint16
+	}
+	loadEntries := make([]loadEntry, 0, len(p.LoadWebByPC))
+	for _, rec := range fn.Instructions {
+		if _, ok := p.LoadWebByPC[rec.PC]; ok {
+			ins, _ := fn.IR.InstrByID(methodir.InstrID(rec.PC))
+			if ins.Local > maxSlot {
+				maxSlot = ins.Local
+			}
+			if ins.Local >= 0 {
+				loadEntries = append(loadEntries, loadEntry{slot: int32(ins.Local), pc: rec.PC})
+			}
+		}
+	}
+
 	// Build dense CSR incoming edges indexed by dense block index.
 	inDeg := make([]int32, numBlocks)
 	liveEdges := 0
@@ -693,127 +770,205 @@ func destinationBindings(fn *ssabuild.Function, p *core.ActiveSSAPlan, counter s
 			}
 		}
 	}
-	// Include load slots in maxSlot bound so dense block*slot indexing covers all demands.
-	for _, rec := range fn.Instructions {
-		if _, ok := p.LoadWebByPC[rec.PC]; ok {
-			ins, _ := fn.IR.InstrByID(methodir.InstrID(rec.PC))
-			if ins.Local > maxSlot {
-				maxSlot = ins.Local
-			}
-		}
-	}
-	initSetsCap := len(p.StoreWebByPC) + len(p.LoadWebByPC)
-	if extra := numBlocks * 2; extra < 256 {
-		initSetsCap += extra
-	} else {
-		initSetsCap += 256
-	}
-	sets := make([]int, 0, initSetsCap)
-	newID := func() int {
-		id := len(sets)
-		sets = append(sets, id)
-		return id
-	}
-	root := func(i int) int {
-		for sets[i] != i {
-			sets[i] = sets[sets[i]]
-			i = sets[i]
-		}
-		return i
-	}
-	owners := make(map[uint16]int, len(p.StoreWebByPC)+len(p.LoadWebByPC))
-	for _, rec := range fn.Instructions {
-		if _, ok := p.StoreWebByPC[rec.PC]; ok {
-			owners[rec.PC] = newID()
-		}
-	}
-	// A demanded entry represents a local phi, including the trivial
-	// one-predecessor case. Memoizing before tracing its inputs closes loops.
-	var pending []blockSlot
+
 	slotStride := maxSlot + 1
-	var inputDense []int32
-	var inputMap map[blockSlot]int
-	if numBlocks > 0 && slotStride > 0 && int64(numBlocks)*int64(slotStride) <= 2097152 {
-		inputDense = make([]int32, numBlocks*slotStride)
-	} else {
-		inputMap = map[blockSlot]int{}
+	if slotStride < 0 {
+		slotStride = 0
 	}
-	at := func(pc methodir.InstrID, slot int, before bool) int {
-		bIdx := blockIdxOfPC[pc] - 1
-		key := blockSlot{bIdx, slot}
-		stores := writes[key]
-		i, equal := slices.BinarySearch(stores, uint16(pc))
-		if equal && !before {
-			i++
-		}
-		if i > 0 {
-			return owners[stores[i-1]]
-		}
-		if inputDense != nil && bIdx >= 0 && slot >= 0 && slot < slotStride {
-			idx := int(bIdx)*slotStride + slot
-			if v := inputDense[idx]; v != 0 {
-				return int(v - 1)
-			}
-			id := newID()
-			inputDense[idx] = int32(id + 1)
-			pending = append(pending, key)
-			return id
-		}
-		if inputMap == nil {
-			inputMap = map[blockSlot]int{}
-		}
-		id, ok := inputMap[key]
-		if !ok {
-			id = newID()
-			inputMap[key] = id
-			pending = append(pending, key)
-		}
-		return id
+	// Build flat slot-indexed CSRs for writes (preserving ascending block order)
+	// and demanded loads.
+	writeOff := make([]int32, slotStride+1)
+	for _, we := range writeEntries {
+		writeOff[we.slot+1]++
 	}
-	for _, rec := range fn.Instructions {
-		if _, ok := p.LoadWebByPC[rec.PC]; !ok {
-			continue
+	for s := 1; s <= slotStride; s++ {
+		writeOff[s] += writeOff[s-1]
+	}
+	writeBlocks := make([]int32, len(writeEntries))
+	writePCs := make([]uint16, len(writeEntries))
+	writeCur := make([]int32, slotStride)
+	copy(writeCur, writeOff[:slotStride])
+	for _, we := range writeEntries {
+		pos := writeCur[we.slot]
+		writeCur[we.slot] = pos + 1
+		writeBlocks[pos] = we.block
+		writePCs[pos] = we.pc
+	}
+
+	loadOff := make([]int32, slotStride+1)
+	for _, le := range loadEntries {
+		loadOff[le.slot+1]++
+	}
+	for s := 1; s <= slotStride; s++ {
+		loadOff[s] += loadOff[s-1]
+	}
+	loadPCs := make([]uint16, len(loadEntries))
+	loadCur := make([]int32, slotStride)
+	copy(loadCur, loadOff[:slotStride])
+	for _, le := range loadEntries {
+		pos := loadCur[le.slot]
+		loadCur[le.slot] = pos + 1
+		loadPCs[pos] = le.pc
+	}
+
+	// Reusable per-slot scratch sized strictly to numBlocks (not numBlocks*slotStride),
+	// stamped by slot epoch so each slot runs with zero per-slot allocations and
+	// zero hash-map lookups in the hot incoming-edge walk.
+	blockInput := make([]int32, numBlocks)
+	blockInputEpoch := make([]int32, numBlocks)
+	blockWriteStart := make([]int32, numBlocks)
+	blockWriteEnd := make([]int32, numBlocks)
+	blockWriteEpoch := make([]int32, numBlocks)
+	var pending []int32
+	if numBlocks > 0 {
+		capP := numBlocks
+		if capP > 256 {
+			capP = 256
 		}
-		ins, _ := fn.IR.InstrByID(methodir.InstrID(rec.PC))
-		id := at(ins.ID, ins.Local, true)
-		if out, ok := owners[rec.PC]; ok {
-			sets[root(out)] = root(id)
-		} else {
-			owners[rec.PC] = id
-		}
+		pending = make([]int32, 0, capP)
 	}
 	entryBlock := blockIdxOfPC[fn.IR.EntryPC] - 1
-	var parameters []int
-	for len(pending) > 0 {
-		key := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		var edges []methodir.EdgeID
-		if key.block >= 0 && int(key.block) < numBlocks {
-			edges = incoming[key.block]
+	var permParams []int
+	var slotParams []int
+	var epoch int32
+
+	for slot := 0; slot < slotStride; slot++ {
+		lStart, lEnd := loadOff[slot], loadOff[slot+1]
+		if lStart == lEnd {
+			continue
 		}
-		if err := counter.Charge(uint64(1 + len(edges))); err != nil {
-			return nil, nil, err
+		epoch++
+		wStart, wEnd := writeOff[slot], writeOff[slot+1]
+		for wi := wStart; wi < wEnd; {
+			bIdx := writeBlocks[wi]
+			runStart := wi
+			for wi < wEnd && writeBlocks[wi] == bIdx {
+				wi++
+			}
+			if wi-runStart > 1 && !slices.IsSorted(writePCs[runStart:wi]) {
+				slices.Sort(writePCs[runStart:wi])
+			}
+			blockWriteStart[bIdx] = runStart
+			blockWriteEnd[bIdx] = wi
+			blockWriteEpoch[bIdx] = epoch
 		}
-		var id int
-		if inputDense != nil && key.block >= 0 && key.slot >= 0 && key.slot < slotStride {
-			id = int(inputDense[int(key.block)*slotStride+key.slot] - 1)
-		} else {
-			id = inputMap[key]
+
+		baseLen := len(sets)
+		pending = pending[:0]
+		slotParams = slotParams[:0]
+		negBlockInput := -1
+
+		at := func(pc methodir.InstrID, before bool) int {
+			bIdx := blockIdxOfPC[pc] - 1
+			if bIdx >= 0 && blockWriteEpoch[bIdx] == epoch {
+				s0, s1 := blockWriteStart[bIdx], blockWriteEnd[bIdx]
+				if s1-s0 == 1 {
+					st := writePCs[s0]
+					if st < uint16(pc) || (st == uint16(pc) && !before) {
+						return int(ownerOfPC[st] - 1)
+					}
+				} else {
+					stores := writePCs[s0:s1]
+					i, equal := slices.BinarySearch(stores, uint16(pc))
+					if equal && !before {
+						i++
+					}
+					if i > 0 {
+						return int(ownerOfPC[stores[i-1]] - 1)
+					}
+				}
+			}
+			if bIdx >= 0 {
+				if blockInputEpoch[bIdx] == epoch {
+					return int(blockInput[bIdx])
+				}
+				id := newID()
+				blockInputEpoch[bIdx] = epoch
+				blockInput[bIdx] = int32(id)
+				pending = append(pending, bIdx)
+				return id
+			}
+			if negBlockInput < 0 {
+				negBlockInput = newID()
+				pending = append(pending, -1)
+			}
+			return negBlockInput
 		}
-		if key.block == entryBlock {
-			parameters = append(parameters, id)
+
+		for li := lStart; li < lEnd; li++ {
+			pc := loadPCs[li]
+			id := at(methodir.InstrID(pc), true)
+			if existing := ownerOfPC[pc]; existing != 0 {
+				union(int(existing-1), id)
+			} else {
+				ownerPCs = append(ownerPCs, pc)
+				ownerOfPC[pc] = int32(id + 1)
+			}
 		}
-		for _, edge := range edges {
-			from := at(edge.From, key.slot, edge.Kind == core.EdgeException)
-			sets[root(from)] = root(id)
+
+		for len(pending) > 0 {
+			bIdx := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			var edges []methodir.EdgeID
+			var id int
+			if bIdx >= 0 {
+				edges = incoming[bIdx]
+				id = int(blockInput[bIdx])
+			} else {
+				id = negBlockInput
+			}
+			if err := counter.Charge(uint64(1 + len(edges))); err != nil {
+				return nil, nil, err
+			}
+			if bIdx == entryBlock {
+				slotParams = append(slotParams, id)
+			}
+			for _, edge := range edges {
+				from := at(edge.From, edge.Kind == core.EdgeException)
+				union(from, id)
+			}
+		}
+
+		// Promote any referenced temporary root (>= baseLen) to a compact
+		// permanent ID, then reclaim temporary block-entry DSU nodes.
+		newBase := baseLen
+		var promoted map[int]int
+		promote := func(id int) int {
+			r := root(id)
+			if r < baseLen {
+				return r
+			}
+			if promoted == nil {
+				promoted = make(map[int]int, 4)
+			}
+			if pID, ok := promoted[r]; ok {
+				return pID
+			}
+			pID := newBase
+			newBase++
+			promoted[r] = pID
+			return pID
+		}
+		for li := lStart; li < lEnd; li++ {
+			pc := loadPCs[li]
+			ownerOfPC[pc] = int32(promote(int(ownerOfPC[pc]-1)) + 1)
+		}
+		for _, id := range slotParams {
+			permParams = append(permParams, promote(id))
+		}
+		sets = sets[:newBase]
+		for pID := baseLen; pID < newBase; pID++ {
+			sets[pID] = pID
 		}
 	}
-	entry := map[int]bool{}
-	for _, id := range parameters {
+
+	entry := make(map[int]bool, len(permParams))
+	for _, id := range permParams {
 		entry[root(id)] = true
 	}
-	for pc, id := range owners {
-		owners[pc] = root(id)
+	owners := make(map[uint16]int, len(ownerPCs))
+	for _, pc := range ownerPCs {
+		owners[pc] = root(int(ownerOfPC[pc] - 1))
 	}
 	return owners, entry, nil
 }

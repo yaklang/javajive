@@ -70,7 +70,7 @@ func (c *ClassObjectDumper) superCtorCheckedThrows(plans ...*constructorSourceBo
 	if !ok || len(data) == 0 {
 		return "", nil
 	}
-	sObj, err := c.parseResolved(data)
+	sObj, err := c.parseResolvedNamed(super, data)
 	if err != nil || sObj == nil {
 		return "", nil
 	}

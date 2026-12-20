@@ -45,7 +45,7 @@ func (c *ClassObjectDumper) nativeAnnotationDeclarationResolver() func(string) (
 			return nil, false
 		}
 		bytes += len(raw)
-		obj, err := c.parseResolved(raw)
+		obj, err := c.parseResolvedNamed(name, raw)
 		if err != nil || obj == nil || obj.GetClassName() != name {
 			return nil, false
 		}

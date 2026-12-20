@@ -2535,15 +2535,80 @@ func isMultiCatchType(t types.JavaType) bool {
 	return ok
 }
 
-func localDeclType(t types.JavaType) types.JavaType {
+func localDeclType(t types.JavaType, funcCtx *class_context.ClassContext) types.JavaType {
 	if t == nil {
 		return t
 	}
-
-	if isMultiCatchType(t) {
-		return types.NewJavaClass("java.lang.Exception")
+	var union *types.JavaMultiCatchType
+	if u, ok := t.(*types.JavaMultiCatchType); ok {
+		union = u
+	} else if raw := t.RawType(); raw != nil {
+		if u, ok := raw.(*types.JavaMultiCatchType); ok {
+			union = u
+		}
 	}
-	return t
+	if union == nil {
+		return t
+	}
+	var provider types.SuperTypeProvider
+	if funcCtx != nil {
+		provider = funcCtx.SiblingSuperTypes
+	}
+	return multiCatchLocalType(union.Types, provider)
+}
+
+func multiCatchLocalType(alts []types.JavaType, provider types.SuperTypeProvider) types.JavaType {
+	if len(alts) == 0 {
+		return types.NewJavaClass("java.lang.Throwable")
+	}
+	// Compute the bridged LUB across all alternatives when every arm is known in the
+	// hierarchy. Otherwise fall back to Throwable whenever any alternative is Throwable
+	// or Error-rooted (never narrowing an Error into Exception), and Exception only when
+	// no alternative is Error/Throwable-rooted.
+	lub := alts[0]
+	for _, alt := range alts[1:] {
+		if lub == nil || alt == nil {
+			lub = nil
+			break
+		}
+		next := types.BridgedCommonSuperType(lub, alt, provider)
+		if next == nil {
+			next = types.CommonSuperType(lub, alt)
+		}
+		if next == nil {
+			lub = nil
+			break
+		}
+		lub = next
+	}
+	if lub != nil {
+		if name, ok := types.RawClassFQN(lub); ok && name != "java.lang.Object" {
+			return lub
+		}
+	}
+	allError := true
+	anyNonException := false
+	for _, alt := range alts {
+		name, ok := types.RawClassFQN(alt)
+		if !ok || name == "" {
+			allError = false
+			continue
+		}
+		isErr := name == "java.lang.Error" || types.IsReferenceSubtypeBridged(name, "java.lang.Error", provider)
+		if !isErr {
+			allError = false
+		}
+		if name == "java.lang.Throwable" || isErr {
+			anyNonException = true
+		}
+	}
+	if allError {
+		return types.NewJavaClass("java.lang.Error")
+	}
+	if anyNonException {
+		return types.NewJavaClass("java.lang.Throwable")
+	}
+	return types.NewJavaClass("java.lang.Exception")
 }
 
 func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source string) {
@@ -2565,7 +2630,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		if ref, ok := a.LeftValue.(*values.JavaRef); ok && ref != nil && ref.WebDeclType != nil {
 			decl = ref.WebDeclType
 		}
-		return fmt.Sprintf("%s %s", localDeclType(decl).String(funcCtx), a.LeftValue.String(funcCtx))
+		return fmt.Sprintf("%s %s", localDeclType(decl, funcCtx).String(funcCtx), a.LeftValue.String(funcCtx))
 	}
 	if a.ArrayMember != nil {
 		if a.JavaValue == nil {
@@ -2707,7 +2772,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 			// a common Throwable subtype so the declaration remains valid Java.
 			// The slot sometimes stores the raw *JavaMultiCatchType, whose RawType() is the
 			// embedded type and not the union itself.
-			declType = localDeclType(declType)
+			declType = localDeclType(declType, funcCtx)
 		}
 		// Prefer the wider int-category local type when later stores need the full range. The
 		// initializer widens implicitly.
@@ -2815,7 +2880,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 			assign = fmt.Sprintf("%s = (%s) (%s)", a.LeftValue.String(funcCtx), cast, rhsStr)
 		}
 		// WebDeclType and later wideners can put the union back after the earlier collapse.
-		declType = localDeclType(declType)
+		declType = localDeclType(declType, funcCtx)
 		return declType.String(funcCtx) + " " + assign
 	} else {
 		if cast, bridge := genericTargetCast(funcCtx, targetView, rhsVal); cast != "" {

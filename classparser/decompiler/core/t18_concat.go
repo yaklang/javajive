@@ -29,23 +29,20 @@ func t18ConcatAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 	}
 	// Production normally passes dedicated operand temps. Constructors are the
 	// exception: Java forbids statements before this()/super(), so safe operands
-	// must remain in the argument expression. A String or primitive conversion is
-	// inert, and Java + evaluates those operands left-to-right. Object conversion
-	// may call toString(), so keep rejecting any unsnapshotted effectful concat
-	// unless every dynamic operand has an inert conversion.
+	// must remain in the argument expression. StringConcatFactory evaluates all
+	// dynamic operands before converting any of them, whereas Java `+` converts
+	// each operand immediately after evaluating it. Observable evaluation order
+	// therefore matches iff no non-inert conversion (Object.toString()) precedes
+	// a later non-pure operand.
 	if len(req.DynamicArgs) > 1 {
-		hasEffects := false
-		for _, arg := range req.DynamicArgs {
-			if !values.IsPure(arg) {
-				hasEffects = true
-				break
+		eval := t18EvalOrder(req.DynamicArgs)
+		seenNonInertConversion := false
+		for _, arg := range eval {
+			if seenNonInertConversion && !values.IsPure(arg) {
+				return unsupportedDispatch(req, FamilyConcat, DiagBootstrapUnknown, "concat operands require materialized evaluation snapshots", resultType)
 			}
-		}
-		if hasEffects {
-			for _, arg := range req.DynamicArgs {
-				if !t18ConversionIsInert(arg) {
-					return unsupportedDispatch(req, FamilyConcat, DiagBootstrapUnknown, "concat operands require materialized evaluation snapshots", resultType)
-				}
+			if !t18ConversionIsInert(arg) {
+				seenNonInertConversion = true
 			}
 		}
 	}

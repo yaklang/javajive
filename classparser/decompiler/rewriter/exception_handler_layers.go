@@ -7,6 +7,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
+	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
 // The exception table identifies entries. Only a decoded nonthrowing discard
@@ -311,10 +312,8 @@ func (p *handlerLayerProof) statement(statement statements.Statement, covered fu
 		if x == nil {
 			return false
 		}
-		if p.strictRanges != nil {
-			if assign, ok := x.SourceAssignmentForward(); ok {
-				return p.statement(assign, covered, depth+1)
-			}
+		if assign, ok := x.SourceAssignmentForward(); ok {
+			return p.statement(assign, covered, depth+1)
 		}
 		if x.HasSourceTransfer() {
 			if p.transfer != nil && x.SourceTransferOnly() && p.transfer(x) {
@@ -332,6 +331,303 @@ func (p *handlerLayerProof) statement(statement statements.Statement, covered fu
 		return x.ThrownValue != nil && x.HasOriginPC && covered(x.OriginPC) && finallyCoveredValue(x.ThrownValue, covered)
 	case *statements.MiddleStatement:
 		return x != nil && x.Flag == "end" && x.Data == nil
+	case *statements.SourceAnchorStatement:
+		return x != nil
+	}
+	return false
+}
+
+// restoreInvertedOuterTry corrects inverted nesting produced when a bytecode
+// compiler (such as DEX/D8) drops a shadowed outer catch entry from an inner
+// try block:
+//
+//	original bytecode:
+//	  row 1: [A_start, A_end) -> H1 (catches E1)
+//	  row 2: [B_start, H1_end) -> H2 (catches E2, where E2 <: E1, protecting both B and H1)
+//
+// Because row 2 starts after row 1's try range, CFG structuring wraps
+// `try { B } catch (E2) { H2 }` inside row 1's `try { A; ... } catch (E1) { H1 }`,
+// leaving H1 unprotected by H2. When every outer handler E2 is shadowed by an
+// inner handler E1, every H1 catch body terminates without falling through into
+// B, and H1's throwing effects lie strictly inside row 2's protected range,
+// inverting the nesting back to `try { try { A } catch (E1) { H1 } B } catch (E2) { H2 }`
+// restores exact JVM exception-table semantics.
+func restoreInvertedOuterTry(outer *statements.TryCatchStatement, entryNext map[int]int) (*statements.TryCatchStatement, bool) {
+	if outer == nil || len(outer.TryBody) < 2 || len(outer.EntryInitializers) != 0 ||
+		len(outer.Handlers) == 0 || len(outer.Handlers) > 16 ||
+		len(outer.Exception) != len(outer.Handlers) || len(outer.CatchBodies) != len(outer.Handlers) {
+		return nil, false
+	}
+	// Locate the trailing nested TryCatchStatement, skipping trailing inert markers.
+	lastIdx := len(outer.TryBody) - 1
+	for lastIdx > 0 {
+		switch st := outer.TryBody[lastIdx].(type) {
+		case *statements.MiddleStatement:
+			if st != nil && st.Flag == "end" && st.Data == nil {
+				lastIdx--
+				continue
+			}
+		case *statements.SourceAnchorStatement:
+			if st != nil {
+				lastIdx--
+				continue
+			}
+		}
+		break
+	}
+	if lastIdx <= 0 {
+		return nil, false
+	}
+	nested, ok := outer.TryBody[lastIdx].(*statements.TryCatchStatement)
+	if !ok || nested == nil || len(nested.EntryInitializers) != 0 ||
+		len(nested.Handlers) == 0 || len(nested.Handlers) > 16 ||
+		len(nested.Exception) != len(nested.Handlers) || len(nested.CatchBodies) != len(nested.Handlers) {
+		return nil, false
+	}
+	prefix := outer.TryBody[:lastIdx]
+
+	outerRanges, ok := uniformCanonicalHandlerRanges(outer.Handlers)
+	if !ok {
+		return nil, false
+	}
+	nestedRanges, ok := uniformCanonicalHandlerRanges(nested.Handlers)
+	if !ok {
+		return nil, false
+	}
+	if rangesOverlap(outerRanges, nestedRanges) {
+		return nil, false
+	}
+	// Every handler in `nested` must be shadowed by at least one handler in `outer`
+	// so placing `prefix` inside `nested` cannot catch any new exception from `prefix`.
+	if !handlersShadowAll(outer.Handlers, outer.Exception, nested.Handlers, nested.Exception) {
+		return nil, false
+	}
+	inOuter := func(pc int) bool { return finallyContains(outerRanges, pc) }
+	inNested := func(pc int) bool { return finallyContains(nestedRanges, pc) }
+	outsideBoth := func(pc int) bool { return !inOuter(pc) && !inNested(pc) }
+
+	// Every handler entry of `outer` must lie inside `nestedRanges` (allowing the
+	// standard inert handler-entry ASTORE/POP bridge).
+	for _, oh := range outer.Handlers {
+		next, inert := entryNext[oh.EntryPC]
+		skipEntry := !inNested(oh.EntryPC) && inert && inNested(next)
+		if !inNested(oh.EntryPC) && !skipEntry {
+			return nil, false
+		}
+	}
+	// Prefix throwing effects must lie inside outerRanges.
+	prefixProof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+	if !prefixProof.block(prefix, inOuter, 0) {
+		return nil, false
+	}
+	// Every outer catch body must terminate (so it cannot fall through into
+	// nested.TryBody after inversion), its throwing effects must lie strictly
+	// inside nestedRanges, and at least one catch body must actually contain a
+	// throwing effect protected by nestedRanges.
+	hasProtectedCatchEffect := false
+	for _, body := range outer.CatchBodies {
+		if !catchBodyAlwaysTerminates(body, 0) {
+			return nil, false
+		}
+		catchProof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+		if !catchProof.block(body, inNested, 0) {
+			return nil, false
+		}
+		if !hasProtectedCatchEffect {
+			inertProof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+			if !inertProof.block(body, func(int) bool { return false }, 0) {
+				hasProtectedCatchEffect = true
+			}
+		}
+	}
+	if !hasProtectedCatchEffect {
+		return nil, false
+	}
+	// nested.TryBody throwing effects must lie inside nestedRanges, and
+	// nested.CatchBodies throwing effects must lie outside both ranges.
+	nestedTryProof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+	if !nestedTryProof.block(nested.TryBody, inNested, 0) {
+		return nil, false
+	}
+	for _, body := range nested.CatchBodies {
+		nestedCatchProof := handlerLayerProof{remaining: 512, active: map[statements.Statement]bool{}}
+		if !nestedCatchProof.block(body, outsideBoth, 0) {
+			return nil, false
+		}
+	}
+
+	inner := *outer
+	inner.TryBody = slices.Clone(prefix)
+	inner.Exception = slices.Clone(outer.Exception)
+	inner.CatchBodies = slices.Clone(outer.CatchBodies)
+	inner.Handlers = slices.Clone(outer.Handlers)
+
+	inverted := *nested
+	inverted.TryBody = make([]statements.Statement, 0, 1+len(nested.TryBody))
+	inverted.TryBody = append(inverted.TryBody, &inner)
+	inverted.TryBody = append(inverted.TryBody, nested.TryBody...)
+	if further, ok := restoreInvertedOuterTry(&inverted, entryNext); ok {
+		return further, true
+	}
+	return &inverted, true
+}
+
+func uniformCanonicalHandlerRanges(handlers []statements.CatchHandler) ([][2]int, bool) {
+	if len(handlers) == 0 {
+		return nil, false
+	}
+	first, ok := canonicalHandlerRanges(handlers[0].ProtectedRanges)
+	if !ok {
+		return nil, false
+	}
+	for _, h := range handlers[1:] {
+		other, ok := canonicalHandlerRanges(h.ProtectedRanges)
+		if !ok || !slices.Equal(first, other) {
+			return nil, false
+		}
+	}
+	return first, true
+}
+
+func rangesOverlap(a, b [][2]int) bool {
+	for _, ra := range a {
+		for _, rb := range b {
+			if ra[0] < rb[1] && rb[0] < ra[1] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func catchRefTypeNames(ref *values.JavaRef) ([]string, bool) {
+	if ref == nil || ref.Type() == nil {
+		return nil, false
+	}
+	var collect func(types.JavaType) ([]string, bool)
+	collect = func(t types.JavaType) ([]string, bool) {
+		if t == nil {
+			return nil, false
+		}
+		if u, ok := t.(*types.JavaMultiCatchType); ok {
+			var out []string
+			for _, alt := range u.Types {
+				part, ok := collect(alt)
+				if !ok {
+					return nil, false
+				}
+				out = append(out, part...)
+			}
+			return out, len(out) > 0
+		}
+		if raw := t.RawType(); raw != nil {
+			if u, ok := raw.(*types.JavaMultiCatchType); ok {
+				return collect(u)
+			}
+		}
+		name, ok := types.RawClassFQN(t)
+		if !ok || name == "" {
+			return nil, false
+		}
+		return []string{name}, true
+	}
+	return collect(ref.Type())
+}
+
+func handlersShadowAll(innerHandlers []statements.CatchHandler, innerRefs []*values.JavaRef, outerHandlers []statements.CatchHandler, outerRefs []*values.JavaRef) bool {
+	var innerCovered []string
+	innerCatchAll := false
+	for i, h := range innerHandlers {
+		if h.CatchAll {
+			innerCatchAll = true
+			continue
+		}
+		names, ok := catchRefTypeNames(innerRefs[i])
+		if !ok {
+			return false
+		}
+		for _, n := range names {
+			if n == "java.lang.Throwable" {
+				innerCatchAll = true
+			}
+			innerCovered = append(innerCovered, n)
+		}
+	}
+	if innerCatchAll {
+		return true
+	}
+	for j, oh := range outerHandlers {
+		if oh.CatchAll {
+			return false
+		}
+		names, ok := catchRefTypeNames(outerRefs[j])
+		if !ok {
+			return false
+		}
+		for _, outerType := range names {
+			shadowed := false
+			for _, innerType := range innerCovered {
+				if outerType == innerType || types.IsReferenceSubtypeBridged(outerType, innerType, nil) {
+					shadowed = true
+					break
+				}
+			}
+			if !shadowed {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func catchBodyAlwaysTerminates(body []statements.Statement, depth int) bool {
+	if depth > 16 || len(body) == 0 {
+		return false
+	}
+	for i := len(body) - 1; i >= 0; i-- {
+		st := body[i]
+		switch x := st.(type) {
+		case *statements.MiddleStatement:
+			if x != nil && x.Flag == "end" && x.Data == nil {
+				continue
+			}
+			return false
+		case *statements.SourceAnchorStatement:
+			if x != nil {
+				continue
+			}
+			return false
+		case *statements.ReturnStatement:
+			return x != nil
+		case *statements.CustomStatement:
+			if x == nil {
+				return false
+			}
+			if x.Name == "end" && x.ThrownValue == nil {
+				continue
+			}
+			return x.ThrownValue != nil && x.HasOriginPC && x.LoopTransferKind == ""
+		case *statements.IfStatement:
+			if x == nil || len(x.ElseBody) == 0 {
+				return false
+			}
+			return catchBodyAlwaysTerminates(x.IfBody, depth+1) && catchBodyAlwaysTerminates(x.ElseBody, depth+1)
+		case *statements.TryCatchStatement:
+			if x == nil || len(x.CatchBodies) == 0 {
+				return false
+			}
+			if !catchBodyAlwaysTerminates(x.TryBody, depth+1) {
+				return false
+			}
+			for _, cb := range x.CatchBodies {
+				if !catchBodyAlwaysTerminates(cb, depth+1) {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
 	}
 	return false
 }

@@ -50,21 +50,24 @@ type Phi struct {
 }
 
 type BlockFrame struct {
-	Reachable bool
-	ID        methodir.BlockID
-	First     uint16
-	In        frametransfer.Frame
-	Out       frametransfer.Frame
-	InOrig    []Origin
-	OutOrig   []Origin
+	Reachable    bool
+	ID           methodir.BlockID
+	First        uint16
+	In           frametransfer.Frame
+	Out          frametransfer.Frame
+	InOrig       []Origin
+	OutOrig      []Origin
+	InLocalsGen  uint32
+	OutLocalsGen uint32
 }
 
 // EntryEdgeKind is reserved for the permanent synthetic method-entry edge.
 const EntryEdgeKind core.EdgeKind = 255
 
 type EdgeState struct {
-	Frame   frametransfer.Frame
-	Origins []Origin
+	Frame     frametransfer.Frame
+	Origins   []Origin
+	LocalsGen uint32
 }
 
 type ValueDefinition struct {
@@ -88,6 +91,7 @@ type Function struct {
 	Phis         []Phi
 	Params       []ValueID
 	Work         uint64
+	MaxLocalsGen uint32
 }
 
 func (f *Function) blockIndexAtPC(pc uint16) int {

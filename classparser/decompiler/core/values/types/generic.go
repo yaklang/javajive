@@ -322,7 +322,7 @@ func InstantiateJDKMethodReturn(rawClass, method string, argc int, typeArgs []Ja
 		return typeArgs[index]
 	}
 	switch {
-	case method == "iterator" && argc == 0 && len(typeArgs) == 1 && jdkIterableFamily[rawClass]:
+	case method == "iterator" && argc == 0 && ((len(typeArgs) == 1 && (jdkIterableFamily[rawClass] || rawClass == "java.util.stream.Stream")) || (len(typeArgs) == 2 && rawClass == "java.util.stream.BaseStream")):
 		// Iterable<? extends E>.iterator() is Iterator<? extends E>, not
 		// Iterator<E>. Preserve the wildcard when T is nested in a generic
 		// result; capture conversion only permits collapsing an upper bound when
@@ -330,6 +330,11 @@ func InstantiateJDKMethodReturn(rawClass, method string, argc int, typeArgs []Ja
 		return NewParameterizedType("java.util.Iterator", []JavaType{typeArgs[0]})
 	case method == "spliterator" && argc == 0 && len(typeArgs) == 1 && jdkIterableFamily[rawClass]:
 		return NewParameterizedType("java.util.Spliterator", []JavaType{typeArgs[0]})
+	case method == "getComparator" && argc == 0 && rawClass == "java.util.Spliterator" && len(typeArgs) == 1:
+		if isWildcardType(typeArgs[0]) {
+			return NewParameterizedType("java.util.Comparator", []JavaType{&JavaWildcardType{}})
+		}
+		return NewParameterizedType("java.util.Comparator", []JavaType{&JavaWildcardType{Variant: "super", Bound: typeArgs[0]}})
 	case method == "next" && argc == 0 && len(typeArgs) == 1 && jdkIteratorFamily[rawClass]:
 		return producerArg(0)
 	case method == "get" && argc == 0 && rawClass == "java.util.function.Supplier" && len(typeArgs) == 1:
@@ -721,68 +726,65 @@ func parseSigClassTypeDepth(sig string, depth int) (JavaType, string, bool) {
 		}
 		rest = rest[1:]
 	}
-	segments := []NestedTypeSegment{{BinaryName: rawName, TypeArgs: append([]JavaType(nil), typeArgs...)}}
-	for len(rest) > 0 && rest[0] == '.' {
-		innerEnd := 1
-		for innerEnd < len(rest) && rest[innerEnd] != ';' && rest[innerEnd] != '<' && rest[innerEnd] != '.' {
-			innerEnd++
-		}
-		innerName := rest[1:innerEnd]
-		rawName += "$" + innerName
-		rest = rest[innerEnd:]
-		if len(rest) > 0 && rest[0] == '<' {
-			rest = rest[1:]
-			var innerArgs []JavaType
-			for len(rest) > 0 && rest[0] != '>' {
-				if rest[0] == '*' || rest[0] == '=' {
-					innerArgs = append(innerArgs, &JavaWildcardType{})
-					rest = rest[1:]
-					continue
-				}
-				if rest[0] == '+' || rest[0] == '-' {
-					variant := "extends"
-					if rest[0] == '-' {
-						variant = "super"
+	var segments []NestedTypeSegment
+	hasOwnerArgs := len(typeArgs) > 0
+	if len(rest) > 0 && rest[0] == '.' {
+		segments = []NestedTypeSegment{{BinaryName: rawName, TypeArgs: append([]JavaType(nil), typeArgs...)}}
+		for len(rest) > 0 && rest[0] == '.' {
+			innerEnd := 1
+			for innerEnd < len(rest) && rest[innerEnd] != ';' && rest[innerEnd] != '<' && rest[innerEnd] != '.' {
+				innerEnd++
+			}
+			innerName := rest[1:innerEnd]
+			rawName += "$" + innerName
+			rest = rest[innerEnd:]
+			if len(rest) > 0 && rest[0] == '<' {
+				rest = rest[1:]
+				var innerArgs []JavaType
+				for len(rest) > 0 && rest[0] != '>' {
+					if rest[0] == '*' || rest[0] == '=' {
+						innerArgs = append(innerArgs, &JavaWildcardType{})
+						rest = rest[1:]
+						continue
 					}
-					rest = rest[1:]
+					if rest[0] == '+' || rest[0] == '-' {
+						variant := "extends"
+						if rest[0] == '-' {
+							variant = "super"
+						}
+						rest = rest[1:]
+						ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
+						if !ok {
+							return nil, "", false
+						}
+						innerArgs = append(innerArgs, &JavaWildcardType{Variant: variant, Bound: ta})
+						rest = remaining
+						continue
+					}
 					ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
 					if !ok {
 						return nil, "", false
 					}
-					innerArgs = append(innerArgs, &JavaWildcardType{Variant: variant, Bound: ta})
+					innerArgs = append(innerArgs, ta)
 					rest = remaining
-					continue
 				}
-				ta, remaining, ok := parseSigTypeDepth(rest, depth+1)
-				if !ok {
-					return nil, "", false
+				if len(rest) > 0 && rest[0] == '>' {
+					rest = rest[1:]
 				}
-				innerArgs = append(innerArgs, ta)
-				rest = remaining
+				typeArgs = innerArgs
+				if len(innerArgs) > 0 {
+					hasOwnerArgs = true
+				}
+				segments = append(segments, NestedTypeSegment{BinaryName: rawName, TypeArgs: append([]JavaType(nil), innerArgs...)})
+			} else {
+				segments = append(segments, NestedTypeSegment{BinaryName: rawName})
 			}
-			if len(rest) > 0 && rest[0] == '>' {
-				rest = rest[1:]
-			}
-			typeArgs = innerArgs
-			segments = append(segments, NestedTypeSegment{BinaryName: rawName, TypeArgs: append([]JavaType(nil), innerArgs...)})
-		} else {
-			segments = append(segments, NestedTypeSegment{BinaryName: rawName})
 		}
 	}
 	if len(rest) == 0 || rest[0] != ';' {
 		return nil, "", false
 	}
 	rest = rest[1:]
-	hasOwnerArgs := false
-	for _, segment := range segments {
-		hasOwnerArgs = hasOwnerArgs || len(segment.TypeArgs) > 0
-	}
-	// A single class has the same canonical representation as the public
-	// constructor. Owner segments carry additional lexical information only
-	// when the original signature actually contains a member separator.
-	if len(segments) == 1 {
-		segments = nil
-	}
 	if len(typeArgs) > 0 || hasOwnerArgs {
 		return newJavaTypeWrap(&JavaParameterizedType{
 			RawClassName:  rawName,
@@ -791,6 +793,120 @@ func parseSigClassTypeDepth(sig string, depth int) (JavaType, string, bool) {
 		}), rest, true
 	}
 	return newJavaTypeWrap(&JavaClass{Name: rawName}), rest, true
+}
+
+// skipSigType validates and skips one JVM signature type using the exact
+// grammar of parseSigTypeDepth without allocating any JavaType nodes or slices.
+func skipSigType(sig string) (string, bool) {
+	return skipSigTypeDepth(sig, 0)
+}
+
+func skipSigTypeDepth(sig string, depth int) (string, bool) {
+	if len(sig) == 0 || depth > maxSigDepth {
+		return "", false
+	}
+	switch sig[0] {
+	case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z', 'V':
+		return sig[1:], true
+	case 'L':
+		return skipSigClassTypeDepth(sig, depth+1)
+	case 'T':
+		end := strings.IndexByte(sig, ';')
+		if end < 0 {
+			return "", false
+		}
+		return sig[end+1:], true
+	case '[':
+		dims := 0
+		for dims < len(sig) && sig[dims] == '[' {
+			dims++
+			if dims > maxSigDepth {
+				return "", false
+			}
+		}
+		return skipSigTypeDepth(sig[dims:], depth+1)
+	default:
+		return "", false
+	}
+}
+
+func skipSigClassTypeDepth(sig string, depth int) (string, bool) {
+	if depth > maxSigDepth {
+		return "", false
+	}
+	rest := sig[1:]
+	hasTypeArgs := false
+	lt := strings.IndexByte(rest, '<')
+	sc := strings.IndexByte(rest, ';')
+	nameEnd := len(rest)
+	if lt >= 0 && (sc < 0 || lt < sc) {
+		nameEnd = lt
+		hasTypeArgs = true
+	} else if sc >= 0 {
+		nameEnd = sc
+	} else {
+		return "", false
+	}
+	if dot := strings.IndexByte(rest[:nameEnd], '.'); dot >= 0 {
+		nameEnd = dot
+		hasTypeArgs = false
+	}
+	if nameEnd == 0 {
+		return "", false
+	}
+	rest = rest[nameEnd:]
+	if hasTypeArgs {
+		rest = rest[1:]
+		for len(rest) > 0 && rest[0] != '>' {
+			if rest[0] == '*' || rest[0] == '=' {
+				rest = rest[1:]
+				continue
+			}
+			if rest[0] == '+' || rest[0] == '-' {
+				rest = rest[1:]
+			}
+			remaining, ok := skipSigTypeDepth(rest, depth+1)
+			if !ok {
+				return "", false
+			}
+			rest = remaining
+		}
+		if len(rest) == 0 || rest[0] != '>' {
+			return "", false
+		}
+		rest = rest[1:]
+	}
+	for len(rest) > 0 && rest[0] == '.' {
+		innerEnd := 1
+		for innerEnd < len(rest) && rest[innerEnd] != ';' && rest[innerEnd] != '<' && rest[innerEnd] != '.' {
+			innerEnd++
+		}
+		rest = rest[innerEnd:]
+		if len(rest) > 0 && rest[0] == '<' {
+			rest = rest[1:]
+			for len(rest) > 0 && rest[0] != '>' {
+				if rest[0] == '*' || rest[0] == '=' {
+					rest = rest[1:]
+					continue
+				}
+				if rest[0] == '+' || rest[0] == '-' {
+					rest = rest[1:]
+				}
+				remaining, ok := skipSigTypeDepth(rest, depth+1)
+				if !ok {
+					return "", false
+				}
+				rest = remaining
+			}
+			if len(rest) > 0 && rest[0] == '>' {
+				rest = rest[1:]
+			}
+		}
+	}
+	if len(rest) == 0 || rest[0] != ';' {
+		return "", false
+	}
+	return rest[1:], true
 }
 
 func primerForSig(c byte) string {
@@ -965,6 +1081,15 @@ func skipAngleSection(sig string) (string, bool) {
 	return "", false
 }
 
+// HasClassFormalTypeParams reports whether ClassFormalTypeParamNames(sig) is
+// non-empty without allocating a slice or scanning past the first type parameter.
+func HasClassFormalTypeParams(sig string) bool {
+	if len(sig) < 2 || sig[0] != '<' || sig[1] == '>' {
+		return false
+	}
+	return strings.IndexByte(sig[1:], ':') >= 0
+}
+
 // ClassFormalTypeParamNames returns the bare names declared in a leading formal type parameter
 // section of a class signature, e.g. "<K:Ljava/lang/Object;V:Ljava/lang/Object;>L..." -> ["K","V"].
 // Returns nil when the signature has no leading "<...>" section or cannot be parsed.
@@ -979,6 +1104,9 @@ func ClassFormalTypeParamNames(sig string) []string {
 		if colonIdx < 0 {
 			return names
 		}
+		if names == nil {
+			names = make([]string, 0, 4)
+		}
 		names = append(names, rest[:colonIdx])
 		rest = rest[colonIdx:]
 		for len(rest) > 0 && rest[0] == ':' {
@@ -986,7 +1114,7 @@ func ClassFormalTypeParamNames(sig string) []string {
 			if len(rest) > 0 && (rest[0] == ':' || rest[0] == '>') {
 				continue
 			}
-			_, remaining, ok := parseSigType(rest)
+			remaining, ok := skipSigType(rest)
 			if !ok {
 				return names
 			}
@@ -1095,7 +1223,7 @@ func ClassFormalTypeParamErasures(sig string) map[string]string {
 				continue
 			}
 			before := rest
-			_, remaining, ok := parseSigType(rest)
+			remaining, ok := skipSigType(rest)
 			if !ok {
 				return out
 			}
@@ -1822,7 +1950,7 @@ func resolveParamWalk(funcCtx *class_context.ClassContext, provider ClassSigProv
 		if !isPT || pt.RawClassName == "" {
 			raw, known := RawClassFQN(st)
 			parentSig, _, available := provider(dotToInternal(raw))
-			if known && available && len(ClassFormalTypeParamNames(parentSig)) == 0 {
+			if known && available && !HasClassFormalTypeParams(parentSig) {
 				if t := resolveParamWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, paramIndex, visited, nil); t != nil {
 					return t
 				}
@@ -1915,7 +2043,7 @@ func resolveReturnWalk(funcCtx *class_context.ClassContext, provider ClassSigPro
 		if !isPT || pt.RawClassName == "" {
 			raw, known := RawClassFQN(st)
 			parentSig, _, available := provider(dotToInternal(raw))
-			if known && available && len(ClassFormalTypeParamNames(parentSig)) == 0 {
+			if known && available && !HasClassFormalTypeParams(parentSig) {
 				if t := resolveReturnWalk(funcCtx, provider, dotToInternal(raw), nil, method, argc, visited); t != nil {
 					return t
 				}
@@ -2080,7 +2208,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 		if !isPT || pt.RawClassName == "" {
 			raw, known := RawClassFQN(st)
 			parentSig, _, available := provider(dotToInternal(raw))
-			if known && available && len(ClassFormalTypeParamNames(parentSig)) == 0 {
+			if known && available && !HasClassFormalTypeParams(parentSig) {
 				if ps, r, fs := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(ps) > 0 || r != nil {
 					return ps, r, fs
 				}
@@ -2145,7 +2273,7 @@ func resolveSourceBridgeSignature(ctx *class_context.ClassContext, provider Clas
 		}
 	} else {
 		parent, _, ok := provider(target)
-		if !ok || len(ClassFormalTypeParamNames(parent)) != 0 {
+		if !ok || HasClassFormalTypeParams(parent) {
 			return nil, nil, nil
 		}
 	}
@@ -2261,7 +2389,7 @@ func resolveFieldWalk(funcCtx *class_context.ClassContext, classProvider ClassSi
 			// parent remains unresolved: never borrow its unbound names.
 			raw, known := RawClassFQN(st)
 			parentSig, _, available := classProvider(dotToInternal(raw))
-			if known && available && len(ClassFormalTypeParamNames(parentSig)) == 0 {
+			if known && available && !HasClassFormalTypeParams(parentSig) {
 				if t := resolveFieldWalk(funcCtx, classProvider, fieldProvider, dotToInternal(raw), nil, fieldName, visited, expectedErasure); t != nil {
 					return t
 				}

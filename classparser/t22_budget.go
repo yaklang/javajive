@@ -2,7 +2,6 @@ package javaclassparser
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
@@ -237,7 +236,7 @@ func (c *ClassObjectDumper) parseResolvedNamed(internalName string, data []byte)
 				return cached, nil
 			}
 		}
-		sum := sha256.Sum256(data)
+		sum := makeParsedClassKey(data)
 		if cached := c.parsedJar.lookupParsedByHash(sum); cached != nil {
 			if internalName != "" && cached.GetClassName() == internalName {
 				c.parsedJar.attachParsedByNameRaw(internalName, data, cached)

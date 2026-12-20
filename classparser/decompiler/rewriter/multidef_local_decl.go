@@ -293,8 +293,12 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 				as.Final = false
 			}
 		}
-		if ref.SolvedWebIdentity == nil && ref.WebDeclType == nil && ctx != nil {
-			local.inferSyntheticType(*root, ctx)
+		if ctx != nil {
+			if ref.SolvedWebIdentity == nil && ref.WebDeclType == nil {
+				local.inferSyntheticType(*root, ctx)
+			} else if ref.IsStackMergePhi() {
+				local.refineTypeFromUses(*root, ctx)
+			}
 		}
 		if binder != nil && (len(local.stores) > 1 && !binder.IsDeclare ||
 			(local.embedded || len(local.stores) > 1) && reassigned.has(index)) {
@@ -353,9 +357,65 @@ func (local *localDeclaration) inferSyntheticType(sts []statements.Statement, ct
 			}
 		}
 	}
-	if candidate != nil && !typeFQNEquals(candidate, ref.Type()) && candidateAcceptedByUses(candidate, collectRefUses(sts, ref, ctx), ctx.SiblingSuperTypes) {
+	uses := collectRefUses(sts, ref, ctx)
+	if candidate != nil && !typeFQNEquals(candidate, ref.Type()) && candidateAcceptedByUses(candidate, uses, ctx.SiblingSuperTypes) {
 		ref.ResetVarType(candidate.Copy())
+		return
 	}
+	local.refineTypeFromUsesWithList(uses, ctx)
+}
+
+func (local *localDeclaration) refineTypeFromUses(sts []statements.Statement, ctx *class_context.ClassContext) {
+	ref := local.ref
+	if ref == nil || ref.Type() == nil || ref.Type().IsArray() || isPrimitiveType(ref.Type()) {
+		return
+	}
+	if _, parameterized := types.AsParameterizedType(ref.Type()); parameterized {
+		return
+	}
+	if _, isTV := types.TypeVariableName(ref.Type()); isTV {
+		return
+	}
+	uses := collectRefUses(sts, ref, ctx)
+	local.refineTypeFromUsesWithList(uses, ctx)
+}
+
+func (local *localDeclaration) refineTypeFromUsesWithList(uses []refUse, ctx *class_context.ClassContext) {
+	ref := local.ref
+	if ref == nil || ref.Type() == nil || candidateAcceptedByUses(ref.Type(), uses, ctx.SiblingSuperTypes) {
+		return
+	}
+	for _, use := range uses {
+		if use.expected == nil || use.expected.IsArray() || isPrimitiveType(use.expected) {
+			continue
+		}
+		if !storesAcceptedByType(local.stores, use.expected, ctx.SiblingSuperTypes) {
+			continue
+		}
+		if candidateAcceptedByUses(use.expected, uses, ctx.SiblingSuperTypes) {
+			ref.ResetVarType(use.expected.Copy())
+			return
+		}
+	}
+}
+
+func storesAcceptedByType(stores []localOccurrence, target types.JavaType, provider types.SuperTypeProvider) bool {
+	hasNonNull := false
+	for _, occ := range stores {
+		v := occ.store.JavaValue
+		if v == nil || values.IsNullLiteral(v) || v == values.JavaNull {
+			continue
+		}
+		t := v.Type()
+		if t == nil || t.IsArray() || isPrimitiveType(t) {
+			return false
+		}
+		if !typeAcceptsValueWithProvider(t, target, provider) {
+			return false
+		}
+		hasNonNull = true
+	}
+	return hasNonNull
 }
 
 func candidateAcceptedByUses(candidate types.JavaType, uses []refUse, provider types.SuperTypeProvider) bool {

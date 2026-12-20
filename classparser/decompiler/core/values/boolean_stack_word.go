@@ -231,3 +231,14 @@ func BooleanStackWordOperand(value JavaValue) (JavaValue, bool) {
 	}
 	return v.operand, true
 }
+
+// BooleanStackViewOperand exposes the sealed operand of any booleanStackView
+// (int-word or boolean-narrowing). The view performs only total primitive
+// int/boolean coercion and never throws independently of its operand.
+func BooleanStackViewOperand(value JavaValue) (JavaValue, bool) {
+	v, ok := value.(*booleanStackView)
+	if !ok || v == nil || isNilJavaValue(v.operand) {
+		return nil, false
+	}
+	return v.operand, true
+}

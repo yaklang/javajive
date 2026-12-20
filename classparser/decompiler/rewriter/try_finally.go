@@ -723,6 +723,10 @@ func finallyCoveredValue(root values.JavaValue, covered func(int) bool) bool {
 			}
 			children = x.Captures
 		default:
+			if operand, ok := values.BooleanStackViewOperand(v); ok {
+				children = []values.JavaValue{operand}
+				break
+			}
 			return false
 		}
 		for _, child := range children {

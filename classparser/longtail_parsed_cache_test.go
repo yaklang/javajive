@@ -138,8 +138,7 @@ func TestLongtailParsedCacheClockEvictionAndInnerSummary(t *testing.T) {
 		// Exercise standalone storeParsedByHash FIFO eviction under byte cap.
 		z2 := &JarFS{}
 		for i := 0; i < 38; i++ {
-			var sum [32]byte
-			sum[0] = byte(i + 1)
+			sum := parsedClassKey{h1: uint64(i + 1), size: jarParsedClassMaxEntryBytes}
 			z2.storeParsedByHash(sum, obj, jarParsedClassMaxEntryBytes)
 		}
 		z2.parsedClassMu.RLock()

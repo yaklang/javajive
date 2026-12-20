@@ -105,7 +105,8 @@ type Decompiler struct {
 	// jsrInlined records that inlineJSRSubroutines replaced the opcode stream.
 	// ParseStatement may then reuse its pre-inline control-flow validation only
 	// when this is false.
-	jsrInlined bool
+	jsrInlined                  bool
+	deconstructionHandlersSplit bool
 	// RecordComponents supplies the declared component order and descriptors
 	// for a record type. Pattern-switch reconstruction uses it to distinguish a
 	// deconstruction accessor prefix from an ordinary method call in the case
@@ -561,6 +562,7 @@ func (d *Decompiler) ParseOpcode() (err error) {
 		}
 	}()
 	d.jsrInlined = false
+	d.deconstructionHandlersSplit = false
 	d.opcodeOffsetsSealed = false
 	d.opcodeByOffset = nil
 	d.ambiguousOffsets = nil
@@ -2645,11 +2647,14 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			//}
 
 			size := -1
+			sourceSizeMismatch := false
 			for _, vs := range validSources {
 				vsScope := getVarScope(vs)
 				vsSize := NewStackSimulation(vs.StackEntry, vsScope.VarTable, vsScope.VarId).Size()
 				if size == -1 {
 					size = vsSize
+				} else if size != vsSize {
+					sourceSizeMismatch = true
 				}
 			}
 			if len(validSources) == 0 {
@@ -2664,7 +2669,7 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				return slices.Contains(mergeNodeToIfNode[code], item)
 			})
 			var isIfMergeNode bool
-			if len(ifNodes) > 0 {
+			if len(ifNodes) > 0 && code.Instr.OpCode != OP_END && !sourceSizeMismatch {
 				ifSize := -1
 				ifSizeMismatch := false
 				for _, ifNode := range ifNodes {
@@ -3845,6 +3850,8 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			if !isTernaryExp {
 				continue
 			}
+		} else if len(falseSource) == 0 || len(trueSource) == 0 {
+			continue
 		}
 		var defaultTarnaryValue *values.TernaryExpression
 		for i, opCode := range ifNodes {
@@ -3856,6 +3863,11 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				} else {
 					falseRouteEnd = source[1]
 					trueRouteEnd = source[0]
+				}
+				if falseRouteEnd == nil || trueRouteEnd == nil ||
+					falseRouteEnd.StackEntry == nil || falseRouteEnd.StackEntry.value == nil ||
+					trueRouteEnd.StackEntry == nil || trueRouteEnd.StackEntry.value == nil {
+					break
 				}
 				trueFalseValuePair = []values.JavaValue{falseRouteEnd.StackEntry.value, trueRouteEnd.StackEntry.value}
 				ternaryValue := values.NewTernaryExpression(conditionSlotForIfNode(opCode), trueRouteEnd.StackEntry.value, falseRouteEnd.StackEntry.value)
@@ -4017,10 +4029,11 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 	if err := d.inlineJSRSubroutines(); err != nil {
 		return err
 	}
-	// The encoded edges were validated before JSR inlining. If the inliner did
-	// not rewrite the stream, both graph builders can reuse that validation
-	// instead of rescanning every opcode, switch and exception entry twice.
-	if d.jsrInlined {
+	d.splitCompilerDeconstructionHandlers()
+	// The encoded edges were validated before JSR inlining or deconstruction-handler
+	// splitting. If neither rewrote the stream, both graph builders can reuse that
+	// validation instead of rescanning every opcode, switch and exception entry twice.
+	if d.jsrInlined || d.deconstructionHandlersSplit {
 		d.semanticCFG, err = d.buildSemanticCFG()
 	} else {
 		d.semanticCFG, err = d.buildSemanticCFGUnchecked()
@@ -4052,7 +4065,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 		d.captureShadowIR()
 	}
 	d.cachedSlotWebs = nil
-	if d.jsrInlined {
+	if d.jsrInlined || d.deconstructionHandlersSplit {
 		err = d.ScanJmp()
 	} else {
 		err = d.scanJmpUnchecked()

@@ -1001,61 +1001,75 @@ func (c *ClassObjectDumper) validateNativeAnonymousGroup(p *nativeAnonymousFamil
 			if !nativeProofWork(c.Work, int64(len(code.Code))) {
 				return nil
 			}
-			d := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(c.ConstantPool, i) })
-			d.Work = c.Work
-			if d.ParseOpcode() != nil {
-				return nil
-			}
-			for _, op := range d.Opcodes() {
-				if op == nil || op.Instr == nil {
-					continue
-				}
-				if op.Instr.OpCode == core.OP_NEW {
-					n, known := sourceBridgeClassName(c.obj, core.Convert2bytesToInt(op.Data))
+			failed := false
+			if err := core.ScanBytecode(code.Code, func(opcode int, pc uint16, _ bool, data []byte) bool {
+				switch opcode {
+				case core.OP_NEW:
+					if len(data) < 2 {
+						failed = true
+						return false
+					}
+					n, known := sourceBridgeClassName(c.obj, core.Convert2bytesToInt(data))
 					if child := p.children[n]; known && child != nil {
 						counts[n]++
-						child.newPC = int(op.CurrentOffset)
+						child.newPC = int(pc)
 						if !nativeAnonymousAllocationScope(c.obj, child, mn, md, c.Work) {
-							return nil
+							failed = true
+							return false
 						}
 					}
-				}
-				if member := constructorMotionMember(c.obj, op, core.OP_INVOKESPECIAL); member != nil && member.Member == "<init>" {
-					if member.Name == p.owner && p.bridges[member.Description] != nil {
-						return nil
-					}
-					if child := p.children[member.Name]; child != nil {
-						if member.Description != child.descriptor || !nativeAnonymousAllocationScope(c.obj, child, mn, md, c.Work) {
-							return nil
+				case core.OP_INVOKESPECIAL:
+					if len(data) == 2 {
+						if className, memberName, memberDesc, ok := constructorMotionMemberStrings(c.obj, core.OP_INVOKESPECIAL, core.Convert2bytesToInt(data)); ok && memberName == "<init>" {
+							if className == p.owner && p.bridges[memberDesc] != nil {
+								failed = true
+								return false
+							}
+							if child := p.children[className]; child != nil {
+								if memberDesc != child.descriptor || !nativeAnonymousAllocationScope(c.obj, child, mn, md, c.Work) {
+									failed = true
+									return false
+								}
+								child.invokePC = int(pc)
+								invokes[className]++
+							}
 						}
-						child.invokePC = int(op.CurrentOffset)
-						invokes[member.Name]++
 					}
-				}
-				for _, opcode := range []int{core.OP_GETFIELD, core.OP_PUTFIELD, core.OP_GETSTATIC, core.OP_PUTSTATIC} {
-					if member := constructorMotionMember(c.obj, op, opcode); member != nil && p.children[member.Name] != nil {
-						return nil
+				case core.OP_GETFIELD, core.OP_PUTFIELD, core.OP_GETSTATIC, core.OP_PUTSTATIC:
+					if len(data) == 2 {
+						if className, _, _, ok := constructorMotionMemberStrings(c.obj, opcode, core.Convert2bytesToInt(data)); ok && p.children[className] != nil {
+							failed = true
+							return false
+						}
 					}
-				}
-				if op.Instr.OpCode == core.OP_LDC || op.Instr.OpCode == core.OP_LDC_W {
-					idx := uint16(0)
-					if len(op.Data) == 1 {
-						idx = uint16(op.Data[0])
-					} else if len(op.Data) == 2 {
-						idx = core.Convert2bytesToInt(op.Data)
+				case core.OP_LDC, core.OP_LDC_W:
+					var idx uint16
+					if len(data) == 1 {
+						idx = uint16(data[0])
+					} else if len(data) == 2 {
+						idx = core.Convert2bytesToInt(data)
 					} else {
-						return nil
+						failed = true
+						return false
 					}
 					if n, known := sourceBridgeClassName(c.obj, idx); known && p.children[n] != nil {
-						return nil
+						failed = true
+						return false
 					}
-				}
-				if op.Instr.OpCode == core.OP_CHECKCAST || op.Instr.OpCode == core.OP_INSTANCEOF || op.Instr.OpCode == core.OP_ANEWARRAY || op.Instr.OpCode == core.OP_MULTIANEWARRAY {
-					n, known := sourceBridgeClassName(c.obj, core.Convert2bytesToInt(op.Data))
+				case core.OP_CHECKCAST, core.OP_INSTANCEOF, core.OP_ANEWARRAY, core.OP_MULTIANEWARRAY:
+					if len(data) < 2 {
+						failed = true
+						return false
+					}
+					n, known := sourceBridgeClassName(c.obj, core.Convert2bytesToInt(data))
 					if known && p.children[n] != nil {
-						return nil
+						failed = true
+						return false
 					}
 				}
+				return true
+			}); err != nil || failed {
+				return nil
 			}
 		}
 	}
