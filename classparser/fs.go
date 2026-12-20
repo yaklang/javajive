@@ -53,7 +53,7 @@ type JarFS struct {
 	nativeAnonymousBytes      int64
 	parsedClassMu             sync.RWMutex
 	parsedClasses             map[string]*jarParsedClassEntry
-	parsedByHash              map[[32]byte]*ClassObject
+	parsedByHash              map[parsedClassKey]*ClassObject
 	parsedClassBytes          int64
 	parsedOrder               []string
 	parsedClockHand           int

@@ -160,26 +160,75 @@ func applyPolyLambdaReturnTargetWithCtx(ctx *class_context.ClassContext, lambda 
 
 func applyPolyMethodRefReturnTargetRetained(ctx *class_context.ClassContext, methodRef *values.CustomValue, target types.JavaType) {
 	if methodRef == nil || !methodRef.IsMethodRef || methodRef.LambdaReturnTarget != nil || methodRef.InstantiatedMtdDesc == "" ||
-		ctx == nil || !ctx.RetainUnprovedSource || ctx.SiblingClassSig == nil || len(methodRef.Captures) != 1 || target == nil {
+		ctx == nil || !ctx.RetainUnprovedSource || len(methodRef.Captures) != 1 || target == nil {
 		return
 	}
-	recv, ok := values.UnpackSoltValue(methodRef.Captures[0]).(*values.JavaRef)
-	if !ok || recv == nil {
-		return
-	}
-	if _, parameterized := types.AsParameterizedType(recv.Type()); parameterized {
-		return
-	}
-	if recv.WebDeclType != nil {
-		if _, parameterized := types.AsParameterizedType(recv.WebDeclType); parameterized {
+	capVal := values.UnpackSoltValue(methodRef.Captures[0])
+	if ce, ok := capVal.(*values.CastExpression); ok && ce != nil && ce.Binding && ce.TargetType != nil {
+		if _, parameterized := types.AsParameterizedType(ce.TargetType); parameterized {
 			return
 		}
-		if _, isTV := types.TypeVariableName(recv.WebDeclType); isTV {
+		if _, isTV := types.TypeVariableName(ce.TargetType); isTV {
+			return
+		}
+	} else {
+		recv, ok := capVal.(*values.JavaRef)
+		if !ok || recv == nil {
+			return
+		}
+		if _, parameterized := types.AsParameterizedType(recv.Type()); parameterized {
+			return
+		}
+		if recv.WebDeclType != nil {
+			if _, parameterized := types.AsParameterizedType(recv.WebDeclType); parameterized {
+				return
+			}
+			if _, isTV := types.TypeVariableName(recv.WebDeclType); isTV {
+				return
+			}
+		}
+	}
+	if ctx.SiblingClassSig != nil {
+		if tv := resolveJarFunctionalReturnTypeVar(ctx, target, methodRef.InstantiatedMtdDesc); tv != nil {
+			methodRef.LambdaReturnTarget = tv
+			methodRef.LambdaReturnRawBridge = false
 			return
 		}
 	}
-	if tv := resolveJarFunctionalReturnTypeVar(ctx, target, methodRef.InstantiatedMtdDesc); tv != nil {
-		methodRef.LambdaReturnTarget = tv
+	desired := functionalInterfaceReturnType(target)
+	if desired == nil {
+		return
+	}
+	tvName, isTV := types.TypeVariableName(desired)
+	if !isTV || !ctx.IsTypeParam(tvName) {
+		return
+	}
+	_, instRetDesc, err := callbinding.Descriptor(methodRef.InstantiatedMtdDesc)
+	if err != nil || instRetDesc == "V" || !callbinding.Reference(instRetDesc) {
+		return
+	}
+	instRetTyp, err := types.ParseDescriptor(instRetDesc)
+	if err != nil || instRetTyp == nil {
+		return
+	}
+	instRetRaw, ok := types.RawClassFQN(instRetTyp)
+	if !ok || instRetRaw == "" {
+		return
+	}
+	erasure := "java.lang.Object"
+	for _, sig := range []string{ctx.CurrentMethodSig, ctx.ClassSig} {
+		if sig == "" {
+			continue
+		}
+		if b := types.FormalTypeParamBounds(sig)[tvName]; b != nil {
+			if raw, hasRaw := types.RawClassFQN(b); hasRaw && raw != "" {
+				erasure = raw
+				break
+			}
+		}
+	}
+	if sameRawTypeName(instRetRaw, erasure) {
+		methodRef.LambdaReturnTarget = types.NewJavaTypeVariable(tvName)
 		methodRef.LambdaReturnRawBridge = false
 	}
 }

@@ -1,7 +1,7 @@
 package javaclassparser
 
 import (
-	"crypto/sha256"
+	"hash/maphash"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +17,28 @@ const (
 	jarParsedClassCacheMaxEntries = 131072
 	jarParsedClassMaxEntryBytes   = 1 << 20
 )
+
+var (
+	parsedClassKeySeed1 = maphash.MakeSeed()
+	parsedClassKeySeed2 = maphash.MakeSeed()
+)
+
+// parsedClassKey identifies immutable .class byte slices in the process-local
+// JarFS parsed-class cache using two independent 64-bit maphash digests plus
+// exact byte length (128-bit collision resistance at hardware AES-NI speed).
+type parsedClassKey struct {
+	h1   uint64
+	h2   uint64
+	size int
+}
+
+func makeParsedClassKey(data []byte) parsedClassKey {
+	return parsedClassKey{
+		h1:   maphash.Bytes(parsedClassKeySeed1, data),
+		h2:   maphash.Bytes(parsedClassKeySeed2, data),
+		size: len(data),
+	}
+}
 
 // estimatedParsedClassBytes approximates the real Go heap footprint of a
 // cached ClassObject plus its optional raw bytes so JarFS.parsedClasses stays
@@ -45,7 +67,7 @@ func estimatedParsedClassBytes(obj *ClassObject, rawLen int, hasRaw bool) int64 
 }
 
 type parsedHashRecord struct {
-	sum   [32]byte
+	sum   parsedClassKey
 	bytes int64
 }
 
@@ -75,7 +97,7 @@ type jarParsedClassEntry struct {
 	present     bool
 	valid       bool
 	obj         *ClassObject
-	hash        [32]byte
+	hash        parsedClassKey
 	hasHash     bool
 	cachedBytes int64
 	inOrder     bool
@@ -226,10 +248,10 @@ func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, r
 	if z == nil || internalName == "" || obj == nil || rawLen <= 0 || rawLen > jarParsedClassMaxEntryBytes {
 		return
 	}
-	var sum [32]byte
+	var sum parsedClassKey
 	haveSum := len(raw) > 0
 	if haveSum {
-		sum = sha256.Sum256(raw)
+		sum = makeParsedClassKey(raw)
 	}
 	z.parsedClassMu.Lock()
 	defer z.parsedClassMu.Unlock()
@@ -237,7 +259,7 @@ func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, r
 		z.parsedClasses = make(map[string]*jarParsedClassEntry)
 	}
 	if haveSum && z.parsedByHash == nil {
-		z.parsedByHash = make(map[[32]byte]*ClassObject)
+		z.parsedByHash = make(map[parsedClassKey]*ClassObject)
 	}
 	need := estimatedParsedClassBytes(obj, rawLen, len(raw) > 0)
 	if existing, ok := z.parsedClasses[internalName]; ok && existing != missingArchiveClassEntry {
@@ -308,7 +330,7 @@ func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, r
 	z.parsedClassBytes += need
 }
 
-func (z *JarFS) lookupParsedByHash(sum [32]byte) *ClassObject {
+func (z *JarFS) lookupParsedByHash(sum parsedClassKey) *ClassObject {
 	if z == nil {
 		return nil
 	}
@@ -453,14 +475,14 @@ func (z *JarFS) cachedGenericDeclarationSignatures(internalName string, obj *Cla
 	return cs, ms, true
 }
 
-func (z *JarFS) storeParsedByHash(sum [32]byte, obj *ClassObject, rawLen int) {
+func (z *JarFS) storeParsedByHash(sum parsedClassKey, obj *ClassObject, rawLen int) {
 	if z == nil || obj == nil || rawLen <= 0 || rawLen > jarParsedClassMaxEntryBytes {
 		return
 	}
 	z.parsedClassMu.Lock()
 	defer z.parsedClassMu.Unlock()
 	if z.parsedByHash == nil {
-		z.parsedByHash = make(map[[32]byte]*ClassObject)
+		z.parsedByHash = make(map[parsedClassKey]*ClassObject)
 	}
 	if _, exists := z.parsedByHash[sum]; exists {
 		return

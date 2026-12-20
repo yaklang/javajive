@@ -78,7 +78,7 @@ func nativeLambdaImplementationScope(object *ClassObject, name, desc, lexical st
 		if !nk || !dk {
 			return false
 		}
-		if n+d == name+desc {
+		if n == name && d == desc {
 			if impl != nil {
 				return false
 			}
@@ -222,6 +222,7 @@ func nativeLambdaImplementationScope(object *ClassObject, name, desc, lexical st
 	implBodies := 0
 	var localSite *nativeLambdaLocalCaptureSite
 	var factories []*nativeLambdaLocalCaptureSite
+	className := object.GetClassName()
 	for _, m := range object.Methods {
 		n, _ := sourceBridgeUTF8(object, m.NameIndex)
 		md, _ := sourceBridgeUTF8(object, m.DescriptorIndex)
@@ -232,6 +233,86 @@ func nativeLambdaImplementationScope(object *ClassObject, name, desc, lexical st
 			}
 			if code == nil || !nativeProofWork(work, int64(len(code.Code))) {
 				return false
+			}
+			summary := summarizeLambdaMethodOpcodesCached(code.Code)
+			if !summary.valid {
+				return false
+			}
+			hasMatchingIndy := false
+			for _, ev := range summary.events {
+				if ev.kind == lambdaSummaryEventIndy {
+					if ev.bad {
+						return false
+					}
+					dynamic, ok := constant(ev.cpIndex).(*ConstantInvokeDynamicInfo)
+					if !ok || dynamic == nil {
+						return false
+					}
+					if _, belongs := allowed[int(dynamic.BootstrapMethodAttrIndex)]; belongs {
+						hasMatchingIndy = true
+						break
+					}
+				}
+			}
+			if !hasMatchingIndy {
+				if work != nil && work.CheckAlloc(int64(len(code.Code))*16) != nil {
+					return false
+				}
+				if !summary.branchTargetsValid || !nativeProofWork(work, int64(summary.totalOps+1+summary.switchCaseWork)) {
+					return false
+				}
+				for _, handler := range code.ExceptionTable {
+					if handler == nil || handler.StartPc >= handler.EndPc || !summary.hasBoundary(int(handler.StartPc)) ||
+						int(handler.EndPc) > len(code.Code) ||
+						(int(handler.EndPc) != len(code.Code) && !summary.hasBoundary(int(handler.EndPc))) ||
+						!summary.hasBoundary(int(handler.HandlerPc)) || !nativeProofWork(work, 1) {
+						return false
+					}
+				}
+				var implWords map[int]bool
+				if m == impl {
+					implBodies++
+					implWords = map[int]bool{}
+					word, offset := 0, 0
+					if m.AccessFlags&StaticFlag == 0 {
+						implWords[0] = true
+						word, offset = 1, 1
+					}
+					for _, captures := range allowed {
+						for _, p := range captures[offset:] {
+							implWords[word] = true
+							word++
+							if p == "J" || p == "D" {
+								implWords[word] = true
+								word++
+							}
+						}
+					}
+				}
+				for _, ev := range summary.events {
+					switch ev.kind {
+					case lambdaSummaryEventWrite:
+						if implWords != nil {
+							if ev.slot < 0 {
+								return false
+							}
+							width := core.LocalAccessOf(int(ev.opcode)).Width
+							for w := 0; w < width; w++ {
+								if implWords[int(ev.slot)+w] {
+									return false
+								}
+							}
+						}
+					case lambdaSummaryEventLDC, lambdaSummaryEventInvoke:
+						if !nativeLambdaExclusiveSummaryEvent(object, className, name, desc, handles, ev, false) {
+							return false
+						}
+					}
+				}
+				if !nativeProofWork(work, int64(summary.motionCount)) {
+					return false
+				}
+				continue
 			}
 			decoder := core.NewDecompiler(code.Code, func(i int) values.JavaValue { return GetValueFromCP(object.ConstantPool, i) })
 			decoder.Work = work

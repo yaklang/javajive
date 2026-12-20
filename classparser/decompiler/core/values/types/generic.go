@@ -322,7 +322,7 @@ func InstantiateJDKMethodReturn(rawClass, method string, argc int, typeArgs []Ja
 		return typeArgs[index]
 	}
 	switch {
-	case method == "iterator" && argc == 0 && len(typeArgs) == 1 && jdkIterableFamily[rawClass]:
+	case method == "iterator" && argc == 0 && ((len(typeArgs) == 1 && (jdkIterableFamily[rawClass] || rawClass == "java.util.stream.Stream")) || (len(typeArgs) == 2 && rawClass == "java.util.stream.BaseStream")):
 		// Iterable<? extends E>.iterator() is Iterator<? extends E>, not
 		// Iterator<E>. Preserve the wildcard when T is nested in a generic
 		// result; capture conversion only permits collapsing an upper bound when
@@ -330,6 +330,11 @@ func InstantiateJDKMethodReturn(rawClass, method string, argc int, typeArgs []Ja
 		return NewParameterizedType("java.util.Iterator", []JavaType{typeArgs[0]})
 	case method == "spliterator" && argc == 0 && len(typeArgs) == 1 && jdkIterableFamily[rawClass]:
 		return NewParameterizedType("java.util.Spliterator", []JavaType{typeArgs[0]})
+	case method == "getComparator" && argc == 0 && rawClass == "java.util.Spliterator" && len(typeArgs) == 1:
+		if isWildcardType(typeArgs[0]) {
+			return NewParameterizedType("java.util.Comparator", []JavaType{&JavaWildcardType{}})
+		}
+		return NewParameterizedType("java.util.Comparator", []JavaType{&JavaWildcardType{Variant: "super", Bound: typeArgs[0]}})
 	case method == "next" && argc == 0 && len(typeArgs) == 1 && jdkIteratorFamily[rawClass]:
 		return producerArg(0)
 	case method == "get" && argc == 0 && rawClass == "java.util.function.Supplier" && len(typeArgs) == 1:

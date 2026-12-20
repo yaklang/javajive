@@ -5318,6 +5318,81 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 							break
 						}
 					}
+					if (funcCtx == nil || funcCtx.SourceBranchSwap == nil) && len(ret.ElseBody) == 1 {
+						if _, isElseIf := ret.ElseBody[0].(*statements.IfStatement); isElseIf {
+							var sb strings.Builder
+							tab := c.GetTabString()
+							cur := ret
+							standalone := true
+							for {
+								if !standalone {
+									if stmt := buildReturnFromEmptyGuardTernary(cur, funcCtx); stmt != "" {
+										sb.WriteString("else{\n")
+										sb.WriteString(tab + "\t" + stmt + ";\n")
+										sb.WriteString(tab + "}")
+										break
+									}
+									if isBoolReturnIfElse(cur, funcCtx) {
+										if stmt := buildBoolReturnFromIfElse(cur, funcCtx); stmt != "" {
+											sb.WriteString("else{\n")
+											sb.WriteString(tab + "\t" + stmt + ";\n")
+											sb.WriteString(tab + "}")
+											break
+										}
+									}
+								} else if cur != ret {
+									if stmt := buildReturnFromEmptyGuardTernary(cur, funcCtx); stmt != "" {
+										sb.WriteString(tab + stmt + ";")
+										break
+									}
+									if isBoolReturnIfElse(cur, funcCtx) {
+										if stmt := buildBoolReturnFromIfElse(cur, funcCtx); stmt != "" {
+											sb.WriteString(tab + stmt + ";")
+											break
+										}
+									}
+								}
+								curCond := values.SimplifyConditionValue(cur.Condition)
+								curLeft := statementListToString(cur.IfBody)
+								if standalone {
+									sb.WriteString(tab)
+									sb.WriteString("if (")
+								} else {
+									sb.WriteString(" else if (")
+								}
+								sb.WriteString(curCond.String(funcCtx))
+								sb.WriteString("){\n")
+								sb.WriteString(curLeft)
+								sb.WriteString("\n")
+								sb.WriteString(tab)
+								sb.WriteString("}")
+								if len(cur.ElseBody) == 0 {
+									break
+								}
+								if len(cur.ElseBody) == 1 {
+									if nextIf, ok := cur.ElseBody[0].(*statements.IfStatement); ok {
+										if standalone && ifBodyAlwaysExits(cur.IfBody) {
+											sb.WriteString("\n")
+											cur = nextIf
+											continue
+										}
+										standalone = false
+										cur = nextIf
+										continue
+									}
+								}
+								curRight := statementListToString(cur.ElseBody)
+								sb.WriteString("else{\n")
+								sb.WriteString(curRight)
+								sb.WriteString("\n")
+								sb.WriteString(tab)
+								sb.WriteString("}")
+								break
+							}
+							statementStr = sb.String()
+							break
+						}
+					}
 					condVal := values.SimplifyConditionValue(ret.Condition)
 					left, right := statementListToString(ret.IfBody), statementListToString(ret.ElseBody)
 					if strings.TrimSpace(left) == "" && strings.TrimSpace(right) != "" &&
@@ -7772,4 +7847,20 @@ func buildBoolReturnFromIfElse(ifSt *statements.IfStatement, funcCtx *class_cont
 		return "" // signal: caller should use normal rendering
 	}
 	return fmt.Sprintf("return (%s) || (%s)", cond, elseExpr)
+}
+
+func ifBodyAlwaysExits(body []statements.Statement) bool {
+	meaningful := meaningfulStatements(body)
+	if len(meaningful) == 0 {
+		return false
+	}
+	switch last := meaningful[len(meaningful)-1].(type) {
+	case *statements.ReturnStatement:
+		return true
+	case *statements.CustomStatement:
+		if _, ok := last.SourceThrowOperand(); ok {
+			return true
+		}
+	}
+	return false
 }
