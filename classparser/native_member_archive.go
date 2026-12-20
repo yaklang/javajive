@@ -72,6 +72,7 @@ func (z *JarFS) nativeMemberReader(obj *ClassObject) *ClassObjectDumper {
 	}
 	d.foldSiblingResolver = z.enumSiblingResolver()
 	d.parsedJar = z
+	d.parsedJarDirectSiblings = true
 	d.declarationResolver = z.declarationResolver
 	if z.archive != nil && z.archive.budget != nil {
 		d.Work = z.archive.budget.Work()

@@ -2410,14 +2410,43 @@ func resolveFieldWalk(funcCtx *class_context.ClassContext, classProvider ClassSi
 // substituteAndGateParam applies sigma to a callee formal parameter type and returns it ONLY when the
 // result is denotable and castable at the call site (see ResolveInstantiatedParamType SAFETY). param is
 // the pre-substitution formal; methodFormals are the callee's own method-scope type variable names.
-func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType, sigma map[string]JavaType, methodFormals []string) JavaType {
-	// A method-scope `<T>` formal is not in scope at the call site: a `(T)` cast there would not compile.
-	if jc, ok := param.RawType().(*JavaClass); ok {
-		for _, mf := range methodFormals {
-			if mf == jc.Name {
-				return nil
+func typeMentionsAny(t JavaType, names []string) bool {
+	if t == nil || len(names) == 0 {
+		return false
+	}
+	if w, ok := t.(*JavaWildcardType); ok {
+		return w != nil && typeMentionsAny(w.Bound, names)
+	}
+	if pt, ok := AsParameterizedType(t); ok {
+		for _, ta := range pt.TypeArgs {
+			if typeMentionsAny(ta, names) {
+				return true
 			}
 		}
+		return false
+	}
+	if t.IsArray() {
+		if arr, ok := t.RawType().(*JavaArrayType); ok && arr != nil {
+			return typeMentionsAny(arr.JavaType, names)
+		}
+		return false
+	}
+	if jc, ok := t.RawType().(*JavaClass); ok && jc != nil {
+		for _, mf := range names {
+			if mf == jc.Name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType, sigma map[string]JavaType, methodFormals []string) JavaType {
+	// A method-scope `<T>` formal (whether bare `T`, array `T[]`, or nested in a parameterized type)
+	// is not in scope at the call site: a `(T)` or `(T[])` cast there would either fail to compile
+	// or silently bind to an unrelated same-spelled type variable on the caller.
+	if len(methodFormals) > 0 && typeMentionsAny(param, methodFormals) {
+		return nil
 	}
 	res := SubstituteTypeVars(param, sigma)
 	// A lower-bounded wildcard in a consumer formal accepts its lower bound. An in-scope variable

@@ -68,8 +68,25 @@ func (c *ClassObjectDumper) buildInvocationMetadataResolved(resolve func(string)
 			cache[n] = v
 			return v, true
 		}
+		pkg := ""
+		if i := strings.LastIndexByte(n, '/'); i >= 0 {
+			pkg = strings.ReplaceAll(n[:i], "/", ".")
+		}
+		samePackage := pkg == c.PackageName
+		fromJar := false
 		obj := c.obj
 		if obj.GetClassName() != n {
+			if resolve == nil && c.parsedJar != nil && c.parsedJarDirectSiblings &&
+				c.declarationResolver == nil && c.archiveDeclarationResolver == nil && !c.Work.HasReadLimits() {
+				if v, valid, hit := c.parsedJar.lookupSiblingInvocationMetadata(n, samePackage, c.Work); hit {
+					if !valid {
+						misses[n] = true
+						return callbinding.Class{}, false
+					}
+					cache[n] = v
+					return v, true
+				}
+			}
 			var err error
 			if resolve != nil {
 				var found bool
@@ -82,6 +99,9 @@ func (c *ClassObjectDumper) buildInvocationMetadataResolved(resolve func(string)
 				var ok bool
 				if c.foldSiblingResolver != nil {
 					data, ok = c.foldSiblingResolver(n)
+					if ok {
+						fromJar = true
+					}
 				}
 				if !ok && c.archiveDeclarationResolver != nil {
 					data, ok = c.archiveDeclarationResolver(n)
@@ -102,11 +122,6 @@ func (c *ClassObjectDumper) buildInvocationMetadataResolved(resolve func(string)
 				return callbinding.Class{}, false
 			}
 		}
-		pkg := ""
-		if i := strings.LastIndexByte(n, '/'); i >= 0 {
-			pkg = strings.ReplaceAll(n[:i], "/", ".")
-		}
-		samePackage := pkg == c.PackageName
 		build := func() (callbinding.Class, bool) {
 			v := callbinding.Class{Name: n, Public: obj.AccessFlags&1 != 0 || samePackage, MembersComplete: true, ParentsComplete: true, IsInterface: obj.AccessFlags&0x200 != 0, Final: obj.AccessFlags&0x10 != 0}
 			// Method Signatures alone cannot describe an instantiated parent:
@@ -171,6 +186,9 @@ func (c *ClassObjectDumper) buildInvocationMetadataResolved(resolve func(string)
 		var built bool
 		if c.parsedJar != nil && resolve == nil {
 			v, built = c.parsedJar.cachedInvocationMetadata(n, obj, samePackage, c.Work, build)
+			if fromJar && c.parsedJarDirectSiblings && c.declarationResolver == nil && c.archiveDeclarationResolver == nil && !c.Work.HasReadLimits() {
+				c.parsedJar.storeSiblingInvocationMetadata(n, samePackage, v, built, c.Work)
+			}
 		} else {
 			v, built = build()
 		}

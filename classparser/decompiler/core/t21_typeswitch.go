@@ -22,6 +22,7 @@ func init() {
 type TypeSwitchLabel struct {
 	Constant      string
 	EnumOwner     string
+	QualifiedEnum bool
 	IsNull        bool
 	TypeName      string
 	StringLiteral *values.JavaLiteral
@@ -30,7 +31,11 @@ type TypeSwitchLabel struct {
 }
 
 func typeSwitchAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, resultType types.JavaType) DispatchResult {
-	labels, err := ParseTypeSwitchLabels(req.StaticArgs)
+	var bsms []*BootstrapMethod
+	if d != nil {
+		bsms = d.BootstrapMethods
+	}
+	labels, err := ParseTypeSwitchLabelsWithBootstraps(req.StaticArgs, bsms)
 	if err != nil {
 		return invalidDispatch(req, FamilyTypeSwitch, DiagBootstrapArgMismatch, err.Error(), resultType)
 	}
@@ -90,7 +95,100 @@ func intConstantFromTypeSwitchArg(arg values.JavaValue) (int32, bool) {
 	}
 }
 
+func isConstantBootstrapsInvoke(ref values.JavaValue) bool {
+	m, ok := ref.(*values.JavaClassMember)
+	if !ok || m == nil || m.RefKind != RefInvokeStatic {
+		return false
+	}
+	return strings.ReplaceAll(m.Name, "/", ".") == "java.lang.invoke.ConstantBootstraps" &&
+		m.Member == "invoke" &&
+		m.Description == "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;"
+}
+
+func resolveClassDescCondy(arg values.JavaValue, bsms []*BootstrapMethod, parentIdx int) (string, bool) {
+	cv, ok := values.UnpackSoltValue(arg).(*values.CustomValue)
+	if !ok || cv == nil || cv.Flag != "condy_unsupported" || cv.CondyMalformed || cv.CondyDesc != "Ljava/lang/constant/ClassDesc;" {
+		return "", false
+	}
+	idx := int(cv.CondyBSMIndex)
+	if idx < 0 || idx >= len(bsms) || idx == parentIdx || bsms[idx] == nil {
+		return "", false
+	}
+	bsm := bsms[idx]
+	if !isConstantBootstrapsInvoke(bsm.Ref) || len(bsm.Arguments) < 2 {
+		return "", false
+	}
+	target, ok := bsm.Arguments[0].(*values.JavaClassMember)
+	if !ok || target == nil || target.RefKind != RefInvokeStatic || strings.ReplaceAll(target.Name, "/", ".") != "java.lang.constant.ClassDesc" {
+		return "", false
+	}
+	switch {
+	case target.Member == "of" && target.Description == "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;" && len(bsm.Arguments) == 2:
+		name, ok := LiteralStringData(bsm.Arguments[1])
+		if !ok || name == "" {
+			return "", false
+		}
+		return strings.ReplaceAll(name, "/", "."), true
+	case target.Member == "of" && target.Description == "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/constant/ClassDesc;" && len(bsm.Arguments) == 3:
+		pkg, ok1 := LiteralStringData(bsm.Arguments[1])
+		cls, ok2 := LiteralStringData(bsm.Arguments[2])
+		if !ok1 || !ok2 || cls == "" {
+			return "", false
+		}
+		if pkg == "" {
+			return cls, true
+		}
+		return pkg + "." + cls, true
+	case target.Member == "ofDescriptor" && target.Description == "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;" && len(bsm.Arguments) == 2:
+		desc, ok := LiteralStringData(bsm.Arguments[1])
+		if !ok || !strings.HasPrefix(desc, "L") || !strings.HasSuffix(desc, ";") || len(desc) <= 2 {
+			return "", false
+		}
+		return strings.ReplaceAll(desc[1:len(desc)-1], "/", "."), true
+	default:
+		return "", false
+	}
+}
+
+func resolveEnumDescCondy(arg values.JavaValue, bsms []*BootstrapMethod) (string, string, bool) {
+	if len(bsms) == 0 {
+		return "", "", false
+	}
+	cv, ok := values.UnpackSoltValue(arg).(*values.CustomValue)
+	if !ok || cv == nil || cv.Flag != "condy_unsupported" || cv.CondyMalformed || cv.CondyDesc != "Ljava/lang/Enum$EnumDesc;" {
+		return "", "", false
+	}
+	idx := int(cv.CondyBSMIndex)
+	if idx < 0 || idx >= len(bsms) || bsms[idx] == nil {
+		return "", "", false
+	}
+	bsm := bsms[idx]
+	if !isConstantBootstrapsInvoke(bsm.Ref) || len(bsm.Arguments) != 3 {
+		return "", "", false
+	}
+	target, ok := bsm.Arguments[0].(*values.JavaClassMember)
+	if !ok || target == nil || target.RefKind != RefInvokeStatic ||
+		strings.ReplaceAll(target.Name, "/", ".") != "java.lang.Enum$EnumDesc" ||
+		target.Member != "of" ||
+		target.Description != "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;" {
+		return "", "", false
+	}
+	owner, ok := resolveClassDescCondy(bsm.Arguments[1], bsms, idx)
+	if !ok || owner == "" {
+		return "", "", false
+	}
+	constName, ok := LiteralStringData(bsm.Arguments[2])
+	if !ok || !class_context.PreservesJava8Identifier(constName) {
+		return "", "", false
+	}
+	return owner, constName, true
+}
+
 func ParseTypeSwitchLabels(staticArgs []values.JavaValue) ([]TypeSwitchLabel, error) {
+	return ParseTypeSwitchLabelsWithBootstraps(staticArgs, nil)
+}
+
+func ParseTypeSwitchLabelsWithBootstraps(staticArgs []values.JavaValue, bsms []*BootstrapMethod) ([]TypeSwitchLabel, error) {
 	out := make([]TypeSwitchLabel, 0, len(staticArgs))
 	for i, arg := range staticArgs {
 		if arg == nil || arg == values.JavaNull || values.IsNullLiteral(arg) {
@@ -109,7 +207,11 @@ func ParseTypeSwitchLabels(staticArgs []values.JavaValue) ([]TypeSwitchLabel, er
 			out = append(out, TypeSwitchLabel{HasIntConst: true, IntConst: n})
 			continue
 		}
-		return nil, fmt.Errorf("typeSwitch label %d is not a Class, String, Integer, or null", i)
+		if owner, constName, ok := resolveEnumDescCondy(arg, bsms); ok {
+			out = append(out, TypeSwitchLabel{EnumOwner: owner, Constant: constName, QualifiedEnum: true})
+			continue
+		}
+		return nil, fmt.Errorf("typeSwitch label %d is not a Class, String, Integer, EnumDesc, or null", i)
 	}
 	return out, nil
 }
@@ -378,7 +480,11 @@ func recoverPatternRegion(d *Decompiler, ops []*OpCode, byOff map[int]*OpCode, i
 			if !known {
 				return out, false
 			}
-			cases = append(cases, patternCase{typeName: lab.Constant, body: body})
+			label := lab.Constant
+			if lab.QualifiedEnum && lab.EnumOwner != "" {
+				label = shortType(d, lab.EnumOwner) + "." + lab.Constant
+			}
+			cases = append(cases, patternCase{typeName: label, body: body})
 			continue
 		}
 		pc := patternCase{typeName: shortType(d, lab.TypeName)}
@@ -504,7 +610,7 @@ func typeSwitchLabelsFromOp(d *Decompiler, op *OpCode) ([]TypeSwitchLabel, bool)
 	if !id.Equal(IdentityTypeSwitch) {
 		return nil, false
 	}
-	labs, err := ParseTypeSwitchLabels(bsm.Arguments)
+	labs, err := ParseTypeSwitchLabelsWithBootstraps(bsm.Arguments, d.BootstrapMethods)
 	if err != nil {
 		return nil, false
 	}

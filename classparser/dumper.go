@@ -261,8 +261,9 @@ type ClassObjectDumper struct {
 	// enum constant (`CONST { ...body... }`). The standalone single-class entry (Decompile) leaves
 	// this nil, so folding is OFF and per-class output is byte-for-byte unchanged (zero regression by
 	// construction); only the multi-class entry (DecompileWithResolver / jar path) sets it.
-	foldSiblingResolver func(internalName string) ([]byte, bool)
-	parsedJar           *JarFS
+	foldSiblingResolver     func(internalName string) ([]byte, bool)
+	parsedJar               *JarFS
+	parsedJarDirectSiblings bool
 	// Declaration-only inputs are not members of the flattened output family.
 	declarationResolver func(internalName string) ([]byte, bool)
 	// Archive lookup preserves declaration identity without proving nested source layout.
@@ -2748,13 +2749,27 @@ func (c *ClassObjectDumper) buildGenericDeclarationSignatures(platform bool) fun
 		}
 		e := &entry{}
 		cache[internal] = e
+		if (!platform || c.obj == nil || c.obj.GetClassName() != internal) &&
+			c.parsedJar != nil && c.parsedJarDirectSiblings &&
+			c.declarationResolver == nil && c.archiveDeclarationResolver == nil && !c.Work.HasReadLimits() {
+			if cs, ms, hit := c.parsedJar.lookupSiblingGenericSignatures(internal, c.Work); hit {
+				e.classSig = cs
+				e.methodSigs = ms
+				e.ok = true
+				return e.classSig, e.methodSigs, true
+			}
+		}
 		var data []byte
 		var ok bool
+		fromJar := false
 		if platform && c.obj != nil && c.obj.GetClassName() == internal {
 			data, ok = c.obj.Bytes(), true
 		}
 		if !ok && c.foldSiblingResolver != nil {
 			data, ok = c.foldSiblingResolver(internal)
+			if ok {
+				fromJar = true
+			}
 		}
 		// Dependencies supply declarations for source binding, never ownership
 		// of emitted units. A fixed subclass's source formal can depend on a
@@ -2863,9 +2878,18 @@ func (c *ClassObjectDumper) buildGenericDeclarationSignatures(platform bool) fun
 			return classSig, methodSigs, cacheable
 		}
 		if c.parsedJar != nil && c.declarationResolver == nil && c.archiveDeclarationResolver == nil {
-			cs, ms, ok := c.parsedJar.cachedGenericDeclarationSignatures(internal, sObj, c.Work, buildSigs)
+			builtCacheable := true
+			wrappedBuild := func() (string, map[string]string, bool) {
+				cs, ms, cacheable := buildSigs()
+				builtCacheable = cacheable
+				return cs, ms, cacheable
+			}
+			cs, ms, ok := c.parsedJar.cachedGenericDeclarationSignatures(internal, sObj, c.Work, wrappedBuild)
 			if !ok {
 				return "", nil, false
+			}
+			if fromJar && builtCacheable && c.parsedJarDirectSiblings && !c.Work.HasReadLimits() {
+				c.parsedJar.storeSiblingGenericSignatures(internal, cs, ms, c.Work)
 			}
 			e.classSig = cs
 			e.methodSigs = ms
@@ -4323,11 +4347,22 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	}
 	// Bring the method's own type-variable names into scope for the duration of this method's render
 	// so renderers (e.g. typeVarReturnCast) recognize them like class-level ones, then restore the
-	// class-scope set afterward so they never leak into sibling members.
-	if len(methodTypeParamNames) > 0 && c.FuncCtx != nil {
+	// class-scope set afterward so they never leak into sibling members. A non-lambda static method
+	// (including <clinit>) cannot reference the enclosing class's non-static type parameters (JLS 6.5.5).
+	staticNonLambda := method.AccessFlags&StaticFlag != 0 && !isLambda
+	if c.FuncCtx != nil && (len(methodTypeParamNames) > 0 || staticNonLambda) {
 		savedTypeParams := c.FuncCtx.TypeParams
-		c.FuncCtx.TypeParams = append(slices.Clone(savedTypeParams), methodTypeParamNames...)
-		defer func() { c.FuncCtx.TypeParams = savedTypeParams }()
+		savedClassTypeParams := c.FuncCtx.ClassTypeParams
+		if staticNonLambda {
+			c.FuncCtx.TypeParams = slices.Clone(methodTypeParamNames)
+			c.FuncCtx.ClassTypeParams = nil
+		} else {
+			c.FuncCtx.TypeParams = append(slices.Clone(savedTypeParams), methodTypeParamNames...)
+		}
+		defer func() {
+			c.FuncCtx.TypeParams = savedTypeParams
+			c.FuncCtx.ClassTypeParams = savedClassTypeParams
+		}()
 	}
 	// Record the current method's raw generic Signature so renderers can recover a receiver whose static
 	// type is a bare method-scope type variable with a parameterized bound (`C var1` where

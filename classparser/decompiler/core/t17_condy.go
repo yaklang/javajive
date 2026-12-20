@@ -27,6 +27,10 @@ func NewCondyValue(name, desc string, bsm uint16, malformed bool, reason string)
 		return types.NewJavaClass("java.lang.Object")
 	})
 	cv.Flag = flag
+	cv.CondyName = name
+	cv.CondyDesc = desc
+	cv.CondyBSMIndex = bsm
+	cv.CondyMalformed = malformed
 	return cv
 }
 

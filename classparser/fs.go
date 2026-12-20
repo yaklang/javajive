@@ -58,6 +58,15 @@ type JarFS struct {
 	parsedOrder               []string
 	parsedClockHand           int
 	parsedHashOrder           []parsedHashRecord
+	rawClassMu                sync.RWMutex
+	rawClasses                map[string]*jarRawClassEntry
+	rawOrder                  []string
+	rawClassBytes             int64
+	rawClockHand              int
+	siblingMetaMu             sync.RWMutex
+	siblingMeta               map[string]*jarSiblingMetaEntry
+	siblingMetaOrder          []string
+	siblingMetaClockHand      int
 	*filesys.ZipFS
 	jarCache               *utils.SafeMapWithKey[string, *filesys.UnifiedFS]
 	recursiveParse         bool // 是否递归解析嵌套的jar文件，默认为true
@@ -332,6 +341,7 @@ func (z *JarFS) dumpParsedArchiveClass(name string, data []byte, cf *ClassObject
 	}
 	d.foldSiblingResolver = z.enumSiblingResolver()
 	d.parsedJar = z
+	d.parsedJarDirectSiblings = true
 	if root, known := desugaredArchiveRoot(name, cf.GetClassName()); known && root != "" {
 		d.archiveDeclarationResolver = z.desugaredRootResolver(root)
 	}
@@ -721,6 +731,19 @@ func (z *JarFS) Close() error {
 	z.parsedClockHand = 0
 	z.parsedHashOrder = nil
 	z.parsedClassMu.Unlock()
+
+	z.rawClassMu.Lock()
+	z.rawClasses = nil
+	z.rawOrder = nil
+	z.rawClassBytes = 0
+	z.rawClockHand = 0
+	z.rawClassMu.Unlock()
+
+	z.siblingMetaMu.Lock()
+	z.siblingMeta = nil
+	z.siblingMetaOrder = nil
+	z.siblingMetaClockHand = 0
+	z.siblingMetaMu.Unlock()
 
 	z.nativeMembersMu.Lock()
 	z.nativeMembersCache = nil
