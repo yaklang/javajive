@@ -570,12 +570,26 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		jumpOnly := switchJumpOnlyTargets(node, caseMap)
 		var best *core.Node
 		bestCnt := 0
+		defTarget := caseMap.GetMust(switchLabel{Default: true})
 		caseMap.ForEach(func(k switchLabel, cand *core.Node) bool {
 			if cand == nil {
 				return true
 			}
 			c := countOtherCasesExitingTo(manager, node, cand, caseStarts)
-			if (c >= 2 || (c == 1 && jumpOnly[cand])) && c > bestCnt {
+			isJumpOnly := jumpOnly[cand]
+			if !isJumpOnly && k.Default && cand == defTarget && node.SwitchJumpOnlyDefault &&
+				!cand.IsCatchStart && !cand.IsCircle && manager.ownsNode(node, cand) {
+				allJump := true
+				caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
+					if tgt == cand && !lbl.Default && !node.SwitchJumpOnlyCases[int(lbl.Value)] {
+						allJump = false
+						return false
+					}
+					return true
+				})
+				isJumpOnly = allJump
+			}
+			if (c >= 2 || (c == 1 && isJumpOnly)) && c > bestCnt {
 				best = cand
 				bestCnt = c
 			}

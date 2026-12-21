@@ -40,15 +40,22 @@ func (f *RefMember) sourceFieldReceiver(ctx *class_context.ClassContext) JavaVal
 	}
 	widen := func(a, b string) bool { return callbinding.Assignable("L"+a+";", "L"+b+";", ctx.InvocationMetadata) }
 	cast, known := fieldbinding.Selection(ctx.OriginalFieldDeclarations, widen, receiver, owner, w.name, w.descriptor, caller, ctx.Work)
-	if (!known || cast == "") && ctx.RetainUnprovedSource && owner == caller && receiver != owner && widen(receiver, owner) {
-		// JLS 6.6.1 / 8.2: a private field declared in `owner` is not inherited by
-		// a subclass `receiver`, so even inside `owner` accessing `sub.privField`
-		// requires qualifying through `((Owner)(sub)).privField`.
-		if decl, ok := ctx.OriginalFieldDeclarations(owner); ok && decl.Name == owner {
-			for _, fld := range decl.Fields {
-				if fld.Name == w.name && fld.Descriptor == w.descriptor && fld.Access&2 != 0 && fld.Access&8 == 0 {
-					cast, known = owner, true
-					break
+	if (!known || cast == "") && ctx.RetainUnprovedSource && receiver != owner && widen(receiver, owner) {
+		sameClass := owner == caller
+		crossPkgSameCallerPkg := internalPackage(owner) == internalPackage(caller) && internalPackage(receiver) != internalPackage(owner)
+		if sameClass || crossPkgSameCallerPkg {
+			// JLS 6.6.1 / 8.2: a private field declared in `owner` is not inherited by
+			// a subclass `receiver`, and a package-private field declared in `owner` is
+			// not inherited by a subclass `receiver` in a different package. Accessing
+			// either from an authorized caller requires qualifying through `((Owner)(sub)).field`.
+			if decl, ok := ctx.OriginalFieldDeclarations(owner); ok && decl.Name == owner {
+				for _, fld := range decl.Fields {
+					if fld.Name == w.name && fld.Descriptor == w.descriptor && fld.Access&8 == 0 {
+						if (sameClass && fld.Access&2 != 0) || (crossPkgSameCallerPkg && fld.Access&7 == 0) {
+							cast, known = owner, true
+							break
+						}
+					}
 				}
 			}
 		}
@@ -57,6 +64,13 @@ func (f *RefMember) sourceFieldReceiver(ctx *class_context.ClassContext) JavaVal
 		return nil
 	}
 	return &CastExpression{Value: f.Object, TargetType: types.NewJavaClass(strings.ReplaceAll(cast, "/", ".")), Binding: true}
+}
+
+func internalPackage(internalName string) string {
+	if i := strings.LastIndexByte(internalName, '/'); i >= 0 {
+		return internalName[:i]
+	}
+	return ""
 }
 
 // CanCastObjectReceiver reports whether widening this field receiver to java.lang.Object

@@ -377,8 +377,21 @@ func t18ConversionIsInert(v values.JavaValue) bool {
 	if v == nil || v.Type() == nil || v.Type().IsArray() {
 		return false
 	}
-	p, ok := v.Type().RawType().(*types.JavaPrimer)
-	return ok && p != nil && p.Name != types.JavaString && p.Name != types.JavaVoid
+	if p, ok := v.Type().RawType().(*types.JavaPrimer); ok && p != nil {
+		return p.Name != types.JavaString && p.Name != types.JavaVoid
+	}
+	// The eight java.lang primitive wrapper classes are final, immutable, and
+	// convert via pure non-throwing toString() (with null -> "null"), so
+	// converting them eagerly vs at StringConcatFactory has no observable effect.
+	if jc, ok := v.Type().RawType().(*types.JavaClass); ok && jc != nil {
+		switch jc.Name {
+		case "java.lang.Boolean", "java.lang.Byte", "java.lang.Short",
+			"java.lang.Character", "java.lang.Integer", "java.lang.Long",
+			"java.lang.Float", "java.lang.Double":
+			return true
+		}
+	}
+	return false
 }
 
 func t18NeedsStringSeed(first values.JavaValue, firstRendered string) bool {

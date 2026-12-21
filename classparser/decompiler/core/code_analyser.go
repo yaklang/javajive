@@ -4839,6 +4839,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			if opcode.SwitchDefaultIndex >= 0 && opcode.SwitchDefaultIndex < len(node.Next) {
 				node.SwitchDefault = node.Next[opcode.SwitchDefaultIndex]
 			}
+			if opcode.SwitchDefaultIndex >= 0 && opcode.SwitchDefaultIndex < len(opcode.Target) {
+				entry := opcode.Target[opcode.SwitchDefaultIndex]
+				if entry != nil && entry.Instr != nil && (entry.Instr.OpCode == OP_GOTO || entry.Instr.OpCode == OP_GOTO_W) {
+					node.SwitchJumpOnlyDefault = true
+				}
+			}
 		}
 
 		// Pin the condition's true-branch by node identity at build time. A two-way conditional jump

@@ -23,7 +23,7 @@ type LoopStatement struct {
 // otherwise an already processed inner loop hides the pending enclosing loop.
 func loopOwnsRewriteNode(manager *RewriteManager, loop, node *core.Node) bool {
 	return loopOwnsRewriteNodeWith(manager, loop, node, func(dominator, dominated *core.Node) bool {
-		return utils.IsDominate(manager.DominatorMap, dominator, dominated)
+		return manager.ownsNode(dominator, dominated)
 	})
 }
 
@@ -157,7 +157,7 @@ func outermostEnclosingLoopWithExit(manager *RewriteManager, preWhileNodes []*co
 		if preWhileNodeEnds[m] != exitNode {
 			continue
 		}
-		if best == nil || utils.IsDominate(manager.DominatorMap, m, best) {
+		if best == nil || manager.ownsNode(m, best) {
 			best = m
 		}
 	}
@@ -210,7 +210,7 @@ func convertSplitContinueToLatch(manager *RewriteManager, circleNode *core.Node)
 		if len(latch.Next) != 1 || latch.Next[0] != circleNode {
 			continue
 		}
-		if !utils.IsDominate(manager.DominatorMap, circleNode, latch) {
+		if !manager.ownsNode(circleNode, latch) {
 			continue
 		}
 		var jumpPreds, fallPreds []*core.Node
@@ -219,7 +219,7 @@ func convertSplitContinueToLatch(manager *RewriteManager, circleNode *core.Node)
 				continue
 			}
 			// A predecessor outside the loop body cannot be a body-level continue; keep it intact.
-			if !utils.IsDominate(manager.DominatorMap, circleNode, p) {
+			if !manager.ownsNode(circleNode, p) {
 				fallPreds = append(fallPreds, p)
 				continue
 			}
@@ -257,10 +257,10 @@ func convertSplitContinueToLatch(manager *RewriteManager, circleNode *core.Node)
 // loop's header (that edge is a continue, not an exit).
 func structuredIfOwesLoopBreak(manager *RewriteManager, circleNode, node, loopEnd *core.Node) bool {
 	if manager == nil || loopEnd == nil || node == circleNode || loopEnd.IsCatchStart ||
-		!utils.IsDominate(manager.DominatorMap, circleNode, node) || !slices.Contains(node.Next, loopEnd) || encodedJumpTo(node, loopEnd) {
+		!manager.ownsNode(circleNode, node) || !slices.Contains(node.Next, loopEnd) || encodedJumpTo(node, loopEnd) {
 		return false
 	}
-	if slices.Contains(manager.WhileNode, loopEnd) && utils.IsDominate(manager.DominatorMap, loopEnd, circleNode) {
+	if slices.Contains(manager.WhileNode, loopEnd) && manager.ownsNode(loopEnd, circleNode) {
 		return false
 	}
 	for _, other := range node.Next {
@@ -287,7 +287,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 	loopEnd := manager.searchLoopEnd(circleNode, circleNode.Next[0], manager.LoopRegionReducible)
 
 	preWhileNodes := utils.NodeFilter(manager.WhileNode, func(node *core.Node) bool {
-		return utils.IsDominate(manager.DominatorMap, node, circleNode)
+		return manager.ownsNode(node, circleNode)
 	})
 	preWhileNodeEnds := map[*core.Node]*core.Node{}
 	for _, n := range preWhileNodes {
@@ -301,7 +301,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 			manager.qualifyLoopTransfer(node, circleNode)
 			return nil, nil
 		}
-		if !utils.IsDominate(manager.DominatorMap, circleNode, node) {
+		if !manager.ownsNode(circleNode, node) {
 			return nil, nil
 		}
 		// A structured if is already a closed region: its arms carry their own
@@ -318,7 +318,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 				if encodedJumpTo(node, next) || next == circleNode || next == loopEnd {
 					continue
 				}
-				if utils.IsDominate(manager.DominatorMap, circleNode, next) {
+				if manager.ownsNode(circleNode, next) {
 					nextList = append(nextList, next)
 				}
 			}
@@ -348,7 +348,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 				// Keep the exceptional entry edge intact, but a handler entered
 				// only from inside this loop still owns normal break/continue
 				// edges. Materialize those before a catch/if consumes its body.
-				if utils.IsDominate(manager.DominatorMap, circleNode, next) {
+				if manager.ownsNode(circleNode, next) {
 					nextList = append(nextList, next)
 				}
 				continue
@@ -383,7 +383,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 			// do-while node itself. Skip the plain-break branch here so the labeled-continue handling below
 			// (the matched-while-node path) runs and emits `continue LOOP_n` instead of a bare `break`.
 			nextIsEnclosingLoopHeader := slices.Contains(manager.WhileNode, next) &&
-				utils.IsDominate(manager.DominatorMap, next, circleNode)
+				manager.ownsNode(next, circleNode)
 			if loopEnd != nil && (next == loopEnd && node != circleNode) && !nextIsEnclosingLoopHeader {
 				// Shared-exit nested loops: this loop's computed exit (loopEnd) can coincide with an
 				// ENCLOSING loop's exit. javac compiles `do { ... while(inner) ... } while(outer)` where the
@@ -413,8 +413,8 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 				// when the exiting edge belongs to a switch nested in this loop.
 				breakLabel := ""
 				for _, sw := range manager.SwitchNode {
-					if utils.IsDominate(manager.DominatorMap, circleNode, sw) &&
-						(sw == node || utils.IsDominate(manager.DominatorMap, sw, node)) {
+					if manager.ownsNode(circleNode, sw) &&
+						(sw == node || manager.ownsNode(sw, node)) {
 						loop := circleNode.Statement.(*statements.DoWhileStatement)
 						if loop.Label == "" {
 							loop.Label = manager.NewLoopLabel()
@@ -442,7 +442,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 					return node == next
 				})
 				if len(matched) > 0 {
-					if utils.IsDominate(manager.DominatorMap, matched[0], circleNode) {
+					if manager.ownsNode(matched[0], circleNode) {
 						loopNode := matched[0].Statement.(*statements.DoWhileStatement)
 						if loopNode.Label == "" {
 							label := manager.NewLoopLabel()
@@ -672,19 +672,19 @@ func (s *RewriteManager) loopBody(loop, start *core.Node, excludePreHeader bool)
 		if body, ok := s.loopCache.bodies[key]; ok {
 			return body
 		}
-		body := circleElementSetInto(loop, start, s.DominatorMap, excludePreHeader, &s.loopScratch)
+		body := circleElementSetWithDomInto(loop, start, s.DominatorMap, s.currentDominateIndex(), excludePreHeader, &s.loopScratch)
 		s.loopCache.bodies[key] = body
 		return body
 	}
 	if s.loopBases == nil {
-		return circleElementSetInto(loop, start, s.DominatorMap, excludePreHeader, &s.loopScratch)
+		return circleElementSetWithDomInto(loop, start, s.DominatorMap, s.currentDominateIndex(), excludePreHeader, &s.loopScratch)
 	}
 	// Protected methods keep the final set uncached because the augmentation
 	// mutates ProtectedEnd, but the topology-only base body is immutable and
 	// can be reused across rewrite steps.
 	entry, ok := s.loopBases[key]
 	if !ok {
-		body := circleBaseBodyInto(loop, start, s.DominatorMap, excludePreHeader, &s.loopScratch)
+		body := circleBaseBodyWithDomInto(loop, start, s.DominatorMap, s.currentDominateIndex(), excludePreHeader, &s.loopScratch)
 		entry = loopBaseEntry{body: body, protected: loopBodyHasProtectedRetry(body)}
 		s.loopBases[key] = entry
 	}
@@ -695,7 +695,7 @@ func (s *RewriteManager) loopBody(loop, start *core.Node, excludePreHeader bool)
 // DominatorMap. Topology refreshes invalidate it; callers must therefore not
 // retain it across refreshDominatorsShared.
 func (s *RewriteManager) currentDominateIndex() *utils.DominateIndex {
-	if s == nil || s.DominatorMap == nil {
+	if s == nil || s.DominatorMap == nil || s.domMapVersion == 0 {
 		return nil
 	}
 	if s.domIndex == nil {
@@ -863,13 +863,21 @@ func (s *loopElementScratch) reset() {
 
 // circleElementSetInto is circleElementSet with optional reused scratch storage.
 func circleElementSetInto(circleNode *core.Node, loopStart *core.Node, domTree map[*core.Node][]*core.Node, excludePreHeader bool, scratch *loopElementScratch) *utils2.Set[*core.Node] {
-	return augmentCircleBody(circleBaseBodyInto(circleNode, loopStart, domTree, excludePreHeader, scratch), circleNode)
+	return circleElementSetWithDomInto(circleNode, loopStart, domTree, nil, excludePreHeader, scratch)
+}
+
+func circleElementSetWithDomInto(circleNode *core.Node, loopStart *core.Node, domTree map[*core.Node][]*core.Node, domIndex *utils.DominateIndex, excludePreHeader bool, scratch *loopElementScratch) *utils2.Set[*core.Node] {
+	return augmentCircleBody(circleBaseBodyWithDomInto(circleNode, loopStart, domTree, domIndex, excludePreHeader, scratch), circleNode)
 }
 
 // circleBaseBodyInto builds the loop body from topology alone. Protected-retry
 // boundaries are applied separately so this result can be cached and shared:
 // only the augmentation mutates ProtectedEnd.
 func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map[*core.Node][]*core.Node, excludePreHeader bool, scratch *loopElementScratch) *utils2.Set[*core.Node] {
+	return circleBaseBodyWithDomInto(circleNode, loopStart, domTree, nil, excludePreHeader, scratch)
+}
+
+func circleBaseBodyWithDomInto(circleNode *core.Node, loopStart *core.Node, domTree map[*core.Node][]*core.Node, domIndex *utils.DominateIndex, excludePreHeader bool, scratch *loopElementScratch) *utils2.Set[*core.Node] {
 	if scratch == nil {
 		scratch = &loopElementScratch{}
 	}
@@ -978,6 +986,12 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 		_, ok := strictDominatorsOfHeader[candidate]
 		return ok
 	}
+	dominates := func(a, b *core.Node) bool {
+		if domIndex != nil {
+			return domIndex.IsDominate(a, b)
+		}
+		return utils.IsDominate(domTree, a, b)
+	}
 	for index, node := range sc.nodes {
 		if index == circleIndex {
 			continue
@@ -985,7 +999,7 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 		if !slices.Contains(loopReachabilitySuccessors(node), circleNode) {
 			continue
 		}
-		if excludePreHeader && !utils.IsDominate(domTree, circleNode, node) {
+		if excludePreHeader && !dominates(circleNode, node) {
 			// Drop forward pre-header entry edges. The caller only sets excludePreHeader for a
 			// method whose ORIGINAL CFG is reducible (see RewriteManager.LoopRegionReducible), so a
 			// forward, non-dominated predecessor is a genuine pre-header rather than an alternate
@@ -995,7 +1009,7 @@ func circleBaseBodyInto(circleNode *core.Node, loopStart *core.Node, domTree map
 			// reachability leaks through the pre-header into an outer loop.
 			continue
 		}
-		if domTree != nil && !excludePreHeader && !utils.IsDominate(domTree, circleNode, node) && isStrictDominator(node) {
+		if domTree != nil && !excludePreHeader && !dominates(circleNode, node) && isStrictDominator(node) {
 			continue
 		}
 		if !visited[index] {
@@ -1450,10 +1464,11 @@ func isReducibleCFG(root *core.Node, domTree map[*core.Node][]*core.Node) bool {
 	})
 	// forward = every edge except back edges (head dominates tail; this also covers self loops because a
 	// node always dominates itself).
+	domIndex := utils.NewDominateIndex(domTree)
 	forward := map[*core.Node][]*core.Node{}
 	for _, m := range allNodes {
 		for _, s := range m.Next {
-			if utils.IsDominate(domTree, s, m) {
+			if domIndex.IsDominate(s, m) {
 				continue
 			}
 			forward[m] = append(forward[m], s)
@@ -1769,7 +1784,7 @@ func protectedTryLoopHeader(manager *RewriteManager, node *core.Node) (*core.Nod
 	}
 	var backedges []*core.Node
 	for _, source := range node.Source {
-		if utils.IsDominate(manager.DominatorMap, node, source) {
+		if manager.ownsNode(node, source) {
 			backedges = append(backedges, source)
 		}
 	}
@@ -1798,7 +1813,7 @@ func (manager *RewriteManager) recordLoopTransfer(node, target *core.Node, kind 
 		// enclosing-header transfer keeps that exact destination even when
 		// a preceding inner loop also dominates its continuation.
 		for _, inner := range manager.WhileNode {
-			if inner != target && utils.IsDominate(manager.DominatorMap, target, inner) && utils.IsDominate(manager.DominatorMap, inner, sources[0]) {
+			if inner != target && manager.ownsNode(target, inner) && manager.ownsNode(inner, sources[0]) {
 				manager.qualifyTargetTransfer(node, target, kind)
 				break
 			}
@@ -1808,7 +1823,7 @@ func (manager *RewriteManager) recordLoopTransfer(node, target *core.Node, kind 
 }
 func (manager *RewriteManager) qualifyLoopTransfer(node, current *core.Node) {
 	transfer, ok := manager.loopTransfers[node]
-	if !ok || transfer.target == current || !utils.IsDominate(manager.DominatorMap, transfer.target, current) || !utils.IsDominate(manager.DominatorMap, current, node) {
+	if !ok || transfer.target == current || !manager.ownsNode(transfer.target, current) || !manager.ownsNode(current, node) {
 		return
 	}
 	manager.qualifyTargetTransfer(node, transfer.target, transfer.kind)

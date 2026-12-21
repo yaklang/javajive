@@ -311,7 +311,7 @@ func splitSharedFallthroughExpression(manager *RewriteManager, condition *core.N
 			!sharedExpressionOtherArmBypassesTarget(continuation, target, target.Next[0]) || target.HideNext != nil || target.IsTryCatch ||
 			target.IsCatchStart || target.IsCircle || target.IsInCircle || target.LoopBreak ||
 			len(target.EncodedJumps) != 0 || encodedJumpTo(condition, target) ||
-			utils2.IsDominate(manager.DominatorMap, condition, target) ||
+			manager.ownsNode(condition, target) ||
 			isUnstructuredSwitchCaseEntry(manager, target) ||
 			!sameProtectedMembership(manager.RootNode, condition, target) {
 			continue
@@ -434,8 +434,8 @@ func splitSharedTerminalLeaves(manager *RewriteManager, condition *core.Node) {
 		if terminalCopy == nil || len(target.Source) < 2 || target.HideNext != nil ||
 			target.IsTryCatch || target.IsCatchStart || target.IsCircle || target.IsInCircle ||
 			len(target.EncodedJumps) != 0 || encodedJumpTo(from, target) ||
-			utils2.IsDominate(manager.DominatorMap, condition, target) ||
-			(nestedArm && utils2.IsDominate(manager.DominatorMap, from, target)) {
+			manager.ownsNode(condition, target) ||
+			(nestedArm && manager.ownsNode(from, target)) {
 			return false
 		}
 		for _, next := range target.Next {
@@ -478,7 +478,7 @@ func splitSharedTerminalLeaves(manager *RewriteManager, condition *core.Node) {
 		if armStart == nil || armStart == allowedTarget {
 			return true
 		}
-		if !utils2.IsDominate(manager.DominatorMap, condition, armStart) {
+		if !manager.ownsNode(condition, armStart) {
 			return false
 		}
 		seen := map[*core.Node]bool{condition: true}
@@ -529,7 +529,7 @@ func splitSharedTerminalLeaves(manager *RewriteManager, condition *core.Node) {
 		// A branch target with multiple predecessors — such as a merge
 		// continuation also reached from the opposite arm — belongs after the
 		// `if`, not inside this arm, so its outgoing edges must stay untouched.
-		if armStart == nil || len(armStart.Source) != 1 || armStart.Source[0] != condition || !utils2.IsDominate(manager.DominatorMap, condition, armStart) {
+		if armStart == nil || len(armStart.Source) != 1 || armStart.Source[0] != condition || !manager.ownsNode(condition, armStart) {
 			return
 		}
 		visited := map[*core.Node]bool{condition: true}
@@ -604,7 +604,7 @@ func inRawTryUnprotectedTail(manager *RewriteManager, node *core.Node) bool {
 				break
 			}
 		}
-		if !hasCatchAll || !utils2.IsDominate(manager.DominatorMap, owner, node) {
+		if !hasCatchAll || !manager.ownsNode(owner, node) {
 			continue
 		}
 		if !owner.HasProtectedRange || owner.ProtectedStartPC < 0 || owner.ProtectedStartPC >= owner.ProtectedEndPC || owner.ProtectedEndPC > 65536 || len(owner.SharedProtectedRanges) > 512 {

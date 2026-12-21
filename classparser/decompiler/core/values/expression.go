@@ -2929,7 +2929,7 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 	if sig != "" {
 		return f.methodParamIsTypeVar(sig, classSig, i, funcCtx)
 	}
-	if f.IsStatic || f.FunctionName == "<init>" {
+	if f.FunctionName == "<init>" {
 		return false
 	}
 	// If the class itself declares this exact descriptor without a generic Signature,
@@ -2940,11 +2940,9 @@ func (f *FunctionCallExpression) calleeParamIsErasedTypeVar(i int, funcCtx *clas
 	return f.inheritedCalleeParamIsErasedTypeVar(internal, classSig, i, funcCtx)
 }
 
-// inheritedCalleeParamIsErasedTypeVar walks superclasses and superinterfaces of
-// a jar-internal callee (in RetainUnprovedSource mode) to find the declaring
-// generic ancestor of an inherited method whose i-th formal parameter is a type
-// variable (e.g. `Sub extends Base<Concrete, E>` calling inherited `Base.m(R)`
-// or `CalculusFieldElement<T>` calling inherited `FieldElement<T>.add(T)`).
+// inheritedCalleeParamIsErasedTypeVar walks superclasses (and superinterfaces for
+// non-static calls) of a jar-internal callee to find the declaring generic ancestor
+// of an inherited method whose i-th formal parameter is a type variable.
 func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startInternal, startClassSig string, i int, funcCtx *class_context.ClassContext) bool {
 	if funcCtx == nil || funcCtx.SiblingClassSig == nil {
 		return false
@@ -2954,6 +2952,12 @@ func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startIntern
 			parent = strings.ReplaceAll(parent, ".", "/")
 			if parent == "" || parent == "java/lang/Object" || visited[parent] {
 				return
+			}
+			// Static methods are inherited along the superclass chain only, never from interfaces.
+			if f.IsStatic && funcCtx.InvocationMetadata != nil {
+				if meta, known := funcCtx.InvocationMetadata(parent); known && meta.IsInterface {
+					return
+				}
 			}
 			visited[parent] = true
 			*queue = append(*queue, parent)
@@ -2965,9 +2969,11 @@ func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startIntern
 					add(raw)
 				}
 			}
-			for _, iface := range ifaces {
-				if raw, ok := types.RawClassFQN(iface); ok {
-					add(raw)
+			if !f.IsStatic {
+				for _, iface := range ifaces {
+					if raw, ok := types.RawClassFQN(iface); ok {
+						add(raw)
+					}
 				}
 			}
 		}
@@ -2978,7 +2984,7 @@ func (f *FunctionCallExpression) inheritedCalleeParamIsErasedTypeVar(startIntern
 				}
 			}
 		}
-		if funcCtx.SiblingSuperTypes != nil {
+		if !f.IsStatic && funcCtx.SiblingSuperTypes != nil {
 			parents, _ := funcCtx.SiblingSuperTypes(curInternal)
 			for _, parent := range parents {
 				add(parent)
@@ -3039,6 +3045,161 @@ func (f *FunctionCallExpression) methodParamIsTypeVar(sig, classSig string, i in
 	}
 	for _, n := range types.ClassFormalTypeParamNames(classSig) {
 		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// calleeParamReferencesMethodTypeVar reports whether parameter i of the callee's
+// declared (or inherited) generic signature is a parameterized type containing a
+// method type variable (e.g. `Creator<?, R, ?, S>`) while the actual argument is
+// already a proven subtype of the raw formal. Emitting a raw widening cast to the
+// erased descriptor class would strip the argument's inherited type arguments and
+// break javac's type-variable inference for R and S.
+func (f *FunctionCallExpression) calleeParamReferencesMethodTypeVar(i int, actual, expect *types.JavaClass, funcCtx *class_context.ClassContext) bool {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || funcCtx.SiblingClassSig == nil ||
+		actual == nil || expect == nil || f.FunctionName == "<init>" ||
+		!provenOverloadWidening(actual.Name, expect.Name, funcCtx) {
+		return false
+	}
+	sig := f.lookupCalleeGenericMethodSig(funcCtx)
+	if sig == "" {
+		return false
+	}
+	methodFormals := types.MethodFormalTypeParamNames(sig)
+	if len(methodFormals) == 0 {
+		return false
+	}
+	formalSet := make(map[string]bool, len(methodFormals))
+	for _, n := range methodFormals {
+		formalSet[n] = true
+	}
+	_, params, _ := types.ParseMethodSignatureFull(sig, funcCtx)
+	if i < 0 || i >= len(params) || params[i] == nil {
+		return false
+	}
+	if _, isParam := types.AsParameterizedType(params[i]); !isParam {
+		return false
+	}
+	return typeContainsFormal(params[i], formalSet, 0)
+}
+
+func (f *FunctionCallExpression) lookupCalleeGenericMethodSig(funcCtx *class_context.ClassContext) string {
+	if funcCtx == nil || funcCtx.SiblingClassSig == nil || f.ClassName == "" {
+		return ""
+	}
+	descKey := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
+	arityKey := class_context.MethodSigKey(f.FunctionName, len(f.Arguments))
+	start := strings.ReplaceAll(f.ClassName, ".", "/")
+	visited := map[string]bool{start: true}
+	queue := []string{start}
+	for len(queue) > 0 && len(visited) <= 256 {
+		if funcCtx.Work != nil && funcCtx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
+			return ""
+		}
+		cur := queue[0]
+		queue = queue[1:]
+		cs, methods, ok := funcCtx.SiblingClassSig(cur)
+		if ok && methods != nil {
+			if s, declared := methods[descKey]; declared {
+				return s
+			}
+			if s := methods[arityKey]; s != "" {
+				return s
+			}
+		}
+		add := func(parent string) {
+			parent = strings.ReplaceAll(parent, ".", "/")
+			if parent == "" || parent == "java/lang/Object" || visited[parent] {
+				return
+			}
+			if f.IsStatic && funcCtx.InvocationMetadata != nil {
+				if meta, known := funcCtx.InvocationMetadata(parent); known && meta.IsInterface {
+					return
+				}
+			}
+			visited[parent] = true
+			queue = append(queue, parent)
+		}
+		if cs != "" {
+			sup, ifaces := types.ParseClassSignatureSupers(cs)
+			if sup != nil {
+				if raw, rok := types.RawClassFQN(sup); rok {
+					add(raw)
+				}
+			}
+			if !f.IsStatic {
+				for _, iface := range ifaces {
+					if raw, rok := types.RawClassFQN(iface); rok {
+						add(raw)
+					}
+				}
+			}
+		}
+		if funcCtx.InvocationMetadata != nil {
+			if meta, known := funcCtx.InvocationMetadata(cur); known {
+				for _, parent := range meta.Parents {
+					add(parent)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func typeContainsFormal(t types.JavaType, formals map[string]bool, depth int) bool {
+	if t == nil || depth > 16 {
+		return false
+	}
+	if name, ok := types.TypeVariableName(t); ok && formals[name] {
+		return true
+	}
+	if wt, ok := t.(*types.JavaWildcardType); ok && wt != nil {
+		return typeContainsFormal(wt.Bound, formals, depth+1)
+	}
+	if t.IsArray() {
+		return typeContainsFormal(t.ElementType(), formals, depth+1)
+	}
+	if pt, ok := types.AsParameterizedType(t); ok && pt != nil {
+		for _, ta := range pt.TypeArgs {
+			if typeContainsFormal(ta, formals, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	if jc, ok := t.RawType().(*types.JavaClass); ok && jc != nil && formals[jc.Name] {
+		return true
+	}
+	return false
+}
+
+// superCtorArgMatchesSuperTypeArg reports whether a direct `super(...)` call
+// argument already has the exact concrete class bound to a superclass type
+// argument in the subclass's `extends Super<Concrete>` clause (when no competing
+// superclass constructor overload exists). Widening such an argument up to the
+// erased descriptor bound (e.g. `super((JavaFileManager)(var1))` for
+// `ForwardingJavaFileManager<StandardJavaFileManager>`) breaks javac compilation.
+func (f *FunctionCallExpression) superCtorArgMatchesSuperTypeArg(actual, expect *types.JavaClass, funcCtx *class_context.ClassContext) bool {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || funcCtx.ClassSig == "" ||
+		actual == nil || expect == nil || actual.Name == "java.lang.Object" || actual.Name == expect.Name ||
+		f.FunctionName != "<init>" || !f.IsSpecialInvoke || f.ClassName == "" || f.ClassName != funcCtx.SupperClassName {
+		return false
+	}
+	if f.overloadFamilyProof(funcCtx) == overloadCompete {
+		return false
+	}
+	sup, _ := types.ParseClassSignatureSupers(funcCtx.ClassSig)
+	pt, ok := types.AsParameterizedType(sup)
+	if !ok || pt == nil || !sameErasureClassName(pt.RawClassName, f.ClassName) || len(pt.TypeArgs) == 0 {
+		return false
+	}
+	for _, ta := range pt.TypeArgs {
+		if ta == nil || types.IsWildcardType(ta) {
+			continue
+		}
+		if raw, rok := types.RawClassFQN(ta); rok && sameErasureClassName(raw, actual.Name) {
 			return true
 		}
 	}
@@ -4457,6 +4618,8 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			!(!resolvedGeneric && f.unprovenWideningArgCast(arg.Type(), argType, funcCtx)) &&
 			!(!resolvedGeneric && f.unprovenInheritedFormalUpcast(arg, atcClassType, expectClassType, funcCtx)) &&
 			!(!resolvedGeneric && f.calleeParamIsErasedTypeVar(i, funcCtx)) &&
+			!(!resolvedGeneric && f.calleeParamReferencesMethodTypeVar(i, atcClassType, expectClassType, funcCtx)) &&
+			!(!resolvedGeneric && f.superCtorArgMatchesSuperTypeArg(atcClassType, expectClassType, funcCtx)) &&
 			!(!resolvedGeneric && jdkCalleeParamIsErasedTypeVar(f.ClassName, f.FunctionName, i, len(f.Arguments), argType, funcCtx)) &&
 			!classLiteralArgToClassParam(arg, expectClassType, funcCtx) {
 			return f.renderProvenArgumentCast(i, argType.String(funcCtx), arg, funcCtx)
@@ -4819,6 +4982,13 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 	}
 	if f.calleeParamIsErasedTypeVar(i, funcCtx) {
 		return ""
+	}
+	if atcJC, okA := argType.RawType().(*types.JavaClass); okA && atcJC != nil {
+		if paramJC, okP := param.RawType().(*types.JavaClass); okP && paramJC != nil {
+			if f.calleeParamReferencesMethodTypeVar(i, atcJC, paramJC, funcCtx) || f.superCtorArgMatchesSuperTypeArg(atcJC, paramJC, funcCtx) {
+				return ""
+			}
+		}
 	}
 	if jdkCalleeParamIsErasedTypeVar(f.ClassName, f.FunctionName, i, len(f.Arguments), param, funcCtx) {
 		return ""
@@ -5594,9 +5764,78 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		if castCls := f.objectReceiverInvokeCast(funcCtx); castCls != "" {
 			return fmt.Sprintf("((%s)(%s)).%s(%s)", castCls, receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
 		}
+		if castCls := f.crossPackageNonPublicOwnerCast(funcCtx); castCls != "" {
+			return fmt.Sprintf("((%s)(%s)).%s(%s)", castCls, receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
+		}
 
 		return fmt.Sprintf("%s.%s(%s)", receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
 	}
+}
+
+// crossPackageNonPublicOwnerCast recovers a proven widening receiver cast to
+// the bytecode Methodref owner when the caller is in the Methodref owner's own
+// package (making a protected or package-private declaration accessible under
+// JLS 6.6.1/6.6.2) while the receiver's static type is a subclass in a
+// different package (where a protected override or specialized bridge would
+// otherwise make the call inaccessible or inapplicable at source level).
+func (f *FunctionCallExpression) crossPackageNonPublicOwnerCast(funcCtx *class_context.ClassContext) string {
+	if f == nil || funcCtx == nil || !funcCtx.RetainUnprovedSource || funcCtx.InvocationMetadata == nil ||
+		f.IsStatic || f.IsSpecialInvoke || f.Kind != InvokeVirtual ||
+		f.FunctionName == "<init>" || f.ClassName == "" || f.Object == nil {
+		return ""
+	}
+	recvRaw, ok := types.RawClassFQN(f.Object.Type())
+	if !ok || recvRaw == "" || recvRaw == "java.lang.Object" || strings.HasPrefix(recvRaw, "[") {
+		return ""
+	}
+	owner := strings.ReplaceAll(f.ClassName, ".", "/")
+	caller := strings.ReplaceAll(funcCtx.ClassName, ".", "/")
+	receiver := strings.ReplaceAll(recvRaw, ".", "/")
+	if receiver == owner || owner == "java/lang/Object" || strings.HasPrefix(owner, "[") {
+		return ""
+	}
+	ownerPkg := internalPackage(owner)
+	if ownerPkg != internalPackage(caller) || internalPackage(receiver) == ownerPkg {
+		return ""
+	}
+	if !callbinding.Assignable("L"+receiver+";", "L"+owner+";", funcCtx.InvocationMetadata) {
+		return ""
+	}
+	// Walk owner and its same-package superclasses to verify the bytecode-selected
+	// method is non-public and non-private (protected or package-private).
+	visited := map[string]bool{owner: true}
+	queue := []string{owner}
+	nonPublic := false
+	for steps := 0; len(queue) > 0 && steps < 32 && !nonPublic; steps++ {
+		cur := queue[0]
+		queue = queue[1:]
+		meta, known := funcCtx.InvocationMetadata(cur)
+		if !known {
+			continue
+		}
+		for _, m := range meta.Methods {
+			if m.Name == f.FunctionName && m.Desc == f.Descriptor && !m.Static {
+				if m.AccessFlagsKnown && m.AccessFlags&1 == 0 && m.AccessFlags&2 == 0 {
+					nonPublic = true
+				}
+				break
+			}
+		}
+		if nonPublic {
+			break
+		}
+		for _, p := range meta.Parents {
+			if p == "" || p == "java/lang/Object" || visited[p] || internalPackage(p) != ownerPkg {
+				continue
+			}
+			visited[p] = true
+			queue = append(queue, p)
+		}
+	}
+	if !nonPublic {
+		return ""
+	}
+	return funcCtx.ShortTypeName(f.ClassName)
 }
 
 // CanCastObjectReceiver reports whether widening this call's receiver to java.lang.Object

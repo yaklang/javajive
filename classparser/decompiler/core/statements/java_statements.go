@@ -2844,6 +2844,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 				}
 			}
 		}
+		rhsVal = rawTargetFunctionalTernary(funcCtx, declType, rhsVal)
 		rhsStr = rhsVal.String(funcCtx)
 		if cast, bridge := genericTargetCast(funcCtx, declType, rhsVal); cast != "" {
 			return fmt.Sprintf("%s %s = %s", declType.String(funcCtx), a.LeftValue.String(funcCtx), renderGenericTarget(cast, bridge, rhsStr))
@@ -2883,6 +2884,11 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		declType = localDeclType(declType, funcCtx)
 		return declType.String(funcCtx) + " " + assign
 	} else {
+		if bridged := rawTargetFunctionalTernary(funcCtx, targetView, rhsVal); bridged != rhsVal {
+			rhsVal = bridged
+			rhsStr = rhsVal.String(funcCtx)
+			assign = fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), rhsStr)
+		}
 		if cast, bridge := genericTargetCast(funcCtx, targetView, rhsVal); cast != "" {
 			return fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), renderGenericTarget(cast, bridge, rhsStr))
 		}
@@ -2965,6 +2971,50 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		}
 		return assign
 	}
+}
+
+// rawTargetFunctionalTernary gives poly lambda/method-reference arms inside a
+// conditional expression their own instantiated functional-interface cast when
+// the assignment target is a raw functional type (JLS 15.25.3). Without per-arm
+// target casts, javac target-types the conditional to the raw erased SAM
+// (Object parameters) and rejects unbound method references such as Type::m.
+func rawTargetFunctionalTernary(funcCtx *class_context.ClassContext, target types.JavaType, rhs values.JavaValue) values.JavaValue {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || target == nil || rhs == nil {
+		return rhs
+	}
+	if _, isParam := types.AsParameterizedType(target); isParam {
+		return rhs
+	}
+	targetRaw, ok := types.RawClassFQN(target)
+	if !ok || targetRaw == "" || targetRaw == "java.lang.Object" || funcCtx.IsTypeParam(targetRaw) {
+		return rhs
+	}
+	if _, isTernary := values.UnpackSoltValue(rhs).(*values.TernaryExpression); !isTernary {
+		return rhs
+	}
+	found := false
+	var scan func(v values.JavaValue, depth int)
+	scan = func(v values.JavaValue, depth int) {
+		if found || v == nil || depth > 32 {
+			return
+		}
+		switch x := values.UnpackSoltValue(v).(type) {
+		case *values.TernaryExpression:
+			scan(x.TrueValue, depth+1)
+			scan(x.FalseValue, depth+1)
+		case *values.CustomValue:
+			if x != nil && x.Flag == "lambda" && x.Type() != nil {
+				if pt, isPT := types.AsParameterizedType(x.Type()); isPT && pt != nil && pt.RawClassName == targetRaw {
+					found = true
+				}
+			}
+		}
+	}
+	scan(rhs, 0)
+	if !found {
+		return rhs
+	}
+	return values.StandaloneFunctionalArms(rhs)
 }
 
 // objectToConcreteFieldStoreCast emits an unchecked cast to the field's concrete
