@@ -39,9 +39,11 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 		break
 	}
 	var multiSucc *rewriter.MultipleNormalSuccessorsError
+	var fwdErr *rewriter.ForwardRegionStructuringError
+	var stmtCFGErr *rewriter.StatementCFGDispatchError
 	input := decompiler.StructuringInput()
 	if err != nil && decompiler != nil && decompiler.ActiveSSA != nil && decompiler.Work.Err() == nil &&
-		(input != nil && !input.PerSite && input.Normal != nil || input == nil && errors.As(err, &multiSucc)) {
+		(input != nil && !input.PerSite && input.Normal != nil || input == nil && (errors.As(err, &multiSucc) || errors.As(err, &fwdErr) || errors.As(err, &stmtCFGErr))) {
 		if retry, prepErr := decompiler.PreparePerSiteStructuringAttempt(); prepErr == nil {
 			if retrySts, retryErr := parseBytesCodeAttempt(retry); retryErr == nil {
 				*decompiler = *retry

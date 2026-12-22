@@ -1532,7 +1532,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 		var hitExit *forwardRegion
 		for n := start; ; {
 			if n == nil || seen[n] || len(seen) >= 1024 {
-				return fmt.Errorf("forward region did not close")
+				return &ForwardRegionStructuringError{Reason: "forward region did not close"}
 			}
 			if n != start {
 				if hit := pendingByExit[n]; hit != nil {
@@ -1540,11 +1540,11 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 					break
 				}
 				if switchOwner && !manager.ownsNode(original, n) {
-					return fmt.Errorf("switch forward exit crosses a shared continuation at node %d", n.Id)
+					return &ForwardRegionStructuringError{Reason: fmt.Sprintf("switch forward exit crosses a shared continuation at node %d", n.Id)}
 				}
 			}
 			if _, raw := n.Statement.(*statements.ConditionStatement); raw {
-				return fmt.Errorf("forward region contains an unstructured decision")
+				return &ForwardRegionStructuringError{Reason: "forward region contains an unstructured decision"}
 			}
 			seen[n] = true
 			body = append(body, n)
@@ -1573,7 +1573,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 						}
 						continue
 					}
-					return fmt.Errorf("forward region has a foreign transfer")
+					return &ForwardRegionStructuringError{Reason: "forward region has a foreign transfer"}
 				}
 				if hasEncoded && IsEndNode(next) {
 					continue
@@ -1587,7 +1587,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 				break
 			}
 			if len(normal) != 1 {
-				return fmt.Errorf("forward region has %d normal continuations", len(normal))
+				return &ForwardRegionStructuringError{Reason: fmt.Sprintf("forward region has %d normal continuations", len(normal))}
 			}
 			n = normal[0]
 		}
@@ -1614,12 +1614,12 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 					outerTargets = append(outerTargets, hitExit.exit)
 				}
 			} else {
-				return fmt.Errorf("forward region exits form a cycle")
+				return &ForwardRegionStructuringError{Reason: "forward region exits form a cycle"}
 			}
 		} else {
 			src, ok := pickTopologicalSource(pending, outerSeen, nil)
 			if !ok {
-				return fmt.Errorf("forward region exits form a cycle")
+				return &ForwardRegionStructuringError{Reason: "forward region exits form a cycle"}
 			}
 			chosen = src
 		}

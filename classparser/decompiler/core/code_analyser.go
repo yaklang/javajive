@@ -4236,7 +4236,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 				d.inlineUnchangedLambdaLocalOperands(opcode, snap.Value)
 			}
 		}
-		for _, snap := range d.evaluationSnapshots[opcode] {
+		emitSnapshot := func(snap EvaluationSnapshot) {
 			if view, target, known := snap.Ref.OriginalDynamicOperandSourceView(snap.Value); known {
 				// Null's bottom type is separate from the declared capture type. Do not
 				// let NewAssignStatement reset it to String and quote the null keyword.
@@ -4245,6 +4245,18 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			} else {
 				appendNode(statements.NewAssignStatement(snap.Ref, snap.Value, true))
 			}
+		}
+		var postCheckcastSnaps []EvaluationSnapshot
+		var checkcastRef *values.JavaRef
+		if opcode.Instr.OpCode == OP_CHECKCAST && !d.inlineCheckcast[opcode] && len(opcode.stackProduced) == 1 {
+			checkcastRef, _ = UnpackSoltValue(opcode.stackProduced[0]).(*values.JavaRef)
+		}
+		for _, snap := range d.evaluationSnapshots[opcode] {
+			if checkcastRef != nil && UnpackSoltValue(snap.Value) == checkcastRef {
+				postCheckcastSnaps = append(postCheckcastSnaps, snap)
+				continue
+			}
+			emitSnapshot(snap)
 		}
 		switch opcode.Instr.OpCode {
 		case OP_ISTORE, OP_ASTORE, OP_LSTORE, OP_DSTORE, OP_FSTORE, OP_ISTORE_0, OP_ASTORE_0, OP_LSTORE_0, OP_DSTORE_0, OP_FSTORE_0, OP_ISTORE_1, OP_ASTORE_1, OP_LSTORE_1, OP_DSTORE_1, OP_FSTORE_1, OP_ISTORE_2, OP_ASTORE_2, OP_LSTORE_2, OP_DSTORE_2, OP_FSTORE_2, OP_ISTORE_3, OP_ASTORE_3, OP_LSTORE_3, OP_DSTORE_3, OP_FSTORE_3:
@@ -4290,6 +4302,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			// assignment keeps that slot as its left side, folding rewrites the declaration name into
 			// the cast expression itself (`String ((String) x) = ...`). Use the stable ref as LHS.
 			appendNode(statements.NewAssignStatement(leftRef, val, true))
+			if len(postCheckcastSnaps) > 0 {
+				d.disFoldRef = append(d.disFoldRef, leftRef)
+				for _, snap := range postCheckcastSnaps {
+					emitSnapshot(snap)
+				}
+			}
 		case OP_INVOKESTATIC:
 			if len(opcode.stackProduced) == 0 {
 				classInfo := d.GetMethodFromPool(int(Convert2bytesToInt(opcode.Data)))
