@@ -1722,6 +1722,9 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 		if funcCtx.RetainUnprovedSource && isZeroArgStaticGenericBuilderChain(funcCtx, value, p.RawClassName) {
 			return types.NewJavaClass(p.RawClassName).String(funcCtx)
 		}
+		if funcCtx.RetainUnprovedSource && isErasedArrayFactoryFieldStoreChain(funcCtx, value, p) {
+			return types.NewJavaClass(p.RawClassName).String(funcCtx)
+		}
 	}
 	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return ""
@@ -1802,6 +1805,60 @@ func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, val
 		}
 	}
 	return calleeSig != "" && len(types.MethodFormalTypeParamNames(calleeSig)) > 0
+}
+
+// isErasedArrayFactoryFieldStoreChain detects a field assignment of a concrete/type-var
+// parameterized field from a call (or receiver chain) rooted at a static generic
+// array factory such as `Arrays.asList(new Object[n])` or `Arrays.asList((Map.Entry[])...).iterator()`.
+// Because the array element type is erased or raw, javac infers an incompatible
+// invariant parameterization (e.g. List<Object> or Iterator<Map.Entry>); bridging
+// through the field's raw erasure introduces zero runtime checkcast cost.
+// Strictly RetainUnprovedSource.
+func isErasedArrayFactoryFieldStoreChain(funcCtx *class_context.ClassContext, value values.JavaValue, fieldPT *types.JavaParameterizedType) bool {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || value == nil || fieldPT == nil || fieldPT.RawClassName == "" {
+		return false
+	}
+	call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression)
+	if !ok || call == nil {
+		return false
+	}
+	vt := call.Type()
+	if vt == nil {
+		return false
+	}
+	vRaw, okR := types.RawClassFQN(vt)
+	if !okR || !sameDottedClass(vRaw, fieldPT.RawClassName) {
+		return false
+	}
+	cur := call
+	depth := 0
+	for cur != nil && !cur.IsStatic && depth < 16 {
+		if cur.Object == nil {
+			return false
+		}
+		cur, _ = values.UnpackSoltValue(cur.Object).(*values.FunctionCallExpression)
+		depth++
+	}
+	if cur == nil || !cur.IsStatic || len(cur.Arguments) != 1 || cur.Arguments[0] == nil {
+		return false
+	}
+	if !sameDottedClass(cur.ClassName, "java.util.Arrays") || cur.FunctionName != "asList" || cur.Descriptor != "([Ljava/lang/Object;)Ljava/util/List;" {
+		return false
+	}
+	argType := cur.Arguments[0].Type()
+	if argType == nil || !argType.IsArray() {
+		return false
+	}
+	elem := argType.ElementType()
+	if elem == nil {
+		return false
+	}
+	if depth == 0 && len(fieldPT.TypeArgs) == 1 && fieldPT.TypeArgs[0] != nil {
+		if elem.String(funcCtx) == fieldPT.TypeArgs[0].String(funcCtx) {
+			return false
+		}
+	}
+	return true
 }
 
 // wildcardReturnFieldStoreCast compares a call's instantiated wildcard return with the
@@ -3098,8 +3155,20 @@ func wildcardObjectAssignRawBridge(ctx *class_context.ClassContext, left, value 
 }
 
 func genericBoundarySourceType(ctx *class_context.ClassContext, value values.JavaValue) types.JavaType {
-	if call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression); ok {
+	u := values.UnpackSoltValue(value)
+	if call, ok := u.(*values.FunctionCallExpression); ok {
 		return call.SourceInvocationResultType(ctx)
+	}
+	if ctx != nil && ctx.RetainUnprovedSource {
+		switch u.(type) {
+		case *values.JavaClassMember, *values.RefMember:
+			if ft := sameClassFieldGenericType(ctx, u); ft != nil {
+				return ft
+			}
+			if sf := values.SourceFieldType(ctx, u); sf != nil {
+				return sf
+			}
+		}
 	}
 	return value.Type()
 }

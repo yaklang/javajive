@@ -74,9 +74,11 @@ func (f *FunctionCallExpression) planErasedResultChain(ctx *class_context.ClassC
 	// proof and override the functional-feature diagnostic switches.
 
 	strongerFunctionalView := false
-	for i, arg := range f.Arguments {
-		if f.nestedGenericErasureArgCast(i, arg, ctx) != "" {
-			strongerFunctionalView = true
+	if !f.IsStatic || !ctx.RetainUnprovedSource {
+		for i, arg := range f.Arguments {
+			if f.nestedGenericErasureArgCast(i, arg, ctx) != "" {
+				strongerFunctionalView = true
+			}
 		}
 	}
 	ps, ret, err := callbinding.Descriptor(f.Descriptor)

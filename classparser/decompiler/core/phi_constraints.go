@@ -73,9 +73,25 @@ func (d *Decompiler) referenceUseConstraints() map[*values.JavaRef][]types.JavaT
 				add(stack[0], d.FunctionType.ReturnType)
 				if call := polyReturnedCall(stack[0]); call != nil {
 					targets := call.FunctionalReturnArgumentTargets(d.FunctionType.ReturnType, d.FunctionContext)
-					for i, arg := range call.Arguments {
-						if target := targets[i]; target != nil {
-							add(arg, target)
+					allPolyCandidates := len(targets) > 0
+					for idx := range targets {
+						if idx >= len(call.Arguments) || call.Arguments[idx] == nil {
+							allPolyCandidates = false
+							break
+						}
+						u := values.UnpackSoltValue(call.Arguments[idx])
+						if _, isRef := u.(*values.JavaRef); !isRef {
+							if cv, isCV := u.(*values.CustomValue); !isCV || cv == nil || (cv.Flag != "lambda" && !cv.IsMethodRef) {
+								allPolyCandidates = false
+								break
+							}
+						}
+					}
+					if allPolyCandidates {
+						for i, arg := range call.Arguments {
+							if target := targets[i]; target != nil {
+								add(arg, target)
+							}
 						}
 					}
 				}

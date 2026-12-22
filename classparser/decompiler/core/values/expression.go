@@ -1560,6 +1560,25 @@ func retainedSourceValueType(funcCtx *class_context.ClassContext, val JavaValue)
 				return SyntheticBoundErasureTypeVar(funcCtx, x.Value, x.TargetType)
 			}
 		}
+	case *FunctionCallExpression:
+		if x != nil && !x.IsStatic && len(x.Arguments) == 0 && x.Object != nil {
+			if recvRaw, recvArgs := x.receiverParamTypeArgs(funcCtx); recvRaw == "java.util.stream.Collector" && len(recvArgs) == 3 {
+				switch x.FunctionName {
+				case "supplier":
+					if !types.IsWildcardType(recvArgs[1]) {
+						return types.NewParameterizedType("java.util.function.Supplier", []types.JavaType{recvArgs[1]})
+					}
+				case "combiner":
+					if !types.IsWildcardType(recvArgs[1]) {
+						return types.NewParameterizedType("java.util.function.BinaryOperator", []types.JavaType{recvArgs[1]})
+					}
+				case "finisher":
+					if !types.IsWildcardType(recvArgs[1]) && !types.IsWildcardType(recvArgs[2]) {
+						return types.NewParameterizedType("java.util.function.Function", []types.JavaType{recvArgs[1], recvArgs[2]})
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -1970,7 +1989,8 @@ func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *c
 	if f.IsStatic || f.Object == nil {
 		return ""
 	}
-	if f.FunctionName != "add" && f.FunctionName != "offer" {
+	isAddAll := f.FunctionName == "addAll" && funcCtx != nil && funcCtx.RetainUnprovedSource
+	if f.FunctionName != "add" && f.FunctionName != "offer" && !isAddAll {
 		return ""
 	}
 	if len(f.Arguments) != 1 || IsNullLiteral(valueUnwrapSlot(f.Arguments[0])) {
@@ -1980,14 +2000,23 @@ func (f *FunctionCallExpression) collectionAddWildcardReceiverRawCast(funcCtx *c
 		return ""
 	}
 	raw, typeArgs := f.receiverParamTypeArgs(funcCtx)
+	if (raw == "" || len(typeArgs) == 0) && funcCtx != nil && funcCtx.RetainUnprovedSource {
+		if tvRaw, ok := types.RawClassFQN(f.Object.Type()); ok && funcCtx.IsTypeParam(tvRaw) {
+			if boundPT := typeVarParameterizedBound(funcCtx, tvRaw); boundPT != nil {
+				raw, typeArgs = boundPT.RawClassName, boundPT.TypeArgs
+			}
+		}
+	}
 	if !types.IsJDKIterableFamily(raw) || len(typeArgs) != 1 {
 		return ""
 	}
 	if !types.IsWildcardType(typeArgs[0]) {
 		return ""
 	}
-	if _, known := lowerCaptureArgument(funcCtx, typeArgs[0], f.Arguments[0]); known {
-		return ""
+	if !isAddAll {
+		if _, known := lowerCaptureArgument(funcCtx, typeArgs[0], f.Arguments[0]); known {
+			return ""
+		}
 	}
 	return raw
 }
@@ -2337,6 +2366,10 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 			}
 		}
 	}
+	if sig == "" && funcCtx.RetainUnprovedSource && f.Descriptor != "" && funcCtx.InvocationMetadata != nil {
+		_, _, evSig := erasedInvocationDeclaration(funcCtx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
+		sig = evSig
+	}
 	if sig == "" {
 		return nil
 	}
@@ -2468,6 +2501,67 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 				}
 			} else {
 				bound = ap.TypeArgs[pos]
+			}
+		} else if funcCtx.RetainUnprovedSource && !params[j].IsArray() {
+			// A bare method type-variable formal whose declared bound is a
+			// parameterized type mentioning tvName (e.g. `<K, V, M extends Map<K, V>>
+			// void put(M map, K key, V value)`) can bind tvName from an argument
+			// whose type (or caller type-variable upper bound) satisfies that
+			// parameterized bound.
+			if mjc, okM := params[j].RawType().(*types.JavaClass); okM && mjc != nil && slices.Contains(methodTypeParams, mjc.Name) {
+				for _, mBound := range types.DeclaredFormalTypeParamBounds(sig)[mjc.Name] {
+					wp, okWP := types.AsParameterizedType(mBound)
+					if !okWP || wp == nil {
+						continue
+					}
+					pos := -1
+					for k, ta := range wp.TypeArgs {
+						if ta == nil {
+							continue
+						}
+						if jc, okTA := ta.RawType().(*types.JavaClass); okTA && jc != nil && jc.Name == tvName {
+							pos = k
+							break
+						}
+					}
+					if pos < 0 {
+						continue
+					}
+					at := UnpackSoltValue(f.Arguments[j]).Type()
+					if at == nil {
+						continue
+					}
+					ap, okAP := types.AsParameterizedType(at)
+					if !okAP {
+						if ajc, isJC := at.RawType().(*types.JavaClass); isJC && ajc != nil && funcCtx.IsTypeParam(ajc.Name) {
+							if bpt := typeVarParameterizedBound(funcCtx, ajc.Name); bpt != nil {
+								at = types.NewParameterizedType(bpt.RawClassName, bpt.TypeArgs)
+								ap, okAP = bpt, true
+							}
+						}
+					}
+					if !okAP || ap == nil {
+						continue
+					}
+					if !sameErasureClassName(ap.RawClassName, wp.RawClassName) {
+						if funcCtx.InvocationMetadata == nil {
+							continue
+						}
+						wpInternal := strings.ReplaceAll(wp.RawClassName, ".", "/")
+						proj, projected := types.ProjectInstantiatedSupertype(funcCtx, at, wpInternal, funcCtx.InvocationMetadata)
+						if !projected {
+							continue
+						}
+						ap, okAP = types.AsParameterizedType(proj)
+						if !okAP || ap == nil {
+							continue
+						}
+					}
+					if pos < len(ap.TypeArgs) && ap.TypeArgs[pos] != nil {
+						bound = ap.TypeArgs[pos]
+						break
+					}
+				}
 			}
 		}
 		if bound == nil {
@@ -3410,8 +3504,14 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 	target, parameterized := types.AsParameterizedType(formal)
 	if !parameterized {
 		if !mentionsMethodFormal && constructor && ctx.RetainUnprovedSource && f.ClassName == ctx.SupperClassName &&
-			sameErasureClassName(raw, actual.RawClassName) && strings.Contains(source.String(ctx), "?") {
-			return ctx.ShortTypeName(raw)
+			strings.Contains(source.String(ctx), "?") {
+			if sameErasureClassName(raw, actual.RawClassName) {
+				return ctx.ShortTypeName(raw)
+			}
+			if ctx.InvocationMetadata != nil &&
+				callbinding.Assignable(bindingType(source), bindingType(formal), ctx.InvocationMetadata) {
+				return ctx.ShortTypeName(actual.RawClassName)
+			}
 		}
 		return ""
 	}
@@ -3952,12 +4052,16 @@ func (f *FunctionCallExpression) nestedGenericErasureArgCast(i int, arg JavaValu
 	// Parameterized functional formals require the full generic Signature rather
 	// than the scalar cast resolvers above. The same resolver also feeds poly
 	// expression declaration targeting, so rendering and data-flow cannot drift.
+	var allParams []types.JavaType
+	var methodFormals []string
 	if inst := f.resolvedFunctionalFormalType(i, funcCtx); inst != nil {
 		formalType = inst
-	} else if inst := f.functionalFormalForErasure(i, funcCtx); inst != nil {
+	} else if inst, params, formals := f.functionalFormalForErasureWithFormals(i, funcCtx); inst != nil {
 		// An unsolved method variable cannot target a source lambda, but its
 		// nested Signature shape can prove erasure of an existing function.
 		formalType = inst
+		allParams = params
+		methodFormals = formals
 	}
 	formal, ok := types.AsParameterizedType(formalType)
 	if !ok || formal == nil || !sameErasureClassName(actual.RawClassName, formal.RawClassName) {
@@ -3966,7 +4070,7 @@ func (f *FunctionCallExpression) nestedGenericErasureArgCast(i int, arg JavaValu
 	// Only erase when the call site's generic signature proves that details
 	// were lost. A concrete mismatch such as Function<String,List<String>> vs
 	// Function<String,List<Integer>> is not evidence of erased metadata.
-	if !nestedGenericTypeArgumentsLost(actual, formal) && !functionalTypeVariablesErased(actual, formal, funcCtx) {
+	if !nestedGenericTypeArgumentsLost(actual, formal) && !functionalTypeVariablesErased(actual, formal, i, allParams, methodFormals, funcCtx) {
 		return ""
 	}
 	descriptor := f.witnessDescriptorParamType(i)
@@ -4216,7 +4320,7 @@ func sourceDenotableWildcard(wildcard *types.JavaWildcardType, ctx *class_contex
 	return sourceDenotableJavaType(wildcard.Bound, ctx)
 }
 
-func functionalTypeVariablesErased(actual, formal *types.JavaParameterizedType, funcCtx *class_context.ClassContext) bool {
+func functionalTypeVariablesErased(actual, formal *types.JavaParameterizedType, paramIdx int, allParams []types.JavaType, methodFormals []string, funcCtx *class_context.ClassContext) bool {
 	if actual == nil || formal == nil || funcCtx == nil ||
 		(actual.RawClassName != "java.util.function.BiFunction" && actual.RawClassName != "java.util.function.Function") ||
 		len(actual.TypeArgs) != len(formal.TypeArgs) {
@@ -4227,9 +4331,18 @@ func functionalTypeVariablesErased(actual, formal *types.JavaParameterizedType, 
 			continue
 		}
 		if w, ok := formal.TypeArgs[i].(*types.JavaWildcardType); ok && w != nil && w.Bound != nil {
-			if bound, ok := w.Bound.RawType().(*types.JavaClass); ok && bound != nil && slices.Contains(funcCtx.ClassTypeParams, bound.Name) {
+			if bound, ok := w.Bound.RawType().(*types.JavaClass); ok && bound != nil {
 				if erased, ok := sourceArg.RawType().(*types.JavaClass); ok && erased != nil && erased.Name == "java.lang.Object" {
-					return true
+					if slices.Contains(funcCtx.ClassTypeParams, bound.Name) {
+						return true
+					}
+					if funcCtx.RetainUnprovedSource && slices.Contains(methodFormals, bound.Name) {
+						for j, sibling := range allParams {
+							if j != paramIdx && javaTypeMentionsNames(sibling, []string{bound.Name}) {
+								return true
+							}
+						}
+					}
 				}
 			}
 		}
