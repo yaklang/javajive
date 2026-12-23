@@ -306,6 +306,12 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		if bridge, target := erasedGenericChainReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
+		// A fluent builder chain rooted at a 0-arg static generic method defaults to
+		// `<Object>` under JLS 18.5.2 even when the chain produces a provable subtype
+		// of the declared parameterized return type; bridge through raw erasure.
+		if bridge, target := zeroArgStaticGenericBuilderChainReturnRawBridge(funcCtx, r.JavaValue); target != "" {
+			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
+		}
 		// A non-generic subclass can fix the type arguments of its generic superclass, requiring an
 		// unchecked conversion at the return.
 		if raw := concreteParamReturnSubtypeRawCast(funcCtx, r.JavaValue); raw != "" {
@@ -1763,6 +1769,42 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 	return erasureName(fieldTypeStr)
 }
 
+func zeroArgStaticGenericBuilderChainReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || v == nil {
+		return "", ""
+	}
+	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
+	if !ok || ft == nil || ft.ReturnType == nil || ft.ReturnType.IsArray() {
+		return "", ""
+	}
+	p, ok := types.AsParameterizedType(ft.ReturnType)
+	if !ok || p == nil || p.RawClassName == "" || p.RawClassName == "java.lang.Object" || len(p.TypeArgs) == 0 {
+		return "", ""
+	}
+	retStr := ft.ReturnType.String(funcCtx)
+	if !strings.Contains(retStr, "<") {
+		return "", ""
+	}
+	needsBridge := false
+	for _, ta := range p.TypeArgs {
+		if ta == nil {
+			continue
+		}
+		s := ta.String(funcCtx)
+		if s != "Object" && s != "java.lang.Object" && s != "?" {
+			needsBridge = true
+			break
+		}
+	}
+	if !needsBridge {
+		return "", ""
+	}
+	if !isZeroArgStaticGenericBuilderChain(funcCtx, v, p.RawClassName) {
+		return "", ""
+	}
+	return types.NewJavaClass(p.RawClassName).String(funcCtx), retStr
+}
+
 func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, value values.JavaValue, expectedRaw string) bool {
 	if funcCtx == nil || !funcCtx.RetainUnprovedSource || value == nil || expectedRaw == "" {
 		return false
@@ -1776,8 +1818,15 @@ func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, val
 		return false
 	}
 	vRaw, okR := types.RawClassFQN(vt)
-	if !okR || !sameDottedClass(vRaw, expectedRaw) {
+	if !okR {
 		return false
+	}
+	if !sameDottedClass(vRaw, expectedRaw) {
+		vDesc := "L" + strings.ReplaceAll(vRaw, ".", "/") + ";"
+		expDesc := "L" + strings.ReplaceAll(expectedRaw, ".", "/") + ";"
+		if funcCtx.InvocationMetadata == nil || !callbinding.Assignable(vDesc, expDesc, funcCtx.InvocationMetadata) {
+			return false
+		}
 	}
 	cur := call
 	for depth := 0; cur != nil && !cur.IsStatic && depth < 16; depth++ {

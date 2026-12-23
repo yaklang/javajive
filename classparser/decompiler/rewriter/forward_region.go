@@ -1665,8 +1665,40 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 // Pending region exits name graph identities, so every structured replacement
 // must retarget those identities together with the incoming CFG edges. The
 // source break label still names the same lexical region and is unchanged.
+func (manager *RewriteManager) registerHideNextNode(node *core.Node) {
+	if manager == nil || node == nil {
+		return
+	}
+	if !slices.Contains(manager.hideNextNodes, node) {
+		manager.hideNextNodes = append(manager.hideNextNodes, node)
+	}
+}
+
+func (manager *RewriteManager) setHideNext(node, target *core.Node) {
+	if node == nil {
+		return
+	}
+	node.HideNext = target
+	if target != nil {
+		manager.registerHideNextNode(node)
+	}
+}
+
 func (manager *RewriteManager) replaceStructuredNode(old, replacement *core.Node) {
 	old.Replace(replacement)
+	for _, owner := range manager.hideNextNodes {
+		if owner == nil || owner == replacement {
+			continue
+		}
+		if owner.HideNext == old {
+			owner.HideNext = replacement
+		}
+		for i, extra := range owner.ExtraHideNext {
+			if extra == old {
+				owner.ExtraHideNext[i] = replacement
+			}
+		}
+	}
 	for transfer, e := range manager.switchBreaks {
 		if e.owner == old {
 			e.owner = replacement

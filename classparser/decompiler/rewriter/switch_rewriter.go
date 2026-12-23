@@ -669,7 +669,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			}
 			// Keep the semantic destination after replacing the edge with a
 			// printable break leaf. Enclosing-loop analysis still needs it.
-			breakNode.HideNext = mergeNode
+			manager.setHideNext(breakNode, mergeNode)
 			// Splice the break leaf in at the merge edge's ORIGINAL position instead of remove+append.
 			// A case body that breaks to the merge via a ConditionStatement (the String-switch
 			// `if (s.equals(k)) var=i;` guard reaches the dispatch switch on its FALSE edge) keeps its
@@ -1186,7 +1186,7 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	// Retain them for enclosing-loop analysis without turning them into a
 	// second, unconditional transfer after normally completing cases.
 	markEncodedJumps(switchNode, bodyNodes)
-	propagateHiddenNext(switchNode, bodyNodes)
+	propagateHiddenNext(manager, switchNode, bodyNodes)
 
 	return finishForwardRegion(manager, node, switchNode)
 }

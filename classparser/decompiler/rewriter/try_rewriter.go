@@ -425,7 +425,7 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 		tryNode.AddNext(c)
 	}
 	markEncodedJumps(tryNode, bodyNodes)
-	propagateHiddenNext(tryNode, bodyNodes)
+	propagateHiddenNext(manager, tryNode, bodyNodes)
 	tryCatchSt.EntryInitializers = resourceEntryInitializers(tryNode)
 	tail := factorFinallyFallthroughTail(tryCatchSt)
 	declaration := prepareTypedResourceFinally(tryCatchSt)

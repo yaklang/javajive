@@ -486,7 +486,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 							// alone is consumed by the inner branch collector. Keep
 							// the original exit as analysis metadata, without adding
 							// a synthetic back edge that would absorb the outer body.
-							breakNode.HideNext = endNode
+							manager.setHideNext(breakNode, endNode)
 							n.AddNext(endNode)
 							break
 						}

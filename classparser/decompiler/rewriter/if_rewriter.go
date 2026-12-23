@@ -272,7 +272,7 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 		ifStatementNode.AddNext(node)
 	}
 	markEncodedJumps(ifStatementNode, ifBodyNodes)
-	propagateHiddenNext(ifStatementNode, ifBodyNodes)
+	propagateHiddenNext(manager, ifStatementNode, ifBodyNodes)
 	retargetProtectedIfBoundary(manager.TryNodes, ifNode, ifStatementNode)
 
 	rememberForwardEntry(manager, ifNode, ifStatementNode)

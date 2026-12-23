@@ -2993,6 +2993,57 @@ func resolvedParameterizedArgCast(funcCtx *class_context.ClassContext, argType t
 	return true
 }
 
+// retainedErasedParamArgRawBridge detects a same-erasure operand whose static
+// source type is an erased all-`Object` parameterization (such as
+// `Function<Object, Object>`) passed to a recovered parameterized formal with
+// non-trivial arguments (such as `Function<? super V, ? extends R>`). Because
+// generic arguments are invariant, Java rejects direct assignment; casting
+// through the shared raw erasure restores unchecked convertibility at zero
+// runtime checkcast cost. Strictly RetainUnprovedSource.
+func retainedErasedParamArgRawBridge(funcCtx *class_context.ClassContext, argType types.JavaType, resolvedGeneric bool, arg JavaValue) string {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || !resolvedGeneric || argType == nil || arg == nil {
+		return ""
+	}
+	pt, ok := types.AsParameterizedType(argType)
+	if !ok || pt == nil || pt.RawClassName == "" || pt.RawClassName == "java.lang.Object" || len(pt.TypeArgs) == 0 {
+		return ""
+	}
+	srcType := arg.Type()
+	if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+		srcType = ref.WebDeclType
+	}
+	apt, okA := types.AsParameterizedType(srcType)
+	if !okA || apt == nil || apt.RawClassName != pt.RawClassName || len(apt.TypeArgs) == 0 {
+		return ""
+	}
+	for _, ta := range apt.TypeArgs {
+		if !isJavaLangObjectType(ta) {
+			return ""
+		}
+	}
+	needsBridge := false
+	for _, ta := range pt.TypeArgs {
+		if ta == nil {
+			continue
+		}
+		if isJavaLangObjectType(ta) {
+			continue
+		}
+		if wc, isWC := ta.(*types.JavaWildcardType); isWC && wc.Variant == "?" && wc.Bound == nil {
+			continue
+		}
+		needsBridge = true
+		break
+	}
+	if !needsBridge {
+		return ""
+	}
+	if apt.String(funcCtx) == pt.String(funcCtx) {
+		return ""
+	}
+	return types.NewJavaClass(pt.RawClassName).String(funcCtx)
+}
+
 // calleeParamIsErasedTypeVar identifies an erased formal whose source
 // type remains a variable. Casting an operand to its descriptor bound can
 // discard the type information the invocation needs for inference.
@@ -4750,6 +4801,26 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		}, func() types.JavaType {
 			return argType
 		})
+	} else if rawBridge := retainedErasedParamArgRawBridge(funcCtx, argType, resolvedGeneric, arg); rawBridge != "" {
+		// An operand statically typed as an erased all-Object parameterization
+		// (e.g. `Function<Object, Object>`) is invariant and not convertible to a
+		// recovered parameterized formal (`Function<? super V, ? extends R>`);
+		// bridging through the shared raw erasure introduces zero runtime checkcast cost.
+		argStr := arg.String(funcCtx)
+		if lowerBoundedParam {
+			argTypeStr := argType.String(funcCtx)
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)((%s)(%s))", argTypeStr, rawBridge, argStr))
+			}, func() types.JavaType {
+				return argType
+			})
+		} else {
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)(%s)", rawBridge, argStr))
+			}, func() types.JavaType {
+				return argType
+			})
+		}
 	} else if arrayParamRefArgCast(argType, arg, funcCtx) {
 		// A scalar reference needs an array view when the selected descriptor consumes an array.
 		argStr := arg.String(funcCtx)

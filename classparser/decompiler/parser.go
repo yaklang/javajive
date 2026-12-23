@@ -126,6 +126,7 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 			protectedRegions = append(protectedRegions, node)
 		}
 	}
+	var collapsedMultiSuccBySource map[int]collapsedConditionBranchOverflowError
 	for _, node := range allNodes {
 		if v, ok := node.Statement.(*statements.ConditionStatement); ok {
 			if v.Callback != nil {
@@ -155,6 +156,19 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 								hasOriginPC: node.HasOriginPC,
 								nodeID:      node.Id,
 								srcID:       sourceNode.Id,
+							}
+						}
+						if node.HasOriginPC {
+							if collapsedMultiSuccBySource == nil {
+								collapsedMultiSuccBySource = map[int]collapsedConditionBranchOverflowError{}
+							}
+							if _, exists := collapsedMultiSuccBySource[sourceNode.Id]; !exists {
+								collapsedMultiSuccBySource[sourceNode.Id] = collapsedConditionBranchOverflowError{
+									condPC:      node.OriginPC,
+									hasOriginPC: true,
+									nodeID:      node.Id,
+									srcID:       sourceNode.Id,
+								}
 							}
 						}
 					}
@@ -189,6 +203,12 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 		return !ok
 	}).([]*core.Node)
 	if err != nil {
+		var multiSucc *rewriter.MultipleNormalSuccessorsError
+		if len(collapsedMultiSuccBySource) > 0 && errors.As(err, &multiSucc) {
+			if overflow, ok := collapsedMultiSuccBySource[multiSucc.NodeID]; ok {
+				return nil, &overflow
+			}
+		}
 		return nil, err
 	}
 	sts := core.NodesToStatements(nodes)

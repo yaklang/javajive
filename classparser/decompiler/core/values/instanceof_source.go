@@ -74,17 +74,35 @@ func (role *originalInstanceOfSource) write(ctx *class_context.ClassContext, out
 }
 
 // instanceofNeedsObjectBridge enforces JLS 15.20.2 in RetainUnprovedSource mode:
-// when the operand's static class and the instanceof target are both proven
-// non-interface classes with no subtyping edge between them, javac rejects
-// `operand instanceof Target` as inconvertible even though JVM `instanceof`
-// accepts any reference. Widening through `((java.lang.Object)(operand))`
-// preserves exact JVM runtime semantics.
+// when the operand's static type and the instanceof target are provably
+// inconvertible under JLS 5.5 (either two unrelated non-interface classes, or an
+// array type against a non-array type other than Object/Cloneable/Serializable),
+// javac rejects `operand instanceof Target` even though JVM `instanceof` accepts
+// any reference. Widening through `((java.lang.Object)(operand))` preserves
+// exact JVM runtime semantics.
 func instanceofNeedsObjectBridge(operand JavaValue, target types.JavaType, ctx *class_context.ClassContext) bool {
-	if ctx == nil || !ctx.RetainUnprovedSource || ctx.InvocationMetadata == nil || operand == nil || target == nil || target.IsArray() {
+	if ctx == nil || !ctx.RetainUnprovedSource || operand == nil || target == nil {
 		return false
 	}
 	opType := operand.Type()
-	if opType == nil || opType.IsArray() {
+	if opType == nil {
+		return false
+	}
+	isArraySupertype := func(name string) bool {
+		return name == "java.lang.Object" || name == "java.lang.Cloneable" || name == "java.io.Serializable"
+	}
+	if target.IsArray() != opType.IsArray() {
+		nonArray := opType
+		if opType.IsArray() {
+			nonArray = target
+		}
+		raw, ok := types.RawClassFQN(nonArray)
+		if !ok || raw == "" || isArraySupertype(raw) || ctx.IsTypeParam(raw) {
+			return false
+		}
+		return true
+	}
+	if target.IsArray() || opType.IsArray() || ctx.InvocationMetadata == nil {
 		return false
 	}
 	opRaw, ok1 := types.RawClassFQN(opType)

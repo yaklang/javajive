@@ -63,6 +63,7 @@ func t19ForwardingLambda(d *Decompiler, static []values.JavaValue, impl *values.
 //     return (JLS 5.1.8 cannot unbox `Object`, so cast to the boxed wrapper), OR
 //   - a concrete non-`Object` reference instantiated return (JLS 15.13.2 rejects
 //     `Object` where the SAM expects `Target`, so cast to `Target`).
+//
 // Retained-source (compatibility) mode only; nil means "not representable".
 func t19PrimitiveUnboxingForwardingLambda(d *Decompiler, static []values.JavaValue, impl *values.JavaClassMember, captured []values.JavaValue, resultType types.JavaType) values.JavaValue {
 	if d == nil || !d.RetainUnprovedSource || impl == nil || len(static) < 3 || len(captured) != 1 ||
@@ -197,6 +198,12 @@ func t19BuildForwardingLambdaWithDesc(static []values.JavaValue, impl *values.Ja
 			}
 		}
 	}
+	var instParams []string
+	if len(static) >= 3 {
+		if ip, _, err := callbinding.Descriptor(t19MethodTypeDesc(static[2])); err == nil && len(ip) == len(names) {
+			instParams = ip
+		}
+	}
 	kind, member, owner := impl.RefKind, impl.Member, impl.Name
 	cv := values.NewStreamingCustomValue(func(ctx *class_context.ClassContext, out *workbudget.Writer) error {
 		args := make([]string, 0, len(implParams))
@@ -205,6 +212,9 @@ func t19BuildForwardingLambdaWithDesc(static []values.JavaValue, impl *values.Ja
 		}
 		for i, name := range names {
 			desc := implParams[len(bound)+i]
+			if i < len(instParams) {
+				desc = t19ForwardingArgCastDesc(desc, instParams[i])
+			}
 			if callbinding.Reference(desc) {
 				if typ, perr := types.ParseDescriptor(desc); perr == nil && typ != nil {
 					name = "(" + typ.String(ctx) + ")(" + name + ")"
@@ -238,4 +248,40 @@ func t19BuildForwardingLambdaWithDesc(static []values.JavaValue, impl *values.Ja
 	cv.NoOuterCapture = len(captured) == 0
 	cv.InstantiatedMtdDesc = t19MethodTypeDesc(static[2])
 	return cv
+}
+
+// t19ForwardingArgCastDesc narrows an erased `Object` implementation parameter
+// cast using the bootstrap protocol's instantiated SAM parameter descriptor.
+// When a primitive SAM parameter (e.g. `int`) flows into a generic method
+// erased to `Object` (such as a concrete subclass inheriting `R m(Integer)`),
+// casting to the boxed wrapper (`Integer`) boxes cleanly and satisfies both
+// `m(Integer)` and `m(Object)` without colliding with primitive overloads.
+func t19ForwardingArgCastDesc(implDesc, instDesc string) string {
+	if implDesc != "Ljava/lang/Object;" {
+		return implDesc
+	}
+	switch instDesc {
+	case "I":
+		return "Ljava/lang/Integer;"
+	case "J":
+		return "Ljava/lang/Long;"
+	case "D":
+		return "Ljava/lang/Double;"
+	case "F":
+		return "Ljava/lang/Float;"
+	case "Z":
+		return "Ljava/lang/Boolean;"
+	case "B":
+		return "Ljava/lang/Byte;"
+	case "S":
+		return "Ljava/lang/Short;"
+	case "C":
+		return "Ljava/lang/Character;"
+	}
+	if instDesc != "" && instDesc != "Ljava/lang/Object;" && callbinding.Reference(instDesc) {
+		if _, err := types.ParseDescriptor(instDesc); err == nil {
+			return instDesc
+		}
+	}
+	return implDesc
 }
