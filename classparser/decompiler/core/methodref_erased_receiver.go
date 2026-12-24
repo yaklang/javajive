@@ -55,6 +55,25 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 			ok = true
 		}
 	}
+	// In RetainUnprovedSource mode, `this` of a generic subclass targeting a
+	// supertype/superinterface method still carries its class type parameters
+	// in Java source; reconstruct the parameterized self type so the inherited
+	// owner raw-erasure path below can widen `this` to the declaring owner.
+	if !ok && ctx.RetainUnprovedSource && ctx.ClassName != "" {
+		selfClass := strings.ReplaceAll(ctx.ClassName, "/", ".")
+		if selfClass != owner {
+			if ref, yes := values.UnpackSoltValue(captured[0]).(*values.JavaRef); yes && methodRefCopiesThis(ref) {
+				if selfFormals := types.ClassFormalTypeParamNames(ctx.ClassSig); len(selfFormals) > 0 {
+					args := make([]types.JavaType, len(selfFormals))
+					for i, name := range selfFormals {
+						args[i] = types.NewJavaTypeVariable(name)
+					}
+					receiver, _ = types.AsParameterizedType(types.NewParameterizedType(selfClass, args))
+					ok = true
+				}
+			}
+		}
+	}
 	if result := methodRefResultBinding(ctx, impl, actual, captured, classSig, methods, known, captureDescriptor...); result != nil {
 		return result
 	}
@@ -97,12 +116,13 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		}
 		// A void SAM intentionally discards the implementation's result.
 		// Keep the method reference intact: no result CHECKCAST is introduced.
-		// In RetainUnprovedSource mode, an erased Object return from the impl
-		// (e.g. Function<? super T, ? extends Future<U>>::apply bound to a raw
-		// functional interface whose instantiated return is Future) is adapted by
+		// In RetainUnprovedSource mode, an erased Object return or covariant
+		// subtype return from the impl (e.g. Set <: Iterable) is adapted by
 		// LambdaMetafactory regardless of whether the receiver is viewed raw.
 		if i == len(implTokens)-1 && (actualTokens[i] == "V" ||
-			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) || (token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L"))))) {
+			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) ||
+				(token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L")) ||
+				(ctx.InvocationMetadata != nil && callbinding.Assignable(token, actualTokens[i], ctx.InvocationMetadata))))) {
 			continue
 		}
 		return captured

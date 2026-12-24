@@ -61,6 +61,9 @@ func t18ConcatAdapter(req CallSiteRequest, d *Decompiler, sim StackSimulation, r
 	if err != nil {
 		return invalidDispatch(req, FamilyConcat, DiagBootstrapArgMismatch, err.Error(), resultType)
 	}
+	if cv, ok := val.(*values.CustomValue); ok && cv != nil {
+		cv.OriginPC, cv.HasOriginPC = req.OriginPC, true
+	}
 	return okDispatch(req, FamilyConcat, val, values.EffectCall)
 }
 

@@ -2994,12 +2994,15 @@ func resolvedParameterizedArgCast(funcCtx *class_context.ClassContext, argType t
 }
 
 // retainedErasedParamArgRawBridge detects a same-erasure operand whose static
-// source type is an erased all-`Object` parameterization (such as
-// `Function<Object, Object>`) passed to a recovered parameterized formal with
-// non-trivial arguments (such as `Function<? super V, ? extends R>`). Because
-// generic arguments are invariant, Java rejects direct assignment; casting
-// through the shared raw erasure restores unchecked convertibility at zero
-// runtime checkcast cost. Strictly RetainUnprovedSource.
+// source type is an erased or partially-erased parameterization (such as
+// `Function<Object, Object>` or `BiFunction<Object, Void, Object>`) or a
+// non-generic subtype with fixed all-Object supertype parameters (such as
+// `Properties` -> `Map<Object, Object>`) passed to a recovered parameterized
+// formal with non-trivial arguments (such as `Function<? super V, ? extends R>`
+// or `Map<? extends String, ? extends String>`). Because generic arguments are
+// invariant, Java rejects direct assignment; casting through the shared raw
+// erasure restores unchecked convertibility at zero runtime checkcast cost.
+// Strictly RetainUnprovedSource.
 func retainedErasedParamArgRawBridge(funcCtx *class_context.ClassContext, argType types.JavaType, resolvedGeneric bool, arg JavaValue) string {
 	if funcCtx == nil || !funcCtx.RetainUnprovedSource || !resolvedGeneric || argType == nil || arg == nil {
 		return ""
@@ -3007,19 +3010,6 @@ func retainedErasedParamArgRawBridge(funcCtx *class_context.ClassContext, argTyp
 	pt, ok := types.AsParameterizedType(argType)
 	if !ok || pt == nil || pt.RawClassName == "" || pt.RawClassName == "java.lang.Object" || len(pt.TypeArgs) == 0 {
 		return ""
-	}
-	srcType := arg.Type()
-	if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
-		srcType = ref.WebDeclType
-	}
-	apt, okA := types.AsParameterizedType(srcType)
-	if !okA || apt == nil || apt.RawClassName != pt.RawClassName || len(apt.TypeArgs) == 0 {
-		return ""
-	}
-	for _, ta := range apt.TypeArgs {
-		if !isJavaLangObjectType(ta) {
-			return ""
-		}
 	}
 	needsBridge := false
 	for _, ta := range pt.TypeArgs {
@@ -3029,7 +3019,7 @@ func retainedErasedParamArgRawBridge(funcCtx *class_context.ClassContext, argTyp
 		if isJavaLangObjectType(ta) {
 			continue
 		}
-		if wc, isWC := ta.(*types.JavaWildcardType); isWC && wc.Variant == "?" && wc.Bound == nil {
+		if wc, isWC := ta.(*types.JavaWildcardType); isWC && (wc.Variant == "?" || wc.Variant == "") && wc.Bound == nil {
 			continue
 		}
 		needsBridge = true
@@ -3038,10 +3028,43 @@ func retainedErasedParamArgRawBridge(funcCtx *class_context.ClassContext, argTyp
 	if !needsBridge {
 		return ""
 	}
-	if apt.String(funcCtx) == pt.String(funcCtx) {
-		return ""
+	srcType := arg.Type()
+	if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+		srcType = ref.WebDeclType
 	}
-	return types.NewJavaClass(pt.RawClassName).String(funcCtx)
+	if apt, okA := types.AsParameterizedType(srcType); okA && apt != nil {
+		if apt.RawClassName != pt.RawClassName || len(apt.TypeArgs) == 0 || len(apt.TypeArgs) != len(pt.TypeArgs) {
+			return ""
+		}
+		hasErasedMismatch := false
+		for idx, ta := range apt.TypeArgs {
+			if isJavaLangObjectType(ta) {
+				pta := pt.TypeArgs[idx]
+				if pta != nil && !isJavaLangObjectType(pta) {
+					if wc, isWC := pta.(*types.JavaWildcardType); !isWC || ((wc.Variant != "?" && wc.Variant != "") || wc.Bound != nil) {
+						hasErasedMismatch = true
+					}
+				}
+				continue
+			}
+			// Non-Object concrete type arg in operand must agree on raw class with formal.
+			if rA, ok1 := types.RawClassFQN(ta); !ok1 || rA == "" {
+				return ""
+			} else if rP, ok2 := types.RawClassFQN(pt.TypeArgs[idx]); ok2 && rP != "" && rA != rP {
+				return ""
+			}
+		}
+		if !hasErasedMismatch || apt.String(funcCtx) == pt.String(funcCtx) {
+			return ""
+		}
+		return types.NewJavaClass(pt.RawClassName).String(funcCtx)
+	}
+	if srcType != nil && !srcType.IsArray() {
+		if rawSrc, okRaw := types.RawClassFQN(srcType); okRaw && isNonGenericFixedObjectSubtype(funcCtx, rawSrc, pt.RawClassName) {
+			return types.NewJavaClass(pt.RawClassName).String(funcCtx)
+		}
+	}
+	return ""
 }
 
 // calleeParamIsErasedTypeVar identifies an erased formal whose source
@@ -4791,6 +4814,9 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		if cast := f.boundedObjectToEnclosingTypeVarArgCast(i, atcClassType, expectClassType, resolvedGeneric, arg, funcCtx); cast != "" {
 			return f.renderProvenArgumentCast(i, cast, arg, funcCtx)
 		}
+		if rawBridge := f.retainedErasedMethodParamRawBridge(i, arg, funcCtx); rawBridge != "" {
+			return fmt.Sprintf("(%s)(%s)", rawBridge, arg.String(funcCtx))
+		}
 	} else if resolvedParameterizedArgCast(funcCtx, argType, resolvedGeneric, lowerBoundedParam, arg) {
 		// Compare an instantiated parameterized formal with its erased operand even when it bypasses
 		// class-only checks.
@@ -4802,9 +4828,9 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 			return argType
 		})
 	} else if rawBridge := retainedErasedParamArgRawBridge(funcCtx, argType, resolvedGeneric, arg); rawBridge != "" {
-		// An operand statically typed as an erased all-Object parameterization
-		// (e.g. `Function<Object, Object>`) is invariant and not convertible to a
-		// recovered parameterized formal (`Function<? super V, ? extends R>`);
+		// An operand statically typed as an erased/partially-erased parameterization
+		// or fixed-Object subtype (e.g. `Function<Object, Object>` or `Properties`)
+		// is invariant and not convertible to a recovered parameterized formal;
 		// bridging through the shared raw erasure introduces zero runtime checkcast cost.
 		argStr := arg.String(funcCtx)
 		if lowerBoundedParam {
@@ -4821,6 +4847,20 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 				return argType
 			})
 		}
+	} else if rawBridge := f.retainedErasedMethodParamRawBridge(i, arg, funcCtx); rawBridge != "" {
+		argStr := arg.String(funcCtx)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", rawBridge, argStr))
+		}, func() types.JavaType {
+			return argType
+		})
+	} else if rawBridge := f.retainedBoundedZeroArgFactoryRawBridge(i, argType, resolvedGeneric, arg, funcCtx); rawBridge != "" {
+		argStr := arg.String(funcCtx)
+		arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+			return out.WriteString(fmt.Sprintf("(%s)(%s)", rawBridge, argStr))
+		}, func() types.JavaType {
+			return argType
+		})
 	} else if arrayParamRefArgCast(argType, arg, funcCtx) {
 		// A scalar reference needs an array view when the selected descriptor consumes an array.
 		argStr := arg.String(funcCtx)
@@ -5808,7 +5848,8 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 	if funcCtx != nil && funcCtx.SourceGenericReceiver != nil {
 		genericReceiver, _ = funcCtx.SourceGenericReceiver(f)
 	}
-	if !f.bindingPlanned && genericReceiver == "" {
+	genericBound := funcCtx != nil && funcCtx.SourceGenericInvocationBound != nil && funcCtx.SourceGenericInvocationBound(f)
+	if !f.bindingPlanned && genericReceiver == "" && !genericBound {
 		if planned, ok := f.planWildcardReceiverWrite(funcCtx); ok {
 			return planned.renderCall(funcCtx)
 		}
@@ -5826,6 +5867,9 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 		}
 		if planned, ok := f.planCallBinding(funcCtx); ok {
 			return planned.renderCall(funcCtx)
+		}
+		if disambiguated := f.retainedDisambiguateGenericStaticOverload(funcCtx); disambiguated != "" {
+			return disambiguated
 		}
 	}
 	paramStrs := f.ArgumentStrings(funcCtx)
@@ -5879,6 +5923,12 @@ func (f *FunctionCallExpression) renderCall(funcCtx *class_context.ClassContext)
 	// A `recv.add(x)`/`recv.offer(x)` on a wildcard `Collection<? super E>` receiver rejects the Object
 	// argument; render a raw `((Collection)(recv))` receiver cast so it becomes an unchecked add(Object).
 	if rawCls := f.collectionAddWildcardReceiverRawCast(funcCtx); rawCls != "" {
+		return fmt.Sprintf("((%s)(%s)).%s(%s)", types.NewJavaClass(rawCls).String(funcCtx), receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
+	}
+	// A call on a parameterized receiver returning Object whose Object-typed sentinel argument
+	// flows into a parameterized formal (e.g. `Map<K, Map<K, V>>.get(k, DEFAULT)`) cannot cast
+	// the sentinel without throwing ClassCastException; erase the receiver instead.
+	if rawCls := f.retainedErasedObjectArgReceiverRawCast(funcCtx); rawCls != "" {
 		return fmt.Sprintf("((%s)(%s)).%s(%s)", types.NewJavaClass(rawCls).String(funcCtx), receiverSource(f.Object.String(funcCtx)), functionName, strings.Join(paramStrs, ","))
 	}
 

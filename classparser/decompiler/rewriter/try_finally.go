@@ -764,6 +764,10 @@ func finallyCoveredValue(root values.JavaValue, covered func(int) bool) bool {
 				children = []values.JavaValue{operand}
 				break
 			}
+			if x != nil && x.Flag == "concat" && x.CapturesKnown && x.HasOriginPC && covered(x.OriginPC) {
+				children = x.Captures
+				break
+			}
 			if x == nil || x.Flag != "instanceof" || !x.CapturesKnown || len(x.Captures) != 1 || !x.HasOriginPC || !covered(x.OriginPC) {
 				return false
 			}

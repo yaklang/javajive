@@ -69,6 +69,9 @@ func (f *FunctionCallExpression) planErasedResultChain(ctx *class_context.ClassC
 	if f == nil || ctx == nil || depth > 32 || f.IsSpecialInvoke || f.FunctionName == "<init>" || f.Kind == InvokeDynamic {
 		return nil, false
 	}
+	if ctx.SourceGenericInvocationBound != nil && ctx.SourceGenericInvocationBound(f) {
+		return nil, false
+	}
 	// Prefer the existing Signature-based functional view when its receiver
 	// instantiation is known. Erasing that receiver would discard a stronger
 	// proof and override the functional-feature diagnostic switches.

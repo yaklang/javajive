@@ -129,7 +129,8 @@ func (f *FunctionCallExpression) planErasedInvocation(ctx *class_context.ClassCo
 func (f *FunctionCallExpression) planErasedInvocationProof(ctx *class_context.ClassContext, erasedResultUse bool) (*FunctionCallExpression, bool) {
 	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil ||
 		f.Object == nil || f.IsStatic || f.IsSpecialInvoke || f.FunctionName == "<init>" ||
-		(f.Kind != InvokeVirtual && f.Kind != InvokeInterface) {
+		(f.Kind != InvokeVirtual && f.Kind != InvokeInterface) ||
+		(ctx.SourceGenericInvocationBound != nil && ctx.SourceGenericInvocationBound(f)) {
 		return nil, false
 	}
 	params, result, err := callbinding.Descriptor(f.Descriptor)

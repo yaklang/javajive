@@ -20,7 +20,8 @@ func (f *FunctionCallExpression) planErasedZeroArgumentResult(ctx *class_context
 	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil ||
 		f.bindingPlanned || !f.HasOriginPC || f.OriginPC < 0 || f.OriginPC > 65535 ||
 		f.IsStatic || f.IsSpecialInvoke || f.FunctionName == "<init>" ||
-		(f.Kind != InvokeVirtual && f.Kind != InvokeInterface) || len(f.Arguments) != 0 || f.Object == nil {
+		(f.Kind != InvokeVirtual && f.Kind != InvokeInterface) || len(f.Arguments) != 0 || f.Object == nil ||
+		(ctx.SourceGenericInvocationBound != nil && ctx.SourceGenericInvocationBound(f)) {
 		return nil, false
 	}
 	params, result, err := callbinding.Descriptor(f.Descriptor)
