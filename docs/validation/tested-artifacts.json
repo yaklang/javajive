@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "description": "Canonical static ledger of all real-world APKs, JARs, AARs, and containers tested against JavaJive. Used by scheduled long-tail optimization runs for automatic deduplication, baseline regression comparison, and incremental progress tracking.",
-  "javajive_version": "1.4.1",
-  "updated_at": "2026-12-23",
+  "javajive_version": "1.4.3",
+  "updated_at": "2026-12-25",
   "summary": {
     "total_artifacts": 515,
     "by_kind": {

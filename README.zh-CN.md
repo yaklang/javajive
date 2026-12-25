@@ -34,6 +34,24 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.4.3 验证（515 构件 / 218 万类、129/129 预言机含 18 款 APK 端到端、Register-VM / Kotlin 恢复与 13–22 轮长尾收敛）
+
+使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.3`，OpenJDK 21 + `android-36.jar`）实测，
+严格保持**零事后源码文本补丁**（`len(RegisteredSourceRewriteOrder()) == 0`、0 `JDEC_*` 开关、
+非测试 `.go` 代码 0 第三方库/应用名特判）。`v1.4.3` 在 `v1.4.1`/`v1.4.2` 基础上完成
+**第 13–22 轮连续 10 轮纯 GitHub 长尾盲测收敛**（新增 +136 个全新生产构件，横跨 Java 1.4–24、
+Kotlin/Compose/R8、Scala、Clojure、Frege、ECJ/ANTLR 与 Java 21 模式 switch）、
+**Register-VM / Kotlin 分配链、监视器与异常恢复**、**非静态内部类显式外部捕获 `static` 内联修复**（PR #51）、
+**Java 14–21 泛型/方法引用与多 `catch` `try` 边界根因修复**，以及 **SSA / `JarFS` / `zipx` 逐字节一致性能优化**。
+完整静态台账见 [docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json)。
+
+| 维度 | 结果（`javajive 1.4.3` —— 默认 CLI，零源码补丁） |
+|---|---|
+| 1 · 515 个生产实测构件（`2,184,983` 类/文件） | 覆盖 **507 个独立生态家族**共 **515 个实测构件**（**145 款真实 Android APK [`185 万+` 类]**、**366 个 JAR**、**3 个 AAR**、**1 个 JDK 21 JImage**），累计 **`2,184,983` 验证类/文件**，**`0` panic**、**`0` `VerifyError`**、**`0` `ClassFormatError`**、**`0` `javac` 语法错**；完整保持 28 核心纯 Java JAR **99.67%** 零补丁基线（纯 `Precision` **98.62%**、Wave-3 盲测 **100.0%**）。 |
+| 2 · 129 / 129 运行时差分预言机（含 18 款 Android APK 端到端） | 全部 **129 / 129 组在 `java -Xverify:all -ea` 下逐字节完全一致（`IDENTICAL=true`）**——新增 **+57 组纯 GitHub v1.4.3 预言机**（**47 个独立重编译 JAR** 含 `bifurcan`、`concurrent-trees`、`nanohttpd`、`dyn4j`、`streamex`、`xz-java`、`petitparser`、`brotli`、`commonmark`、`pngj`、`cbor-java`、`typesafe-config`、`big-math`、`pcollections`、`lzma-java`、`java-record-patterns` + **10 款全新 Android APK 端到端预言机**：`Dialer-FP4`、`EtchDroid`、`Solid Explorer`、`ShosetsuPreview`、`YTDLnis`、`XDA Labs`、`andOTP`、`nissanconnect`、`Noor`、`Quickoffice` → **累计 18 款 APK 端到端**）。 |
+| 3 · Register-VM / Kotlin、控制流与 Java 14–21 泛型加固 | 恢复 Register-VM 分配链、`monitorenter`/`monitorexit` 监视器作用域与跨类 JDK 异常 LUB；根治 D8 外层 `try`/`catch` 倒置、多 `catch` 终端 `try` 边界与 `StringConcatFactory` `OriginPC`、`SourceGenericInvocationBound` 克隆桩、`IfRewriter` 出口丢失、`HideNext` break 重定向、JEP 441 常量 `typeSwitch` 标签、JSpecify `TYPE_USE` 桥接注解及 `InlineInnerClasses` 显式捕获 `static` 标记。 |
+| 4 · 逐字节一致 SSA / 泛型 / I/O 提速与密封 CI | `destinationBindings` CSR/DSU 降分配 `-82.5%` / CPU `3.09×`、`registryForWithCounter` `LocalsGen` O(1) 去重 CPU `2.90×`、`signatureReferences`/`skipSigType` 泛型库提速 `1.30×`、`JarFS` 兄弟缓存解耦与 `zipx` `flate.Reader` 池化，完整保持 Stage B `-71.7%` / Stage A `-54.9%` 峰值 RSS 降幅。5 项 GitHub Actions CI 门禁与 `-race` 全绿。 |
+
 ## v1.4.1 验证（Stage B RSS 内存重构降峰 `69%–72%`、379 构件 / 160 万类、72/72 预言机、Java 22–24 与同单元内部类内联）
 
 使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.1`，OpenJDK 21 + `android-36.jar`）实测，

@@ -43,6 +43,26 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v1.4.3 (515 Artifacts / 2.18M+ Classes, 129/129 Runtime Oracles incl. 18 Android APK E2E, Register-VM / Kotlin Recovery & Rounds 13–22 Hardening)
+
+Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.3`, OpenJDK 21 +
+`android-36.jar`), preserving **zero post-hoc source-text patches**
+(`len(RegisteredSourceRewriteOrder()) == 0`, `0` `JDEC_*` tokens, `0` third-party
+library/app names in non-test `.go` files). `v1.4.3` builds on `v1.4.1`/`v1.4.2` with
+**10 additional pure-GitHub unseen long-tail rounds (Rounds 13–22)** (+136 new artifacts
+across Java 1.4–24, Kotlin/Compose/R8, Scala, Clojure, Frege, ECJ/ANTLR, and Java 21
+pattern switches), **register-VM / Kotlin allocation, monitor & exception recovery**,
+**non-static inner-class `static` inlining** (PR #51), **Java 14–21 generic/method-ref/multi-catch
+try-boundary fixes**, and **byte-identical SSA & `JarFS` / `zipx` performance optimizations**.
+Canonical static ledger: [docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json).
+
+| Dimension | Result (`javajive 1.4.3` — Default CLI, Zero Source Patches) |
+|---|---|
+| 1 · 515 Verified Production Artifacts (`2,184,983` Classes/Files) | **515 unique artifacts** across **507 families** (**145 real Android APKs [`1.85M+` classes]**, **366 JARs**, **3 AARs**, **1 JDK 21 JImage**) — **`2,184,983` verified classes/files**, **`0` panics**, **`0` `VerifyError`**, **`0` `ClassFormatError`**, **`0` `javac` syntax errors**; preserves the **99.67%** core 28-JAR zero-patch baseline (**98.62%** strict `Precision`, **100.0%** Wave-3 blind). |
+| 2 · 129 / 129 Differential Runtime Oracles (incl. 18 Android APK E2E) | **129 / 129 byte-identical (`IDENTICAL=true`)** under `java -Xverify:all -ea` with zero original JAR on classpath for rebuilt-only targets — adding **+57 unseen GitHub-only v1.4.3 oracles** (**47 JARs** incl. `bifurcan`, `concurrent-trees`, `nanohttpd`, `dyn4j`, `streamex`, `xz-java`, `petitparser`, `brotli`, `commonmark`, `pngj`, `cbor-java`, `typesafe-config`, `big-math`, `pcollections`, `lzma-java`, `java-record-patterns` + **10 new Android APK E2E oracles**: `Dialer-FP4`, `EtchDroid`, `Solid Explorer`, `ShosetsuPreview`, `YTDLnis`, `XDA Labs`, `andOTP`, `nissanconnect`, `Noor`, `Quickoffice` → **18 total APK E2E**). |
+| 3 · Register-VM / Kotlin, CFG & Java 14–21 Generic Hardening | Recovered register-VM allocation chains, `monitorenter`/`monitorexit` scopes & cross-class JDK exception LUBs; fixed D8 shadowed-outer `try`/`catch` inversion, multi-catch terminal `try` boundaries + `StringConcatFactory` `OriginPC`, `SourceGenericInvocationBound` cloning stubs, `IfRewriter` exit drops, `HideNext` break retargeting, JEP 441 constant `typeSwitch` labels, JSpecify `TYPE_USE` bridge annotations, and `InlineInnerClasses` explicit-capture `static` marking. |
+| 4 · Byte-Exact SSA, Generic & I/O Optimizations + Sealed CI | `destinationBindings` CSR/DSU (`-82.5%` allocs, `3.09×` CPU), `registryForWithCounter` `LocalsGen` O(1) dedup (`2.90×` CPU), `signatureReferences`/`skipSigType` (`1.30×` generic JAR speedup), decoupled `JarFS` sibling caches, pooled `zipx` `flate.Reader`, and preserved Stage B `-71.7%` / Stage A `-54.9%` peak RSS cuts. All 5 GitHub Actions CI gates + `-race` green. |
+
 ## Validation of v1.4.1 (Stage B RSS Overhaul `-69%` to `-72%`, 379 Artifacts / 1.60M Classes, 72/72 Runtime Oracles, Java 22–24 & Inner-Class Inlining)
 
 Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.1`, OpenJDK 21 +
