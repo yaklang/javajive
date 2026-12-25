@@ -40,7 +40,7 @@ import (
 )
 
 // Version is the javajive library/CLI version.
-const Version = "1.4.1"
+const Version = "1.4.3"
 
 // HasEmbeddedJDKConstructorBundle reports whether this binary was compiled with
 // `-tags javajive_full_jdk` (embedding the 7.7 MiB JDK constructor classfile
