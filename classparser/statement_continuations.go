@@ -30,6 +30,8 @@ func normalStatementContinuations(body []statements.Statement) map[statements.St
 					}
 				case *statements.SynchronizedStatement:
 					visit(s.Body, next)
+				case *statements.LabeledBlockStatement:
+					visit(s.Body, next)
 				case *statements.SwitchStatement:
 					for j, c := range s.Cases {
 						visit(c.Body, next || j+1 < len(s.Cases))

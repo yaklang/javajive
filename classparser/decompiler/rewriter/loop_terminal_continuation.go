@@ -347,12 +347,20 @@ type commonExitDistance struct {
 	distance   int
 }
 
+type commonExitState struct {
+	generation uint64
+	state      uint8
+}
+
 type commonExitScratch struct {
 	distances  map[*core.Node]commonExitDistance
 	common     map[*core.Node]int
 	order      map[*core.Node]int
+	state      map[*core.Node]commonExitState
 	queue      []*core.Node
+	candidates []*core.Node
 	generation uint64
+	stateGen   uint64
 }
 
 var commonExitPool = sync.Pool{New: func() any {
@@ -360,6 +368,7 @@ var commonExitPool = sync.Pool{New: func() any {
 		distances: make(map[*core.Node]commonExitDistance),
 		common:    make(map[*core.Node]int),
 		order:     make(map[*core.Node]int),
+		state:     make(map[*core.Node]commonExitState),
 	}
 }}
 
@@ -375,14 +384,19 @@ func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.
 	defer func() {
 		const maxPooledCommonExit = 4096
 		oversized := cap(scratch.queue) > maxPooledCommonExit ||
+			cap(scratch.candidates) > maxPooledCommonExit ||
 			len(scratch.distances) > maxPooledCommonExit ||
 			len(scratch.common) > maxPooledCommonExit ||
-			len(scratch.order) > maxPooledCommonExit
+			len(scratch.order) > maxPooledCommonExit ||
+			len(scratch.state) > maxPooledCommonExit
 		clear(scratch.distances)
 		clear(scratch.common)
 		clear(scratch.order)
-		clear(scratch.queue)
+		clear(scratch.state)
+		clear(scratch.queue[:cap(scratch.queue)])
 		scratch.queue = scratch.queue[:0]
+		clear(scratch.candidates[:cap(scratch.candidates)])
+		scratch.candidates = scratch.candidates[:0]
 		if !oversized {
 			commonExitPool.Put(scratch)
 		}
@@ -431,12 +445,13 @@ func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.
 	}
 	common := scratch.common
 	order := scratch.order
-	var candidates []*core.Node
+	candidates := scratch.candidates[:0]
 	for candidate := range common {
 		if !IsEndNode(candidate) {
 			candidates = append(candidates, candidate)
 		}
 	}
+	scratch.candidates = candidates
 	sort.Slice(candidates, func(i, j int) bool {
 		if common[candidates[i]] != common[candidates[j]] {
 			return common[candidates[i]] < common[candidates[j]]
@@ -445,33 +460,51 @@ func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.
 	})
 	for _, candidate := range candidates {
 		canReach := func(start *core.Node) bool {
-			seen := map[*core.Node]bool{start: true}
-			q := []*core.Node{start}
-			for head := 0; head < len(q) && len(seen) < 4096; head++ {
+			scratch.generation++
+			if scratch.generation == 0 {
+				clear(scratch.distances)
+				scratch.generation = 1
+			}
+			gen := scratch.generation
+			scratch.distances[start] = commonExitDistance{generation: gen}
+			seenCount := 1
+			q := append(scratch.queue[:0], start)
+			for head := 0; head < len(q) && seenCount < 4096; head++ {
 				cur := q[head]
 				if cur == candidate || isMethodTerminal(cur) {
+					scratch.queue = q[:0]
 					return true
 				}
 				if IsEndNode(cur) {
 					continue
 				}
 				for _, nx := range loopAnalysisSuccessors(cur) {
-					if nx != nil && !seen[nx] {
-						seen[nx] = true
+					if nx == nil {
+						continue
+					}
+					if prev, seen := scratch.distances[nx]; !seen || prev.generation != gen {
+						scratch.distances[nx] = commonExitDistance{generation: gen}
+						seenCount++
 						q = append(q, nx)
 					}
 				}
 			}
+			scratch.queue = q[:0]
 			return false
 		}
-		state := map[*core.Node]uint8{}
+		scratch.stateGen++
+		if scratch.stateGen == 0 {
+			clear(scratch.state)
+			scratch.stateGen = 1
+		}
+		stateGen := scratch.stateGen
 		var covered func(*core.Node) bool
 		covered = func(n *core.Node) bool {
 			if n == candidate || isMethodTerminal(n) {
 				return true
 			}
-			if state[n] != 0 {
-				if state[n] == 2 {
+			if prev, ok := scratch.state[n]; ok && prev.generation == stateGen && prev.state != 0 {
+				if prev.state == 2 {
 					return true
 				}
 				if allowNestedLoops {
@@ -480,7 +513,7 @@ func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.
 				}
 				return false // a grey node is a non-terminating bypass
 			}
-			state[n] = 1
+			scratch.state[n] = commonExitState{generation: stateGen, state: 1}
 			next := loopAnalysisSuccessors(n)
 			if len(next) == 0 {
 				return false
@@ -490,7 +523,7 @@ func commonLoopExitWithOptions(exits []*core.Node, allowNestedLoops bool) *core.
 					return false
 				}
 			}
-			state[n] = 2
+			scratch.state[n] = commonExitState{generation: stateGen, state: 2}
 			return true
 		}
 		valid := true

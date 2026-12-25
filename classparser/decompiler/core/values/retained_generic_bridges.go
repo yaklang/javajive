@@ -592,3 +592,438 @@ func (f *FunctionCallExpression) retainedDisambiguateGenericStaticOverload(funcC
 	}
 	return callStr
 }
+
+// resolveRetainedFormalParamType resolves the instantiated parameterized formal
+// type at argument slot i of f (using argType when already resolved, otherwise
+// querying f's instantiated generic signature). Strictly RetainUnprovedSource.
+func (f *FunctionCallExpression) resolveRetainedFormalParamType(i int, argType types.JavaType, resolvedGeneric bool, funcCtx *class_context.ClassContext) (types.JavaType, *types.JavaParameterizedType) {
+	if resolvedGeneric && argType != nil {
+		if pt, ok := types.AsParameterizedType(argType); ok && pt != nil && len(pt.TypeArgs) > 0 {
+			return argType, pt
+		}
+	}
+	if f == nil || funcCtx == nil || !funcCtx.RetainUnprovedSource || f.FunctionName == "<init>" {
+		return nil, nil
+	}
+	params, _, methodFormals, _ := f.genericMethodSignatureQuery(funcCtx, newReceiverTypeQuery())
+	if i < 0 || i >= len(params) || params[i] == nil {
+		return nil, nil
+	}
+	if len(methodFormals) > 0 && javaTypeMentionsNames(params[i], methodFormals) {
+		return nil, nil
+	}
+	pt, ok := types.AsParameterizedType(params[i])
+	if !ok || pt == nil || len(pt.TypeArgs) == 0 {
+		return nil, nil
+	}
+	return params[i], pt
+}
+
+func retainedParamHasConstrainedArg(pt *types.JavaParameterizedType) bool {
+	if pt == nil || len(pt.TypeArgs) == 0 {
+		return false
+	}
+	for _, ta := range pt.TypeArgs {
+		if ta == nil || isJavaLangObjectType(ta) {
+			continue
+		}
+		if wc, isWC := ta.(*types.JavaWildcardType); isWC && (wc.Variant == "?" || wc.Variant == "") && wc.Bound == nil {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// retainedErasedStaticFactoryArgBridge detects a static generic factory call
+// (e.g. `Box.of(objVal)`) passed as an argument to a parameterized formal
+// (`Box<V>`) where an erased `Object` operand conflicts with the non-Object
+// target type argument (`V`) via JLS §18.5.2 inference. Casting through the
+// shared raw erasure breaks the contradictory inference constraint at zero
+// runtime checkcast cost; wrapping back to the denotable target type avoids
+// unchecked return-type erasure on the enclosing invocation (JLS §15.12.2.6).
+// Strictly RetainUnprovedSource.
+func (f *FunctionCallExpression) retainedErasedStaticFactoryArgBridge(i int, argType types.JavaType, resolvedGeneric bool, arg JavaValue, funcCtx *class_context.ClassContext) (string, string) {
+	if f == nil || funcCtx == nil || !funcCtx.RetainUnprovedSource || arg == nil || i < 0 || i >= len(f.Arguments) {
+		return "", ""
+	}
+	call, ok := UnpackSoltValue(arg).(*FunctionCallExpression)
+	if !ok || call == nil || !call.IsStatic || call.Kind != InvokeStatic || call.IsSpecialInvoke || len(call.Arguments) == 0 {
+		return "", ""
+	}
+	if funcCtx.SourceGenericInvocationBound != nil && funcCtx.SourceGenericInvocationBound(call) {
+		return "", ""
+	}
+	formalType, formalPT := f.resolveRetainedFormalParamType(i, argType, resolvedGeneric, funcCtx)
+	if formalPT == nil || !retainedParamHasConstrainedArg(formalPT) {
+		return "", ""
+	}
+	cps, callRet, callErr := callbinding.Descriptor(call.Descriptor)
+	if callErr != nil || len(cps) != len(call.Arguments) || !strings.HasPrefix(callRet, "L") {
+		return "", ""
+	}
+	formalRawDesc := "L" + strings.ReplaceAll(formalPT.RawClassName, ".", "/") + ";"
+	if callRet != formalRawDesc && (funcCtx.InvocationMetadata == nil || !callbinding.Assignable(callRet, formalRawDesc, funcCtx.InvocationMetadata)) {
+		return "", ""
+	}
+	callOwner := strings.ReplaceAll(call.ClassName, ".", "/")
+	_, _, callSig := erasedInvocationDeclaration(funcCtx, callOwner, call.FunctionName, call.Descriptor)
+	if callSig == "" {
+		return "", ""
+	}
+	methodFormals := types.MethodFormalTypeParamNames(callSig)
+	if len(methodFormals) == 0 {
+		return "", ""
+	}
+	formalSet := make(map[string]bool, len(methodFormals))
+	for _, mf := range methodFormals {
+		formalSet[mf] = true
+	}
+	_, callParams, callDeclaredRet := types.ParseMethodSignatureFull(callSig, funcCtx)
+	if len(callParams) != len(call.Arguments) || callDeclaredRet == nil {
+		return "", ""
+	}
+	declPT, ok := types.AsParameterizedType(callDeclaredRet)
+	if !ok || declPT == nil {
+		return "", ""
+	}
+	if strings.ReplaceAll(declPT.RawClassName, ".", "/") != strings.ReplaceAll(formalPT.RawClassName, ".", "/") {
+		if funcCtx.InvocationMetadata == nil {
+			return "", ""
+		}
+		projected, proved := types.ProjectInstantiatedSupertype(funcCtx, callDeclaredRet, formalPT.RawClassName, funcCtx.InvocationMetadata)
+		if !proved {
+			return "", ""
+		}
+		declPT, ok = types.AsParameterizedType(projected)
+		if !ok || declPT == nil {
+			return "", ""
+		}
+	}
+	if len(declPT.TypeArgs) != len(formalPT.TypeArgs) {
+		return "", ""
+	}
+	constrained := map[string]bool{}
+	for idx, dta := range declPT.TypeArgs {
+		if dta == nil || formalPT.TypeArgs[idx] == nil {
+			continue
+		}
+		tvName, isTV := types.TypeVariableName(dta)
+		if !isTV {
+			if jc, okJC := dta.RawType().(*types.JavaClass); okJC && jc != nil && formalSet[jc.Name] {
+				tvName, isTV = jc.Name, true
+			}
+		}
+		if !isTV || !formalSet[tvName] {
+			continue
+		}
+		fta := formalPT.TypeArgs[idx]
+		if isJavaLangObjectType(fta) {
+			continue
+		}
+		if wc, isWC := fta.(*types.JavaWildcardType); isWC && (wc.Variant == "?" || wc.Variant == "") && wc.Bound == nil {
+			continue
+		}
+		constrained[tvName] = true
+	}
+	if len(constrained) == 0 {
+		return "", ""
+	}
+	hasErasedConflict := false
+	for idx, cp := range callParams {
+		if cp == nil || cps[idx] != "Ljava/lang/Object;" {
+			continue
+		}
+		tvName, isTV := types.TypeVariableName(cp)
+		if !isTV {
+			if jc, okJC := cp.RawType().(*types.JavaClass); okJC && jc != nil && formalSet[jc.Name] {
+				tvName, isTV = jc.Name, true
+			}
+		}
+		if !isTV || !constrained[tvName] {
+			continue
+		}
+		ca := call.Arguments[idx]
+		if ca == nil || IsNullLiteral(UnpackSoltValue(ca)) {
+			continue
+		}
+		srcType := ca.Type()
+		if ref, isRef := UnpackSoltValue(ca).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+			srcType = ref.WebDeclType
+		}
+		if isJavaLangObjectType(srcType) {
+			hasErasedConflict = true
+			break
+		}
+	}
+	if !hasErasedConflict {
+		return "", ""
+	}
+	rawStr := types.NewJavaClass(formalPT.RawClassName).String(funcCtx)
+	if sourceDenotableJavaType(formalType, funcCtx) {
+		return formalPT.String(funcCtx), rawStr
+	}
+	return "", rawStr
+}
+
+// retainedErasedStaticFactoryChainArgBridge detects a chained invocation
+// `Factory.empty(...).step(...)` passed to a parameterized formal `Node<K, V>`
+// where the root static factory declares at least one method type parameter
+// appearing in its return type but unconstrained by its arguments. Because JLS
+// §18.5.2 target typing does not reach the receiver of `.step(...)`, javac
+// defaults the unconstrained parameter to `Object`, causing an invariant type
+// mismatch at the outer argument slot. Bridging through the shared raw erasure
+// restores unchecked convertibility at zero runtime checkcast cost.
+// Strictly RetainUnprovedSource.
+func (f *FunctionCallExpression) retainedErasedStaticFactoryChainArgBridge(i int, argType types.JavaType, resolvedGeneric bool, arg JavaValue, funcCtx *class_context.ClassContext) (string, string) {
+	if f == nil || funcCtx == nil || !funcCtx.RetainUnprovedSource || arg == nil || i < 0 || i >= len(f.Arguments) {
+		return "", ""
+	}
+	outerCall, ok := UnpackSoltValue(arg).(*FunctionCallExpression)
+	if !ok || outerCall == nil || outerCall.IsStatic || outerCall.Object == nil {
+		return "", ""
+	}
+	formalType, formalPT := f.resolveRetainedFormalParamType(i, argType, resolvedGeneric, funcCtx)
+	if formalPT == nil || !retainedParamHasConstrainedArg(formalPT) {
+		return "", ""
+	}
+	_, outerRet, retErr := callbinding.Descriptor(outerCall.Descriptor)
+	if retErr != nil || !strings.HasPrefix(outerRet, "L") {
+		return "", ""
+	}
+	formalRawDesc := "L" + strings.ReplaceAll(formalPT.RawClassName, ".", "/") + ";"
+	if outerRet != formalRawDesc && (funcCtx.InvocationMetadata == nil || !callbinding.Assignable(outerRet, formalRawDesc, funcCtx.InvocationMetadata)) {
+		return "", ""
+	}
+	// Walk receiver chain to find a root static generic factory call.
+	cur := outerCall.Object
+	var rootCall *FunctionCallExpression
+	for depth := 0; depth < 16 && cur != nil; depth++ {
+		c, isCall := UnpackSoltValue(cur).(*FunctionCallExpression)
+		if !isCall || c == nil {
+			return "", ""
+		}
+		if c.IsStatic && c.Kind == InvokeStatic {
+			rootCall = c
+			break
+		}
+		if c.Object == nil {
+			return "", ""
+		}
+		cur = c.Object
+	}
+	if rootCall == nil {
+		return "", ""
+	}
+	rootOwner := strings.ReplaceAll(rootCall.ClassName, ".", "/")
+	_, _, rootSig := erasedInvocationDeclaration(funcCtx, rootOwner, rootCall.FunctionName, rootCall.Descriptor)
+	if rootSig == "" {
+		return "", ""
+	}
+	rootFormals := types.MethodFormalTypeParamNames(rootSig)
+	if len(rootFormals) == 0 {
+		return "", ""
+	}
+	_, rootParams, rootRet := types.ParseMethodSignatureFull(rootSig, funcCtx)
+	if rootRet == nil {
+		return "", ""
+	}
+	// Check whether at least one method formal appears in rootRet without
+	// appearing in any parameter of rootCall (unconstrained by arguments).
+	hasUnconstrained := false
+	for _, mf := range rootFormals {
+		one := map[string]bool{mf: true}
+		if !valueMentionsAnyFormal(rootRet, one) {
+			continue
+		}
+		inParam := false
+		for _, rp := range rootParams {
+			if valueMentionsAnyFormal(rp, one) {
+				inParam = true
+				break
+			}
+		}
+		if !inParam {
+			hasUnconstrained = true
+			break
+		}
+	}
+	if !hasUnconstrained {
+		return "", ""
+	}
+	rawStr := types.NewJavaClass(formalPT.RawClassName).String(funcCtx)
+	if sourceDenotableJavaType(formalType, funcCtx) {
+		return formalPT.String(funcCtx), rawStr
+	}
+	return "", rawStr
+}
+
+// retainedBoundedMethodTypeVarArgCast recovers a denotable upper-bound cast for
+// an erased `Object` argument passed to an instance method whose formal parameter
+// is a bare method-level type variable bounded by a class/enclosing type variable
+// (e.g. `<M extends K> V get(M)`). Under JLS §18.5.2, passing `Object` fails
+// inference (`Object` violates upper bound `K`), whereas casting to the
+// substituted in-scope bound (`(K)(arg)` or `(T)(arg)`) satisfies the bound at
+// zero runtime checkcast cost. Strictly RetainUnprovedSource.
+func (f *FunctionCallExpression) retainedBoundedMethodTypeVarArgCast(i int, arg JavaValue, funcCtx *class_context.ClassContext) string {
+	if f == nil || funcCtx == nil || !funcCtx.RetainUnprovedSource || f.IsStatic || f.Object == nil ||
+		f.FunctionName == "<init>" || arg == nil || i < 0 || i >= len(f.Arguments) {
+		return ""
+	}
+	if IsNullLiteral(UnpackSoltValue(arg)) || isWitnessLambdaArg(UnpackSoltValue(arg)) {
+		return ""
+	}
+	ps, _, err := callbinding.Descriptor(f.Descriptor)
+	if err != nil || i >= len(ps) || ps[i] != "Ljava/lang/Object;" {
+		return ""
+	}
+	srcType := arg.Type()
+	if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+		srcType = ref.WebDeclType
+	}
+	if !isJavaLangObjectType(srcType) {
+		return ""
+	}
+	var recvRaw string
+	var recvArgs []types.JavaType
+	if ref, isRef := UnpackSoltValue(f.Object).(*JavaRef); isRef && ref != nil && ref.IsThis {
+		if funcCtx.ClassName == "" {
+			return ""
+		}
+		formals := types.ClassFormalTypeParamNames(funcCtx.ClassSig)
+		recvRaw = funcCtx.ClassName
+		recvArgs = make([]types.JavaType, len(formals))
+		for idx, n := range formals {
+			recvArgs[idx] = types.NewJavaTypeVariable(n)
+		}
+	} else {
+		recvRaw, recvArgs = f.receiverParamTypeArgs(funcCtx)
+	}
+	if recvRaw == "" {
+		return ""
+	}
+	provider := func(name string) (string, map[string]string, bool) {
+		return invocationSignatureEvidence(funcCtx, name)
+	}
+	var declSig string
+	var declSigma map[string]types.JavaType
+	_, _, methodFormals := types.ResolveInstantiatedSignatureWithDeclaration(
+		funcCtx, provider, recvRaw, recvArgs, f.FunctionName, f.Descriptor, len(f.Arguments),
+		func(sig string, sigma map[string]types.JavaType) {
+			declSig = sig
+			declSigma = sigma
+		},
+	)
+	if declSig == "" || len(methodFormals) == 0 {
+		return ""
+	}
+	formalSet := make(map[string]bool, len(methodFormals))
+	for _, mf := range methodFormals {
+		formalSet[mf] = true
+	}
+	_, rawParams, _ := types.ParseMethodSignatureFull(declSig, funcCtx)
+	if i >= len(rawParams) || rawParams[i] == nil || rawParams[i].IsArray() {
+		return ""
+	}
+	tvName, isTV := types.TypeVariableName(rawParams[i])
+	if !isTV {
+		if jc, okJC := rawParams[i].RawType().(*types.JavaClass); okJC && jc != nil && formalSet[jc.Name] {
+			tvName, isTV = jc.Name, true
+		}
+	}
+	if !isTV || !formalSet[tvName] {
+		return ""
+	}
+	bounds := types.DeclaredFormalTypeParamBounds(declSig)[tvName]
+	if len(bounds) != 1 || bounds[0] == nil || isJavaLangObjectType(bounds[0]) {
+		return ""
+	}
+	if valueMentionsAnyFormal(bounds[0], formalSet) {
+		return ""
+	}
+	subBound := types.SubstituteTypeVars(bounds[0], declSigma)
+	if subBound == nil || subBound.IsArray() || types.IsWildcardType(subBound) || isJavaLangObjectType(subBound) {
+		return ""
+	}
+	// Require a bare in-scope type variable whose erasure is java.lang.Object
+	// (matching ps[i] == Ljava/lang/Object;) so the cast never adds a runtime checkcast.
+	bjc, okB := subBound.RawType().(*types.JavaClass)
+	if !okB || bjc == nil || !funcCtx.IsTypeParam(bjc.Name) {
+		return ""
+	}
+	if erased, known := SourceTypeErasure(subBound, funcCtx); !known || erased != "Ljava/lang/Object;" {
+		return ""
+	}
+	return bjc.Name
+}
+
+// retainedParameterizedOverloadPinCast upgrades a raw overload-pinning cast
+// (e.g. `(Container)(this)`) to the exact instantiated generic formal
+// (`(Container<E>)(this)`) when the argument's static source type provably
+// projects to that exact parameterized supertype. Using the parameterized
+// widening cast preserves overload disambiguation while avoiding JLS §15.12.2.6
+// unchecked-conversion erasure of the invocation's return type.
+// Strictly RetainUnprovedSource.
+func (f *FunctionCallExpression) retainedParameterizedOverloadPinCast(i int, param types.JavaType, funcCtx *class_context.ClassContext) string {
+	if f == nil || funcCtx == nil || !funcCtx.RetainUnprovedSource || param == nil ||
+		f.FunctionName == "<init>" || funcCtx.InvocationMetadata == nil || i < 0 || i >= len(f.Arguments) {
+		return ""
+	}
+	paramRaw, okRaw := types.RawClassFQN(param)
+	if !okRaw || paramRaw == "" || paramRaw == "java.lang.Object" {
+		return ""
+	}
+	params, _, methodFormals, _ := f.genericMethodSignatureQuery(funcCtx, newReceiverTypeQuery())
+	if i >= len(params) || params[i] == nil {
+		return ""
+	}
+	if len(methodFormals) > 0 && javaTypeMentionsNames(params[i], methodFormals) {
+		return ""
+	}
+	formalPT, okF := types.AsParameterizedType(params[i])
+	if !okF || formalPT == nil || len(formalPT.TypeArgs) == 0 || !sameErasureClassName(formalPT.RawClassName, paramRaw) {
+		return ""
+	}
+	if !sourceDenotableJavaType(params[i], funcCtx) {
+		return ""
+	}
+	arg := f.Arguments[i]
+	if arg == nil || IsNullLiteral(UnpackSoltValue(arg)) {
+		return ""
+	}
+	var argSrc types.JavaType
+	if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.IsThis && funcCtx.ClassName != "" {
+		if len(funcCtx.ClassTypeParams) > 0 {
+			cArgs := make([]types.JavaType, len(funcCtx.ClassTypeParams))
+			for idx, p := range funcCtx.ClassTypeParams {
+				cArgs[idx] = types.NewJavaTypeVariable(p)
+			}
+			argSrc = types.NewParameterizedType(funcCtx.ClassName, cArgs)
+		} else {
+			argSrc = types.NewJavaClass(funcCtx.ClassName)
+		}
+	} else {
+		argSrc = sourceArgumentType(funcCtx, arg, newReceiverTypeQuery())
+	}
+	if argSrc == nil || argSrc.IsArray() {
+		return ""
+	}
+	argRaw, okA := types.RawClassFQN(argSrc)
+	if !okA || argRaw == "" {
+		return ""
+	}
+	if sameErasureClassName(argRaw, formalPT.RawClassName) {
+		if argSrc.String(funcCtx) == formalPT.String(funcCtx) {
+			return formalPT.String(funcCtx)
+		}
+		return ""
+	}
+	projected, proved := types.ProjectInstantiatedSupertype(funcCtx, argSrc, formalPT.RawClassName, funcCtx.InvocationMetadata)
+	if !proved || projected == nil {
+		return ""
+	}
+	if projected.String(funcCtx) == formalPT.String(funcCtx) {
+		return formalPT.String(funcCtx)
+	}
+	return ""
+}

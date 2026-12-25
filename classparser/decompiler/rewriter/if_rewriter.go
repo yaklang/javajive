@@ -190,12 +190,25 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 			}
 			sts = append(sts, node)
 			var next []*core.Node
+			_, isCond := node.Statement.(*statements.ConditionStatement)
+			_, isMiddle := node.Statement.(*statements.MiddleStatement)
+			var normalSucc, secondNormalSucc *core.Node
 			for _, n := range node.Next {
+				if !isCond && !isMiddle && !encodedJumpTo(node, n) && !n.IsCatchStart && !IsEndNode(n) {
+					if normalSucc == nil {
+						normalSucc = n
+					} else if normalSucc != n && secondNormalSucc == nil {
+						secondNormalSucc = n
+					}
+				}
 				if !encodedJumpTo(node, n) && !forwardStops[n] && slices.Contains(manager.DominatorMap[node], n) {
 					next = append(next, n)
 				} else {
 					endNodes = append(endNodes, n)
 				}
+			}
+			if len(next) > 0 && secondNormalSucc != nil {
+				return nil, &MultipleNormalSuccessorsError{NodeID: node.Id, FirstID: normalSucc.Id, SecondID: secondNormalSucc.Id}
 			}
 			return next, nil
 		})

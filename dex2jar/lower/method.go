@@ -2519,6 +2519,11 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 	position := 0
 	if !isStaticInvoke(instruction.Opcode) {
 		l.load(instruction.Regs[0])
+		if isSpecialInvoke(instruction.Opcode) && callee.Name != "<init>" {
+			if err := l.emitSpecialInvokeReceiverCast(index, instruction); err != nil {
+				return err
+			}
+		}
 		position = 1
 	}
 	if err := l.loadArguments(instruction.Regs, proto, position); err != nil {
@@ -2552,6 +2557,43 @@ func (l *methodLowerer) emitInvoke(index int, instruction *ir.Instruction) error
 		l.code.CP(opcode, constant)
 	}
 	return l.emitInvokeResult(index, instruction, proto.ReturnType)
+}
+
+// emitSpecialInvokeReceiverCast narrows the operand-stack receiver of a
+// non-constructor invokespecial (invoke-super or private invoke-direct) to the
+// current class when static IR typing only proves a supertype or Object. Under
+// JVMS §4.10.1.9.invokespecial, invoking a non-<init> method via invokespecial
+// requires the receiver on the stack to be assignable to the current class, not
+// merely the callee's declaring superclass.
+func (l *methodLowerer) emitSpecialInvokeReceiverCast(index int, instruction *ir.Instruction) error {
+	recvCat := l.resolvedUseCategoryAt(index, instruction.Regs[0])
+	if recvCat.Kind != ir.Reference || l.isReceiverAssignableToCurrentClass(recvCat.Descriptor) {
+		return nil
+	}
+	name, err := ir.InternalName(l.class.Descriptor)
+	if err != nil {
+		return methodDiagnostic(l.method.Context, instruction, "", err)
+	}
+	constant, err := l.builder.Pool().Class(name)
+	if err != nil {
+		return methodDiagnostic(l.method.Context, instruction, "", err)
+	}
+	l.code.CP(classfilebuilder.CHECKCAST, constant)
+	return nil
+}
+
+func (l *methodLowerer) isReceiverAssignableToCurrentClass(recvDesc string) bool {
+	if recvDesc == "" || recvDesc == "Ljava/lang/Object;" {
+		return false
+	}
+	if recvDesc == l.class.Descriptor {
+		return true
+	}
+	if len(l.strictSuperclassChain(recvDesc, l.class.Descriptor)) > 0 {
+		return true
+	}
+	return l.class.AccessFlags&dexInterface != 0 &&
+		implementsInterfaceTransitively(recvDesc, l.class.Descriptor, l.classIndex())
 }
 
 // retargetVirtualInvokeTarget picks the constant-pool owner class for an

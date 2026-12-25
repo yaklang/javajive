@@ -288,6 +288,58 @@ func countOtherCasesExitingTo(manager *RewriteManager, switchNode, cand *core.No
 	return cnt
 }
 
+// nonAdjacentCaseExitsToDefault reports whether a non-default case exits to
+// default across at least one physically intervening distinct case body.
+// Java source cannot fall through over another case into default, so that
+// edge witnesses an explicit `break;` targeting an empty-default post-switch
+// continuation.
+func nonAdjacentCaseExitsToDefault(
+	manager *RewriteManager,
+	switchNode, defTarget *core.Node,
+	switchData []any,
+	caseMap *omap.OrderedMap[switchLabel, *core.Node],
+) bool {
+	if manager == nil || switchNode == nil || defTarget == nil || caseMap == nil || len(switchData) < 4 {
+		return false
+	}
+	offsets, ok := switchData[2].(*omap.OrderedMap[int, int32])
+	if !ok || offsets == nil {
+		return false
+	}
+	defInfo, ok := switchData[3].(statements.SwitchDefault)
+	if !ok {
+		return false
+	}
+	defOffset := int(defInfo.Offset)
+	targetMaxOffset := map[*core.Node]int{}
+	caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
+		if lbl.Default || tgt == nil || tgt == defTarget {
+			return true
+		}
+		if off, found := offsets.Get(int(lbl.Value)); found {
+			o := int(off)
+			if cur, exists := targetMaxOffset[tgt]; !exists || o > cur {
+				targetMaxOffset[tgt] = o
+			}
+		}
+		return true
+	})
+	for s, sOff := range targetMaxOffset {
+		if sOff >= defOffset {
+			continue
+		}
+		if _, exitsToDef := caseBodyExitNodes(manager, switchNode, s)[defTarget]; !exitsToDef {
+			continue
+		}
+		for other, otherOff := range targetMaxOffset {
+			if other != s && sOff < otherOff && otherOff < defOffset {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A join also used by an empty case can have just ONE other case body: e.g.
 // grouped allowed characters versus a default validation branch. Counting two
 // other bodies misses that loop latch. Raw GOTO entries distinguish an empty
@@ -503,7 +555,8 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	// into a default arm or let dominance-based collection discard it.
 	def := caseMap.GetMust(switchLabel{Default: true})
 	promoteDefault := externalSharedSwitchDefaultContinuation(manager, node, def) ||
-		def != nil && countOtherCasesExitingTo(manager, node, def, startNodes) >= 2
+		def != nil && (countOtherCasesExitingTo(manager, node, def, startNodes) >= 2 ||
+			(!def.IsCatchStart && !def.IsCircle && manager.ownsNode(node, def) && nonAdjacentCaseExitsToDefault(manager, node, def, switchData, caseMap)))
 	// A switch can have a common tail reached by >=2 cases (mergeNode) that
 	// then flows into the default target (def), while default (and/or other
 	// cases) skips mergeNode to jump directly to def. Even when the switch
@@ -577,17 +630,22 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			}
 			c := countOtherCasesExitingTo(manager, node, cand, caseStarts)
 			isJumpOnly := jumpOnly[cand]
-			if !isJumpOnly && k.Default && cand == defTarget && node.SwitchJumpOnlyDefault &&
+			if !isJumpOnly && k.Default && cand == defTarget &&
 				!cand.IsCatchStart && !cand.IsCircle && manager.ownsNode(node, cand) {
-				allJump := true
-				caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
-					if tgt == cand && !lbl.Default && !node.SwitchJumpOnlyCases[int(lbl.Value)] {
-						allJump = false
-						return false
-					}
-					return true
-				})
-				isJumpOnly = allJump
+				if node.SwitchJumpOnlyDefault {
+					allJump := true
+					caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
+						if tgt == cand && !lbl.Default && !node.SwitchJumpOnlyCases[int(lbl.Value)] {
+							allJump = false
+							return false
+						}
+						return true
+					})
+					isJumpOnly = allJump
+				}
+				if !isJumpOnly && c == 1 && nonAdjacentCaseExitsToDefault(manager, node, cand, switchData, caseMap) {
+					isJumpOnly = true
+				}
 			}
 			if (c >= 2 || (c == 1 && isJumpOnly)) && c > bestCnt {
 				best = cand
@@ -1058,7 +1116,16 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		err := core.WalkGraph(startNode, func(node *core.Node) ([]*core.Node, error) {
 			sts = append(sts, node)
 			var next []*core.Node
+			_, isCond := node.Statement.(*statements.ConditionStatement)
+			_, isMiddle := node.Statement.(*statements.MiddleStatement)
+			var normalSucc *core.Node
 			for _, n := range node.Next {
+				if !isCond && !isMiddle && !encodedJumpTo(node, n) && !n.IsCatchStart && !IsEndNode(n) {
+					if normalSucc != nil && normalSucc != n {
+						return nil, &MultipleNormalSuccessorsError{NodeID: node.Id, FirstID: normalSucc.Id, SecondID: n.Id}
+					}
+					normalSucc = n
+				}
 				if slices.Contains(manager.DominatorMap[node], n) {
 					next = append(next, n)
 				} else {

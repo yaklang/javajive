@@ -40,3 +40,27 @@ func TestAdversarialNestedNormalContinuations(t *testing.T) {
 		})
 	}
 }
+
+func TestLabeledBlockNormalContinuations(t *testing.T) {
+	leaf := statements.NewTryCatchStatement(nil, [][]statements.Statement{nil})
+	innerIf := &statements.IfStatement{IfBody: []statements.Statement{leaf}}
+	fallback := &statements.ExpressionStatement{}
+	ret := &statements.ReturnStatement{}
+
+	// Case 1: fallback follows inside the labeled block -> leaf has continuation.
+	insideBlock := statements.NewLabeledBlockStatement("LOOP_1", []statements.Statement{innerIf, fallback})
+	if got := normalStatementContinuations([]statements.Statement{insideBlock})[leaf]; !got {
+		t.Fatalf("expected try inside labeled block before fallback to have continuation")
+	}
+
+	// Case 2: statement follows after the labeled block -> leaf has continuation.
+	afterBlock := statements.NewLabeledBlockStatement("LOOP_1", []statements.Statement{innerIf})
+	if got := normalStatementContinuations([]statements.Statement{afterBlock, ret})[leaf]; !got {
+		t.Fatalf("expected try at end of labeled block followed by return to have continuation")
+	}
+
+	// Case 3: labeled block is at method end with no trailing sibling -> no continuation.
+	if got := normalStatementContinuations([]statements.Statement{afterBlock})[leaf]; got {
+		t.Fatalf("expected try at end of labeled block with no continuation to return false")
+	}
+}
