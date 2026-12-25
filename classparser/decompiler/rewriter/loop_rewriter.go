@@ -218,8 +218,10 @@ func convertSplitContinueToLatch(manager *RewriteManager, circleNode *core.Node)
 			if p == circleNode {
 				continue
 			}
-			// A predecessor outside the loop body cannot be a body-level continue; keep it intact.
-			if !manager.ownsNode(circleNode, p) {
+			// A predecessor outside the loop body, or an already-encoded transfer
+			// (e.g. a forward-region break whose target is the latch), must keep
+			// its target intact instead of being redirected to a cloned latch.
+			if !manager.ownsNode(circleNode, p) || encodedJumpTo(p, latch) {
 				fallPreds = append(fallPreds, p)
 				continue
 			}
@@ -458,7 +460,7 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 					//	return nil, errors.New("loop end node conflict")
 					//}
 				} else {
-					//var ok bool
+					sealedOuter := false
 					for _, n := range manager.WhileNode {
 						// Bug O: a labeled `break outer` jumps from inside this (inner) loop to an enclosing
 						// loop's exit. Reverse-topological processing structures the inner loop FIRST, so the
@@ -488,12 +490,13 @@ func LoopJmpRewriter(manager *RewriteManager, circleNode *core.Node) error {
 							// a synthetic back edge that would absorb the outer body.
 							manager.setHideNext(breakNode, endNode)
 							n.AddNext(endNode)
+							sealedOuter = true
 							break
 						}
 					}
-					//if !ok {
-					//	return nil, errors.New("loop end node conflict")
-					//}
+					if !sealedOuter && sealLoopForwardRegionExit(manager, circleNode, loopEnd, node, next) {
+						continue
+					}
 				}
 			}
 			nextList = append(nextList, next)
@@ -582,6 +585,21 @@ func LoopRewriter(manager *RewriteManager, node *core.Node) error {
 	// old circle node carries that ordinary continuation and must participate
 	// in the classification too.
 	markEncodedJumps(loopNode, append(bodyNodes, circleNode))
+	// A structured do-while loop has at most one normal completion point.
+	// Retaining two distinct non-encoded, non-handler normal exits means at least
+	// one escaping branch inside the body lost its jump transfer, which would
+	// silently turn it into an infinite loop or reorder downstream blocks when
+	// absorbed into an enclosing container.
+	var normalExit *core.Node
+	for _, next := range loopNode.Next {
+		if encodedJumpTo(loopNode, next) || next.IsCatchStart || IsEndNode(next) {
+			continue
+		}
+		if normalExit != nil && normalExit != next {
+			return &MultipleNormalSuccessorsError{NodeID: loopNode.Id, FirstID: normalExit.Id, SecondID: next.Id}
+		}
+		normalExit = next
+	}
 	return nil
 }
 func getCircleElementSet(circleNode *core.Node, loopStart *core.Node, domTree map[*core.Node][]*core.Node) *utils2.Set[*core.Node] {

@@ -463,10 +463,18 @@ func wildcardObjectReturnRawBridge(funcCtx *class_context.ClassContext, v values
 		return "", ""
 	}
 	// Foo<Object> or Foo<Enum<?>> (no in-scope type var). Class<T> stays with
-	// typeVar / field-store reconstructs.
+	// typeVar / field-store reconstructs. Under RetainUnprovedSource, also allow
+	// a wildcard-parameterized local/parameter JavaRef returned as an invariant
+	// same-erasure type mentioning an in-scope type param (e.g. `Fn1<? super S, ? extends Object>`
+	// -> `Fn1<S, Object>`), which javac rejects after wildcard capture.
 	if !isObjectParameterized(retStr) &&
 		(mentionsTypeParam(retStr, funcCtx.ClassTypeParams) || mentionsTypeParam(retStr, funcCtx.TypeParams)) {
-		return "", ""
+		if !funcCtx.RetainUnprovedSource {
+			return "", ""
+		}
+		if ref, isRef := values.UnpackSoltValue(v).(*values.JavaRef); !isRef || ref == nil || ref.IsThis {
+			return "", ""
+		}
 	}
 	raw := erasureName(retStr)
 	if raw == "" {

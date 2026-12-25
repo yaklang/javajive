@@ -1705,24 +1705,28 @@ func (f *FunctionCallExpression) sameClassMethodParamType(i int, funcCtx *class_
 	if i < 0 || i >= len(params) || params[i] == nil {
 		return nil
 	}
+	// Callee method-level type parameters are bound per call site and must never
+	// be emitted as casts in the caller scope (even if the caller happens to
+	// declare an unrelated type parameter with the same spelling).
+	calleeMethodFormals := types.MethodFormalTypeParamNames(sig)
 	// A bare class-scope type variable formal (e.g. `T`) is denotable AND castable.
 	raw := params[i].RawType()
 	if raw == nil {
 		return nil
 	}
-	if jc, ok := raw.(*types.JavaClass); ok && funcCtx.IsTypeParam(jc.Name) {
+	if jc, ok := raw.(*types.JavaClass); ok && funcCtx.IsTypeParam(jc.Name) && !slices.Contains(calleeMethodFormals, jc.Name) {
 		return params[i]
 	}
 	// A Class<L> formal with an in-scope L can supply a denotable unchecked argument cast.
 	if pt, ok := raw.(*types.JavaParameterizedType); ok && pt.RawClassName == "java.lang.Class" && len(pt.TypeArgs) == 1 {
-		if tvJC, isJC := pt.TypeArgs[0].RawType().(*types.JavaClass); isJC && funcCtx.IsTypeParam(tvJC.Name) {
+		if tvJC, isJC := pt.TypeArgs[0].RawType().(*types.JavaClass); isJC && funcCtx.IsTypeParam(tvJC.Name) && !slices.Contains(calleeMethodFormals, tvJC.Name) {
 			return params[i]
 		}
 	}
 	// A bare class-scope type-variable array formal (e.g. `T[]`) is denotable and
 	// castable when the argument already has the matching erased array descriptor.
 	if arr, ok := raw.(*types.JavaArrayType); ok && arr != nil && arr.JavaType != nil && i < len(f.Arguments) && f.Arguments[i] != nil {
-		if elem, isJC := arr.JavaType.RawType().(*types.JavaClass); isJC && elem != nil && funcCtx.IsTypeParam(elem.Name) {
+		if elem, isJC := arr.JavaType.RawType().(*types.JavaClass); isJC && elem != nil && funcCtx.IsTypeParam(elem.Name) && !slices.Contains(calleeMethodFormals, elem.Name) {
 			if at := UnpackSoltValue(f.Arguments[i]).Type(); at != nil && at.IsArray() && at.ArrayDim() == arr.Dimension {
 				if f.FuncType == nil || i >= len(f.FuncType.ParamTypes) || rawDescriptorTypeEqual(at, f.FuncType.ParamTypes[i], 0) {
 					return params[i]
@@ -3542,6 +3546,14 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 			signature = ctx.ConstructorSignature(len(f.Arguments))
 		} else if f.ClassName == ctx.SupperClassName && ctx.SiblingCtorSig != nil {
 			signature, _ = ctx.SiblingCtorSig(strings.ReplaceAll(f.ClassName, ".", "/"), len(f.Arguments))
+		} else if ctx.RetainUnprovedSource && f.ClassName != "" {
+			owner := strings.ReplaceAll(f.ClassName, ".", "/")
+			if _, methods, known := invocationSignatureEvidence(ctx, owner); known && methods != nil {
+				signature = methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+			}
+			if signature == "" && ctx.SiblingCtorSig != nil {
+				signature, _ = ctx.SiblingCtorSig(owner, len(f.Arguments))
+			}
 		}
 		if signature != "" {
 			_, params, _ := types.ParseMethodSignatureFull(signature, ctx)
@@ -4861,6 +4873,38 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 		}, func() types.JavaType {
 			return argType
 		})
+	} else if targetBridge, rawBridge := f.retainedErasedStaticFactoryArgBridge(i, argType, resolvedGeneric, arg, funcCtx); rawBridge != "" {
+		argStr := arg.String(funcCtx)
+		if targetBridge != "" {
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)((%s)(%s))", targetBridge, rawBridge, argStr))
+			}, func() types.JavaType {
+				return argType
+			})
+		} else {
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)(%s)", rawBridge, argStr))
+			}, func() types.JavaType {
+				return argType
+			})
+		}
+	} else if targetBridge, rawBridge := f.retainedErasedStaticFactoryChainArgBridge(i, argType, resolvedGeneric, arg, funcCtx); rawBridge != "" {
+		argStr := arg.String(funcCtx)
+		if targetBridge != "" {
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)((%s)(%s))", targetBridge, rawBridge, argStr))
+			}, func() types.JavaType {
+				return argType
+			})
+		} else {
+			arg = NewStreamingCustomValue(func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error {
+				return out.WriteString(fmt.Sprintf("(%s)(%s)", rawBridge, argStr))
+			}, func() types.JavaType {
+				return argType
+			})
+		}
+	} else if boundCast := f.retainedBoundedMethodTypeVarArgCast(i, arg, funcCtx); boundCast != "" {
+		return f.renderProvenArgumentCast(i, boundCast, arg, funcCtx)
 	} else if arrayParamRefArgCast(argType, arg, funcCtx) {
 		// A scalar reference needs an array view when the selected descriptor consumes an array.
 		argStr := arg.String(funcCtx)
@@ -5277,6 +5321,11 @@ func (f *FunctionCallExpression) witnessOverloadPinCast(i int, argType, param ty
 	pName := param.String(funcCtx)
 	if aName == "" || pName == "" || aName == pName {
 		return ""
+	}
+	if proof == overloadCompete {
+		if paramCast := f.retainedParameterizedOverloadPinCast(i, param, funcCtx); paramCast != "" {
+			return paramCast
+		}
 	}
 	return renderWitnessParamType(param, funcCtx)
 }

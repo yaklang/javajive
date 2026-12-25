@@ -58,6 +58,21 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		}
 		seen[field] = true
 		defer delete(seen, field)
+		if ctx.RetainUnprovedSource && strings.HasPrefix(field.Member, "this$") && ctx.SourceLexicalParent != nil {
+			if ref, isThis := UnpackSoltValue(field.Object).(*JavaRef); isThis && ref != nil && ref.IsThis {
+				if raw, known := types.RawClassFQN(field.Type()); known {
+					for scope := ctx.SourceLexicalParent; scope != nil; scope = scope.SourceLexicalParent {
+						if sameErasureClassName(raw, scope.ClassName) && len(scope.ClassTypeParams) > 0 {
+							args := make([]types.JavaType, len(scope.ClassTypeParams))
+							for i, p := range scope.ClassTypeParams {
+								args[i] = types.NewJavaTypeVariable(p)
+							}
+							return types.NewParameterizedType(raw, args)
+						}
+					}
+				}
+			}
+		}
 		if own := RecoverThisFieldInstantiatedType(ctx, field); own != nil {
 			return own
 		}
@@ -66,17 +81,6 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		}
 		if lexical := recoverLexicalEnclosingFieldReceiver(ctx, field); lexical != nil {
 			return lexical
-		}
-		if ctx.RetainUnprovedSource && field.Member == "this$0" && ctx.SourceLexicalParent != nil && len(ctx.SourceLexicalParent.ClassTypeParams) > 0 {
-			if ref, isThis := UnpackSoltValue(field.Object).(*JavaRef); isThis && ref != nil && ref.IsThis {
-				if raw, known := types.RawClassFQN(field.Type()); known && sameErasureClassName(raw, ctx.SourceLexicalParent.ClassName) {
-					args := make([]types.JavaType, len(ctx.SourceLexicalParent.ClassTypeParams))
-					for i, p := range ctx.SourceLexicalParent.ClassTypeParams {
-						args[i] = types.NewJavaTypeVariable(p)
-					}
-					return types.NewParameterizedType(raw, args)
-				}
-			}
 		}
 		if ctx.SiblingClassSig == nil || ctx.SiblingFieldSig == nil {
 			return nil

@@ -160,6 +160,7 @@ func isCatchHandlerBody(body []statements.Statement) bool {
 
 func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	materializeHandlerLoopTails(manager, node)
+	sealTryForwardRegionExit(manager, node)
 	next := make([]*core.Node, len(node.Next))
 	copy(next, node.Next)
 	tryCatchSt := statements.NewTryCatchStatement(nil, nil)
@@ -425,6 +426,19 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 		tryNode.AddNext(c)
 	}
 	markEncodedJumps(tryNode, bodyNodes)
+	// A structured try-catch has at most one normal completion point. Retaining
+	// two distinct non-encoded normal exits means the try body and a catch
+	// handler diverge to different continuations without an explicit transfer.
+	var normalExit *core.Node
+	for _, nx := range tryNode.Next {
+		if encodedJumpTo(tryNode, nx) || nx.IsCatchStart || IsEndNode(nx) {
+			continue
+		}
+		if normalExit != nil && normalExit != nx {
+			return &MultipleNormalSuccessorsError{NodeID: tryNode.Id, FirstID: normalExit.Id, SecondID: nx.Id}
+		}
+		normalExit = nx
+	}
 	propagateHiddenNext(manager, tryNode, bodyNodes)
 	tryCatchSt.EntryInitializers = resourceEntryInitializers(tryNode)
 	tail := factorFinallyFallthroughTail(tryCatchSt)

@@ -261,8 +261,23 @@ func retainedErasedStaticFactoryReturn(ctx *class_context.ClassContext, call *va
 		return false
 	}
 	declPT, ok := types.AsParameterizedType(declaredRet)
-	if !ok || declPT == nil || len(declPT.TypeArgs) != len(target.TypeArgs) ||
-		strings.ReplaceAll(declPT.RawClassName, ".", "/") != strings.ReplaceAll(target.RawClassName, ".", "/") {
+	if !ok || declPT == nil {
+		return false
+	}
+	if strings.ReplaceAll(declPT.RawClassName, ".", "/") != strings.ReplaceAll(target.RawClassName, ".", "/") {
+		if ctx.InvocationMetadata == nil {
+			return false
+		}
+		projected, proved := types.ProjectInstantiatedSupertype(ctx, declaredRet, target.RawClassName, ctx.InvocationMetadata)
+		if !proved {
+			return false
+		}
+		declPT, ok = types.AsParameterizedType(projected)
+		if !ok || declPT == nil {
+			return false
+		}
+	}
+	if len(declPT.TypeArgs) != len(target.TypeArgs) {
 		return false
 	}
 	constrainedFormals := map[string]bool{}

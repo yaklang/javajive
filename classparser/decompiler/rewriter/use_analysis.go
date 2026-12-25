@@ -380,12 +380,14 @@ func (w *refUseWalker) opaque(v values.JavaValue) {
 
 func renderValueForUseProbe(v values.JavaValue) (text string, ok bool) {
 	ok = true
+	ctx := getProbeClassContext()
 	defer func() {
+		putProbeClassContext(ctx)
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	return v.String(&class_context.ClassContext{}), true
+	return v.String(ctx), true
 }
 
 func callFormalType(call *values.FunctionCallExpression, index int) types.JavaType {
