@@ -50,7 +50,7 @@ func markEncodedJumps(owner *core.Node, body []*core.Node) {
 // break leaves (HideNext) on the structured container so enclosing-loop body
 // analysis continues to see paths back into the loop via a switch merge or
 // outer-loop continuation.
-func propagateHiddenNext(owner *core.Node, body []*core.Node) {
+func propagateHiddenNext(manager *RewriteManager, owner *core.Node, body []*core.Node) {
 	if owner == nil || len(body) == 0 {
 		return
 	}
@@ -77,6 +77,7 @@ func propagateHiddenNext(owner *core.Node, body []*core.Node) {
 		}
 		seen[target] = true
 		owner.ExtraHideNext = append(owner.ExtraHideNext, target)
+		manager.registerHideNextNode(owner)
 	}
 	for _, node := range body {
 		if node == nil {

@@ -11,8 +11,13 @@ import (
 // ordinary functional target resolver must still reject that foreign R; this
 // witness is used only to view an existing function through its exact erasure.
 func (f *FunctionCallExpression) functionalFormalForErasure(i int, ctx *class_context.ClassContext) types.JavaType {
+	formal, _, _ := f.functionalFormalForErasureWithFormals(i, ctx)
+	return formal
+}
+
+func (f *FunctionCallExpression) functionalFormalForErasureWithFormals(i int, ctx *class_context.ClassContext) (types.JavaType, []types.JavaType, []string) {
 	if f == nil || ctx == nil || i < 0 || i >= len(f.Arguments) || f.Descriptor == "" {
-		return nil
+		return nil, nil, nil
 	}
 	// collectingAndThen(Collector<T,A,R>,Function<R,RR>) fixes the finisher's
 	// input R from the collector result. Only its nested shape is needed here;
@@ -20,9 +25,9 @@ func (f *FunctionCallExpression) functionalFormalForErasure(i int, ctx *class_co
 	if f.IsStatic && i == 1 && len(f.Arguments) == 2 && sameErasureClassName(f.ClassName, "java.util.stream.Collectors") &&
 		f.FunctionName == "collectingAndThen" && f.Descriptor == "(Ljava/util/stream/Collector;Ljava/util/function/Function;)Ljava/util/stream/Collector;" {
 		if result := collectorResultShape(f.Arguments[0]); result != nil {
-			return types.NewParameterizedType("java.util.function.Function", []types.JavaType{result, &types.JavaWildcardType{}})
+			return types.NewParameterizedType("java.util.function.Function", []types.JavaType{result, &types.JavaWildcardType{}}), nil, nil
 		}
-		return nil
+		return nil, nil, nil
 	}
 	// These JDK declarations are outside the sibling metadata index. Match
 	// owner, staticness and full descriptor before consulting their signatures.
@@ -39,16 +44,16 @@ func (f *FunctionCallExpression) functionalFormalForErasure(i int, ctx *class_co
 	if sig != "" {
 		_, params, _ := types.ParseMethodSignatureFull(sig, ctx)
 		if i < len(params) {
-			return params[i]
+			return params[i], params, types.MethodFormalTypeParamNames(sig)
 		}
-		return nil
+		return nil, nil, nil
 	}
 
-	params, _, _ := f.genericMethodSignature(ctx)
+	params, _, formals := f.genericMethodSignature(ctx)
 	if i >= len(params) {
-		return nil
+		return nil, nil, nil
 	}
-	return params[i]
+	return params[i], params, formals
 }
 
 func collectorResultShape(value JavaValue) types.JavaType {

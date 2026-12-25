@@ -25,6 +25,49 @@ func HasKnownDirectSupertypes(name string, provider SuperTypeProvider) bool {
 	return false
 }
 
+// IsKnownNonThrowable reports whether dot-FQN `name` has a known superclass
+// chain that terminates at java.lang.Object (or a known non-Throwable JDK
+// type) without passing through java.lang.Throwable. Unresolved external
+// classes return false so RetainUnprovedSource can distinguish them from
+// provably invalid catch types like java.lang.String.
+func IsKnownNonThrowable(name string, provider SuperTypeProvider) bool {
+	if name == "" || name == "java.lang.Throwable" {
+		return false
+	}
+	if name == "java.lang.Object" {
+		return true
+	}
+	cur := name
+	seen := map[string]bool{}
+	for steps := 0; steps < crossClassSubtypeWalkCap && cur != ""; steps++ {
+		if seen[cur] {
+			return false
+		}
+		seen[cur] = true
+		if cur == "java.lang.Throwable" || throwableRootedTypes[cur] {
+			return false
+		}
+		if cur == "java.lang.Object" {
+			return true
+		}
+		if _, knownJDK := jdkSuperEdges[cur]; knownJDK {
+			return true
+		}
+		if _, knownReflect := reflectInternalAncestors[cur]; knownReflect {
+			return true
+		}
+		if provider == nil {
+			return false
+		}
+		supers, ok := provider(dotToInternal(cur))
+		if !ok || len(supers) == 0 || supers[0] == "" {
+			return false
+		}
+		cur = internalToDot(supers[0])
+	}
+	return false
+}
+
 // crossClassSubtypeWalkCap bounds the supertype BFS so a pathological/cyclic hierarchy can never spin.
 const crossClassSubtypeWalkCap = 4096
 

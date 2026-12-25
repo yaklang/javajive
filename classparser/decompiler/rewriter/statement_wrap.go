@@ -55,6 +55,7 @@ type RewriteManager struct {
 	loopTransfers         map[*core.Node]loopTransfer
 	forwardRegions        map[*core.Node][]*forwardRegion
 	forwardEntries        map[*core.Node]forwardEntry
+	hideNextNodes         []*core.Node
 	// Method-local allocation keeps synthetic names deterministic across concurrent requests.
 	syntheticCatchVarCounter   int
 	irreducibleDispatchCounter int

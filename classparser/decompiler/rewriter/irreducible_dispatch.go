@@ -47,6 +47,22 @@ func (m *RewriteManager) reserveDispatch(nodes []*core.Node, adapters, exits int
 	return nil
 }
 
+// ForwardRegionStructuringError reports that linear forward-region closing
+// could not structure a reducible CFG without per-site dispatch.
+type ForwardRegionStructuringError struct {
+	Reason string
+}
+
+func (e *ForwardRegionStructuringError) Error() string { return e.Reason }
+
+// StatementCFGDispatchError reports that the statement CFG became irreducible
+// despite lacking a bytecode-level semantic irreducibility witness.
+type StatementCFGDispatchError struct {
+	Reason string
+}
+
+func (e *StatementCFGDispatchError) Error() string { return e.Reason }
+
 // StructureControlFlow publishes a complete private plan. The parser adopts
 // the same root before any subsequent expression or callback traversal.
 func (m *RewriteManager) StructureControlFlow(input *core.StructuringEvidence, constructor bool) error {
@@ -57,7 +73,7 @@ func (m *RewriteManager) StructureControlFlow(input *core.StructuringEvidence, c
 		if m.LowerIrreducibleDispatch(false, constructor) {
 			return nil
 		}
-		return errors.New(m.IrreducibleDispatchError())
+		return &StatementCFGDispatchError{Reason: m.IrreducibleDispatchError()}
 	}
 	plan := *NewRootStatementManager(m.RootNode)
 	plan.Work, plan.currentNodeId, plan.LabelId = m.Work, m.currentNodeId, m.LabelId

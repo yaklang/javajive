@@ -52,10 +52,16 @@ type CustomValue struct {
 	// CompletableFuture<Object> -> CompletableFuture<V>.
 	LambdaReturnTarget    types.JavaType
 	LambdaReturnRawBridge bool
-	StringFunc            func(funcCtx *class_context.ClassContext) string
-	WriteFunc             func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error
-	TypeFunc              func() types.JavaType
-	ReplaceFunc           func(oldId *utils.VariableId, newId *utils.VariableId)
+	// Condy metadata carried by NewCondyValue for pure constant-descriptor
+	// decoding (e.g., SwitchBootstraps.typeSwitch EnumDesc labels). Never executed.
+	CondyName      string
+	CondyDesc      string
+	CondyBSMIndex  uint16
+	CondyMalformed bool
+	StringFunc     func(funcCtx *class_context.ClassContext) string
+	WriteFunc      func(funcCtx *class_context.ClassContext, out *workbudget.Writer) error
+	TypeFunc       func() types.JavaType
+	ReplaceFunc    func(oldId *utils.VariableId, newId *utils.VariableId)
 }
 
 // ReplaceVar implements JavaValue.

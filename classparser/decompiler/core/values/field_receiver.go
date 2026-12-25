@@ -84,6 +84,15 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 		receiver, ok := types.AsParameterizedType(recover(field.Object, depth+1))
 		if !ok || receiver == nil {
 			raw, known := types.RawClassFQN(field.Object.Type())
+			if known && ctx.RetainUnprovedSource && ctx.IsTypeParam(raw) {
+				if boundPT := typeVarParameterizedBound(ctx, raw); boundPT != nil {
+					receiver = boundPT
+					ok = true
+				}
+			}
+		}
+		if !ok || receiver == nil {
+			raw, known := types.RawClassFQN(field.Object.Type())
 			sig, _, available := ctx.SiblingClassSig(strings.ReplaceAll(raw, ".", "/"))
 			if !known || !available || len(types.ClassFormalTypeParamNames(sig)) != 0 {
 				return nil
@@ -190,4 +199,38 @@ func recoverThisTypeVariableField(ctx *class_context.ClassContext, field *RefMem
 		return nil
 	}
 	return target
+}
+
+// typeVarParameterizedBound returns the first declared parameterized upper bound
+// of an in-scope type variable (method scope, then class scope, then lexical
+// enclosing scopes).
+func typeVarParameterizedBound(ctx *class_context.ClassContext, tvName string) *types.JavaParameterizedType {
+	if ctx == nil || tvName == "" {
+		return nil
+	}
+	scopes := make([]string, 0, 2+len(ctx.LexicalTypeParamSignatures))
+	scopes = append(scopes, ctx.CurrentMethodSig, ctx.ClassSig)
+	scopes = append(scopes, ctx.LexicalTypeParamSignatures...)
+	for _, sig := range scopes {
+		if sig == "" {
+			continue
+		}
+		found := false
+		for _, formal := range types.ClassFormalTypeParamNames(sig) {
+			if formal == tvName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		for _, bound := range types.DeclaredFormalTypeParamBounds(sig)[tvName] {
+			if pt, ok := types.AsParameterizedType(bound); ok && pt != nil {
+				return pt
+			}
+		}
+		return nil
+	}
+	return nil
 }

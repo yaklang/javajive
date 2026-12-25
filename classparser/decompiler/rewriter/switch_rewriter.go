@@ -570,12 +570,26 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		jumpOnly := switchJumpOnlyTargets(node, caseMap)
 		var best *core.Node
 		bestCnt := 0
+		defTarget := caseMap.GetMust(switchLabel{Default: true})
 		caseMap.ForEach(func(k switchLabel, cand *core.Node) bool {
 			if cand == nil {
 				return true
 			}
 			c := countOtherCasesExitingTo(manager, node, cand, caseStarts)
-			if (c >= 2 || (c == 1 && jumpOnly[cand])) && c > bestCnt {
+			isJumpOnly := jumpOnly[cand]
+			if !isJumpOnly && k.Default && cand == defTarget && node.SwitchJumpOnlyDefault &&
+				!cand.IsCatchStart && !cand.IsCircle && manager.ownsNode(node, cand) {
+				allJump := true
+				caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
+					if tgt == cand && !lbl.Default && !node.SwitchJumpOnlyCases[int(lbl.Value)] {
+						allJump = false
+						return false
+					}
+					return true
+				})
+				isJumpOnly = allJump
+			}
+			if (c >= 2 || (c == 1 && isJumpOnly)) && c > bestCnt {
 				best = cand
 				bestCnt = c
 			}
@@ -655,7 +669,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			}
 			// Keep the semantic destination after replacing the edge with a
 			// printable break leaf. Enclosing-loop analysis still needs it.
-			breakNode.HideNext = mergeNode
+			manager.setHideNext(breakNode, mergeNode)
 			// Splice the break leaf in at the merge edge's ORIGINAL position instead of remove+append.
 			// A case body that breaks to the merge via a ConditionStatement (the String-switch
 			// `if (s.equals(k)) var=i;` guard reaches the dispatch switch on its FALSE edge) keeps its
@@ -1172,7 +1186,7 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 	// Retain them for enclosing-loop analysis without turning them into a
 	// second, unconditional transfer after normally completing cases.
 	markEncodedJumps(switchNode, bodyNodes)
-	propagateHiddenNext(switchNode, bodyNodes)
+	propagateHiddenNext(manager, switchNode, bodyNodes)
 
 	return finishForwardRegion(manager, node, switchNode)
 }

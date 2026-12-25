@@ -195,3 +195,129 @@ func fixedFactoryResultSignature(signature string) bool {
 	}
 	return false
 }
+
+// retainedErasedStaticFactoryReturn detects a returned static generic factory
+// call whose erased Object argument conflicts with a non-Object return type
+// argument in the enclosing method's parameterized return (e.g. returning
+// `Pair.of(key, this.values[i])` where `this.values` is `Object[]` from a
+// method returning `Pair<Long, V>`). Bridging through the shared raw return
+// erasure (`(Pair<Long, V>) (Pair) (Pair.of(...))`) breaks the contradictory
+// inference constraint at zero runtime checkcast cost. Strictly RetainUnprovedSource.
+func retainedErasedStaticFactoryReturn(ctx *class_context.ClassContext, call *values.FunctionCallExpression) bool {
+	if ctx == nil || !ctx.RetainUnprovedSource || call == nil || !call.IsStatic ||
+		call.Kind != values.InvokeStatic || call.IsSpecialInvoke || len(call.Arguments) == 0 {
+		return false
+	}
+	if ctx.SourceGenericInvocationBound != nil && ctx.SourceGenericInvocationBound(call) {
+		return false
+	}
+	ft, ok := ctx.FunctionType.(*types.JavaFuncType)
+	if !ok || ft == nil || ft.ReturnType == nil || ft.ReturnType.IsArray() {
+		return false
+	}
+	target, ok := types.AsParameterizedType(ft.ReturnType)
+	if !ok || target == nil || len(target.TypeArgs) == 0 {
+		return false
+	}
+	ps, produced, err := callbinding.Descriptor(call.Descriptor)
+	_, ret, retErr := callbinding.Descriptor(ctx.CurrentMethodDesc)
+	raw := "L" + strings.ReplaceAll(target.RawClassName, ".", "/") + ";"
+	if err != nil || retErr != nil || len(ps) != len(call.Arguments) || ret != raw {
+		return false
+	}
+	if produced != ret && (ctx.InvocationMetadata == nil || !callbinding.Assignable(produced, ret, ctx.InvocationMetadata)) {
+		return false
+	}
+	owner := strings.ReplaceAll(call.ClassName, ".", "/")
+	sig := ""
+	if ctx.SiblingClassSig != nil {
+		if _, methods, known := ctx.SiblingClassSig(owner); known {
+			sig = methods[class_context.MethodDescKey(call.FunctionName, call.Descriptor)]
+		}
+	}
+	if sig == "" && ctx.InvocationMetadata != nil {
+		if meta, known := ctx.InvocationMetadata(owner); known {
+			for _, m := range meta.Methods {
+				if m.Name == call.FunctionName && m.Desc == call.Descriptor && m.Static {
+					sig = m.Signature
+					break
+				}
+			}
+		}
+	}
+	if sig == "" {
+		return false
+	}
+	methodFormals := types.MethodFormalTypeParamNames(sig)
+	if len(methodFormals) == 0 {
+		return false
+	}
+	formalSet := make(map[string]bool, len(methodFormals))
+	for _, name := range methodFormals {
+		formalSet[name] = true
+	}
+	_, params, declaredRet := types.ParseMethodSignatureFull(sig, ctx)
+	if len(params) != len(call.Arguments) || declaredRet == nil {
+		return false
+	}
+	declPT, ok := types.AsParameterizedType(declaredRet)
+	if !ok || declPT == nil || len(declPT.TypeArgs) != len(target.TypeArgs) ||
+		strings.ReplaceAll(declPT.RawClassName, ".", "/") != strings.ReplaceAll(target.RawClassName, ".", "/") {
+		return false
+	}
+	constrainedFormals := map[string]bool{}
+	for idx, dta := range declPT.TypeArgs {
+		if dta == nil || target.TypeArgs[idx] == nil {
+			continue
+		}
+		tvName, isTV := types.TypeVariableName(dta)
+		if !isTV {
+			if jc, okJC := dta.RawType().(*types.JavaClass); okJC && jc != nil && formalSet[jc.Name] {
+				tvName, isTV = jc.Name, true
+			}
+		}
+		if !isTV || !formalSet[tvName] {
+			continue
+		}
+		tta := target.TypeArgs[idx]
+		if wc, isWC := tta.(*types.JavaWildcardType); isWC && (wc.Variant == "?" || wc.Variant == "") && wc.Bound == nil {
+			continue
+		}
+		if rawArg, okRaw := types.RawClassFQN(tta); okRaw && rawArg == "java.lang.Object" {
+			continue
+		}
+		constrainedFormals[tvName] = true
+	}
+	if len(constrainedFormals) == 0 {
+		return false
+	}
+	for i, p := range params {
+		if p == nil || ps[i] != "Ljava/lang/Object;" {
+			continue
+		}
+		tvName, isTV := types.TypeVariableName(p)
+		if !isTV {
+			if jc, okJC := p.RawType().(*types.JavaClass); okJC && jc != nil && formalSet[jc.Name] {
+				tvName, isTV = jc.Name, true
+			}
+		}
+		if !isTV || !constrainedFormals[tvName] {
+			continue
+		}
+		arg := call.Arguments[i]
+		if arg == nil || values.IsNullLiteral(values.UnpackSoltValue(arg)) {
+			continue
+		}
+		srcType := arg.Type()
+		if ref, isRef := values.UnpackSoltValue(arg).(*values.JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+			srcType = ref.WebDeclType
+		}
+		if srcType == nil || srcType.IsArray() {
+			continue
+		}
+		if rawSrc, okRaw := types.RawClassFQN(srcType); okRaw && rawSrc == "java.lang.Object" {
+			return true
+		}
+	}
+	return false
+}

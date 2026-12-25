@@ -173,26 +173,43 @@ func AsParameterizedType(t JavaType) (*JavaParameterizedType, bool) {
 // Iterator<E> (the element type threaded unchanged). Concrete impls are included because their slot
 // declarations also carry the parameterized type.
 var jdkIterableFamily = map[string]bool{
-	"java.lang.Iterable":           true,
-	"java.util.Collection":         true,
-	"java.util.List":               true,
-	"java.util.Set":                true,
-	"java.util.SortedSet":          true,
-	"java.util.NavigableSet":       true,
-	"java.util.Queue":              true,
-	"java.util.Deque":              true,
-	"java.util.ArrayList":          true,
-	"java.util.LinkedList":         true,
-	"java.util.Vector":             true,
-	"java.util.Stack":              true,
-	"java.util.HashSet":            true,
-	"java.util.LinkedHashSet":      true,
-	"java.util.TreeSet":            true,
-	"java.util.ArrayDeque":         true,
-	"java.util.PriorityQueue":      true,
-	"java.util.AbstractList":       true,
-	"java.util.AbstractSet":        true,
-	"java.util.AbstractCollection": true,
+	"java.lang.Iterable":                         true,
+	"java.util.Collection":                       true,
+	"java.util.List":                             true,
+	"java.util.Set":                              true,
+	"java.util.SortedSet":                        true,
+	"java.util.NavigableSet":                     true,
+	"java.util.Queue":                            true,
+	"java.util.Deque":                            true,
+	"java.util.ArrayList":                        true,
+	"java.util.LinkedList":                       true,
+	"java.util.Vector":                           true,
+	"java.util.Stack":                            true,
+	"java.util.HashSet":                          true,
+	"java.util.LinkedHashSet":                    true,
+	"java.util.TreeSet":                          true,
+	"java.util.EnumSet":                          true,
+	"java.util.ArrayDeque":                       true,
+	"java.util.PriorityQueue":                    true,
+	"java.util.AbstractList":                     true,
+	"java.util.AbstractSet":                      true,
+	"java.util.AbstractQueue":                    true,
+	"java.util.AbstractCollection":               true,
+	"java.util.concurrent.BlockingQueue":         true,
+	"java.util.concurrent.BlockingDeque":         true,
+	"java.util.concurrent.TransferQueue":         true,
+	"java.util.concurrent.ConcurrentLinkedQueue": true,
+	"java.util.concurrent.ConcurrentLinkedDeque": true,
+	"java.util.concurrent.ConcurrentSkipListSet": true,
+	"java.util.concurrent.CopyOnWriteArrayList":  true,
+	"java.util.concurrent.CopyOnWriteArraySet":   true,
+	"java.util.concurrent.LinkedBlockingQueue":   true,
+	"java.util.concurrent.LinkedBlockingDeque":   true,
+	"java.util.concurrent.LinkedTransferQueue":   true,
+	"java.util.concurrent.ArrayBlockingQueue":    true,
+	"java.util.concurrent.PriorityBlockingQueue": true,
+	"java.util.concurrent.SynchronousQueue":      true,
+	"java.util.concurrent.DelayQueue":            true,
 }
 
 // jdkIteratorFamily are the JDK Iterator<E> types whose next() returns E.
@@ -2410,14 +2427,43 @@ func resolveFieldWalk(funcCtx *class_context.ClassContext, classProvider ClassSi
 // substituteAndGateParam applies sigma to a callee formal parameter type and returns it ONLY when the
 // result is denotable and castable at the call site (see ResolveInstantiatedParamType SAFETY). param is
 // the pre-substitution formal; methodFormals are the callee's own method-scope type variable names.
-func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType, sigma map[string]JavaType, methodFormals []string) JavaType {
-	// A method-scope `<T>` formal is not in scope at the call site: a `(T)` cast there would not compile.
-	if jc, ok := param.RawType().(*JavaClass); ok {
-		for _, mf := range methodFormals {
-			if mf == jc.Name {
-				return nil
+func typeMentionsAny(t JavaType, names []string) bool {
+	if t == nil || len(names) == 0 {
+		return false
+	}
+	if w, ok := t.(*JavaWildcardType); ok {
+		return w != nil && typeMentionsAny(w.Bound, names)
+	}
+	if pt, ok := AsParameterizedType(t); ok {
+		for _, ta := range pt.TypeArgs {
+			if typeMentionsAny(ta, names) {
+				return true
 			}
 		}
+		return false
+	}
+	if t.IsArray() {
+		if arr, ok := t.RawType().(*JavaArrayType); ok && arr != nil {
+			return typeMentionsAny(arr.JavaType, names)
+		}
+		return false
+	}
+	if jc, ok := t.RawType().(*JavaClass); ok && jc != nil {
+		for _, mf := range names {
+			if mf == jc.Name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func substituteAndGateParam(funcCtx *class_context.ClassContext, param JavaType, sigma map[string]JavaType, methodFormals []string) JavaType {
+	// A method-scope `<T>` formal (whether bare `T`, array `T[]`, or nested in a parameterized type)
+	// is not in scope at the call site: a `(T)` or `(T[])` cast there would either fail to compile
+	// or silently bind to an unrelated same-spelled type variable on the caller.
+	if len(methodFormals) > 0 && typeMentionsAny(param, methodFormals) {
+		return nil
 	}
 	res := SubstituteTypeVars(param, sigma)
 	// A lower-bounded wildcard in a consumer formal accepts its lower bound. An in-scope variable

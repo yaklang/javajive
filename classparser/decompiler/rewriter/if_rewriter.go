@@ -118,12 +118,46 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 		}
 		return false
 	}
+	// A branch target reached by any normal path from the opposite arm is a
+	// merge continuation after the `if`, never an exclusive body of the other
+	// arm — even when `ifNode` itself dominates that target (for instance when
+	// `ifNode` is near the method entry and the opposite arm also exits to an
+	// unsplit terminator or forward exit).
+	armReachesTarget := func(armStart, target *core.Node) bool {
+		if armStart == nil || target == nil || armStart == target || forwardStops[armStart] {
+			return false
+		}
+		if !slices.Contains(manager.DominatorMap[ifNode], armStart) {
+			return false
+		}
+		found := false
+		core.WalkGraph[*core.Node](armStart, func(node *core.Node) ([]*core.Node, error) {
+			if found || node == nil || node == ifNode || node == target || forwardStops[node] {
+				return nil, nil
+			}
+			var next []*core.Node
+			for _, n := range node.Next {
+				if encodedJumpTo(node, n) {
+					continue
+				}
+				if n == target {
+					found = true
+					return nil, nil
+				}
+				if !forwardStops[n] && slices.Contains(manager.DominatorMap[node], n) {
+					next = append(next, n)
+				}
+			}
+			return next, nil
+		})
+		return found
+	}
 	endNodes := []*core.Node{}
-	if checkIsEndNode(trueNode, falseNode) {
+	if checkIsEndNode(trueNode, falseNode) || armReachesTarget(trueNode, falseNode) {
 		endNodes = append(endNodes, falseNode)
 		falseNode = nil
 	}
-	if checkIsEndNode(falseNode, trueNode) {
+	if checkIsEndNode(falseNode, trueNode) || armReachesTarget(falseNode, trueNode) {
 		endNodes = append(endNodes, trueNode)
 		trueNode = nil
 	}
@@ -225,24 +259,20 @@ func IfRewriter(manager *RewriteManager, ifNode *core.Node) error {
 		}
 		return !IsEndNode(node)
 	})
-	// An if whose arm can return or throw can have both the early exit and the real fall-through
-	// continuation both wired as Next of the structured if node. That gives the if two Next edges,
-	// and the linear statement collector aborts with "multiple next", degrading the whole method to
-	// a stub. The early-exit terminator is not a real continuation (it ends its path), so drop it -
-	// but only when at least one genuine fall-through remains, so an if that fully terminates the
-	// method (every exit is a return) is left with its terminal Next rather than no successor at all.
-	hasFallThrough := ifHasNormalFallthrough(endNodes, ifBodyNodes)
-	if hasFallThrough {
-		endNodes = utils2.NodeFilter(endNodes, func(node *core.Node) bool {
-			return !isMethodExitTerminator(node)
-		})
-	}
+	// Never drop an un-emitted method exit terminator (return/throw) from
+	// endNodes when another normal fall-through exists: any terminator still
+	// present in endNodes was NOT consumed into ifBodyNodes, so discarding its
+	// edge silently converts an early return/throw into fall-through to the
+	// following statement. Safe shared terminal leaves are cloned into their
+	// arm by splitSharedTerminalLeaves before body collection; any remaining
+	// unsplit terminator stays on ifStatementNode.Next so structuring fails
+	// closed instead of miscompiling.
 	manager.replaceStructuredNode(ifNode, ifStatementNode)
 	for _, node := range NodeDeduplication(endNodes) {
 		ifStatementNode.AddNext(node)
 	}
 	markEncodedJumps(ifStatementNode, ifBodyNodes)
-	propagateHiddenNext(ifStatementNode, ifBodyNodes)
+	propagateHiddenNext(manager, ifStatementNode, ifBodyNodes)
 	retargetProtectedIfBoundary(manager.TryNodes, ifNode, ifStatementNode)
 
 	rememberForwardEntry(manager, ifNode, ifStatementNode)
@@ -281,7 +311,7 @@ func splitSharedFallthroughExpression(manager *RewriteManager, condition *core.N
 			!sharedExpressionOtherArmBypassesTarget(continuation, target, target.Next[0]) || target.HideNext != nil || target.IsTryCatch ||
 			target.IsCatchStart || target.IsCircle || target.IsInCircle || target.LoopBreak ||
 			len(target.EncodedJumps) != 0 || encodedJumpTo(condition, target) ||
-			utils2.IsDominate(manager.DominatorMap, condition, target) ||
+			manager.ownsNode(condition, target) ||
 			isUnstructuredSwitchCaseEntry(manager, target) ||
 			!sameProtectedMembership(manager.RootNode, condition, target) {
 			continue
@@ -364,60 +394,237 @@ func sameProtectedMembership(root, a, b *core.Node) bool {
 	return valid
 }
 
-// Shared terminal leaves are not necessarily dominated by an inner condition.
-// Split its selected edge before collecting dominated regions, or an abrupt
-// arm can disappear. Preserve the operand and original PC; its expression is
-// still evaluated once on the selected edge. Nonliteral returns additionally
-// require a copy-stable expression and every original exceptional effect to
-// have the same handler domain as the incoming branch.
+// Shared terminal leaves are not necessarily dominated by an inner condition
+// or by the last dominated statement inside one of its arms. Split a selected
+// edge before collecting dominated regions, or an abrupt arm loses its return
+// or throw. Preserve the operand and original PC; its expression is still
+// evaluated once on the selected edge. Nonliteral returns additionally require
+// a copy-stable expression and every original exceptional effect to have the
+// same handler domain as the incoming branch.
 func splitSharedTerminalLeaves(manager *RewriteManager, condition *core.Node) {
-	changed := false
-	for _, target := range slices.Clone(condition.Next) {
+	if manager == nil || condition == nil {
+		return
+	}
+	trySplitEdge := func(from, target *core.Node, nestedArm bool) bool {
+		if from == nil || target == nil {
+			return false
+		}
 		var terminalCopy statements.Statement
 		switch st := target.Statement.(type) {
 		case *statements.ReturnStatement:
 			if st == nil {
-				continue
+				return false
 			}
 			value := loopStepOperand(st.JavaValue)
 			_, literal := value.(*values.JavaLiteral)
 			literal = literal || value == values.JavaNull
-			if st.JavaValue == nil || (manager.splitNormalGraph && st.HasOriginPC && target.HasOriginPC && st.OriginPC == target.OriginPC) || (literal && st.HasOriginPC && target.HasOriginPC &&
-				st.OriginPC == target.OriginPC && sameProtectedMembership(manager.RootNode, condition, target)) ||
-				sharedReturnCanFollowEdge(manager, condition, target, st) {
+			voidOK := st.JavaValue == nil && (!nestedArm || !inRawTryUnprotectedTail(manager, from))
+			if voidOK || (manager.splitNormalGraph && st.HasOriginPC && target.HasOriginPC && st.OriginPC == target.OriginPC) || (literal && st.HasOriginPC && target.HasOriginPC &&
+				st.OriginPC == target.OriginPC && sameProtectedMembership(manager.RootNode, from, target)) ||
+				sharedReturnCanFollowEdge(manager, from, target, st) {
 				copy := *st
 				terminalCopy = &copy
 			}
 		case *statements.CustomStatement:
-			if st.ThrownValue != nil && st.HasOriginPC {
+			if st.ThrownValue != nil && st.HasOriginPC && (!nestedArm || sameProtectedMembership(manager.RootNode, from, target)) {
 				copy := *st
 				terminalCopy = &copy
 			}
 		}
 		if terminalCopy == nil || len(target.Source) < 2 || target.HideNext != nil ||
 			target.IsTryCatch || target.IsCatchStart || target.IsCircle || target.IsInCircle ||
-			len(target.EncodedJumps) != 0 || encodedJumpTo(condition, target) ||
-			utils2.IsDominate(manager.DominatorMap, condition, target) {
-			continue
+			len(target.EncodedJumps) != 0 || encodedJumpTo(from, target) ||
+			manager.ownsNode(condition, target) ||
+			(nestedArm && manager.ownsNode(from, target)) {
+			return false
 		}
-		terminal := true
 		for _, next := range target.Next {
-			terminal = terminal && IsEndNode(next)
-		}
-		if !terminal {
-			continue
+			if !IsEndNode(next) {
+				return false
+			}
 		}
 		leaf := manager.NewNode(terminalCopy)
 		leaf.OriginPC, leaf.HasOriginPC = target.OriginPC, target.HasOriginPC
 		for _, next := range target.Next {
 			leaf.AddNext(next)
 		}
-		replaceNextInPlace(condition, target, leaf)
-		changed = true
+		replaceNextInPlace(from, target, leaf)
+		return true
+	}
+
+	origTrue, origFalse := ifBranchNodes(condition)
+	changed := false
+	for _, target := range slices.Clone(condition.Next) {
+		if trySplitEdge(condition, target, false) {
+			changed = true
+		}
 	}
 	if changed {
 		manager.refreshDominatorsShared()
 	}
+
+	// Also split shared terminal leaves reached at the tail of a dominated
+	// sequential path inside either arm (for example, `if (c) { effect();
+	// return; }` where `return;` is shared across sibling arms) — ONLY when
+	// the opposite arm has a competing normal continuation (neither targeting
+	// the same leaf nor already terminating unconditionally at EndNode).
+	trueNode, falseNode := ifBranchNodes(condition)
+	if trueNode == falseNode {
+		return
+	}
+	protectedStops := typedProtectedIfCollectionStops(manager, condition)
+	forwardStops := pendingForwardRegionExits(manager, condition)
+	armExitsOnlyTo := func(armStart, allowedTarget *core.Node) bool {
+		if armStart == nil || armStart == allowedTarget {
+			return true
+		}
+		if !manager.ownsNode(condition, armStart) {
+			return false
+		}
+		seen := map[*core.Node]bool{condition: true}
+		q := []*core.Node{armStart}
+		for len(q) > 0 {
+			n := q[0]
+			q = q[1:]
+			if n == nil || seen[n] || IsEndNode(n) {
+				continue
+			}
+			if n == allowedTarget {
+				continue
+			}
+			if forwardStops[n] || protectedStops[n] {
+				return false
+			}
+			seen[n] = true
+			if isMethodExitTerminator(n) {
+				allEnd := true
+				for _, nx := range n.Next {
+					if !IsEndNode(nx) {
+						allEnd = false
+						break
+					}
+				}
+				if allEnd {
+					continue
+				}
+			}
+			for _, nx := range n.Next {
+				if nx == nil || IsEndNode(nx) || encodedJumpTo(n, nx) || nx == allowedTarget {
+					continue
+				}
+				if slices.Contains(manager.DominatorMap[n], nx) {
+					if !seen[nx] {
+						q = append(q, nx)
+					}
+				} else {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	armChanged := false
+	walkArm := func(armStart, otherArm, origOtherArm *core.Node) {
+		// Only walk an exclusive arm entry (single predecessor: condition).
+		// A branch target with multiple predecessors — such as a merge
+		// continuation also reached from the opposite arm — belongs after the
+		// `if`, not inside this arm, so its outgoing edges must stay untouched.
+		if armStart == nil || len(armStart.Source) != 1 || armStart.Source[0] != condition || !manager.ownsNode(condition, armStart) {
+			return
+		}
+		visited := map[*core.Node]bool{condition: true}
+		queue := []*core.Node{armStart}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			if cur == nil || visited[cur] || cur == otherArm || cur == origOtherArm || IsEndNode(cur) ||
+				forwardStops[cur] || protectedStops[cur] ||
+				cur.IsTryCatch || cur.IsCatchStart || cur.HasPendingTryDispatch() ||
+				cur.HasProtectedRange || cur.IsCircle || cur.IsInCircle || cur.HideNext != nil {
+				continue
+			}
+			if _, isCond := cur.Statement.(*statements.ConditionStatement); isCond {
+				continue
+			}
+			visited[cur] = true
+			// Collect normal (non-encoded, non-EndNode) successors of cur.
+			var normalSuccs []*core.Node
+			for _, nx := range cur.Next {
+				if nx == nil || IsEndNode(nx) || encodedJumpTo(cur, nx) {
+					continue
+				}
+				normalSuccs = append(normalSuccs, nx)
+			}
+			// A sequential statement inside an arm only needs a cloned
+			// terminal leaf when that leaf is its sole normal successor AND
+			// the opposite arm has a competing normal continuation.
+			if len(normalSuccs) == 1 {
+				target := normalSuccs[0]
+				if target != otherArm && target != origOtherArm &&
+					!armExitsOnlyTo(otherArm, target) &&
+					!forwardStops[target] && !(protectedStops[target] && !protectedArmCanOwnReturn(target)) &&
+					trySplitEdge(cur, target, true) {
+					armChanged = true
+					continue
+				}
+			}
+			for _, nx := range normalSuccs {
+				if !visited[nx] && slices.Contains(manager.DominatorMap[cur], nx) {
+					queue = append(queue, nx)
+				}
+			}
+		}
+	}
+	walkArm(trueNode, falseNode, origFalse)
+	walkArm(falseNode, trueNode, origTrue)
+	if armChanged {
+		manager.refreshDominatorsShared()
+	}
+}
+
+func inRawTryUnprotectedTail(manager *RewriteManager, node *core.Node) bool {
+	if manager == nil || node == nil || len(manager.TryNodes) == 0 {
+		return false
+	}
+	if len(manager.TryNodes) > 256 || manager.DominatorMap == nil || !node.HasOriginPC {
+		return true
+	}
+	for _, owner := range manager.TryNodes {
+		if owner == nil {
+			continue
+		}
+		middle, isRawTry := owner.Statement.(*statements.MiddleStatement)
+		if !isRawTry || middle == nil || middle.Flag != statements.MiddleTryStart {
+			continue
+		}
+		hasCatchAll := false
+		for _, nx := range owner.Next {
+			if nx != nil && nx.IsCatchStart && (nx.CatchHandler == nil || nx.CatchHandler.CatchAll) {
+				hasCatchAll = true
+				break
+			}
+		}
+		if !hasCatchAll || !manager.ownsNode(owner, node) {
+			continue
+		}
+		if !owner.HasProtectedRange || owner.ProtectedStartPC < 0 || owner.ProtectedStartPC >= owner.ProtectedEndPC || owner.ProtectedEndPC > 65536 || len(owner.SharedProtectedRanges) > 512 {
+			return true
+		}
+		covered := node.OriginPC >= owner.ProtectedStartPC && node.OriginPC < owner.ProtectedEndPC
+		if len(owner.SharedProtectedRanges) > 0 {
+			covered = false
+			for _, row := range owner.SharedProtectedRanges {
+				if row.StartPc >= row.EndPc {
+					return true
+				}
+				covered = covered || (node.OriginPC >= int(row.StartPc) && node.OriginPC < int(row.EndPc))
+			}
+		}
+		if !covered {
+			return true
+		}
+	}
+	return false
 }
 
 func CalcEnd1(domTree map[*core.Node][]*core.Node, ifNode *core.Node) error {

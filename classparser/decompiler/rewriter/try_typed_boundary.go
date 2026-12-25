@@ -18,25 +18,38 @@ func typedTryNormalBoundary(region, start *core.Node, successors []*core.Node, d
 	if region == nil || start == nil || !region.HasProtectedRange || region.ProtectedStartPC < 0 || region.ProtectedStartPC >= region.ProtectedEndPC {
 		return nil
 	}
-	var rows [][2]int
-	handlers := 0
-	var handler *core.Node
+	var catchHandlers []*core.Node
+	seenHandler := map[*core.Node]bool{}
+	seenEntryPC := map[int]bool{}
+	var ranges [][2]int
 	for _, next := range successors {
 		if next == nil || !next.IsCatchStart {
 			continue
 		}
-		handlers++
-		handler = next
-		if next.CatchHandler == nil || next.CatchHandler.CatchAll {
+		if next.CatchHandler == nil || next.CatchHandler.CatchAll || seenHandler[next] || seenEntryPC[next.CatchHandler.EntryPC] {
 			return nil
 		}
-		rows = append(rows, next.CatchHandler.ProtectedRanges...)
+		seenHandler[next] = true
+		seenEntryPC[next.CatchHandler.EntryPC] = true
+		hr, valid := canonicalHandlerRanges(next.CatchHandler.ProtectedRanges)
+		if !valid {
+			return nil
+		}
+		if len(catchHandlers) == 0 {
+			ranges = hr
+		} else if len(hr) != 1 || !slices.Equal(ranges, hr) {
+			return nil
+		}
+		catchHandlers = append(catchHandlers, next)
 	}
-	if handlers != 1 {
+	if len(catchHandlers) == 0 {
 		return nil
 	}
-	ranges, valid := canonicalHandlerRanges(rows)
-	if !valid || !typedTryHandlerRangesMatch(region, handler, ranges) {
+	if len(catchHandlers) == 1 {
+		if !typedTryHandlerRangesMatch(region, catchHandlers[0], ranges) {
+			return nil
+		}
+	} else if len(ranges) != 1 || ranges[0] != [2]int{region.ProtectedStartPC, region.ProtectedEndPC} {
 		return nil
 	}
 	candidate := region.ProtectedEnd
@@ -92,8 +105,10 @@ func typedTryNormalBoundary(region, start *core.Node, successors []*core.Node, d
 	default:
 		return nil
 	}
-	if !typedHandlerTerminatesInCollectedRegion(handler, dom) {
-		return nil
+	for _, handler := range catchHandlers {
+		if !typedHandlerTerminatesInCollectedRegion(handler, dom) {
+			return nil
+		}
 	}
 	outside := func(pc int) bool { return pc >= 0 && !finallyContains(ranges, pc) }
 	if !rawCondition {

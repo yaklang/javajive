@@ -37,33 +37,40 @@ func (d *Decompiler) preserveStackAcrossWrite(sim *StackSimulationImpl, write *O
 			continue
 		}
 		typ, primitive := value.Type().RawType().(*types.JavaPrimer)
-		if !primitive || typ.Name == types.JavaString || typ.Name == types.JavaVoid {
+		if primitive && typ.Name == types.JavaVoid {
 			continue
 		}
+		isReference := !primitive || typ.Name == types.JavaString
 		real := values.UnpackSoltValue(value)
 		if _, constant := real.(*values.JavaLiteral); constant {
 			continue
 		}
-		if _, ref := real.(*values.JavaRef); ref && !LocalAccessOf(producer.Instr.OpCode).Read {
-			continue
-		}
-		// A pure local expression commutes with heap writes and stores to
-		// unrelated locals. Capture only a dependency that the store changes;
-		// observable or opaque expressions retain their original evaluation.
-		effect, reads := values.InspectValue(value)
-		if effect == 0 {
-			conflict := false
-			for _, info := range d.opcodeIdToRef[write] {
-				written, _ := info[0].(*values.JavaRef)
-				for read := range reads {
-					conflict = conflict || values.SameLocal(read, written)
-				}
-			}
-			if LocalAccessOf(producer.Instr.OpCode).Read && LocalAccessOf(write.Instr.OpCode).Write {
-				conflict = conflict || GetRetrieveIdx(producer) == GetStoreIdx(write)
-			}
-			if !conflict {
+		if isReference {
+			if !d.referenceStackReadConflictsWithWrite(producer, write, real) {
 				continue
+			}
+		} else {
+			if _, ref := real.(*values.JavaRef); ref && !LocalAccessOf(producer.Instr.OpCode).Read {
+				continue
+			}
+			// A pure local expression commutes with heap writes and stores to
+			// unrelated locals. Capture only a dependency that the store changes;
+			// observable or opaque expressions retain their original evaluation.
+			effect, reads := values.InspectValue(value)
+			if effect == 0 {
+				conflict := false
+				for _, info := range d.opcodeIdToRef[write] {
+					written, _ := info[0].(*values.JavaRef)
+					for read := range reads {
+						conflict = conflict || values.SameLocal(read, written)
+					}
+				}
+				if LocalAccessOf(producer.Instr.OpCode).Read && LocalAccessOf(write.Instr.OpCode).Write {
+					conflict = conflict || GetRetrieveIdx(producer) == GetStoreIdx(write)
+				}
+				if !conflict {
+					continue
+				}
 			}
 		}
 		if !d.stackLifetimeProducerPath(producer, write) {
@@ -237,4 +244,99 @@ func (d *Decompiler) stackLifetimeSnapshotProducer(value values.JavaValue, ref *
 		produced = produced || original == value
 	}
 	return witnesses == 1 && produced
+}
+
+// referenceStackReadConflictsWithWrite reports whether a surviving reference-typed
+// stack operand produced by an initialized read (getfield/getstatic/aaload/aload,
+// or an immediate checkcast of one) reads a mutable location overwritten by write.
+// Uninitialized allocations (OP_NEW / uninitializedThis) are never eligible.
+func (d *Decompiler) referenceStackReadConflictsWithWrite(producer, write *OpCode, real values.JavaValue) bool {
+	if producer == nil || producer.Instr == nil || write == nil || write.Instr == nil || real == nil {
+		return false
+	}
+	if _, isNew := real.(*values.NewExpression); isNew {
+		return false
+	}
+	if _, isCmp := real.(*values.JavaCompare); isCmp {
+		return false
+	}
+	inner := real
+	fromCast := false
+	if cast, ok := real.(*values.CastExpression); ok && cast != nil && producer.Instr.OpCode == OP_CHECKCAST {
+		inner = values.UnpackSoltValue(cast.Value)
+		if inner == nil {
+			return false
+		}
+		if _, isNew := inner.(*values.NewExpression); isNew {
+			return false
+		}
+		fromCast = true
+	}
+	switch write.Instr.OpCode {
+	case OP_PUTFIELD:
+		if producer.Instr.OpCode == OP_GETFIELD {
+			return d.sameFieldAccess(producer, write, inner)
+		}
+		if fromCast {
+			if rm, ok := inner.(*values.RefMember); ok && rm != nil {
+				return d.fieldMemberMatchesWrite(rm.Member, write)
+			}
+		}
+	case OP_PUTSTATIC:
+		if producer.Instr.OpCode == OP_GETSTATIC {
+			return d.sameFieldAccess(producer, write, inner)
+		}
+		if fromCast {
+			if cm, ok := inner.(*values.JavaClassMember); ok && cm != nil {
+				return d.fieldMemberMatchesWrite(cm.Member, write)
+			}
+		}
+	case OP_AASTORE:
+		if producer.Instr.OpCode == OP_AALOAD {
+			return true
+		}
+		if fromCast {
+			_, isArr := inner.(*values.JavaArrayMember)
+			return isArr
+		}
+	default:
+		if LocalAccessOf(write.Instr.OpCode).Write && LocalAccessOf(producer.Instr.OpCode).Read {
+			if ref, ok := inner.(*values.JavaRef); ok && ref != nil {
+				if ref.IsThis && d.FunctionContext != nil && d.FunctionContext.FunctionName == "<init>" && !d.constructorInitialized {
+					return false
+				}
+			}
+			return GetRetrieveIdx(producer) == GetStoreIdx(write)
+		}
+	}
+	return false
+}
+
+func (d *Decompiler) sameFieldAccess(readOp, writeOp *OpCode, val values.JavaValue) bool {
+	if len(readOp.Data) == 2 && len(writeOp.Data) == 2 &&
+		readOp.Data[0] == writeOp.Data[0] && readOp.Data[1] == writeOp.Data[1] {
+		return true
+	}
+	if d.constantPoolGetter != nil && len(readOp.Data) == 2 && len(writeOp.Data) == 2 {
+		rMem, rOk := d.constantPoolGetter(int(Convert2bytesToInt(readOp.Data))).(*values.JavaClassMember)
+		wMem, wOk := d.constantPoolGetter(int(Convert2bytesToInt(writeOp.Data))).(*values.JavaClassMember)
+		if rOk && wOk && rMem != nil && wMem != nil {
+			return rMem.Member == wMem.Member && rMem.Description == wMem.Description
+		}
+	}
+	switch m := val.(type) {
+	case *values.RefMember:
+		return d.fieldMemberMatchesWrite(m.Member, writeOp)
+	case *values.JavaClassMember:
+		return d.fieldMemberMatchesWrite(m.Member, writeOp)
+	}
+	return false
+}
+
+func (d *Decompiler) fieldMemberMatchesWrite(memberName string, writeOp *OpCode) bool {
+	if memberName == "" || d.constantPoolGetter == nil || len(writeOp.Data) != 2 {
+		return false
+	}
+	wMem, ok := d.constantPoolGetter(int(Convert2bytesToInt(writeOp.Data))).(*values.JavaClassMember)
+	return ok && wMem != nil && wMem.Member == memberName
 }

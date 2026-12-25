@@ -67,6 +67,7 @@ func (a *JarReconstructionArtifact) ReadClassResource(name string) ([]byte, stri
 	// resource into an owned class or confer reconstruction permissions.
 	d.foldSiblingResolver = z.enumSiblingResolver()
 	d.parsedJar = z
+	d.parsedJarDirectSiblings = true
 	source, err := d.DumpClass()
 	if err != nil {
 		return nil, "", err

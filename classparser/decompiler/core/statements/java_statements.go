@@ -152,7 +152,7 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 	if funcCtx != nil {
 		if ft, ok := funcCtx.FunctionType.(*types.JavaFuncType); ok && ft != nil && ft.ReturnType != nil {
 			if call, ok := values.UnpackSoltValue(r.JavaValue).(*values.FunctionCallExpression); ok {
-				if fixedParameterizedFactoryReturn(funcCtx, call) {
+				if fixedParameterizedFactoryReturn(funcCtx, call) || retainedErasedStaticFactoryReturn(funcCtx, call) {
 					return renderExistingReturnCast(funcCtx, ft.ReturnType.String(funcCtx), call.String(funcCtx))
 				}
 				if planned, ok := call.PlanErasedMethodReturn(funcCtx); ok {
@@ -304,6 +304,12 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 		// Target typing does not reach a generic invocation used as a receiver. Its default
 		// instantiation may conflict with the enclosing return type.
 		if bridge, target := erasedGenericChainReturnRawBridge(funcCtx, r.JavaValue); target != "" {
+			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
+		}
+		// A fluent builder chain rooted at a 0-arg static generic method defaults to
+		// `<Object>` under JLS 18.5.2 even when the chain produces a provable subtype
+		// of the declared parameterized return type; bridge through raw erasure.
+		if bridge, target := zeroArgStaticGenericBuilderChainReturnRawBridge(funcCtx, r.JavaValue); target != "" {
 			return fmt.Sprintf("return (%s) (%s) (%s)", target, bridge, expr)
 		}
 		// A non-generic subclass can fix the type arguments of its generic superclass, requiring an
@@ -1722,6 +1728,9 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 		if funcCtx.RetainUnprovedSource && isZeroArgStaticGenericBuilderChain(funcCtx, value, p.RawClassName) {
 			return types.NewJavaClass(p.RawClassName).String(funcCtx)
 		}
+		if funcCtx.RetainUnprovedSource && isErasedArrayFactoryFieldStoreChain(funcCtx, value, p) {
+			return types.NewJavaClass(p.RawClassName).String(funcCtx)
+		}
 	}
 	if values.IsNullLiteral(values.UnpackSoltValue(value)) {
 		return ""
@@ -1760,6 +1769,42 @@ func parameterizedFieldStoreRawCast(funcCtx *class_context.ClassContext, left, v
 	return erasureName(fieldTypeStr)
 }
 
+func zeroArgStaticGenericBuilderChainReturnRawBridge(funcCtx *class_context.ClassContext, v values.JavaValue) (string, string) {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || v == nil {
+		return "", ""
+	}
+	ft, ok := funcCtx.FunctionType.(*types.JavaFuncType)
+	if !ok || ft == nil || ft.ReturnType == nil || ft.ReturnType.IsArray() {
+		return "", ""
+	}
+	p, ok := types.AsParameterizedType(ft.ReturnType)
+	if !ok || p == nil || p.RawClassName == "" || p.RawClassName == "java.lang.Object" || len(p.TypeArgs) == 0 {
+		return "", ""
+	}
+	retStr := ft.ReturnType.String(funcCtx)
+	if !strings.Contains(retStr, "<") {
+		return "", ""
+	}
+	needsBridge := false
+	for _, ta := range p.TypeArgs {
+		if ta == nil {
+			continue
+		}
+		s := ta.String(funcCtx)
+		if s != "Object" && s != "java.lang.Object" && s != "?" {
+			needsBridge = true
+			break
+		}
+	}
+	if !needsBridge {
+		return "", ""
+	}
+	if !isZeroArgStaticGenericBuilderChain(funcCtx, v, p.RawClassName) {
+		return "", ""
+	}
+	return types.NewJavaClass(p.RawClassName).String(funcCtx), retStr
+}
+
 func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, value values.JavaValue, expectedRaw string) bool {
 	if funcCtx == nil || !funcCtx.RetainUnprovedSource || value == nil || expectedRaw == "" {
 		return false
@@ -1773,8 +1818,15 @@ func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, val
 		return false
 	}
 	vRaw, okR := types.RawClassFQN(vt)
-	if !okR || !sameDottedClass(vRaw, expectedRaw) {
+	if !okR {
 		return false
+	}
+	if !sameDottedClass(vRaw, expectedRaw) {
+		vDesc := "L" + strings.ReplaceAll(vRaw, ".", "/") + ";"
+		expDesc := "L" + strings.ReplaceAll(expectedRaw, ".", "/") + ";"
+		if funcCtx.InvocationMetadata == nil || !callbinding.Assignable(vDesc, expDesc, funcCtx.InvocationMetadata) {
+			return false
+		}
 	}
 	cur := call
 	for depth := 0; cur != nil && !cur.IsStatic && depth < 16; depth++ {
@@ -1802,6 +1854,60 @@ func isZeroArgStaticGenericBuilderChain(funcCtx *class_context.ClassContext, val
 		}
 	}
 	return calleeSig != "" && len(types.MethodFormalTypeParamNames(calleeSig)) > 0
+}
+
+// isErasedArrayFactoryFieldStoreChain detects a field assignment of a concrete/type-var
+// parameterized field from a call (or receiver chain) rooted at a static generic
+// array factory such as `Arrays.asList(new Object[n])` or `Arrays.asList((Map.Entry[])...).iterator()`.
+// Because the array element type is erased or raw, javac infers an incompatible
+// invariant parameterization (e.g. List<Object> or Iterator<Map.Entry>); bridging
+// through the field's raw erasure introduces zero runtime checkcast cost.
+// Strictly RetainUnprovedSource.
+func isErasedArrayFactoryFieldStoreChain(funcCtx *class_context.ClassContext, value values.JavaValue, fieldPT *types.JavaParameterizedType) bool {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || value == nil || fieldPT == nil || fieldPT.RawClassName == "" {
+		return false
+	}
+	call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression)
+	if !ok || call == nil {
+		return false
+	}
+	vt := call.Type()
+	if vt == nil {
+		return false
+	}
+	vRaw, okR := types.RawClassFQN(vt)
+	if !okR || !sameDottedClass(vRaw, fieldPT.RawClassName) {
+		return false
+	}
+	cur := call
+	depth := 0
+	for cur != nil && !cur.IsStatic && depth < 16 {
+		if cur.Object == nil {
+			return false
+		}
+		cur, _ = values.UnpackSoltValue(cur.Object).(*values.FunctionCallExpression)
+		depth++
+	}
+	if cur == nil || !cur.IsStatic || len(cur.Arguments) != 1 || cur.Arguments[0] == nil {
+		return false
+	}
+	if !sameDottedClass(cur.ClassName, "java.util.Arrays") || cur.FunctionName != "asList" || cur.Descriptor != "([Ljava/lang/Object;)Ljava/util/List;" {
+		return false
+	}
+	argType := cur.Arguments[0].Type()
+	if argType == nil || !argType.IsArray() {
+		return false
+	}
+	elem := argType.ElementType()
+	if elem == nil {
+		return false
+	}
+	if depth == 0 && len(fieldPT.TypeArgs) == 1 && fieldPT.TypeArgs[0] != nil {
+		if elem.String(funcCtx) == fieldPT.TypeArgs[0].String(funcCtx) {
+			return false
+		}
+	}
+	return true
 }
 
 // wildcardReturnFieldStoreCast compares a call's instantiated wildcard return with the
@@ -2844,6 +2950,7 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 				}
 			}
 		}
+		rhsVal = rawTargetFunctionalTernary(funcCtx, declType, rhsVal)
 		rhsStr = rhsVal.String(funcCtx)
 		if cast, bridge := genericTargetCast(funcCtx, declType, rhsVal); cast != "" {
 			return fmt.Sprintf("%s %s = %s", declType.String(funcCtx), a.LeftValue.String(funcCtx), renderGenericTarget(cast, bridge, rhsStr))
@@ -2883,6 +2990,11 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		declType = localDeclType(declType, funcCtx)
 		return declType.String(funcCtx) + " " + assign
 	} else {
+		if bridged := rawTargetFunctionalTernary(funcCtx, targetView, rhsVal); bridged != rhsVal {
+			rhsVal = bridged
+			rhsStr = rhsVal.String(funcCtx)
+			assign = fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), rhsStr)
+		}
 		if cast, bridge := genericTargetCast(funcCtx, targetView, rhsVal); cast != "" {
 			return fmt.Sprintf("%s = %s", a.LeftValue.String(funcCtx), renderGenericTarget(cast, bridge, rhsStr))
 		}
@@ -2967,6 +3079,50 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 	}
 }
 
+// rawTargetFunctionalTernary gives poly lambda/method-reference arms inside a
+// conditional expression their own instantiated functional-interface cast when
+// the assignment target is a raw functional type (JLS 15.25.3). Without per-arm
+// target casts, javac target-types the conditional to the raw erased SAM
+// (Object parameters) and rejects unbound method references such as Type::m.
+func rawTargetFunctionalTernary(funcCtx *class_context.ClassContext, target types.JavaType, rhs values.JavaValue) values.JavaValue {
+	if funcCtx == nil || !funcCtx.RetainUnprovedSource || target == nil || rhs == nil {
+		return rhs
+	}
+	if _, isParam := types.AsParameterizedType(target); isParam {
+		return rhs
+	}
+	targetRaw, ok := types.RawClassFQN(target)
+	if !ok || targetRaw == "" || targetRaw == "java.lang.Object" || funcCtx.IsTypeParam(targetRaw) {
+		return rhs
+	}
+	if _, isTernary := values.UnpackSoltValue(rhs).(*values.TernaryExpression); !isTernary {
+		return rhs
+	}
+	found := false
+	var scan func(v values.JavaValue, depth int)
+	scan = func(v values.JavaValue, depth int) {
+		if found || v == nil || depth > 32 {
+			return
+		}
+		switch x := values.UnpackSoltValue(v).(type) {
+		case *values.TernaryExpression:
+			scan(x.TrueValue, depth+1)
+			scan(x.FalseValue, depth+1)
+		case *values.CustomValue:
+			if x != nil && x.Flag == "lambda" && x.Type() != nil {
+				if pt, isPT := types.AsParameterizedType(x.Type()); isPT && pt != nil && pt.RawClassName == targetRaw {
+					found = true
+				}
+			}
+		}
+	}
+	scan(rhs, 0)
+	if !found {
+		return rhs
+	}
+	return values.StandaloneFunctionalArms(rhs)
+}
+
 // objectToConcreteFieldStoreCast emits an unchecked cast to the field's concrete
 // type when the RHS local was widened to java.lang.Object across slot/web merges
 // (e.g. `((Node)(var2)).next = var2;` in SimpleFibonacciHeap).
@@ -3048,8 +3204,20 @@ func wildcardObjectAssignRawBridge(ctx *class_context.ClassContext, left, value 
 }
 
 func genericBoundarySourceType(ctx *class_context.ClassContext, value values.JavaValue) types.JavaType {
-	if call, ok := values.UnpackSoltValue(value).(*values.FunctionCallExpression); ok {
+	u := values.UnpackSoltValue(value)
+	if call, ok := u.(*values.FunctionCallExpression); ok {
 		return call.SourceInvocationResultType(ctx)
+	}
+	if ctx != nil && ctx.RetainUnprovedSource {
+		switch u.(type) {
+		case *values.JavaClassMember, *values.RefMember:
+			if ft := sameClassFieldGenericType(ctx, u); ft != nil {
+				return ft
+			}
+			if sf := values.SourceFieldType(ctx, u); sf != nil {
+				return sf
+			}
+		}
 	}
 	return value.Type()
 }

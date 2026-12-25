@@ -430,11 +430,20 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 		if refVal != nil && refVal.LambdaReturnTarget != nil && funcCtx != nil && funcCtx.RetainUnprovedSource &&
 			(kind == RefInvokeVirtual || kind == RefInvokeInterface) && len(capturedArgs) == 1 && capturedArgs[0] != nil {
 			if implParams, _, err := callbinding.Descriptor(implDesc); err == nil {
+				var instParams []string
+				if refVal.InstantiatedMtdDesc != "" {
+					if ip, _, ierr := callbinding.Descriptor(refVal.InstantiatedMtdDesc); ierr == nil && len(ip) == len(implParams) {
+						instParams = ip
+					}
+				}
 				names := make([]string, len(implParams))
 				args := make([]string, len(implParams))
 				for i, desc := range implParams {
 					names[i] = fmt.Sprintf("fl%d", i)
 					arg := names[i]
+					if i < len(instParams) {
+						desc = t19ForwardingArgCastDesc(desc, instParams[i])
+					}
 					if callbinding.Reference(desc) {
 						if typ, perr := types.ParseDescriptor(desc); perr == nil && typ != nil {
 							arg = "(" + typ.String(funcCtx) + ")(" + arg + ")"

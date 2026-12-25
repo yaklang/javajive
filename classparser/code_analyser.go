@@ -273,6 +273,7 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 		savedFunctionType := dumper.FuncCtx.FunctionType
 		savedIsStatic := dumper.FuncCtx.IsStatic
 		savedTypeParams := dumper.FuncCtx.TypeParams
+		savedClassTypeParams := dumper.FuncCtx.ClassTypeParams
 		savedMethodType := dumper.MethodType
 		savedCurrentMethod := dumper.CurrentMethod
 		defer func() {
@@ -280,6 +281,7 @@ func parseBytesCodeWithLambdaCaptureOrder(dumper *ClassObjectDumper, codeAttr *C
 			dumper.FuncCtx.FunctionType = savedFunctionType
 			dumper.FuncCtx.IsStatic = savedIsStatic
 			dumper.FuncCtx.TypeParams = savedTypeParams
+			dumper.FuncCtx.ClassTypeParams = savedClassTypeParams
 			dumper.MethodType = savedMethodType
 			dumper.CurrentMethod = savedCurrentMethod
 		}()

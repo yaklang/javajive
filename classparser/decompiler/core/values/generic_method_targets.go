@@ -638,12 +638,47 @@ func (f *FunctionCallExpression) bindOtherMethodArguments(ctx *class_context.Cla
 			if actual == nil || bare && isPrimitiveJavaType(actual) {
 				return false
 			}
+			if ctx.RetainUnprovedSource && skip >= 0 && isUntargetedObjectFunctionalSibling(p, arg, actual) {
+				continue
+			}
 			if !bindMethodTypeArguments(p, actual, variables, bindings) && !(bare && f.erasedCallerArgumentAgrees(j, bindings[name], ctx)) {
 				return false
 			}
 		}
 	}
 	return declaration.acceptsBindings(ctx, formals, bindings)
+}
+
+// isUntargetedObjectFunctionalSibling reports whether an argument at a
+// functional formal position is still an un-targeted poly lambda/local whose
+// inferred type arguments are all erased java.lang.Object. Skipping such
+// siblings during target-type inference lets a concrete non-poly argument in
+// the same call (e.g. a parameterized BinaryOperator<A>) bind shared method
+// type variables. Strictly RetainUnprovedSource.
+func isUntargetedObjectFunctionalSibling(formal types.JavaType, arg JavaValue, actual types.JavaType) bool {
+	fpt, fok := types.AsParameterizedType(formal)
+	apt, aok := types.AsParameterizedType(actual)
+	if !fok || !aok || !strings.HasPrefix(fpt.RawClassName, "java.util.function.") ||
+		!sameErasureClassName(fpt.RawClassName, apt.RawClassName) || len(apt.TypeArgs) == 0 {
+		return false
+	}
+	for _, ta := range apt.TypeArgs {
+		if ta == nil {
+			return false
+		}
+		jc, ok := ta.RawType().(*types.JavaClass)
+		if !ok || jc == nil || jc.Name != "java.lang.Object" {
+			return false
+		}
+	}
+	u := UnpackSoltValue(arg)
+	if isWitnessLambdaArg(u) {
+		return true
+	}
+	if ref, ok := u.(*JavaRef); ok && ref != nil && !ref.IsThis && !ref.IsParam && ref.Val != nil {
+		return isWitnessLambdaArg(UnpackSoltValue(ref.Val))
+	}
+	return false
 }
 
 func (declaration calleeMethodDeclaration) acceptsBindings(ctx *class_context.ClassContext, formals []string, bindings map[string]types.JavaType) bool {
@@ -712,13 +747,16 @@ func satisfiesParameterizedTypeBound(ctx *class_context.ClassContext, actual, su
 	provider := boundedAssignableProvider(ctx)
 	if ptActual, ok := types.AsParameterizedType(actual); ok {
 		if sameErasureClassName(ptActual.RawClassName, ptBound.RawClassName) {
-			return bindMethodTypeArguments(subBound, actual, nil, map[string]types.JavaType{})
+			return parameterizedTypeSatisfiesBound(ctx, ptActual, ptBound, depth)
 		}
 		projected, ok := types.ProjectInstantiatedSupertype(ctx, actual, strings.ReplaceAll(ptBound.RawClassName, ".", "/"), provider)
 		if !ok || projected == nil {
 			return false
 		}
-		return bindMethodTypeArguments(subBound, projected, nil, map[string]types.JavaType{})
+		if ptProj, ok := types.AsParameterizedType(projected); ok {
+			return parameterizedTypeSatisfiesBound(ctx, ptProj, ptBound, depth)
+		}
+		return false
 	}
 	if tvName, ok := bareInScopeTypeVarName(ctx, actual); ok {
 		for _, sig := range []string{ctx.CurrentMethodSig, ctx.ClassSig} {
@@ -739,9 +777,94 @@ func satisfiesParameterizedTypeBound(ctx *class_context.ClassContext, actual, su
 		if !ok || projected == nil {
 			return false
 		}
-		return bindMethodTypeArguments(subBound, projected, nil, map[string]types.JavaType{})
+		if ptProj, ok := types.AsParameterizedType(projected); ok {
+			return parameterizedTypeSatisfiesBound(ctx, ptProj, ptBound, depth)
+		}
+		return false
 	}
 	return false
+}
+
+// parameterizedTypeSatisfiesBound checks JLS §4.5.1 type-argument containment
+// between two parameterizations of the same generic declaration (`actual` <= `bound`).
+func parameterizedTypeSatisfiesBound(ctx *class_context.ClassContext, actual, bound *types.JavaParameterizedType, depth int) bool {
+	if actual == nil || bound == nil || !sameErasureClassName(actual.RawClassName, bound.RawClassName) ||
+		len(actual.TypeArgs) != len(bound.TypeArgs) || len(actual.OwnerSegments) != len(bound.OwnerSegments) {
+		return false
+	}
+	for k := range bound.OwnerSegments {
+		bs, as := bound.OwnerSegments[k], actual.OwnerSegments[k]
+		if !sameErasureClassName(bs.BinaryName, as.BinaryName) || len(bs.TypeArgs) != len(as.TypeArgs) {
+			return false
+		}
+		for j := range bs.TypeArgs {
+			if !typeArgContainedByBound(ctx, as.TypeArgs[j], bs.TypeArgs[j], depth+1) {
+				return false
+			}
+		}
+	}
+	for i := range bound.TypeArgs {
+		if !typeArgContainedByBound(ctx, actual.TypeArgs[i], bound.TypeArgs[i], depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func typeArgContainedByBound(ctx *class_context.ClassContext, actualArg, boundArg types.JavaType, depth int) bool {
+	if actualArg == nil || boundArg == nil || depth > 8 {
+		return false
+	}
+	if w, ok := boundArg.(*types.JavaWildcardType); ok {
+		if w == nil {
+			return false
+		}
+		if w.Variant == "" && w.Bound == nil {
+			return true
+		}
+		if w.Variant == "extends" && w.Bound != nil {
+			upper := actualArg
+			if aw, isWild := actualArg.(*types.JavaWildcardType); isWild {
+				if aw == nil {
+					return false
+				}
+				if aw.Variant == "extends" && aw.Bound != nil {
+					upper = aw.Bound
+				} else {
+					upper = types.NewJavaClass("java.lang.Object")
+				}
+			}
+			aw, aok := SourceTypeErasure(upper, ctx)
+			bw, bok := SourceTypeErasure(w.Bound, ctx)
+			if !aok || !bok || !callbinding.Assignable(aw, bw, boundedAssignableProvider(ctx)) {
+				return false
+			}
+			if _, isParam := types.AsParameterizedType(w.Bound); isParam {
+				return satisfiesParameterizedTypeBound(ctx, upper, w.Bound, depth+1)
+			}
+			return true
+		}
+		if w.Variant == "super" && w.Bound != nil {
+			lower := actualArg
+			if aw, isWild := actualArg.(*types.JavaWildcardType); isWild {
+				if aw == nil || aw.Variant != "super" || aw.Bound == nil {
+					return false
+				}
+				lower = aw.Bound
+			}
+			bw, bok := SourceTypeErasure(w.Bound, ctx)
+			lw, lok := SourceTypeErasure(lower, ctx)
+			if !bok || !lok || !callbinding.Assignable(bw, lw, boundedAssignableProvider(ctx)) {
+				return false
+			}
+			if _, isParam := types.AsParameterizedType(lower); isParam {
+				return satisfiesParameterizedTypeBound(ctx, w.Bound, lower, depth+1)
+			}
+			return true
+		}
+		return false
+	}
+	return bindMethodTypeArguments(boundArg, actualArg, nil, map[string]types.JavaType{})
 }
 
 func bareMethodVariable(t types.JavaType, variables map[string]bool) (string, bool) {

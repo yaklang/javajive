@@ -49,6 +49,11 @@ func ScopedFieldStoreView(ctx *class_context.ClassContext, left, value JavaValue
 	}
 	w := field.originalFieldWrite
 	receiver, known := types.RawClassFQN(field.Object.Type())
+	if known && ctx.RetainUnprovedSource && ctx.IsTypeParam(receiver) {
+		if bound := typeVarFirstBoundErasure(ctx, receiver); bound != "" {
+			receiver = bound
+		}
+	}
 	if !known || !sameErasureClassName(receiver, w.owner) || w.pc != field.OriginPC || w.name != field.Member || w.descriptor != bindingType(field.Type()) {
 		return nil
 	}

@@ -55,12 +55,41 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 			ok = true
 		}
 	}
+	// In RetainUnprovedSource mode, `this` of a generic subclass targeting a
+	// supertype/superinterface method still carries its class type parameters
+	// in Java source; reconstruct the parameterized self type so the inherited
+	// owner raw-erasure path below can widen `this` to the declaring owner.
+	if !ok && ctx.RetainUnprovedSource && ctx.ClassName != "" {
+		selfClass := strings.ReplaceAll(ctx.ClassName, "/", ".")
+		if selfClass != owner {
+			if ref, yes := values.UnpackSoltValue(captured[0]).(*values.JavaRef); yes && methodRefCopiesThis(ref) {
+				if selfFormals := types.ClassFormalTypeParamNames(ctx.ClassSig); len(selfFormals) > 0 {
+					args := make([]types.JavaType, len(selfFormals))
+					for i, name := range selfFormals {
+						args[i] = types.NewJavaTypeVariable(name)
+					}
+					receiver, _ = types.AsParameterizedType(types.NewParameterizedType(selfClass, args))
+					ok = true
+				}
+			}
+		}
+	}
 	if result := methodRefResultBinding(ctx, impl, actual, captured, classSig, methods, known, captureDescriptor...); result != nil {
 		return result
 	}
 	implTokens, implOK := directSamTokens(impl.Description, false)
 	actualTokens, actualOK := directSamTokens(t19MethodTypeDesc(actual), false)
-	if !ok || receiver.RawClassName != owner || !implOK || !actualOK || len(implTokens) != len(actualTokens) {
+	if !ok || !implOK || !actualOK || len(implTokens) != len(actualTokens) {
+		return captured
+	}
+	if receiver.RawClassName != owner {
+		if ctx.RetainUnprovedSource && ctx.InvocationMetadata != nil &&
+			callbinding.Assignable("L"+strings.ReplaceAll(receiver.RawClassName, ".", "/")+";", "L"+strings.ReplaceAll(owner, ".", "/")+";", ctx.InvocationMetadata) &&
+			retainedTypeVarMethodRefNeedsOwnerErase(ctx, receiver, implTokens, actualTokens) {
+			result := append([]values.JavaValue(nil), captured...)
+			result[0] = &values.CastExpression{Binding: true, Value: captured[0], TargetType: types.NewJavaClass(owner)}
+			return result
+		}
 		return captured
 	}
 	for i, token := range implTokens {
@@ -74,14 +103,26 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 			(token == "Ljava/lang/Object;" || primitiveBoxesTo(actualTokens[i], token)) {
 			continue
 		}
+		// In RetainUnprovedSource mode, a bound receiver parameterized by an
+		// in-scope type variable (e.g. Box<T> where <T extends Sub>) whose
+		// instantiated SAM narrows the impl formal from Base to Sub rejects
+		// (Predicate<Sub>)(recv::m) in javac because Sub is not assignable to T.
+		// Viewing the receiver raw restores the impl's Base formal while the
+		// outer functional cast retains LambdaMetafactory's Sub entry check.
+		if i < len(implTokens)-1 && ctx.RetainUnprovedSource && ctx.InvocationMetadata != nil &&
+			callbinding.Assignable(actualTokens[i], token, ctx.InvocationMetadata) &&
+			retainedTypeVarMethodRefNeedsOwnerErase(ctx, receiver, implTokens, actualTokens) {
+			continue
+		}
 		// A void SAM intentionally discards the implementation's result.
 		// Keep the method reference intact: no result CHECKCAST is introduced.
-		// In RetainUnprovedSource mode, an erased Object return from the impl
-		// (e.g. Function<? super T, ? extends Future<U>>::apply bound to a raw
-		// functional interface whose instantiated return is Future) is adapted by
+		// In RetainUnprovedSource mode, an erased Object return or covariant
+		// subtype return from the impl (e.g. Set <: Iterable) is adapted by
 		// LambdaMetafactory regardless of whether the receiver is viewed raw.
 		if i == len(implTokens)-1 && (actualTokens[i] == "V" ||
-			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) || (token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L"))))) {
+			(ctx.RetainUnprovedSource && (primitiveBoxesTo(token, actualTokens[i]) ||
+				(token == "Ljava/lang/Object;" && strings.HasPrefix(actualTokens[i], "L")) ||
+				(ctx.InvocationMetadata != nil && callbinding.Assignable(token, actualTokens[i], ctx.InvocationMetadata))))) {
 			continue
 		}
 		return captured
@@ -170,8 +211,14 @@ func retainedMethodRefParameterizedReceiver(ctx *class_context.ClassContext, cap
 	if candidate == nil {
 		return nil, false
 	}
-	if pt, ok := types.AsParameterizedType(candidate); ok && pt != nil && pt.RawClassName == owner {
-		return pt, true
+	if pt, ok := types.AsParameterizedType(candidate); ok && pt != nil {
+		if pt.RawClassName == owner {
+			return pt, true
+		}
+		if ctx.InvocationMetadata != nil &&
+			callbinding.Assignable("L"+strings.ReplaceAll(pt.RawClassName, ".", "/")+";", "L"+strings.ReplaceAll(owner, ".", "/")+";", ctx.InvocationMetadata) {
+			return pt, true
+		}
 	}
 	// Bare type variable whose upper bound is a parameterized owner
 	// (e.g. `<T, R extends Collection<T>>`, `R var4`, `var4::add` bound to `Consumer<Object>`).
@@ -195,6 +242,58 @@ func retainedMethodRefParameterizedReceiver(ctx *class_context.ClassContext, cap
 		}
 	}
 	return nil, false
+}
+
+func retainedTypeVarMethodRefNeedsOwnerErase(ctx *class_context.ClassContext, receiver *types.JavaParameterizedType, implTokens, actualTokens []string) bool {
+	if ctx == nil || !ctx.RetainUnprovedSource || ctx.InvocationMetadata == nil || receiver == nil || len(receiver.TypeArgs) == 0 || len(implTokens) < 2 || len(implTokens) != len(actualTokens) {
+		return false
+	}
+	last := len(implTokens) - 1
+	if implTokens[last] != actualTokens[last] && actualTokens[last] != "V" &&
+		!callbinding.Assignable(implTokens[last], actualTokens[last], ctx.InvocationMetadata) {
+		return false
+	}
+	tvBounds := map[string]bool{}
+	for _, ta := range receiver.TypeArgs {
+		if ta == nil {
+			continue
+		}
+		tvName := ""
+		if n, ok := types.TypeVariableName(ta); ok && ctx.IsTypeParam(n) {
+			tvName = n
+		} else if !types.IsWildcardType(ta) {
+			if jc, ok := ta.RawType().(*types.JavaClass); ok && jc != nil && ctx.IsTypeParam(jc.Name) {
+				tvName = jc.Name
+			}
+		}
+		if tvName == "" {
+			continue
+		}
+		bound := "java.lang.Object"
+		for _, sig := range []string{ctx.CurrentMethodSig, ctx.ClassSig} {
+			if sig == "" {
+				continue
+			}
+			if b := types.ClassFormalTypeParamErasures(sig)[tvName]; b != "" {
+				bound = b
+				break
+			}
+		}
+		tvBounds["L"+strings.ReplaceAll(bound, ".", "/")+";"] = true
+	}
+	if len(tvBounds) == 0 {
+		return false
+	}
+	matched := false
+	for i := 0; i < last; i++ {
+		if actualTokens[i] != implTokens[i] && !callbinding.Assignable(actualTokens[i], implTokens[i], ctx.InvocationMetadata) {
+			return false
+		}
+		if tvBounds[actualTokens[i]] {
+			matched = true
+		}
+	}
+	return matched
 }
 
 func methodRefRetainedWildcardOrBoundedReceiverNeedsErase(receiver *types.JavaParameterizedType, implTokens []string) bool {

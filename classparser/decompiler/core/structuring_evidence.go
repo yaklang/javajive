@@ -291,8 +291,13 @@ func (d *Decompiler) certifyStructuring() error {
 				return err
 			}
 			name, ok := types.ClassFQNOf(typ)
-			if !ok || !types.IsReferenceSubtypeBridged(name, "java.lang.Throwable", d.FunctionContext.SiblingSuperTypes) {
+			if !ok {
 				return fmt.Errorf("unsupported catch type %q at PC %d", name, pc)
+			}
+			if !types.IsReferenceSubtypeBridged(name, "java.lang.Throwable", d.FunctionContext.SiblingSuperTypes) {
+				if !d.RetainUnprovedSource || types.IsKnownNonThrowable(name, d.FunctionContext.SiblingSuperTypes) {
+					return fmt.Errorf("unsupported catch type %q at PC %d", name, pc)
+				}
 			}
 			shadow := false
 			for _, earlier := range site.Types[:j] {
@@ -576,6 +581,18 @@ func (d *Decompiler) materializeDispatchResult(op *OpCode, sim *StackSimulationI
 		// one expression. Verify their corridor once the constructor is bound.
 		return nil
 	}
+	if op.Instr.OpCode == OP_CHECKCAST && !d.inlineCheckcast[op] {
+		// A non-inlined checkcast already materializes its own local statement
+		// at op.CurrentOffset. Pin that ref against folding so the cast stays
+		// inside its exception region, and only emit a follow-up copy when an
+		// SSA move web requires a distinct destination ref.
+		if castRef, ok := values.UnpackSoltValue(v).(*values.JavaRef); ok && castRef != nil {
+			d.disFoldRef = append(d.disFoldRef, castRef)
+			if !needsMoveBinding {
+				return nil
+			}
+		}
+	}
 	if v == nil || (v != values.JavaNull && v.Type() == nil) || sim.Size() == 0 {
 		return fmt.Errorf("missing result at PC %d", op.CurrentOffset)
 	}
@@ -697,6 +714,41 @@ func (d *Decompiler) projectDispatchOperations(nodes []*Node) error {
 	}
 	if err := d.verifyDispatchAllocations(byPC); err != nil {
 		return err
+	}
+	if input.PerSite {
+		for _, op := range g.Nodes {
+			if !input.reachable[op] || !isLocalStoreOpcode(op.Instr.OpCode) {
+				continue
+			}
+			web := p.StoreWebByPC[op.CurrentOffset]
+			if web <= 0 || !input.MoveWebs[web] {
+				continue
+			}
+			dst := input.WebRefs[web]
+			if dst == nil {
+				continue
+			}
+			stmts := byPC[op.CurrentOffset]
+			if len(stmts) == 0 {
+				continue
+			}
+			var srcRef *values.JavaRef
+			alreadyWritten := false
+			for _, st := range stmts {
+				if a, ok := unwrapDispatchAssign(st); ok && a.ArrayMember == nil {
+					if lhs, ok := a.LeftValue.(*values.JavaRef); ok && lhs != nil {
+						if lhs == dst || lhs.Id == dst.Id {
+							alreadyWritten = true
+							break
+						}
+						srcRef = lhs
+					}
+				}
+			}
+			if !alreadyWritten && srcRef != nil {
+				byPC[op.CurrentOffset] = append(stmts, statements.NewAssignStatement(dst, srcRef, false))
+			}
+		}
 	}
 	refs := d.dispatchWebBindings()
 	moves := func(schedule []ActiveSSAMove) ([]statements.Statement, error) {
@@ -828,19 +880,66 @@ func isReferenceStoreOpcodeForDispatch(op *OpCode) bool {
 
 // The uninitialized identity may travel through stack permutations, but may
 // not be captured by a local or an opaque expression before initialization.
+func unwrapDispatchAssign(st statements.Statement) (*statements.AssignStatement, bool) {
+	if a, ok := st.(*statements.AssignStatement); ok && a != nil {
+		return a, true
+	}
+	if cs, ok := st.(*statements.CustomStatement); ok && cs != nil {
+		if a, fwd := cs.SourceAssignmentForward(); fwd && a != nil {
+			return a, true
+		}
+	}
+	return nil, false
+}
+
+func allocationEscapesIntoValues(vals []values.JavaValue, allocation *values.NewExpression, holders []*values.JavaRef) bool {
+	pending := slices.Clone(vals)
+	for visits := 0; len(pending) > 0; visits++ {
+		v := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visits >= 256 || v == nil {
+			if visits >= 256 {
+				return true
+			}
+			continue
+		}
+		u := values.UnpackSoltValue(v)
+		if v == allocation || u == allocation {
+			return true
+		}
+		if len(holders) > 0 {
+			if r, ok := u.(*values.JavaRef); ok && r != nil {
+				for _, holder := range holders {
+					if holder != nil && (r == holder || (holder.Id != nil && r.Id == holder.Id) || (holder.VarUid != "" && r.VarUid == holder.VarUid)) {
+						return true
+					}
+				}
+			}
+		}
+		children, known := values.Children(v)
+		if !known || len(children)+len(pending) > 256 {
+			return true
+		}
+		pending = append(pending, children...)
+	}
+	return false
+}
+
 func allocationLocalOperations(n *OpCode, ops []statements.Statement, allocation *values.NewExpression) bool {
 	var pending []values.JavaValue
 	if isLocalStoreOpcode(n.Instr.OpCode) {
 		pending = append(pending, n.stackConsumed...)
 	}
 	for _, st := range ops {
-		switch s := st.(type) {
-		case *statements.AssignStatement:
+		if s, ok := unwrapDispatchAssign(st); ok {
 			ref, ok := s.LeftValue.(*values.JavaRef)
 			if !ok || ref == nil || ref.StackVar != nil || ref.CustomValue != nil || s.ArrayMember != nil {
 				return false
 			}
 			pending = append(pending, s.JavaValue)
+			continue
+		}
+		switch s := st.(type) {
 		case *values.JavaExpression:
 			if n.Instr.OpCode != OP_IINC || (s.Op != values.INC && s.Op != values.DEC) {
 				return false
@@ -878,7 +977,7 @@ func (d *Decompiler) bindAllocationArguments(call *values.FunctionCallExpression
 	var writes []*statements.AssignStatement
 	for _, pc := range pcs {
 		for _, op := range ops[pc] {
-			a, ok := op.(*statements.AssignStatement)
+			a, ok := unwrapDispatchAssign(op)
 			if !ok {
 				e, ok := op.(*values.JavaExpression)
 				if !ok || len(e.Values) != 2 || e.Op != values.INC && e.Op != values.DEC {
@@ -896,6 +995,18 @@ func (d *Decompiler) bindAllocationArguments(call *values.FunctionCallExpression
 			}
 			writes = append(writes, a)
 		}
+	}
+	writtenFrom := func(startIdx int, ref *values.JavaRef) bool {
+		if ref == nil {
+			return false
+		}
+		for k := startIdx; k < len(writes); k++ {
+			target, _ := writes[k].LeftValue.(*values.JavaRef)
+			if target != nil && (target == ref || values.SameLocal(target, ref) || (ref.Id != nil && target.Id == ref.Id)) {
+				return true
+			}
+		}
+		return false
 	}
 	args := slices.Clone(call.Arguments)
 	var locals []*values.JavaRef
@@ -917,10 +1028,20 @@ func (d *Decompiler) bindAllocationArguments(call *values.FunctionCallExpression
 			}
 		}
 		for arg < len(args) && !aliases[values.UnpackSoltValue(args[arg])] {
-			if _, literal := values.UnpackSoltValue(args[arg]).(*values.JavaLiteral); !literal {
-				return false
+			unpacked := values.UnpackSoltValue(args[arg])
+			if unpacked == values.JavaNull {
+				arg++
+				continue
 			}
-			arg++
+			if _, literal := unpacked.(*values.JavaLiteral); literal {
+				arg++
+				continue
+			}
+			if ref, isRef := unpacked.(*values.JavaRef); isRef && ref != nil && ref.StackVar == nil && ref.CustomValue == nil && !writtenFrom(i, ref) {
+				arg++
+				continue
+			}
+			return false
 		}
 		if arg == len(args) {
 			return false
@@ -954,7 +1075,7 @@ func (d *Decompiler) independentAllocationLocals(ops map[uint16][]statements.Sta
 			if e, ok := st.(*values.JavaExpression); ok && (e.Op == values.INC || e.Op == values.DEC) {
 				continue
 			}
-			a, ok := st.(*statements.AssignStatement)
+			a, ok := unwrapDispatchAssign(st)
 			if !ok || a.ArrayMember != nil {
 				return false
 			}
@@ -969,6 +1090,320 @@ func (d *Decompiler) independentAllocationLocals(ops map[uint16][]statements.Sta
 	return true
 }
 
+// bindPartitionedAllocationArguments keeps pure, non-conflicting local stores
+// ahead of the allocation (when permitted by independentAllocationLocals) and
+// binds the remaining effectful argument stores (plus any pure post-copies that
+// depend on them) inline into the constructor.
+func (d *Decompiler) bindPartitionedAllocationArguments(call *values.FunctionCallExpression, ops map[uint16][]statements.Statement, pcs []uint16, site StructuringSite) ([]uint16, bool) {
+	if len(pcs) < 2 {
+		return nil, false
+	}
+	collectRW := func(pc uint16) (reads, writes []*values.JavaRef, ok bool) {
+		for _, st := range ops[pc] {
+			if e, isExpr := st.(*values.JavaExpression); isExpr && (e.Op == values.INC || e.Op == values.DEC) && len(e.Values) >= 1 {
+				if r, rok := values.UnpackSoltValue(e.Values[0]).(*values.JavaRef); rok && r != nil {
+					reads = append(reads, r)
+					writes = append(writes, r)
+					continue
+				}
+				return nil, nil, false
+			}
+			a, aok := unwrapDispatchAssign(st)
+			if !aok || a.ArrayMember != nil {
+				return nil, nil, false
+			}
+			lhs, lok := a.LeftValue.(*values.JavaRef)
+			if !lok || lhs == nil {
+				return nil, nil, false
+			}
+			writes = append(writes, lhs)
+			_, rset := values.InspectValue(a.JavaValue)
+			for r := range rset {
+				if r != nil {
+					reads = append(reads, r)
+				}
+			}
+		}
+		return reads, writes, true
+	}
+	sameRef := func(a, b *values.JavaRef) bool {
+		return a == b || values.SameLocal(a, b) || (a.Id != nil && b.Id != nil && a.Id == b.Id)
+	}
+	overlaps := func(xs, ys []*values.JavaRef) bool {
+		for _, x := range xs {
+			for _, y := range ys {
+				if sameRef(x, y) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	var purePCs, effPCs []uint16
+	var earlierEffReads, earlierEffWrites []*values.JavaRef
+	for _, pc := range pcs {
+		r, w, ok := collectRW(pc)
+		if !ok {
+			return nil, false
+		}
+		canHoistPure := d.independentAllocationLocals(ops, []uint16{pc}, site)
+		if canHoistPure && (len(earlierEffReads) > 0 || len(earlierEffWrites) > 0) {
+			if overlaps(w, earlierEffReads) || overlaps(w, earlierEffWrites) || overlaps(r, earlierEffWrites) {
+				canHoistPure = false
+			}
+		}
+		if canHoistPure {
+			purePCs = append(purePCs, pc)
+		} else {
+			effPCs = append(effPCs, pc)
+			earlierEffReads = append(earlierEffReads, r...)
+			earlierEffWrites = append(earlierEffWrites, w...)
+		}
+	}
+	if len(purePCs) == 0 || len(effPCs) == 0 {
+		return nil, false
+	}
+	if !d.bindAllocationArguments(call, ops, effPCs) {
+		return nil, false
+	}
+	return effPCs, true
+}
+
+type forwardedAllocStore struct {
+	op   *OpCode
+	ref  *values.JavaRef
+	slot int
+	web  int
+}
+
+func statementMentionsAllocation(st statements.Statement, allocation *values.NewExpression, holders []*values.JavaRef) bool {
+	if st == nil {
+		return false
+	}
+	if a, ok := unwrapDispatchAssign(st); ok {
+		var vals []values.JavaValue
+		if a.LeftValue != nil {
+			vals = append(vals, a.LeftValue)
+		}
+		if a.JavaValue != nil {
+			vals = append(vals, a.JavaValue)
+		}
+		if a.ArrayMember != nil {
+			vals = append(vals, a.ArrayMember)
+		}
+		return allocationEscapesIntoValues(vals, allocation, holders)
+	}
+	switch s := st.(type) {
+	case *statements.ExpressionStatement:
+		return allocationEscapesIntoValues([]values.JavaValue{s.Expression}, allocation, holders)
+	case *values.JavaExpression:
+		return allocationEscapesIntoValues([]values.JavaValue{s}, allocation, holders)
+	case *statements.ConditionStatement:
+		return allocationEscapesIntoValues([]values.JavaValue{s.Condition}, allocation, holders)
+	case *statements.ReturnStatement:
+		return allocationEscapesIntoValues([]values.JavaValue{s.JavaValue}, allocation, holders)
+	case *statements.GOTOStatement, *statements.SourceAnchorStatement:
+		return false
+	case *statements.MiddleStatement:
+		if s.Flag == statements.MiddleSwitch {
+			if data, ok := s.Data.([]any); ok && len(data) >= 2 {
+				if sel, ok := data[1].(values.JavaValue); ok {
+					return allocationEscapesIntoValues([]values.JavaValue{sel}, allocation, holders)
+				}
+			}
+		}
+		return true
+	case *statements.CustomStatement:
+		if thrown, ok := s.SourceThrowOperand(); ok {
+			return allocationEscapesIntoValues([]values.JavaValue{thrown}, allocation, holders)
+		}
+		if _, _, ok := s.SourceTransferProtocol(); ok {
+			return false
+		}
+		return true
+	default:
+		return true
+	}
+}
+
+// retainedDeferredAllocationValid proves that in RetainUnprovedSource PerSite
+// mode, an uninitialized allocation stored into a forwarded local holder
+// closure (`new T; astore X; [aload X; astore Y; ...] <arg-prep / branches>;
+// aload X/Y; invokespecial T.<init>`) — or kept untouched on the stack across
+// straight-line argument prep — strictly dominates `init`, never loops back
+// through `op`/`firstFwdOp`, and never escapes or gets overwritten before
+// `init` initializes it.
+func (d *Decompiler) retainedDeferredAllocationValid(
+	op, init *OpCode,
+	newObject *values.NewExpression,
+	fwdStores []forwardedAllocStore,
+	fwdRefs []*values.JavaRef,
+	fwdOpSet map[*OpCode]bool,
+	ops map[uint16][]statements.Statement,
+	verifiedForwardedStores map[uint16]bool,
+	edgeCopies map[uint16]bool,
+) bool {
+	g, in := d.semanticCFG, d.StructuringInput()
+	if !d.RetainUnprovedSource || in == nil || !in.PerSite || ops == nil || len(ops[op.CurrentOffset]) != 0 {
+		return false
+	}
+	// Case A: stack-held uninitialized allocation across straight-line corridor
+	// (no branches, zero escape of newObject in intervening ops/stack).
+	if len(fwdStores) == 0 {
+		for n := op; n != init; {
+			if n != op && !verifiedForwardedStores[n.CurrentOffset] {
+				if allocationEscapesIntoValues(n.stackConsumed, newObject, nil) {
+					return false
+				}
+				for _, st := range ops[n.CurrentOffset] {
+					if statementMentionsAllocation(st, newObject, nil) {
+						return false
+					}
+				}
+			}
+			var next *OpCode
+			for _, i := range g.outgoing[n] {
+				e := g.Edges[i]
+				if e.Kind == EdgeException {
+					continue
+				}
+				if e.Kind != EdgeFallthrough || next != nil {
+					return false
+				}
+				next = e.To
+			}
+			if next == nil || next.CurrentOffset <= n.CurrentOffset || len(g.incoming[next]) != 1 {
+				return false
+			}
+			n = next
+		}
+		return true
+	}
+	// Case B: forwarded local holder closure `new T; astore X; ...; invokespecial T.<init>`.
+	firstFwdOp := fwdStores[0].op
+	fwdSlots := make(map[int]bool, len(fwdStores))
+	fwdWebs := make(map[int]bool, len(fwdStores))
+	for _, fs := range fwdStores {
+		if len(ops[fs.op.CurrentOffset]) != 0 || edgeCopies[fs.op.CurrentOffset] {
+			return false
+		}
+		if s, ok := d.ActiveSSA.SiteAtPC(fs.op.CurrentOffset); ok && len(s.Moves) != 0 {
+			return false
+		}
+		if !slices.Equal(d.handlersAt(fs.op), d.handlersAt(init)) {
+			return false
+		}
+		fwdSlots[fs.slot] = true
+		if fs.web > 0 {
+			fwdWebs[fs.web] = true
+		}
+	}
+	// Step 1: verify `op -> ... -> firstFwdOp` is straight-line with zero intervening ops.
+	for n := op; n != firstFwdOp; {
+		if n != op && len(ops[n.CurrentOffset]) != 0 {
+			return false
+		}
+		var next *OpCode
+		for _, i := range g.outgoing[n] {
+			e := g.Edges[i]
+			if e.Kind == EdgeException {
+				continue
+			}
+			if e.Kind != EdgeFallthrough || next != nil {
+				return false
+			}
+			next = e.To
+		}
+		if next == nil || next.CurrentOffset <= n.CurrentOffset || len(g.incoming[next]) != 1 {
+			return false
+		}
+		n = next
+	}
+	// Step 2: prove `firstFwdOp` strictly dominates `init` via reverse BFS from `init`
+	// stopping at `firstFwdOp`, and record all nodes that can reach `init`.
+	const maxRegionNodes = 2048
+	canReachInit := map[*OpCode]bool{init: true}
+	revQueue := []*OpCode{init}
+	for len(revQueue) > 0 {
+		cur := revQueue[len(revQueue)-1]
+		revQueue = revQueue[:len(revQueue)-1]
+		if cur == g.Nodes[0] || len(canReachInit) > maxRegionNodes {
+			return false
+		}
+		for _, i := range g.incoming[cur] {
+			pred := g.Edges[i].From
+			if pred == firstFwdOp || canReachInit[pred] {
+				continue
+			}
+			if pred == op {
+				return false
+			}
+			canReachInit[pred] = true
+			revQueue = append(revQueue, pred)
+		}
+	}
+	// Step 3: forward BFS from `firstFwdOp`'s normal successors stopping at `init`.
+	// Verify `init` is reached, every forwarded closure copy store is visited,
+	// no cycle returns to `op`/`firstFwdOp`, no holder slot is overwritten on
+	// any path to `init`, and neither `newObject` nor any holder ref is
+	// consumed or mentioned by any non-closure instruction before `init`.
+	visited := map[*OpCode]bool{}
+	seenFwd := map[*OpCode]bool{firstFwdOp: true}
+	var fwdQueue []*OpCode
+	for _, i := range g.outgoing[firstFwdOp] {
+		e := g.Edges[i]
+		if e.Kind == EdgeException {
+			continue
+		}
+		fwdQueue = append(fwdQueue, e.To)
+	}
+	reachedInit := false
+	for len(fwdQueue) > 0 {
+		m := fwdQueue[len(fwdQueue)-1]
+		fwdQueue = fwdQueue[:len(fwdQueue)-1]
+		if m == init {
+			reachedInit = true
+			continue
+		}
+		if m == op || m == firstFwdOp {
+			return false
+		}
+		if visited[m] {
+			continue
+		}
+		visited[m] = true
+		if len(visited) > maxRegionNodes {
+			return false
+		}
+		if fwdOpSet[m] {
+			seenFwd[m] = true
+		} else if !verifiedForwardedStores[m.CurrentOffset] {
+			if d.ActiveSSA != nil && fwdWebs[d.ActiveSSA.StoreWebByPC[m.CurrentOffset]] {
+				return false
+			}
+			if canReachInit[m] && LocalAccessOf(m.Instr.OpCode).Write && fwdSlots[GetStoreIdx(m)] {
+				return false
+			}
+			if allocationEscapesIntoValues(m.stackConsumed, newObject, fwdRefs) {
+				return false
+			}
+			for _, st := range ops[m.CurrentOffset] {
+				if statementMentionsAllocation(st, newObject, fwdRefs) {
+					return false
+				}
+			}
+		}
+		for _, i := range g.outgoing[m] {
+			e := g.Edges[i]
+			if e.Kind == EdgeException {
+				continue
+			}
+			fwdQueue = append(fwdQueue, e.To)
+		}
+	}
+	return reachedInit && len(seenFwd) == len(fwdStores)
+}
+
 func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.Statement) error {
 	g, in := d.semanticCFG, d.StructuringInput()
 	edgeCopies := map[uint16]bool{}
@@ -979,10 +1414,18 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 			}
 		}
 	}
+	var newOps []*OpCode
 	for _, op := range g.Nodes {
-		if !in.reachable[op] || op.Instr.OpCode != OP_NEW {
-			continue
+		if in.reachable[op] && op.Instr.OpCode == OP_NEW {
+			newOps = append(newOps, op)
 		}
+	}
+	verifiedForwardedStores := map[uint16]bool{}
+	// Process OP_NEW innermost-first (reverse PC order) so nested allocations
+	// like `new Outer(new Inner(...))` have already bound their inner arguments
+	// before the outer allocation inspects its corridor.
+	for newIdx := len(newOps) - 1; newIdx >= 0; newIdx-- {
+		op := newOps[newIdx]
 		pc := op.CurrentOffset
 		fail := func() error { return fmt.Errorf("unsupported_irreducible_control_flow: open allocation at PC %d", pc) }
 		if len(op.stackProduced) != 1 {
@@ -999,45 +1442,190 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 		if site, ok := d.ActiveSSA.SiteAtPC(pc); ok && len(site.Moves) != 0 {
 			return fail()
 		}
+		// Detect a register-VM / local-slot uninitialized allocation holder
+		// closure (`new T; astore X; [aload X; astore Y; ...] <args>; aload X/Y;
+		// invokespecial T.<init>`) whose premature stores were retired and
+		// forwarded to `init` via SourceAssignmentForward. Prove closure
+		// ownership with zero escape.
+		var fwdStores []forwardedAllocStore
+		var fwdRefs []*values.JavaRef
+		fwdOpSet := map[*OpCode]bool{}
+		isClosureVal := func(v values.JavaValue) bool {
+			u := values.UnpackSoltValue(v)
+			if v == newObject || u == newObject {
+				return true
+			}
+			if r, ok := u.(*values.JavaRef); ok && r != nil {
+				for _, ref := range fwdRefs {
+					if r == ref || (ref.Id != nil && r.Id == ref.Id) || (ref.VarUid != "" && r.VarUid == ref.VarUid) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		if in.PerSite && ops != nil {
+			for _, st := range ops[init.CurrentOffset] {
+				cs, ok := st.(*statements.CustomStatement)
+				if !ok || cs == nil {
+					continue
+				}
+				as, fwd := cs.SourceAssignmentForward()
+				if !fwd || as == nil || as.ArrayMember != nil {
+					continue
+				}
+				if len(fwdStores) == 0 {
+					if values.UnpackSoltValue(as.JavaValue) != newObject {
+						continue
+					}
+				} else if !isClosureVal(as.JavaValue) {
+					continue
+				}
+				ref, ok := as.LeftValue.(*values.JavaRef)
+				if !ok || ref == nil || ref.StackVar != nil || ref.CustomValue != nil {
+					continue
+				}
+				storePC, storeSlot, known := as.OriginalLocalStore()
+				if !known {
+					storePC, storeSlot, known = as.OriginalParameterStore()
+				}
+				if !known || storePC <= int(pc) || storePC >= int(init.CurrentOffset) {
+					continue
+				}
+				cand := d.opcodeAtOffset(storePC)
+				if cand == nil || fwdOpSet[cand] || !isReferenceStoreOpcodeForDispatch(cand) || GetStoreIdx(cand) != storeSlot {
+					continue
+				}
+				if len(ops[cand.CurrentOffset]) != 0 || len(cand.stackConsumed) != 1 {
+					continue
+				}
+				if len(fwdStores) == 0 {
+					if values.UnpackSoltValue(cand.stackConsumed[0]) != newObject {
+						continue
+					}
+				} else if !isClosureVal(cand.stackConsumed[0]) {
+					continue
+				}
+				storeWeb := 0
+				if d.ActiveSSA != nil {
+					storeWeb = d.ActiveSSA.StoreWebByPC[cand.CurrentOffset]
+				}
+				fwdStores = append(fwdStores, forwardedAllocStore{op: cand, ref: ref, slot: storeSlot, web: storeWeb})
+				fwdRefs = append(fwdRefs, ref)
+				fwdOpSet[cand] = true
+			}
+			if len(fwdStores) > 0 && allocationEscapesIntoValues(newObject.ConstructorCall.Arguments, newObject, fwdRefs) {
+				fwdStores = nil
+				fwdRefs = nil
+				fwdOpSet = map[*OpCode]bool{}
+			}
+		}
+		fwdByOp := make(map[*OpCode]forwardedAllocStore, len(fwdStores))
+		for _, fs := range fwdStores {
+			fwdByOp[fs.op] = fs
+		}
 		var argumentPCs []uint16
 		hasStore, movable := false, !in.Sites[init.CurrentOffset].Dynamic
+		seenFwd := map[*OpCode]bool{}
+		activeSlots := map[int]bool{}
+		activeWebs := map[int]bool{}
+		holderLoads := 0
+		corridorOK := true
 		for n := op; n != init; {
 			if err := d.Work.Charge(workbudget.CounterGraphScans, int64(1+len(g.outgoing[n]))); err != nil {
 				return err
 			}
 			if in.PerSite && n != op {
-				if len(ops[n.CurrentOffset]) > 0 {
-					argumentPCs = append(argumentPCs, n.CurrentOffset)
-				}
-				isSnapshotOnly := len(ops[n.CurrentOffset]) > 0 && len(d.evaluationSnapshots[n]) == len(ops[n.CurrentOffset])
 				sameSite := slices.Equal(in.Sites[n.CurrentOffset].Effective, in.Sites[init.CurrentOffset].Effective)
 				siteSpills := false
 				if s, ok := d.ActiveSSA.SiteAtPC(n.CurrentOffset); ok && len(s.Moves) != 0 {
 					siteSpills = true
 				}
-				localOps := isLocalStoreOpcode(n.Instr.OpCode) || n.Instr.OpCode == OP_IINC || len(ops[n.CurrentOffset]) != 0 && !isSnapshotOnly
-				if localOps {
-					hasStore = true
-					// Sites contains throwing PCs only. A nonthrowing store
-					// still belongs to the original protected interval.
-					if !MayThrowOpcode(n.Instr.OpCode) {
-						if err := d.Work.Charge(workbudget.CounterGraphScans, int64(2*len(d.ExceptionTable))); err != nil {
-							return err
+				if fwdOpSet[n] || verifiedForwardedStores[n.CurrentOffset] {
+					if err := d.Work.Charge(workbudget.CounterGraphScans, int64(2*len(d.ExceptionTable))); err != nil {
+						return err
+					}
+					if !slices.Equal(d.handlersAt(n), d.handlersAt(init)) || siteSpills || edgeCopies[n.CurrentOffset] {
+						corridorOK = false
+						break
+					}
+					if fs, ok := fwdByOp[n]; ok {
+						seenFwd[n] = true
+						activeSlots[fs.slot] = true
+						if fs.web > 0 {
+							activeWebs[fs.web] = true
 						}
-						sameSite = slices.Equal(d.handlersAt(n), d.handlersAt(init))
 					}
-					if !sameSite || siteSpills || !allocationLocalOperations(n, ops[n.CurrentOffset], newObject) {
-						return fail()
+				} else {
+					if len(fwdStores) > 0 {
+						if LocalAccessOf(n.Instr.OpCode).Write && activeSlots[GetStoreIdx(n)] {
+							corridorOK = false
+							break
+						}
+						if d.ActiveSSA != nil && activeWebs[d.ActiveSSA.StoreWebByPC[n.CurrentOffset]] {
+							corridorOK = false
+							break
+						}
+						if allocationEscapesIntoValues(n.stackConsumed, newObject, fwdRefs) {
+							corridorOK = false
+							break
+						}
+						if isReferenceLoadOpcode(n.Instr.OpCode) && activeSlots[GetRetrieveIdx(n)] {
+							if len(fwdStores) == 1 && holderLoads > 0 {
+								corridorOK = false
+								break
+							}
+							if d.ActiveSSA != nil && len(activeWebs) > 0 {
+								if lw := d.ActiveSSA.LoadWebByPC[n.CurrentOffset]; lw > 0 && !activeWebs[lw] {
+									corridorOK = false
+									break
+								}
+							}
+							holderLoads++
+						}
 					}
-				}
-				if MayThrowOpcode(n.Instr.OpCode) && (!sameSite || siteSpills) || edgeCopies[n.CurrentOffset] {
-					movable = false
-				}
-				if !isSnapshotOnly && MayThrowOpcode(n.Instr.OpCode) && (!sameSite || siteSpills) {
-					return fail()
+					if len(ops[n.CurrentOffset]) > 0 {
+						argumentPCs = append(argumentPCs, n.CurrentOffset)
+					}
+					isSnapshotOnly := len(ops[n.CurrentOffset]) > 0 && len(d.evaluationSnapshots[n]) == len(ops[n.CurrentOffset])
+					localOps := isLocalStoreOpcode(n.Instr.OpCode) || n.Instr.OpCode == OP_IINC || len(ops[n.CurrentOffset]) != 0 && !isSnapshotOnly
+					if localOps {
+						hasStore = true
+						// Sites contains throwing PCs only. A nonthrowing store
+						// still belongs to the original protected interval.
+						if !MayThrowOpcode(n.Instr.OpCode) {
+							if err := d.Work.Charge(workbudget.CounterGraphScans, int64(2*len(d.ExceptionTable))); err != nil {
+								return err
+							}
+							sameSite = slices.Equal(d.handlersAt(n), d.handlersAt(init))
+						}
+						if !sameSite || siteSpills || !allocationLocalOperations(n, ops[n.CurrentOffset], newObject) {
+							corridorOK = false
+							break
+						}
+						if len(fwdRefs) > 0 {
+							for _, st := range ops[n.CurrentOffset] {
+								if a, aok := unwrapDispatchAssign(st); aok && allocationEscapesIntoValues([]values.JavaValue{a.JavaValue}, newObject, fwdRefs) {
+									corridorOK = false
+									break
+								}
+							}
+							if !corridorOK {
+								break
+							}
+						}
+					}
+					if MayThrowOpcode(n.Instr.OpCode) && (!sameSite || siteSpills) || edgeCopies[n.CurrentOffset] {
+						movable = false
+					}
+					if !isSnapshotOnly && MayThrowOpcode(n.Instr.OpCode) && (!sameSite || siteSpills) {
+						corridorOK = false
+						break
+					}
 				}
 			} else if len(ops[n.CurrentOffset]) != 0 {
-				return fail()
+				corridorOK = false
+				break
 			}
 			var next *OpCode
 			for _, i := range g.outgoing[n] {
@@ -1046,30 +1634,62 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 					continue
 				}
 				if e.Kind != EdgeFallthrough || next != nil {
-					return fail()
+					corridorOK = false
+					break
 				}
 				next = e.To
 			}
-			if next == nil || next.CurrentOffset <= n.CurrentOffset || len(g.incoming[next]) != 1 {
-				return fail()
+			if !corridorOK || next == nil || next.CurrentOffset <= n.CurrentOffset || len(g.incoming[next]) != 1 {
+				corridorOK = false
+				break
 			}
 			n = next
 		}
-		if !in.PerSite {
-			// No control edge can enter, leave or split the initialization
-			// corridor. Ordinary expression construction owns its realization.
-			continue
+		if corridorOK && len(seenFwd) != len(fwdStores) {
+			corridorOK = false
 		}
-		if hasStore && len(argumentPCs) > 0 {
-			// Java allocates and initializes the class before evaluating the
-			// first argument. Preserve that ordering even when argument calls
-			// throw or the allocated class has an observable initializer.
-			if movable && !edgeCopies[pc] && d.bindAllocationArguments(newObject.ConstructorCall, ops, argumentPCs) {
-				for _, argPC := range argumentPCs {
-					delete(ops, argPC)
-				}
-			} else if !d.independentAllocationLocals(ops, argumentPCs, in.Sites[pc]) {
+		markForwarded := func() {
+			for _, fs := range fwdStores {
+				verifiedForwardedStores[fs.op.CurrentOffset] = true
+			}
+		}
+		if !corridorOK {
+			if d.retainedDeferredAllocationValid(op, init, newObject, fwdStores, fwdRefs, fwdOpSet, ops, verifiedForwardedStores, edgeCopies) {
+				markForwarded()
+			} else {
 				return fail()
+			}
+		} else {
+			markForwarded()
+			if !in.PerSite {
+				// No control edge can enter, leave or split the initialization
+				// corridor. Ordinary expression construction owns its realization.
+				continue
+			}
+			if hasStore && len(argumentPCs) > 0 {
+				// Java allocates and initializes the class before evaluating the
+				// first argument. Preserve that ordering even when argument calls
+				// throw or the allocated class has an observable initializer.
+				if movable && !edgeCopies[pc] && d.bindAllocationArguments(newObject.ConstructorCall, ops, argumentPCs) {
+					for _, argPC := range argumentPCs {
+						delete(ops, argPC)
+					}
+				} else if d.independentAllocationLocals(ops, argumentPCs, in.Sites[pc]) {
+					// Pure local computations with no Error-catching handler stay before allocation.
+				} else if boundPCs, ok := func() ([]uint16, bool) {
+					if !movable || edgeCopies[pc] {
+						return nil, false
+					}
+					return d.bindPartitionedAllocationArguments(newObject.ConstructorCall, ops, argumentPCs, in.Sites[pc])
+				}(); ok {
+					for _, argPC := range boundPCs {
+						delete(ops, argPC)
+					}
+				} else if d.retainedDeferredAllocationValid(op, init, newObject, fwdStores, fwdRefs, fwdOpSet, ops, verifiedForwardedStores, edgeCopies) {
+					// In RetainUnprovedSource mode, keep zero-escape argument prep before init.
+				} else {
+					return fail()
+				}
 			}
 		}
 		// The stack simulator can retain the initialized expression until its
@@ -1126,6 +1746,17 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 			}
 		}
 		bound := false
+		var extraWebSync []statements.Statement
+		syncedWebs := map[int]bool{}
+		syncAllocWeb := func(web int, src *values.JavaRef) {
+			if web <= 0 || !in.MoveWebs[web] || syncedWebs[web] || src == nil || newObject.Type() == nil {
+				return
+			}
+			syncedWebs[web] = true
+			if dst, _ := d.perSiteWebRef(nil, web, newObject.Type()); dst != nil && dst != src && dst.Id != src.Id {
+				extraWebSync = append(extraWebSync, statements.NewAssignStatement(dst, src, false))
+			}
+		}
 		for idx, st := range ops[init.CurrentOffset] {
 			a, _ := st.(*statements.AssignStatement)
 			if f, ok := st.(*statements.CustomStatement); ok {
@@ -1136,6 +1767,19 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 			}
 			if a != nil && values.UnpackSoltValue(a.JavaValue) == newObject {
 				bound = true
+				if in.PerSite {
+					if lhsRef, ok := a.LeftValue.(*values.JavaRef); ok && lhsRef != nil {
+						syncAllocWeb(d.ActiveSSA.ResultWebByPC[pc], lhsRef)
+						if storePC, _, ok := a.OriginalLocalStore(); ok {
+							syncAllocWeb(d.ActiveSSA.StoreWebByPC[uint16(storePC)], lhsRef)
+						} else if storePC, _, ok := a.OriginalParameterStore(); ok {
+							syncAllocWeb(d.ActiveSSA.StoreWebByPC[uint16(storePC)], lhsRef)
+						}
+						for _, fs := range fwdStores {
+							syncAllocWeb(fs.web, lhsRef)
+						}
+					}
+				}
 			}
 			if e, ok := st.(*statements.ExpressionStatement); ok && values.UnpackSoltValue(e.Expression) == newObject {
 				if resWeb := d.ActiveSSA.ResultWebByPC[pc]; resWeb > 0 && in.MoveWebs[resWeb] && newObject.Type() != nil {
@@ -1148,6 +1792,9 @@ func (d *Decompiler) verifyDispatchAllocations(ops map[uint16][]statements.State
 			if r, ok := st.(*statements.ReturnStatement); ok && values.UnpackSoltValue(r.JavaValue) == newObject {
 				bound = true
 			}
+		}
+		if len(extraWebSync) > 0 {
+			ops[init.CurrentOffset] = append(ops[init.CurrentOffset], extraWebSync...)
 		}
 		if !bound {
 			return fail()
@@ -1212,14 +1859,18 @@ func (d *Decompiler) foldDispatchMonitors() error {
 			held[pc] = true
 			if MayThrowOpcode(n.Instr.OpCode) {
 				site := in.Sites[pc]
-				if len(site.Effective) != 1 || site.Effective[0].CatchType != 0 || len(site.Spills) != 0 {
-					return fail("release coverage")
+				if n.Instr.OpCode == OP_MONITOREXIT && d.RetainUnprovedSource && len(site.Effective) == 0 && len(site.Spills) == 0 {
+					// Register-VM paired monitor-exit can sit immediately after the try range.
+				} else {
+					if len(site.Effective) != 1 || site.Effective[0].CatchType != 0 || len(site.Spills) != 0 {
+						return fail("release coverage")
+					}
+					h := int(site.Effective[0].Handler)
+					if handler >= 0 && handler != h {
+						return fail("distinct release handlers")
+					}
+					handler = h
 				}
-				h := int(site.Effective[0].Handler)
-				if handler >= 0 && handler != h {
-					return fail("distinct release handlers")
-				}
-				handler = h
 			}
 			if n.Instr.OpCode == OP_MONITOREXIT {
 				if len(b.Ops) == 0 {

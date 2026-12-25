@@ -93,7 +93,17 @@ func (d *Decompiler) lowerClosedStackPhi(merge *OpCode, conditions []*OpCode, sl
 			effect = true
 		}
 	}
-	if (requireEffect && !effect) || merge.IsCatch || merge.IsTryCatchParent {
+	mergeTryAnchorSafe := !merge.IsTryCatchParent
+	if merge.IsTryCatchParent && !merge.IsCatch && merge.TryNode != nil && merge.TryNode.CurrentOffset > merge.CurrentOffset && !region[merge.TryNode] {
+		mergeTryAnchorSafe = true
+		for _, cn := range merge.CatchNode {
+			if cn == nil || cn.OpCode == nil || region[cn.OpCode] {
+				mergeTryAnchorSafe = false
+				break
+			}
+		}
+	}
+	if (requireEffect && !effect) || merge.IsCatch || !mergeTryAnchorSafe {
 		return false
 	}
 	for n := range region {

@@ -119,8 +119,11 @@ type Decompiler struct {
 	originalFunctionType *types.JavaFuncType
 	// StackPhiEvidenceCache is owned by the installed SSA provider. Core treats
 	// it as opaque so the core package does not import the SSA package.
-	StackPhiEvidenceCache any
-	unsupportedStackJoin  string
+	StackPhiEvidenceCache    any
+	unsupportedStackJoin     string
+	clinitOwnPutInit         bool
+	clinitOwnPutAny          map[string]bool
+	clinitOwnStraightLinePut map[string]int
 	// Physical lambda capture parameters, in their original descriptor
 	// order. This restricts source motion; it grants no factory/binding role.
 	LambdaCaptureOrderSlots []int
@@ -1990,6 +1993,9 @@ func (d *Decompiler) calcOpcodeStackInfo(runtimeStackSimulation StackSimulation,
 		field := *member
 		field.OriginPC, field.HasOriginPC = int(opcode.CurrentOffset), true
 		field.MarkOriginalFieldRead(member, int(opcode.CurrentOffset))
+		if d.clinitOwnReadNeedsQualification(member, int(opcode.CurrentOffset)) {
+			field.QualifiedRead = true
+		}
 		runtimeStackSimulation.Push(&field)
 	case OP_PUTSTATIC:
 		index := Convert2bytesToInt(opcode.Data)
@@ -4230,7 +4236,7 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 				d.inlineUnchangedLambdaLocalOperands(opcode, snap.Value)
 			}
 		}
-		for _, snap := range d.evaluationSnapshots[opcode] {
+		emitSnapshot := func(snap EvaluationSnapshot) {
 			if view, target, known := snap.Ref.OriginalDynamicOperandSourceView(snap.Value); known {
 				// Null's bottom type is separate from the declared capture type. Do not
 				// let NewAssignStatement reset it to String and quote the null keyword.
@@ -4239,6 +4245,18 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			} else {
 				appendNode(statements.NewAssignStatement(snap.Ref, snap.Value, true))
 			}
+		}
+		var postCheckcastSnaps []EvaluationSnapshot
+		var checkcastRef *values.JavaRef
+		if opcode.Instr.OpCode == OP_CHECKCAST && !d.inlineCheckcast[opcode] && len(opcode.stackProduced) == 1 {
+			checkcastRef, _ = UnpackSoltValue(opcode.stackProduced[0]).(*values.JavaRef)
+		}
+		for _, snap := range d.evaluationSnapshots[opcode] {
+			if checkcastRef != nil && UnpackSoltValue(snap.Value) == checkcastRef {
+				postCheckcastSnaps = append(postCheckcastSnaps, snap)
+				continue
+			}
+			emitSnapshot(snap)
 		}
 		switch opcode.Instr.OpCode {
 		case OP_ISTORE, OP_ASTORE, OP_LSTORE, OP_DSTORE, OP_FSTORE, OP_ISTORE_0, OP_ASTORE_0, OP_LSTORE_0, OP_DSTORE_0, OP_FSTORE_0, OP_ISTORE_1, OP_ASTORE_1, OP_LSTORE_1, OP_DSTORE_1, OP_FSTORE_1, OP_ISTORE_2, OP_ASTORE_2, OP_LSTORE_2, OP_DSTORE_2, OP_FSTORE_2, OP_ISTORE_3, OP_ASTORE_3, OP_LSTORE_3, OP_DSTORE_3, OP_FSTORE_3:
@@ -4284,6 +4302,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			// assignment keeps that slot as its left side, folding rewrites the declaration name into
 			// the cast expression itself (`String ((String) x) = ...`). Use the stable ref as LHS.
 			appendNode(statements.NewAssignStatement(leftRef, val, true))
+			if len(postCheckcastSnaps) > 0 {
+				d.disFoldRef = append(d.disFoldRef, leftRef)
+				for _, snap := range postCheckcastSnaps {
+					emitSnapshot(snap)
+				}
+			}
 		case OP_INVOKESTATIC:
 			if len(opcode.stackProduced) == 0 {
 				classInfo := d.GetMethodFromPool(int(Convert2bytesToInt(opcode.Data)))
@@ -4832,6 +4856,12 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 			})
 			if opcode.SwitchDefaultIndex >= 0 && opcode.SwitchDefaultIndex < len(node.Next) {
 				node.SwitchDefault = node.Next[opcode.SwitchDefaultIndex]
+			}
+			if opcode.SwitchDefaultIndex >= 0 && opcode.SwitchDefaultIndex < len(opcode.Target) {
+				entry := opcode.Target[opcode.SwitchDefaultIndex]
+				if entry != nil && entry.Instr != nil && (entry.Instr.OpCode == OP_GOTO || entry.Instr.OpCode == OP_GOTO_W) {
+					node.SwitchJumpOnlyDefault = true
+				}
 			}
 		}
 
@@ -5800,4 +5830,64 @@ func expectedArrayTypeForOpcode(opCode int, arr values.JavaValue) types.JavaType
 	default:
 		return nil
 	}
+}
+
+// clinitOwnReadNeedsQualification reports whether an OP_GETSTATIC of an own-class
+// static field at readPC inside <clinit> occurs before any guaranteed straight-line
+// OP_PUTSTATIC to that field (for example a forward reference, self-reference, or
+// branch-conditional write). JLS 8.3.3/16.8 requires such reads of blank static final
+// fields to be qualified by the class name (Owner.FIELD).
+func (d *Decompiler) clinitOwnReadNeedsQualification(member *values.JavaClassMember, readPC int) bool {
+	if d == nil || member == nil || d.FunctionContext == nil || d.FunctionContext.FunctionName != "<clinit>" {
+		return false
+	}
+	if !d.FunctionContext.IsOwnClassOwner(member.Name) {
+		return false
+	}
+	if !d.clinitOwnPutInit {
+		d.clinitOwnPutInit = true
+		d.clinitOwnPutAny = make(map[string]bool)
+		d.clinitOwnStraightLinePut = make(map[string]int)
+		straightLine := true
+		for _, op := range d.opCodes {
+			if op == nil || op.Instr == nil {
+				continue
+			}
+			pc := int(op.CurrentOffset)
+			if straightLine && len(d.ExceptionTable) > 0 {
+				for _, entry := range d.ExceptionTable {
+					if entry != nil && ((pc >= int(entry.StartPc) && pc < int(entry.EndPc)) || pc == int(entry.HandlerPc)) {
+						straightLine = false
+						break
+					}
+				}
+			}
+			code := op.Instr.OpCode
+			if code == OP_PUTSTATIC && d.constantPoolGetter != nil && len(op.Data) >= 2 {
+				if v := d.constantPoolGetter(int(Convert2bytesToInt(op.Data))); v != nil {
+					if m, ok := v.(*values.JavaClassMember); ok && m != nil && d.FunctionContext.IsOwnClassOwner(m.Name) {
+						d.clinitOwnPutAny[m.Member] = true
+						if straightLine {
+							if _, exists := d.clinitOwnStraightLinePut[m.Member]; !exists {
+								d.clinitOwnStraightLinePut[m.Member] = pc
+							}
+						}
+					}
+				}
+			}
+			if straightLine && ((code >= OP_IFEQ && code <= OP_JSR) ||
+				code == OP_IFNULL || code == OP_IFNONNULL ||
+				code == OP_GOTO_W || code == OP_JSR_W ||
+				code == OP_TABLESWITCH || code == OP_LOOKUPSWITCH ||
+				code == OP_RET || code == OP_ATHROW ||
+				(code >= OP_IRETURN && code <= OP_RETURN)) {
+				straightLine = false
+			}
+		}
+	}
+	if !d.clinitOwnPutAny[member.Member] {
+		return false
+	}
+	firstPC, ok := d.clinitOwnStraightLinePut[member.Member]
+	return !ok || firstPC >= readPC
 }

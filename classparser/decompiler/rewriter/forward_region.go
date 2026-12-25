@@ -7,7 +7,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
 )
 
 type forwardRegion struct {
@@ -222,8 +221,8 @@ func forwardExitNestedBefore(manager *RewriteManager, owner, innerExit, outerExi
 		return false, true
 	}
 	if manager != nil && len(manager.DominatorMap) > 0 {
-		innerDom := utils2.IsDominate(manager.DominatorMap, owner, innerExit)
-		outerDom := utils2.IsDominate(manager.DominatorMap, owner, outerExit)
+		innerDom := manager.ownsNode(owner, innerExit)
+		outerDom := manager.ownsNode(owner, outerExit)
 		if innerDom && !outerDom {
 			return true, true
 		}
@@ -322,7 +321,7 @@ func enclosingForwardRegionExits(manager *RewriteManager, condition *core.Node) 
 	}
 	var exits map[*core.Node]*forwardRegion
 	for owner, list := range manager.forwardRegions {
-		if owner == nil || owner == condition || !utils2.IsDominate(manager.DominatorMap, owner, condition) {
+		if owner == nil || owner == condition || !manager.ownsNode(owner, condition) {
 			continue
 		}
 		for _, r := range list {
@@ -414,7 +413,7 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 				// this condition dominates all remaining edges into that exit:
 				// IfRewriter stops at pendingForwardRegionExits, so leaving the
 				// edge unsealed drops the branch into an empty arm.
-				if enclosingExits[next] == nil && utils2.IsDominate(manager.DominatorMap, condition, next) {
+				if enclosingExits[next] == nil && manager.ownsNode(condition, next) {
 					queue = append(queue, next)
 				} else {
 					frontier = append(frontier, forwardEdge{n, next})
@@ -460,7 +459,8 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 				}
 			}
 		}
-		findOwnerForExit := func(targetExit *core.Node) *core.Node {
+		findOwnersForExit := func(targetExit *core.Node) []*core.Node {
+			var owners []*core.Node
 			for candidate, depth := parent[condition], 0; candidate != nil && depth < 1024; candidate, depth = parent[candidate], depth+1 {
 				if _, raw := candidate.Statement.(*statements.ConditionStatement); !raw {
 					continue
@@ -469,29 +469,32 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 				for _, e := range frontier {
 					work--
 					if work < 0 {
-						return nil
+						return owners
 					}
 					if e.to != targetExit {
 						other = true
-						contains = contains && utils2.IsDominate(manager.DominatorMap, candidate, e.to)
+						contains = contains && manager.ownsNode(candidate, e.to)
 					}
 				}
 				if other && contains {
-					return candidate
+					owners = append(owners, candidate)
 				}
 			}
-			return nil
+			return owners
 		}
 		if maxSteps > 1 && len(candidates) > 1 {
 			var existingFirst, fresh []*core.Node
 			for _, cand := range candidates {
 				matched := false
-				if owner := findOwnerForExit(cand); owner != nil {
+				for _, owner := range findOwnersForExit(cand) {
 					for _, r := range manager.forwardRegions[owner] {
 						if r != nil && r.exit == cand {
 							matched = true
 							break
 						}
+					}
+					if matched {
+						break
 					}
 				}
 				if matched {
@@ -502,14 +505,44 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 			}
 			candidates = append(existingFirst, fresh...)
 		}
+		canSealFrontierEdge := func(n *core.Node) bool {
+			if _, isCond := n.Statement.(*statements.ConditionStatement); isCond {
+				return true
+			}
+			nonEncoded := 0
+			for _, nx := range n.Next {
+				if !encodedJumpTo(n, nx) {
+					nonEncoded++
+				}
+			}
+			return nonEncoded == 1
+		}
 		sealed := false
 		for _, exit := range candidates {
-			owner := findOwnerForExit(exit)
-			if owner == nil {
+			canSealAll := true
+			for _, e := range frontier {
+				if e.to != exit || !slices.Contains(e.from.Next, exit) || encodedJumpTo(e.from, exit) {
+					continue
+				}
+				if !canSealFrontierEdge(e.from) {
+					canSealAll = false
+					break
+				}
+			}
+			if !canSealAll {
 				continue
 			}
-			ok, siblingBreaks, outerLabels := closedForwardRegionWithSiblingExits(manager, owner, exit)
-			if !ok {
+			var owner *core.Node
+			var siblingBreaks []forwardEdge
+			var outerLabels map[*core.Node]string
+			for _, candOwner := range findOwnersForExit(exit) {
+				ok, sb, ol := closedForwardRegionWithSiblingExits(manager, candOwner, exit)
+				if ok {
+					owner, siblingBreaks, outerLabels = candOwner, sb, ol
+					break
+				}
+			}
+			if owner == nil {
 				continue
 			}
 			var region *forwardRegion
@@ -555,10 +588,17 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 		rollbackPending()
 		if maxSteps > 1 && len(candidates) >= 2 {
 			if join := findCommonForwardJoin(candidates, condition, registeredJoins); join != nil {
-				if owner := findOwnerForExit(join); owner != nil && closedForwardRegion(manager, owner, join) {
+				var joinOwner *core.Node
+				for _, candOwner := range findOwnersForExit(join) {
+					if closedForwardRegion(manager, candOwner, join) {
+						joinOwner = candOwner
+						break
+					}
+				}
+				if joinOwner != nil {
 					registeredJoins[join] = true
 					already := false
-					for _, existing := range manager.forwardRegions[owner] {
+					for _, existing := range manager.forwardRegions[joinOwner] {
 						if existing != nil && existing.exit == join {
 							already = true
 							break
@@ -566,8 +606,8 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 					}
 					if !already {
 						joinRegion := &forwardRegion{exit: join, label: manager.NewLoopLabel()}
-						manager.insertForwardRegion(owner, joinRegion)
-						pending = &pendingJoin{owner: owner, region: joinRegion}
+						manager.insertForwardRegion(joinOwner, joinRegion)
+						pending = &pendingJoin{owner: joinOwner, region: joinRegion}
 						continue
 					}
 				}
@@ -607,7 +647,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	ownerOuterLabel := map[*core.Node]string{}
 	barriers := forwardEnclosingBarriers(manager, owner, nil)
 	whileSet := manager.whileNodeSet()
-	exitDom := utils2.IsDominate(manager.DominatorMap, owner, exit)
+	exitDom := manager.ownsNode(owner, exit)
 	// A labelled block introduces no implicit loop or switch target. A
 	// previously structured arm may therefore keep an abrupt edge to an
 	// enclosing loop when that loop is proved to dominate this entire block.
@@ -632,7 +672,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 			continue
 		}
 
-		rDom := utils2.IsDominate(manager.DominatorMap, owner, r.exit)
+		rDom := manager.ownsNode(owner, r.exit)
 		nestedInner, ordered := forwardExitNestedBefore(manager, owner, r.exit, exit)
 		if !ordered {
 			if len(manager.forwardRegions[owner]) >= 16 || !exitDom || !rDom {
@@ -666,7 +706,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	}
 
 	for anc, regions := range manager.forwardRegions {
-		if anc == nil || anc == owner || !utils2.IsDominate(manager.DominatorMap, anc, owner) {
+		if anc == nil || anc == owner || !manager.ownsNode(anc, owner) {
 			continue
 		}
 		ancBarriers := forwardEnclosingBarriers(manager, anc, nil)
@@ -744,7 +784,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		if n == exit {
 			return true
 		}
-		if n == nil || len(state) >= 1024 || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange || (n != owner && !utils2.IsDominate(manager.DominatorMap, owner, n)) {
+		if n == nil || len(state) >= 1024 || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange || (n != owner && !manager.ownsNode(owner, n)) {
 			return false
 		}
 		if state[n] != 0 {
@@ -862,7 +902,7 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		tailState := map[*core.Node]uint8{}
 		var visitTail func(*core.Node) bool
 		visitTail = func(n *core.Node) bool {
-			if n == nil || len(tailState) >= 512 || n == owner || !utils2.IsDominate(manager.DominatorMap, owner, n) || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange {
+			if n == nil || len(tailState) >= 512 || n == owner || !manager.ownsNode(owner, n) || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange {
 				return false
 			}
 			if tailState[n] == 1 {
@@ -1429,7 +1469,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 	whileSet := manager.whileNodeSet()
 	domByOwner := make(map[*core.Node]bool, len(pending))
 	for _, r := range pending {
-		domByOwner[r.exit] = len(manager.DominatorMap) > 0 && utils2.IsDominate(manager.DominatorMap, original, r.exit)
+		domByOwner[r.exit] = len(manager.DominatorMap) > 0 && manager.ownsNode(original, r.exit)
 	}
 	mustCloseBefore := func(a, b *forwardRegion) bool {
 		if a == nil || b == nil || a == b {
@@ -1492,7 +1532,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 		var hitExit *forwardRegion
 		for n := start; ; {
 			if n == nil || seen[n] || len(seen) >= 1024 {
-				return fmt.Errorf("forward region did not close")
+				return &ForwardRegionStructuringError{Reason: "forward region did not close"}
 			}
 			if n != start {
 				if hit := pendingByExit[n]; hit != nil {
@@ -1500,11 +1540,11 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 					break
 				}
 				if switchOwner && !manager.ownsNode(original, n) {
-					return fmt.Errorf("switch forward exit crosses a shared continuation at node %d", n.Id)
+					return &ForwardRegionStructuringError{Reason: fmt.Sprintf("switch forward exit crosses a shared continuation at node %d", n.Id)}
 				}
 			}
 			if _, raw := n.Statement.(*statements.ConditionStatement); raw {
-				return fmt.Errorf("forward region contains an unstructured decision")
+				return &ForwardRegionStructuringError{Reason: "forward region contains an unstructured decision"}
 			}
 			seen[n] = true
 			body = append(body, n)
@@ -1533,7 +1573,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 						}
 						continue
 					}
-					return fmt.Errorf("forward region has a foreign transfer")
+					return &ForwardRegionStructuringError{Reason: "forward region has a foreign transfer"}
 				}
 				if hasEncoded && IsEndNode(next) {
 					continue
@@ -1547,7 +1587,7 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 				break
 			}
 			if len(normal) != 1 {
-				return fmt.Errorf("forward region has %d normal continuations", len(normal))
+				return &ForwardRegionStructuringError{Reason: fmt.Sprintf("forward region has %d normal continuations", len(normal))}
 			}
 			n = normal[0]
 		}
@@ -1574,12 +1614,12 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 					outerTargets = append(outerTargets, hitExit.exit)
 				}
 			} else {
-				return fmt.Errorf("forward region exits form a cycle")
+				return &ForwardRegionStructuringError{Reason: "forward region exits form a cycle"}
 			}
 		} else {
 			src, ok := pickTopologicalSource(pending, outerSeen, nil)
 			if !ok {
-				return fmt.Errorf("forward region exits form a cycle")
+				return &ForwardRegionStructuringError{Reason: "forward region exits form a cycle"}
 			}
 			chosen = src
 		}
@@ -1625,8 +1665,40 @@ func finishForwardRegion(manager *RewriteManager, original, start *core.Node) er
 // Pending region exits name graph identities, so every structured replacement
 // must retarget those identities together with the incoming CFG edges. The
 // source break label still names the same lexical region and is unchanged.
+func (manager *RewriteManager) registerHideNextNode(node *core.Node) {
+	if manager == nil || node == nil {
+		return
+	}
+	if !slices.Contains(manager.hideNextNodes, node) {
+		manager.hideNextNodes = append(manager.hideNextNodes, node)
+	}
+}
+
+func (manager *RewriteManager) setHideNext(node, target *core.Node) {
+	if node == nil {
+		return
+	}
+	node.HideNext = target
+	if target != nil {
+		manager.registerHideNextNode(node)
+	}
+}
+
 func (manager *RewriteManager) replaceStructuredNode(old, replacement *core.Node) {
 	old.Replace(replacement)
+	for _, owner := range manager.hideNextNodes {
+		if owner == nil || owner == replacement {
+			continue
+		}
+		if owner.HideNext == old {
+			owner.HideNext = replacement
+		}
+		for i, extra := range owner.ExtraHideNext {
+			if extra == old {
+				owner.ExtraHideNext[i] = replacement
+			}
+		}
+	}
 	for transfer, e := range manager.switchBreaks {
 		if e.owner == old {
 			e.owner = replacement

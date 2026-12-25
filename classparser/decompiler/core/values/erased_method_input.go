@@ -27,7 +27,8 @@ func (f *FunctionCallExpression) PlanErasedDiscardedMethodInput(ctx *class_conte
 
 func (f *FunctionCallExpression) planErasedMethodInputProof(ctx *class_context.ClassContext, allowGenericResult bool) (*FunctionCallExpression, bool) {
 	if f == nil || ctx == nil || ctx.InvocationMetadata == nil || ctx.SiblingClassSig == nil || f.IsSpecialInvoke || f.FunctionName == "<init>" ||
-		(!f.IsStatic && f.Kind != InvokeVirtual && f.Kind != InvokeInterface) {
+		(!f.IsStatic && f.Kind != InvokeVirtual && f.Kind != InvokeInterface) ||
+		(ctx.SourceGenericInvocationBound != nil && ctx.SourceGenericInvocationBound(f)) {
 		return nil, false
 	}
 	ps, result, err := callbinding.Descriptor(f.Descriptor)

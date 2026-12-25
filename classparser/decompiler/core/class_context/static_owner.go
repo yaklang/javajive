@@ -60,6 +60,17 @@ func (f *ClassContext) StaticFieldSelection(owner, member string) string {
 	return f.staticOwner(owner, true) + "." + member
 }
 
+// StaticFieldSelectionQualified always emits an explicit class qualifier for
+// a static field read, preserving JLS 8.3.3/16.8 legality when <clinit> reads
+// an own static final field before its definite assignment.
+func (f *ClassContext) StaticFieldSelectionQualified(owner, member string) string {
+	member = f.StaticFieldName(owner, member)
+	if f == nil {
+		return member
+	}
+	return f.staticOwner(owner, true) + "." + member
+}
+
 func (f *ClassContext) StaticFieldName(owner, member string) string {
 	if f == nil {
 		return SafeIdentifier(member)
@@ -129,11 +140,82 @@ func (f *ClassContext) staticTypeOwner(name string) (string, bool) {
 // package-root check.
 func (f *ClassContext) staticOwnerTypeSyntax(owner, source string) bool {
 	root := strings.SplitN(source, ".", 2)[0]
-	if f.IsTypeParam(root) {
+	if f.IsTypeParam(root) || classSigDeclaresTypeParam(f.ClassSig, root) {
 		return false
 	}
 	pkg, _ := SplitPackageClassName(owner)
 	return pkg == "" || !strings.HasPrefix(source, SafePackageName(pkg)+".") || !f.typeNameShadowsPackageRoot(root)
+}
+
+// classSigDeclaresTypeParam reports whether a JVM ClassSignature header
+// (`<T:Bound;...>`) declares a formal type parameter named target. Per JLS
+// 6.3, a class's type parameters remain in lexical scope throughout the class
+// body (including static members) and still obscure same-package simple type
+// names even though static members cannot legally reference them.
+func classSigDeclaresTypeParam(sig, target string) bool {
+	if target == "" || len(sig) < 4 || sig[0] != '<' {
+		return false
+	}
+	i := 1
+	depth := 0
+	for i < len(sig) && sig[i] != '>' {
+		if depth == 0 {
+			colon := strings.IndexByte(sig[i:], ':')
+			if colon <= 0 {
+				return false
+			}
+			if sig[i:i+colon] == target {
+				return true
+			}
+			i += colon + 1
+			// Skip one or more `:Bound` clauses until the next formal or `>`.
+			for i < len(sig) {
+				if sig[i] == ':' {
+					i++
+					continue
+				}
+				if sig[i] == '>' && depth == 0 {
+					return false
+				}
+				// Skip one reference type signature (ClassType / TypeVar / Array).
+				for i < len(sig) && sig[i] == '[' {
+					i++
+				}
+				if i >= len(sig) {
+					return false
+				}
+				switch sig[i] {
+				case 'L', 'T':
+					i++
+					for i < len(sig) {
+						switch sig[i] {
+						case '<':
+							depth++
+						case '>':
+							depth--
+						case ';':
+							if depth == 0 {
+								i++
+								goto afterBound
+							}
+						}
+						i++
+					}
+					return false
+				default:
+					return false
+				}
+			afterBound:
+				if i < len(sig) && sig[i] == ':' {
+					continue
+				}
+				break
+			}
+			continue
+		}
+		return false
+	}
+	return false
 }
 
 // typeImportOwner returns the dotted binary name that must own the single-type

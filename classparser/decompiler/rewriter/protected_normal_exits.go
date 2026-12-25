@@ -6,7 +6,6 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
-	utils2 "github.com/yaklang/javajive/classparser/decompiler/utils"
 )
 
 // An exception interval can have two normal exits: one commits an original
@@ -22,7 +21,7 @@ func materializeProtectedNormalExit(manager *RewriteManager, condition *core.Nod
 			owner.HideNext != nil || len(owner.EncodedJumps) != 0 || !protectedExitOwnerHandlerKnown(manager, owner) ||
 			owner.ProtectedStartPC < 0 || owner.ProtectedStartPC >= owner.ProtectedEndPC ||
 			condition.OriginPC < owner.ProtectedStartPC || condition.OriginPC >= owner.ProtectedEndPC ||
-			!utils2.IsDominate(manager.DominatorMap, owner, condition) || len(owner.Next) != 2 {
+			!manager.ownsNode(owner, condition) || len(owner.Next) != 2 {
 			continue
 		}
 		var start *core.Node
@@ -60,7 +59,7 @@ func materializeProtectedNormalExit(manager *RewriteManager, condition *core.Nod
 				continue
 			}
 			seen[n] = true
-			if n != condition && !utils2.IsDominate(manager.DominatorMap, condition, n) {
+			if n != condition && !manager.ownsNode(condition, n) {
 				valid = false
 				break
 			}
@@ -149,7 +148,7 @@ func protectedExitOwnerHandlerKnown(m *RewriteManager, owner *core.Node) bool {
 }
 
 func protectedReturningTail(m *RewriteManager, start, owner *core.Node) bool {
-	if !utils2.IsDominate(m.DominatorMap, owner, start) {
+	if !m.ownsNode(owner, start) {
 		return false
 	}
 	// Moving this tail into one lexical block requires an exclusive entry.
@@ -160,7 +159,7 @@ func protectedReturningTail(m *RewriteManager, start, owner *core.Node) bool {
 	seen := map[*core.Node]bool{}
 	for n := start; n != nil && !seen[n] && len(seen) < 128; {
 		seen[n] = true
-		if n != start && !utils2.IsDominate(m.DominatorMap, start, n) || n.HideNext != nil || n.IsCatchStart || n.IsTryCatch || n.HasProtectedRange || len(n.EncodedJumps) != 0 || !proof.block([]statements.Statement{n.Statement}, outside, 0) {
+		if n != start && !m.ownsNode(start, n) || n.HideNext != nil || n.IsCatchStart || n.IsTryCatch || n.HasProtectedRange || len(n.EncodedJumps) != 0 || !proof.block([]statements.Statement{n.Statement}, outside, 0) {
 			return false
 		}
 		if forwardOriginalMethodExit(n) {
@@ -229,11 +228,11 @@ func protectedTransferOwned(m *RewriteManager, owner, container *core.Node, leaf
 		return false
 	}
 	for node, r := range m.loopTransfers {
-		if node == nil || node.Statement != leaf || r.kind != kind || r.target == nil || !slices.Contains(m.WhileNode, r.target) || !utils2.IsDominate(m.DominatorMap, owner, r.target) {
+		if node == nil || node.Statement != leaf || r.kind != kind || r.target == nil || !slices.Contains(m.WhileNode, r.target) || !m.ownsNode(owner, r.target) {
 			continue
 		}
 		loop, ok := r.target.Statement.(*statements.DoWhileStatement)
-		return ok && loop != nil && (label != "" && label == loop.Label || label == "" && utils2.IsDominate(m.DominatorMap, r.target, container))
+		return ok && loop != nil && (label != "" && label == loop.Label || label == "" && m.ownsNode(r.target, container))
 	}
 	return false
 }
@@ -249,7 +248,7 @@ func protectedPrefixClosed(m *RewriteManager, owner, start, end, alternate *core
 		if n == end || n == alternate {
 			continue
 		}
-		if n == nil || remaining < 0 || len(seen) >= 512 || n.HideNext != nil || n.IsCatchStart || n.IsTryCatch || n.HasProtectedRange || !utils2.IsDominate(m.DominatorMap, owner, n) {
+		if n == nil || remaining < 0 || len(seen) >= 512 || n.HideNext != nil || n.IsCatchStart || n.IsTryCatch || n.HasProtectedRange || !m.ownsNode(owner, n) {
 			return false
 		}
 		if seen[n] {

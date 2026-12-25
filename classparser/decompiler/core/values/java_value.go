@@ -531,6 +531,9 @@ type JavaClassMember struct {
 	// member was resolved through a method handle (bootstrap, condy, indy impl).
 	// Zero means the kind was not recovered and must not whitelist-match T17 builtins.
 	RefKind uint8
+	// QualifiedRead forces explicit owner qualification (Owner.FIELD) when a
+	// <clinit> reads an own static field before definite assignment (JLS 8.3.3/16.8).
+	QualifiedRead bool
 }
 
 // ReplaceVar implements JavaValue.
@@ -542,6 +545,9 @@ func (j *JavaClassMember) Type() types.JavaType {
 }
 
 func (j *JavaClassMember) String(funcCtx *class_context.ClassContext) string {
+	if j.QualifiedRead {
+		return funcCtx.StaticFieldSelectionQualified(j.Name, j.Member)
+	}
 	return funcCtx.StaticFieldSelection(j.Name, j.Member)
 }
 func NewJavaClassMember(typeName, member string, desc string, typ types.JavaType) *JavaClassMember {

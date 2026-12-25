@@ -368,3 +368,109 @@ func TestStackLifetimeUseViewBudgetDoesNotPublishOrReturnNilOperand(t *testing.T
 		t.Fatal("failed view allocation changed IR/diagnostic or produced nil operand", err)
 	}
 }
+
+func TestStackLifetimeReferenceFieldStaticArrayAndLocalReadWriteHazards(t *testing.T) {
+	objType := types.NewJavaClass("java.lang.Object")
+	strType := types.NewJavaPrimer(types.JavaString)
+	arrType := types.NewJavaArrayType(objType)
+	thisRef := values.NewJavaRef(utils.NewRootVariableId(), nil, types.NewJavaClass("example.Holder"))
+	thisRef.IsThis = true
+
+	pool := map[int]*values.JavaClassMember{
+		1: values.NewJavaClassMember("example/Holder", "cur", "Ljava/lang/Object;", objType),
+		2: values.NewJavaClassMember("example/Holder", "other", "Ljava/lang/Object;", objType),
+		3: values.NewJavaClassMember("example/Holder", "staticCur", "Ljava/lang/String;", strType),
+	}
+	cpGetter := func(idx int) values.JavaValue { return pool[idx] }
+
+	cases := []struct {
+		name         string
+		producerKind int
+		producerData []byte
+		writeKind    int
+		writeData    []byte
+		val          values.JavaValue
+		wantCopy     bool
+	}{
+		{
+			name:         "getfield_putfield_same_cp",
+			producerKind: OP_GETFIELD,
+			producerData: []byte{0, 1},
+			writeKind:    OP_PUTFIELD,
+			writeData:    []byte{0, 1},
+			val:          values.NewRefMember(thisRef, "cur", objType),
+			wantCopy:     true,
+		},
+		{
+			name:         "getfield_putfield_different_field",
+			producerKind: OP_GETFIELD,
+			producerData: []byte{0, 1},
+			writeKind:    OP_PUTFIELD,
+			writeData:    []byte{0, 2},
+			val:          values.NewRefMember(thisRef, "cur", objType),
+			wantCopy:     false,
+		},
+		{
+			name:         "getstatic_putstatic_same_string_field",
+			producerKind: OP_GETSTATIC,
+			producerData: []byte{0, 3},
+			writeKind:    OP_PUTSTATIC,
+			writeData:    []byte{0, 3},
+			val:          pool[3],
+			wantCopy:     true,
+		},
+		{
+			name:         "aaload_aastore",
+			producerKind: OP_AALOAD,
+			writeKind:    OP_AASTORE,
+			val:          values.NewJavaArrayMember(values.NewJavaRef(utils.NewRootVariableId(), nil, arrType), values.NewJavaLiteral(0, types.NewJavaPrimer(types.JavaInteger))),
+			wantCopy:     true,
+		},
+		{
+			name:         "aload1_astore1_same_slot",
+			producerKind: OP_ALOAD_1,
+			writeKind:    OP_ASTORE_1,
+			val:          values.NewJavaRef(utils.NewRootVariableId(), nil, objType),
+			wantCopy:     true,
+		},
+		{
+			name:         "aload1_astore2_different_slot",
+			producerKind: OP_ALOAD_1,
+			writeKind:    OP_ASTORE_2,
+			val:          values.NewJavaRef(utils.NewRootVariableId(), nil, objType),
+			wantCopy:     false,
+		},
+		{
+			name:         "new_allocation_never_spilled",
+			producerKind: OP_NEW,
+			writeKind:    OP_PUTFIELD,
+			writeData:    []byte{0, 1},
+			val:          values.NewNewExpression(objType),
+			wantCopy:     false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			producer := &OpCode{Instr: InstrInfos[tc.producerKind], CurrentOffset: 10, Data: tc.producerData}
+			write := &OpCode{Instr: InstrInfos[tc.writeKind], CurrentOffset: 20, Data: tc.writeData, Source: []*OpCode{producer}}
+			producer.Target = []*OpCode{write}
+			sim := NewStackSimulation(NewEmptyStackEntry(), map[int]*values.JavaRef{}, utils.NewRootVariableId())
+			sim.Push(tc.val)
+			d := &Decompiler{
+				stackValueProducers: map[values.JavaValue]*OpCode{tc.val: producer},
+				constantPoolGetter:  cpGetter,
+			}
+			if err := d.preserveStackAcrossWrite(sim, write); err != nil {
+				t.Fatalf("preserveStackAcrossWrite failed: %v", err)
+			}
+			gotCopy := len(d.evaluationSnapshots[producer]) == 1
+			if gotCopy != tc.wantCopy {
+				t.Fatalf("copied=%v, want=%v", gotCopy, tc.wantCopy)
+			}
+			if tc.wantCopy && sim.stackEntry.value == tc.val {
+				t.Fatal("stack entry was not replaced with snapshot reference")
+			}
+		})
+	}
+}

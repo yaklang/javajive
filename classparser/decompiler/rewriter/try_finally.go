@@ -668,6 +668,36 @@ func finallyCoveredValue(root values.JavaValue, covered func(int) bool) bool {
 					}
 				}
 				children = x.Values
+			case values.DIV, values.REM:
+				if pc, _, _, known := x.OriginalIntegerTrap(); known {
+					if !covered(pc) {
+						return false
+					}
+					children = x.Values
+					break
+				}
+				if x.HasIntegerTrapOrigin() || x.Typ == nil {
+					return false
+				}
+				resPrim, ok := x.Typ.RawType().(*types.JavaPrimer)
+				if !ok || (resPrim.Name != types.JavaFloat && resPrim.Name != types.JavaDouble) {
+					return false
+				}
+				for _, operand := range x.Values {
+					if operand == nil || operand.Type() == nil {
+						return false
+					}
+					primitive, ok := operand.Type().RawType().(*types.JavaPrimer)
+					if !ok {
+						return false
+					}
+					switch primitive.Name {
+					case types.JavaByte, types.JavaShort, types.JavaChar, types.JavaInteger, types.JavaLong, types.JavaFloat, types.JavaDouble:
+					default:
+						return false
+					}
+				}
+				children = x.Values
 			default:
 				return false
 			}
@@ -679,10 +709,26 @@ func finallyCoveredValue(root values.JavaValue, covered func(int) bool) bool {
 			// arms must retain its own original protected-domain witness.
 			children = []values.JavaValue{x.Condition, x.TrueValue, x.FalseValue}
 		case *values.AssignmentExpression:
-			if x == nil || !x.HasOriginPC || !covered(x.OriginPC) || !finallyPureLocal(x.Target) {
+			if x == nil || !x.HasOriginPC || !covered(x.OriginPC) {
 				return false
 			}
-			children = []values.JavaValue{x.Value}
+			target := plainTryValue(x.Target)
+			switch lhs := target.(type) {
+			case *values.JavaClassMember:
+				if lhs == nil || lhs.Name == "" || lhs.Member == "" || lhs.Description == "" {
+					return false
+				}
+			case *values.RefMember:
+				if lhs == nil || lhs.Member == "" || lhs.JavaType == nil {
+					return false
+				}
+				children = append(children, lhs.Object)
+			default:
+				if !finallyPureLocal(target) {
+					return false
+				}
+			}
+			children = append(children, x.Value)
 		case *values.RefMember:
 			if x == nil || !x.HasOriginPC || !covered(x.OriginPC) || x.Member == "" || x.JavaType == nil {
 				return false
@@ -716,6 +762,10 @@ func finallyCoveredValue(root values.JavaValue, covered func(int) bool) bool {
 					return false
 				}
 				children = []values.JavaValue{operand}
+				break
+			}
+			if x != nil && x.Flag == "concat" && x.CapturesKnown && x.HasOriginPC && covered(x.OriginPC) {
+				children = x.Captures
 				break
 			}
 			if x == nil || x.Flag != "instanceof" || !x.CapturesKnown || len(x.Captures) != 1 || !x.HasOriginPC || !covered(x.OriginPC) {
