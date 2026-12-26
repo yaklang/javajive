@@ -67,7 +67,7 @@ func (d *Decompiler) captureShadowIR() {
 	className, methodName, desc := "", "", ""
 	static := false
 	if d.FunctionContext != nil {
-		className = d.FunctionContext.ClassName
+		className = d.FunctionContext.InternalClassName()
 		methodName = d.FunctionContext.FunctionName
 		desc = d.FunctionContext.CurrentMethodDesc
 		static = d.FunctionContext.IsStatic

@@ -953,6 +953,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	funcCtx := &class_context.ClassContext{
 		Work:                 c.Work,
 		ClassName:            c.ClassName,
+		BinaryClassName:      c.obj.GetClassName(),
 		SupperClassName:      supperClassName,
 		PackageName:          c.PackageName,
 		StaticMethodImports:  class_context.NewStaticMethodImports(),

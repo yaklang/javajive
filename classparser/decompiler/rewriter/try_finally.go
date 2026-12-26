@@ -51,9 +51,23 @@ func RecoverCatchAllFinally(tr *statements.TryCatchStatement) (*FinallyRegion, b
 		return nil, false
 	}
 	var rows []core.HandlerRange
+	unprotectedCatch := make([]bool, last)
 	for i, handler := range tr.Handlers {
-		if i != last && (handler.CatchAll || !finallyContains(h.ProtectedRanges, handler.EntryPC)) {
-			return nil, false
+		if i != last {
+			if handler.CatchAll {
+				return nil, false
+			}
+			if !finallyContains(h.ProtectedRanges, handler.EntryPC) {
+				if handler.EntryPC < 0 || handler.EntryPC > 65535 {
+					return nil, false
+				}
+				for _, row := range handler.ProtectedRanges {
+					if !finallyRangeCovered(h.ProtectedRanges, row) {
+						return nil, false
+					}
+				}
+				unprotectedCatch[i] = true
+			}
 		}
 		if len(handler.ProtectedRanges) == 0 || len(handler.ProtectedRanges) > 32 {
 			return nil, false
@@ -132,15 +146,22 @@ func RecoverCatchAllFinally(tr *statements.TryCatchStatement) (*FinallyRegion, b
 		return nil, false
 	}
 	result := &FinallyRegion{TryBody: tryBody, Exceptions: tr.Exception[:last], Cleanup: cleanup}
-	for _, b := range tr.CatchBodies[:last] {
+	hasUnprotectedCatch := false
+	for i, b := range tr.CatchBodies[:last] {
 		rewritten, _, ok := p.block(b, true, func(pc int) bool { return finallyContains(h.ProtectedRanges, pc) })
 		if !ok {
 			return nil, false
 		}
+		if unprotectedCatch[i] {
+			hasUnprotectedCatch = true
+			if len(rewritten) != 0 || p.continuation != nil {
+				return nil, false
+			}
+		}
 		result.CatchBodies = append(result.CatchBodies, rewritten)
 	}
 	if p.continuation != nil {
-		if p.normalWithoutContinuation {
+		if hasUnprotectedCatch || p.normalWithoutContinuation {
 			return nil, false
 		}
 		result.Continuation = p.continuation

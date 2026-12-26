@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	readOnlyOpcodeCacheSlots      = 64
-	readOnlyOpcodeCacheMaxPC      = 2048
-	readOnlyOpcodeLargeCacheSlots = 4
-	readOnlyOpcodeLargeCacheMaxPC = 8192
+	readOnlyOpcodeCacheSets       = 64
+	readOnlyOpcodeCacheWays       = 4
+	readOnlyOpcodeCacheMaxPC      = 4096
+	readOnlyOpcodeLargeCacheSlots = 16
+	readOnlyOpcodeLargeCacheMaxPC = 65535
 
 	lambdaSummarySmallSets  = 1024
 	lambdaSummarySmallWays  = 4
@@ -30,6 +31,11 @@ type cachedReadOnlyOpcodes struct {
 	opcodes   []*core.OpCode
 	motionOps []*core.OpCode
 	err       error
+}
+
+type readOnlyOpcodeCacheSet struct {
+	ways [readOnlyOpcodeCacheWays]atomic.Pointer[cachedReadOnlyOpcodes]
+	next atomic.Uint32
 }
 
 type lambdaSummaryEventKind uint8
@@ -89,7 +95,7 @@ var invalidLambdaOpcodeSummary = &lambdaMethodOpcodeSummary{valid: false}
 // classes. Every hit verifies exact byte equality so in-place mutations or
 // hash collisions never observe stale entries.
 var (
-	readOnlyOpcodeCache      [readOnlyOpcodeCacheSlots]atomic.Pointer[cachedReadOnlyOpcodes]
+	readOnlyOpcodeCache      [readOnlyOpcodeCacheSets]readOnlyOpcodeCacheSet
 	readOnlyOpcodeLargeCache [readOnlyOpcodeLargeCacheSlots]atomic.Pointer[cachedReadOnlyOpcodes]
 
 	lambdaSummarySmallCache [lambdaSummarySmallSets]lambdaSummaryCacheSet
@@ -105,16 +111,20 @@ func decodeReadOnlyOpcodesCached(code []byte) (opcodes, motionOps []*core.OpCode
 		return nil, nil, false
 	}
 	var h uint64
-	var ptr *atomic.Pointer[cachedReadOnlyOpcodes]
+	var set *readOnlyOpcodeCacheSet
+	var largePtr *atomic.Pointer[cachedReadOnlyOpcodes]
 	if len(code) <= readOnlyOpcodeCacheMaxPC {
 		h = hashReadOnlyBytes(code)
-		ptr = &readOnlyOpcodeCache[h&(readOnlyOpcodeCacheSlots-1)]
+		set = &readOnlyOpcodeCache[h&(readOnlyOpcodeCacheSets-1)]
+		for i := 0; i < readOnlyOpcodeCacheWays; i++ {
+			if e := set.ways[i].Load(); e != nil && e.hash == h && len(e.raw) == len(code) && bytes.Equal(e.raw, code) {
+				return e.opcodes, e.motionOps, e.err == nil
+			}
+		}
 	} else if len(code) <= readOnlyOpcodeLargeCacheMaxPC {
 		h = hashReadOnlyBytes(code)
-		ptr = &readOnlyOpcodeLargeCache[h&(readOnlyOpcodeLargeCacheSlots-1)]
-	}
-	if ptr != nil {
-		if e := ptr.Load(); e != nil && e.hash == h && len(e.raw) == len(code) && bytes.Equal(e.raw, code) {
+		largePtr = &readOnlyOpcodeLargeCache[h&(readOnlyOpcodeLargeCacheSlots-1)]
+		if e := largePtr.Load(); e != nil && e.hash == h && len(e.raw) == len(code) && bytes.Equal(e.raw, code) {
 			return e.opcodes, e.motionOps, e.err == nil
 		}
 	}
@@ -131,16 +141,22 @@ func decodeReadOnlyOpcodesCached(code []byte) (opcodes, motionOps []*core.OpCode
 			}
 		}
 	}
-	if ptr != nil {
+	if set != nil || largePtr != nil {
 		rawCopy := make([]byte, len(code))
 		copy(rawCopy, code)
-		ptr.Store(&cachedReadOnlyOpcodes{
+		entry := &cachedReadOnlyOpcodes{
 			hash:      h,
 			raw:       rawCopy,
 			opcodes:   ops,
 			motionOps: motion,
 			err:       err,
-		})
+		}
+		if set != nil {
+			way := int((set.next.Add(1) - 1) & (readOnlyOpcodeCacheWays - 1))
+			set.ways[way].Store(entry)
+		} else {
+			largePtr.Store(entry)
+		}
 	}
 	return ops, motion, err == nil
 }

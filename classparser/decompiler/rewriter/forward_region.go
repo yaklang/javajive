@@ -646,6 +646,12 @@ func sealLoopForwardRegionExit(manager *RewriteManager, circleNode, loopEnd, fro
 	if _, ok := forwardEntryPC(manager, exit); !ok {
 		return false
 	}
+	// Internal loop edges (where circleNode already dominates exit) cannot escape
+	// the loop even after continue/break leaf splicing. Reject them in O(1)
+	// before rebuilding the full statement dominator snapshot.
+	if manager.ownsNode(circleNode, exit) {
+		return false
+	}
 	// Refresh dominators so any continue/break leaves just spliced into this
 	// loop are visible to dominance and single-entry proofs.
 	manager.refreshDominatorsShared()

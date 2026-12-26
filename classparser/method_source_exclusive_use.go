@@ -65,7 +65,11 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 	if selected != nil && (!selected.closed() || !selected.sealed || selected.object != object || selected.pc+5 > len(selected.code.Code) || selected.code.Code[selected.pc] != core.OP_INVOKEDYNAMIC || selected.code.Code[selected.pc+3] != 0 || selected.code.Code[selected.pc+4] != 0) {
 		return false
 	}
-	if object == nil || implementation == nil || len(object.Methods) > 65536 || len(object.ConstantPool) > 65535 || implementation.AccessFlags&^uint16(0x100a) != 0 || implementation.AccessFlags&0x1002 != 0x1002 || !nativeProofWork(work, int64(len(object.Methods)+len(object.ConstantPool))) {
+	allowedImplFlags := uint16(0x100a)
+	if allowSerializable {
+		allowedImplFlags = 0x101a
+	}
+	if object == nil || implementation == nil || len(object.Methods) > 65536 || len(object.ConstantPool) > 65535 || implementation.AccessFlags&^allowedImplFlags != 0 || implementation.AccessFlags&0x1002 != 0x1002 || !nativeProofWork(work, int64(len(object.Methods)+len(object.ConstantPool))) {
 		return false
 	}
 	name, named := sourceBridgeUTF8(object, implementation.NameIndex)
@@ -186,6 +190,59 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 	if bootstrap == nil || len(bootstrap.BootstrapMethods) > 4096 || int(bootstrap.NumBootstrapMethods) != len(bootstrap.BootstrapMethods) {
 		return false
 	}
+	var deserOnlyBSM map[int]bool
+	if allowSerializable {
+		hasDeser := false
+		for _, method := range object.Methods {
+			if isSyntheticDeserializeLambdaMethod(object, method) {
+				hasDeser = true
+				break
+			}
+		}
+		if hasDeser {
+			deserRows := map[int]bool{}
+			nonDeserRows := map[int]bool{}
+			for _, item := range object.ConstantPool {
+				if dynamic, ok := item.(*ConstantDynamicInfo); ok && dynamic != nil {
+					nonDeserRows[int(dynamic.BootstrapMethodAttrIndex)] = true
+				}
+			}
+			for _, method := range object.Methods {
+				isDeser := isSyntheticDeserializeLambdaMethod(object, method)
+				for _, attribute := range method.Attributes {
+					code, ok := attribute.(*CodeAttribute)
+					if !ok || code == nil {
+						continue
+					}
+					summary := summarizeLambdaMethodOpcodesCached(code.Code)
+					if !summary.valid {
+						return false
+					}
+					for _, ev := range summary.events {
+						if ev.kind != lambdaSummaryEventIndy || ev.bad {
+							continue
+						}
+						if dyn, ok := constant(ev.cpIndex).(*ConstantInvokeDynamicInfo); ok && dyn != nil {
+							row := int(dyn.BootstrapMethodAttrIndex)
+							if isDeser {
+								deserRows[row] = true
+							} else {
+								nonDeserRows[row] = true
+							}
+						}
+					}
+				}
+			}
+			for row := range deserRows {
+				if !nonDeserRows[row] {
+					if deserOnlyBSM == nil {
+						deserOnlyBSM = map[int]bool{}
+					}
+					deserOnlyBSM[row] = true
+				}
+			}
+		}
+	}
 	allowed := map[int]bool{}
 	arguments := 0
 	for index, row := range bootstrap.BootstrapMethods {
@@ -193,6 +250,9 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 			return false
 		}
 		arguments += len(row.BootstrapArguments)
+		if deserOnlyBSM[index] {
+			continue
+		}
 		uses := 0
 		for ordinal, arg := range row.BootstrapArguments {
 			if handles[arg] {
@@ -319,7 +379,7 @@ func nativeLambdaBodyUseProjectionForFactories(object *ClassObject, implementati
 						// A nested factory may reside in an actual synthetic body.
 						// This use query grants no lexical permission: its caller must
 						// close that body's own factory chain and source registration.
-						if !declarationOnly && selected == nil && factory != nil || !named || method.AccessFlags&(0x0040|0x0100|0x0400) != 0 || method.AccessFlags&0x1000 != 0 && method.AccessFlags != 0x100a && method.AccessFlags != 0x1002 || !typed || nt == nil {
+						if !declarationOnly && selected == nil && factory != nil || !named || method.AccessFlags&(0x0040|0x0100|0x0400) != 0 || method.AccessFlags&0x1000 != 0 && (method.AccessFlags&^allowedImplFlags != 0 || method.AccessFlags&0x1002 != 0x1002) || !typed || nt == nil {
 							return false
 						}
 						if selected != nil && (origin.method != selected.method || origin.code != selected.code || ev.cpIndex != core.Convert2bytesToInt(selected.code.Code[selected.pc+1:selected.pc+3])) {
@@ -380,7 +440,10 @@ func nativeLambdaBodyDeclarationSchema(object *ClassObject, method *MemberInfo, 
 func nativeLambdaBodyDeclarationSchemaWithOptions(object *ClassObject, method *MemberInfo, work *workbudget.Budget, allowSerializable bool) (*lambdaParameterMetadata, bool) {
 	parameters, known := readLambdaParameterMetadata(object, method, work)
 	if !known {
-		return nil, false
+		if !allowSerializable {
+			return nil, false
+		}
+		return nil, nativeLambdaBodyOriginalUseClosedWithOptions(object, method, work, allowSerializable)
 	}
 	if parameters != nil {
 		return parameters, nativeLambdaBodyOriginalUseClosedWithOptions(object, method, work, allowSerializable, parameters)
@@ -429,10 +492,18 @@ func nativeLambdaBodyMarkerArgumentsWithOptions(args []uint16, constant func(uin
 	}
 	if flags&4 != 0 {
 		count, valid := integer(index)
-		if !valid || count != 0 {
+		index++
+		if !valid || count < 0 || count > 64 || count > len(args)-index {
 			return false
 		}
-		index++
+		if count != 0 && !allowSerializable {
+			return false
+		}
+		for end := index + count; index < end; index++ {
+			if value, ok := constant(args[index]).(*ConstantMethodTypeInfo); !ok || value == nil {
+				return false
+			}
+		}
 	}
 	return index == len(args)
 }

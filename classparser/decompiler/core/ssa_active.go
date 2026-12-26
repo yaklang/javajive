@@ -377,7 +377,7 @@ func (d *Decompiler) buildActiveSSA() error {
 		return err
 	}
 	ctx := d.FunctionContext
-	plan, err := DefaultActiveSSABuilder(ShadowIRRequest{Limits: d.CodeLimits, CFG: d.semanticCFG, ClassName: ctx.ClassName, MethodName: ctx.FunctionName, Descriptor: ctx.CurrentMethodDesc, Bytecode: MethodBytecode(d), IsStatic: ctx.IsStatic, D: d})
+	plan, err := DefaultActiveSSABuilder(ShadowIRRequest{Limits: d.CodeLimits, CFG: d.semanticCFG, ClassName: ctx.InternalClassName(), MethodName: ctx.FunctionName, Descriptor: ctx.CurrentMethodDesc, Bytecode: MethodBytecode(d), IsStatic: ctx.IsStatic, D: d})
 	if err != nil {
 		if workbudget.Is(err) || errors.Is(err, ErrSSALoweringCoverage) || tier >= SSATier4AllMethods {
 			return err
