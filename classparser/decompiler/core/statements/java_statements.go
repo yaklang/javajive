@@ -2363,14 +2363,27 @@ func refSlotWiderThanLUB(funcCtx *class_context.ClassContext, rhs values.JavaVal
 	if a == nil || b == nil {
 		return false
 	}
-	if _, isPrim := a.RawType().(*types.JavaPrimer); isPrim {
+	if a.IsArray() != b.IsArray() || a.ArrayDim() != b.ArrayDim() {
 		return false
 	}
-	if _, isPrim := b.RawType().(*types.JavaPrimer); isPrim {
+	baseA, baseB := a, b
+	if a.IsArray() {
+		for d := a.ArrayDim(); d > 0 && baseA != nil && baseB != nil; d-- {
+			baseA = baseA.ElementType()
+			baseB = baseB.ElementType()
+		}
+		if baseA == nil || baseB == nil || baseA.IsArray() || baseB.IsArray() {
+			return false
+		}
+	}
+	if _, isPrim := baseA.RawType().(*types.JavaPrimer); isPrim {
 		return false
 	}
-	af, aok := types.ClassFQNOf(a)
-	bf, bok := types.ClassFQNOf(b)
+	if _, isPrim := baseB.RawType().(*types.JavaPrimer); isPrim {
+		return false
+	}
+	af, aok := types.ClassFQNOf(baseA)
+	bf, bok := types.ClassFQNOf(baseB)
 	if !aok || !bok {
 		return false
 	}
@@ -2386,8 +2399,8 @@ func refSlotWiderThanLUB(funcCtx *class_context.ClassContext, rhs values.JavaVal
 	if _, isRef := values.UnpackSoltValue(rhs).(*values.JavaRef); !isRef {
 		return false
 	}
-	// b must be a strict reference subtype of a (the initializer is the narrow arm, a is the LUB).
-	return isReferenceAssignable(funcCtx, b, a)
+	// baseB must be a strict reference subtype of baseA (the initializer is the narrow arm, baseA is the LUB).
+	return isReferenceAssignable(funcCtx, baseB, baseA)
 }
 
 func NewReturnStatement(value values.JavaValue) *ReturnStatement {
@@ -2772,6 +2785,10 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 		targetView = ref.WebDeclType
 	}
 	if _, field := a.LeftValue.(*values.RefMember); field {
+		if source := values.SourceFieldType(funcCtx, a.LeftValue); source != nil {
+			targetView = source
+		}
+	} else if _, staticField := a.LeftValue.(*values.JavaClassMember); staticField && funcCtx != nil && funcCtx.RetainUnprovedSource {
 		if source := values.SourceFieldType(funcCtx, a.LeftValue); source != nil {
 			targetView = source
 		}

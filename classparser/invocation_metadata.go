@@ -180,6 +180,7 @@ func (c *ClassObjectDumper) buildInvocationMetadataResolved(resolve func(string)
 				}
 				v.Methods = append(v.Methods, x)
 			}
+			v.IndexMethods()
 			return v, true
 		}
 		var v callbinding.Class

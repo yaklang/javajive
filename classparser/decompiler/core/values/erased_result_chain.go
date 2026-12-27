@@ -229,6 +229,16 @@ func (f *FunctionCallExpression) planErasedResultChain(ctx *class_context.ClassC
 		}
 	}
 	if valid && hasParameterized && !f.bindingPlanned && !strongerFunctionalView {
+		if ctx.InvocationMetadata != nil {
+			if _, _, methodSig := erasedInvocationDeclaration(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor); methodSig != "" {
+				if _, fixedThrows := invocationFixedThrowsBody(methodSig); !fixedThrows {
+					if changed {
+						return out, true
+					}
+					return nil, false
+				}
+			}
+		}
 		sourceOwner := strings.ReplaceAll(f.ClassName, "/", ".")
 		if !f.IsStatic && ctx.InvocationMetadata != nil {
 			declaring, signature, _ := erasedInvocationDeclaration(ctx, strings.ReplaceAll(f.ClassName, ".", "/"), f.FunctionName, f.Descriptor)
@@ -341,7 +351,8 @@ func erasedFactoryAssignmentView(value JavaValue, target types.JavaType, ctx *cl
 	if budget <= 0 || ctx == nil || ctx.InvocationMetadata == nil || target == nil || target.IsArray() {
 		return value
 	}
-	if _, ok := types.AsParameterizedType(target); !ok {
+	targetPT, ok := types.AsParameterizedType(target)
+	if !ok {
 		return value
 	}
 	if cast, ok := UnpackSoltValue(value).(*CastExpression); ok {
@@ -364,13 +375,21 @@ func erasedFactoryAssignmentView(value JavaValue, target types.JavaType, ctx *cl
 	if err != nil || result != bindingType(target) {
 		return value
 	}
+	allowFluentArgs := ctx.RetainUnprovedSource && len(root.Arguments) == 0 && retainedParamHasConstrainedArg(targetPT)
+	chainLimit := budget
+	if allowFluentArgs && chainLimit < 256 {
+		chainLimit = 256
+	}
 	call := root
-	for depth := 0; depth < budget; depth++ {
-		if call == nil || !call.HasOriginPC || call.Kind >= InvokeDynamic || call.IsSpecialInvoke || len(call.Arguments) != 0 {
+	for depth := 0; depth < chainLimit; depth++ {
+		if call == nil || !call.HasOriginPC || call.Kind >= InvokeDynamic || call.IsSpecialInvoke {
+			return value
+		}
+		if len(call.Arguments) != 0 && (!allowFluentArgs || depth == 0 || call.IsStatic) {
 			return value
 		}
 		ps, ret, err := callbinding.Descriptor(call.Descriptor)
-		if err != nil || len(ps) != 0 || !callbinding.Reference(ret) || strings.HasPrefix(ret, "[") {
+		if err != nil || len(ps) != len(call.Arguments) || !callbinding.Reference(ret) || strings.HasPrefix(ret, "[") {
 			return value
 		}
 		if call.IsStatic {
@@ -384,6 +403,16 @@ func erasedFactoryAssignmentView(value JavaValue, target types.JavaType, ctx *cl
 			}
 			raw, _ := types.ParseDescriptor(result)
 			return &CastExpression{Value: value, TargetType: raw, Binding: true, OriginPC: root.OriginPC}
+		}
+		if len(ps) != 0 {
+			_, _, stepSig := erasedInvocationDeclaration(ctx, strings.ReplaceAll(call.ClassName, ".", "/"), call.FunctionName, call.Descriptor)
+			if stepSig == "" || len(types.MethodFormalTypeParamNames(stepSig)) != 0 {
+				return value
+			}
+			_, _, stepDeclared := types.ParseMethodSignatureFull(stepSig, ctx)
+			if _, ok := types.AsParameterizedType(stepDeclared); !ok {
+				return value
+			}
 		}
 		child, ok := UnpackSoltValue(call.Object).(*FunctionCallExpression)
 		if !ok {

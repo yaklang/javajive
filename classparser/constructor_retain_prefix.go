@@ -2,6 +2,7 @@ package javaclassparser
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
@@ -1148,9 +1149,289 @@ func canCommitWithRemainingThisFieldStores(remaining []statements.Statement, rem
 	return true
 }
 
+func canonicalizeRetainedCtorThisAliases(p *constructorSourceBoundary, postSuper []statements.Statement, ctx *class_context.ClassContext) {
+	if p == nil || len(p.prefix) == 0 {
+		return
+	}
+	paramByID := map[*coreutils.VariableId]bool{}
+	for _, param := range p.params {
+		if ref, ok := param.(*values.JavaRef); ok && ref != nil && ref.Id != nil && !ref.IsThis {
+			paramByID[ref.Id] = true
+		}
+	}
+	writeCount := map[*coreutils.VariableId]int{}
+	nonThisWrite := map[*coreutils.VariableId]bool{}
+	prefixOrArgReads := map[*coreutils.VariableId]bool{}
+
+	isThisRHS := func(v values.JavaValue) bool {
+		ref, ok := values.UnpackSoltValue(v).(*values.JavaRef)
+		return ok && ref != nil && (ref.IsThis || ref.IsThisAlias) && ref.CustomValue == nil && ref.StackVar == nil
+	}
+
+	var scanPrefix func(sts []statements.Statement, depth int)
+	scanPrefix = func(sts []statements.Statement, depth int) {
+		if depth > 64 {
+			return
+		}
+		for _, st := range sts {
+			if st == nil {
+				continue
+			}
+			if lhs, rhs, ok := ctorRefLHS(st); ok && lhs != nil && lhs.Id != nil {
+				writeCount[lhs.Id]++
+				if paramByID[lhs.Id] || rhs == nil || !isThisRHS(rhs) {
+					nonThisWrite[lhs.Id] = true
+					if rhs != nil {
+						collectValueVarReads(rhs, ctx, prefixOrArgReads, nil, nil, 0)
+					}
+				}
+				continue
+			}
+			// Any other statement: record all reads and disqualify any writes.
+			w := map[*coreutils.VariableId]bool{}
+			collectStmtVars([]statements.Statement{st}, ctx, nil, w, nil, nil, 0)
+			for id := range w {
+				nonThisWrite[id] = true
+			}
+			switch s := st.(type) {
+			case *statements.IfStatement:
+				collectValueVarReads(s.Condition, ctx, prefixOrArgReads, nil, nil, 0)
+				scanPrefix(s.IfBody, depth+1)
+				scanPrefix(s.ElseBody, depth+1)
+			case *statements.WhileStatement:
+				collectValueVarReads(s.ConditionValue, ctx, prefixOrArgReads, nil, nil, 0)
+				scanPrefix(s.Body, depth+1)
+			case *statements.DoWhileStatement:
+				collectValueVarReads(s.ConditionValue, ctx, prefixOrArgReads, nil, nil, 0)
+				scanPrefix(s.Body, depth+1)
+			case *statements.ForStatement:
+				if s.InitVar != nil {
+					scanPrefix([]statements.Statement{s.InitVar}, depth+1)
+				}
+				if s.Condition != nil {
+					collectValueVarReads(s.Condition.Condition, ctx, prefixOrArgReads, nil, nil, 0)
+				}
+				if s.EndExp != nil {
+					scanPrefix([]statements.Statement{s.EndExp}, depth+1)
+				}
+				scanPrefix(s.SubStatements, depth+1)
+			case *statements.SwitchStatement:
+				collectValueVarReads(s.Value, ctx, prefixOrArgReads, nil, nil, 0)
+				for _, item := range s.Cases {
+					if item != nil {
+						scanPrefix(item.Body, depth+1)
+					}
+				}
+			case *statements.LabeledBlockStatement:
+				scanPrefix(s.Body, depth+1)
+			default:
+				collectStmtVarReads([]statements.Statement{st}, ctx, prefixOrArgReads, 0)
+			}
+		}
+	}
+	scanPrefix(p.prefix, 0)
+	if len(writeCount) == 0 {
+		return
+	}
+	if p.delegate != nil {
+		for _, arg := range p.delegate.Arguments {
+			collectValueVarReads(arg, ctx, prefixOrArgReads, nil, nil, 0)
+			for id := range writeCount {
+				if ctorDelegateWritesVar([]values.JavaValue{arg}, id) {
+					nonThisWrite[id] = true
+				}
+			}
+		}
+	}
+	postWritten := map[*coreutils.VariableId]bool{}
+	collectStmtVars(postSuper, ctx, nil, postWritten, nil, nil, 0)
+
+	aliasIDs := map[*coreutils.VariableId]bool{}
+	for id, cnt := range writeCount {
+		if cnt > 0 && !nonThisWrite[id] && !prefixOrArgReads[id] && !postWritten[id] && !paramByID[id] {
+			aliasIDs[id] = true
+		}
+	}
+	if len(aliasIDs) == 0 {
+		return
+	}
+
+	var rewriteVal func(v values.JavaValue, depth int)
+	rewriteVal = func(v values.JavaValue, depth int) {
+		if v == nil || depth > 256 {
+			return
+		}
+		if ref, ok := values.UnpackSoltValue(v).(*values.JavaRef); ok && ref != nil && !ref.IsThis && ref.CustomValue == nil && ref.StackVar == nil && aliasIDs[ref.Id] {
+			ref.IsThis = true
+			return
+		}
+		if children, known := values.Children(v); known {
+			for _, ch := range children {
+				rewriteVal(ch, depth+1)
+			}
+		} else if n, ok := v.(*values.NewExpression); ok && n != nil && n.ConstructorCall != nil {
+			for _, arg := range n.ConstructorCall.Arguments {
+				rewriteVal(arg, depth+1)
+			}
+		}
+	}
+
+	var stripAliasStores func(sts []statements.Statement, markFolded bool, depth int) []statements.Statement
+	stripAliasStores = func(sts []statements.Statement, markFolded bool, depth int) []statements.Statement {
+		if depth > 64 || len(sts) == 0 {
+			return sts
+		}
+		out := make([]statements.Statement, 0, len(sts))
+		for _, st := range sts {
+			if st == nil {
+				out = append(out, st)
+				continue
+			}
+			if lhs, _, ok := ctorRefLHS(st); ok && lhs != nil && aliasIDs[lhs.Id] {
+				if markFolded {
+					if p.foldedStatements == nil {
+						p.foldedStatements = map[statements.Statement]bool{}
+					}
+					p.foldedStatements[st] = true
+				}
+				continue
+			}
+			switch s := st.(type) {
+			case *statements.IfStatement:
+				s.IfBody = stripAliasStores(s.IfBody, false, depth+1)
+				s.ElseBody = stripAliasStores(s.ElseBody, false, depth+1)
+			case *statements.WhileStatement:
+				s.Body = stripAliasStores(s.Body, false, depth+1)
+			case *statements.DoWhileStatement:
+				s.Body = stripAliasStores(s.Body, false, depth+1)
+			case *statements.ForStatement:
+				s.SubStatements = stripAliasStores(s.SubStatements, false, depth+1)
+			case *statements.SwitchStatement:
+				for _, item := range s.Cases {
+					if item != nil {
+						item.Body = stripAliasStores(item.Body, false, depth+1)
+					}
+				}
+			case *statements.LabeledBlockStatement:
+				s.Body = stripAliasStores(s.Body, false, depth+1)
+			}
+			out = append(out, st)
+		}
+		return out
+	}
+	// Strip `varN = this;` stores BEFORE mutating any shared *values.JavaRef to IsThis=true,
+	// because p.delegate.Object can share the exact *values.JavaRef pointer with st.LeftValue
+	// and ctorRefLHS rejects refs that already have IsThis=true.
+	p.prefix = stripAliasStores(p.prefix, true, 0)
+
+	var rewriteStmts func(sts []statements.Statement, topPost bool, depth int)
+	rewriteStmts = func(sts []statements.Statement, topPost bool, depth int) {
+		if depth > 64 {
+			return
+		}
+		for _, st := range sts {
+			if st == nil {
+				continue
+			}
+			switch s := st.(type) {
+			case *statements.ReturnStatement:
+				rewriteVal(s.JavaValue, 0)
+			case *statements.AssignStatement:
+				if topPost && s.IsDeclare && s.JavaValue == nil && s.ArrayMember == nil {
+					if ref, ok := values.UnpackSoltValue(s.LeftValue).(*values.JavaRef); ok && ref != nil && aliasIDs[ref.Id] {
+						if p.foldedStatements == nil {
+							p.foldedStatements = map[statements.Statement]bool{}
+						}
+						p.foldedStatements[st] = true
+						continue
+					}
+				}
+				if s.ArrayMember != nil {
+					rewriteVal(s.ArrayMember, 0)
+				}
+				if s.LeftValue != nil {
+					if _, isBareRef := values.UnpackSoltValue(s.LeftValue).(*values.JavaRef); !isBareRef {
+						rewriteVal(s.LeftValue, 0)
+					}
+				}
+				if s.JavaValue != nil {
+					rewriteVal(s.JavaValue, 0)
+				}
+			case *statements.ExpressionStatement:
+				rewriteVal(s.Expression, 0)
+			case *statements.IfStatement:
+				rewriteVal(s.Condition, 0)
+				rewriteStmts(s.IfBody, false, depth+1)
+				rewriteStmts(s.ElseBody, false, depth+1)
+			case *statements.WhileStatement:
+				rewriteVal(s.ConditionValue, 0)
+				rewriteStmts(s.Body, false, depth+1)
+			case *statements.DoWhileStatement:
+				rewriteVal(s.ConditionValue, 0)
+				rewriteStmts(s.Body, false, depth+1)
+			case *statements.ForStatement:
+				if s.InitVar != nil {
+					rewriteStmts([]statements.Statement{s.InitVar}, false, depth+1)
+				}
+				if s.Condition != nil {
+					rewriteVal(s.Condition.Condition, 0)
+				}
+				if s.EndExp != nil {
+					rewriteStmts([]statements.Statement{s.EndExp}, false, depth+1)
+				}
+				rewriteStmts(s.SubStatements, false, depth+1)
+			case *statements.SwitchStatement:
+				rewriteVal(s.Value, 0)
+				for _, item := range s.Cases {
+					if item != nil {
+						rewriteStmts(item.Body, false, depth+1)
+					}
+				}
+			case *statements.SynchronizedStatement:
+				rewriteVal(s.Argument, 0)
+				rewriteStmts(s.Body, false, depth+1)
+			case *statements.TryCatchStatement:
+				rewriteStmts(s.TryBody, false, depth+1)
+				for _, body := range s.CatchBodies {
+					rewriteStmts(body, false, depth+1)
+				}
+			case *statements.LabeledBlockStatement:
+				rewriteStmts(s.Body, false, depth+1)
+			case *statements.CustomStatement:
+				if v, ok := s.SourceThrowOperand(); ok && v != nil {
+					rewriteVal(v, 0)
+				}
+				if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
+					if topPost && assign.IsDeclare && assign.JavaValue == nil && assign.ArrayMember == nil {
+						if ref, okR := values.UnpackSoltValue(assign.LeftValue).(*values.JavaRef); okR && ref != nil && aliasIDs[ref.Id] {
+							if p.foldedStatements == nil {
+								p.foldedStatements = map[statements.Statement]bool{}
+							}
+							p.foldedStatements[st] = true
+							continue
+						}
+					}
+					rewriteStmts([]statements.Statement{assign}, false, depth+1)
+				}
+			}
+		}
+	}
+
+	if p.delegate != nil && p.delegate.Object != nil {
+		rewriteVal(p.delegate.Object, 0)
+	}
+	rewriteStmts(postSuper, true, 0)
+}
+
 func (c *ClassObjectDumper) foldRetainedConstructorPrefix(p *constructorSourceBoundary, postSuper []statements.Statement) {
 	if c == nil || p == nil || len(p.prefix) == 0 || p.delegate == nil {
 		return
+	}
+	if c.options.RetainUnprovedSource {
+		canonicalizeRetainedCtorThisAliases(p, postSuper, c.FuncCtx)
+		if len(p.prefix) == 0 {
+			return
+		}
 	}
 	postIDs := map[*coreutils.VariableId]bool{}
 	collectStmtVars(postSuper, c.FuncCtx, postIDs, nil, nil, nil, 0)
@@ -1639,7 +1920,15 @@ func (c *ClassObjectDumper) foldRetainedConstructorPrefix(p *constructorSourceBo
 	}
 	p.delegate.Arguments = newArgs
 	p.prefix = remaining
-	p.foldedStatements = folded
+	if p.foldedStatements == nil {
+		p.foldedStatements = folded
+	} else {
+		for st, ok := range folded {
+			if ok {
+				p.foldedStatements[st] = true
+			}
+		}
+	}
 }
 
 func ctorDefaultInitializer(t types.JavaType) string {
@@ -1766,6 +2055,24 @@ func collectRetainedPrefixHoistedDecls(prefix []statements.Statement, targetArg 
 				if len(s.ElseBody) > 0 {
 					walkNested(s.ElseBody, topIdx, scopeHits)
 				}
+			case *statements.WhileStatement:
+				walkNested(s.Body, topIdx, scopeHits)
+			case *statements.ForStatement:
+				if s.InitVar != nil {
+					walkNested([]statements.Statement{s.InitVar}, topIdx, scopeHits)
+				}
+				if s.EndExp != nil {
+					walkNested([]statements.Statement{s.EndExp}, topIdx, scopeHits)
+				}
+				walkNested(s.SubStatements, topIdx, scopeHits)
+			case *statements.SwitchStatement:
+				for _, item := range s.Cases {
+					if item != nil {
+						walkNested(item.Body, topIdx, scopeHits)
+					}
+				}
+			case *statements.LabeledBlockStatement:
+				walkNested(s.Body, topIdx, scopeHits)
 			case *statements.DoWhileStatement:
 				bodyHits := map[string]bool{}
 				walkNested(s.Body, topIdx, bodyHits)
@@ -1842,6 +2149,63 @@ func collectRetainedPrefixHoistedDecls(prefix []statements.Statement, targetArg 
 				walkNested(s.ElseBody, idx, stmtHits)
 			}
 			for n := range stmtHits {
+				ensureInfo(n).scopeCount++
+			}
+		case *statements.WhileStatement:
+			condNames := map[string]bool{}
+			collectValueVarReads(s.ConditionValue, ctx, nil, condNames, nil, 0)
+			for name := range condNames {
+				if info, ok := infos[name]; ok && info.firstNestedIdx >= 0 && idx > info.firstNestedIdx {
+					info.escapedTopOrArg = true
+				}
+			}
+			bodyHits := map[string]bool{}
+			walkNested(s.Body, idx, bodyHits)
+			for n := range bodyHits {
+				ensureInfo(n).scopeCount++
+			}
+		case *statements.ForStatement:
+			if s.Condition != nil {
+				condNames := map[string]bool{}
+				collectValueVarReads(s.Condition.Condition, ctx, nil, condNames, nil, 0)
+				for name := range condNames {
+					if info, ok := infos[name]; ok && info.firstNestedIdx >= 0 && idx > info.firstNestedIdx {
+						info.escapedTopOrArg = true
+					}
+				}
+			}
+			forHits := map[string]bool{}
+			if s.InitVar != nil {
+				walkNested([]statements.Statement{s.InitVar}, idx, forHits)
+			}
+			if s.EndExp != nil {
+				walkNested([]statements.Statement{s.EndExp}, idx, forHits)
+			}
+			walkNested(s.SubStatements, idx, forHits)
+			for n := range forHits {
+				ensureInfo(n).scopeCount++
+			}
+		case *statements.SwitchStatement:
+			condNames := map[string]bool{}
+			collectValueVarReads(s.Value, ctx, nil, condNames, nil, 0)
+			for name := range condNames {
+				if info, ok := infos[name]; ok && info.firstNestedIdx >= 0 && idx > info.firstNestedIdx {
+					info.escapedTopOrArg = true
+				}
+			}
+			swHits := map[string]bool{}
+			for _, item := range s.Cases {
+				if item != nil {
+					walkNested(item.Body, idx, swHits)
+				}
+			}
+			for n := range swHits {
+				ensureInfo(n).scopeCount++
+			}
+		case *statements.LabeledBlockStatement:
+			blkHits := map[string]bool{}
+			walkNested(s.Body, idx, blkHits)
+			for n := range blkHits {
 				ensureInfo(n).scopeCount++
 			}
 		case *statements.DoWhileStatement:
@@ -1934,11 +2298,22 @@ func renderRetainedPrefixStatements(sts []statements.Statement, ctx *class_conte
 		case *statements.AssignStatement:
 			writeAssign(s)
 		case *statements.CustomStatement:
-			if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
-				writeAssign(assign)
-			} else {
+			if s == nil {
 				return "", false
 			}
+			if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
+				writeAssign(assign)
+				continue
+			}
+			if kind, _, okT := s.SourceTransferProtocol(); okT && (kind == "break" || kind == "continue") {
+				b.WriteString(st.String(ctx) + ";\n")
+				continue
+			}
+			if _, okTh := s.SourceThrowOperand(); okTh {
+				b.WriteString(st.String(ctx) + ";\n")
+				continue
+			}
+			return "", false
 		case *statements.ExpressionStatement, *statements.ReturnStatement:
 			b.WriteString(st.String(ctx))
 			b.WriteString(";\n")
@@ -1972,17 +2347,81 @@ func renderRetainedPrefixStatements(sts []statements.Statement, ctx *class_conte
 				return "", false
 			}
 			b.WriteString("while (" + values.SimplifyConditionValue(s.ConditionValue).String(ctx) + ") {\n" + bodyStr + "}\n")
-		default:
-			if cs, ok := st.(*statements.CustomStatement); ok && cs != nil {
-				if kind, _, okT := cs.SourceTransferProtocol(); okT && (kind == "break" || kind == "continue") {
-					b.WriteString(st.String(ctx) + ";\n")
-					continue
-				}
-				if _, okTh := cs.SourceThrowOperand(); okTh {
-					b.WriteString(st.String(ctx) + ";\n")
-					continue
-				}
+		case *statements.ForStatement:
+			if s.InitVar == nil || s.Condition == nil || s.EndExp == nil {
+				return "", false
 			}
+			forDecl := cloneDeclaredMap(declared)
+			initStr := ""
+			initAssign := ctorAssignStmt(s.InitVar)
+			if initAssign != nil && initAssign.ArrayMember == nil && ctx != nil {
+				if ref, ok := values.UnpackSoltValue(initAssign.LeftValue).(*values.JavaRef); ok && ref != nil && !ref.IsThis && ref.CustomValue == nil && ref.StackVar == nil {
+					name := ref.String(ctx)
+					renderInit := initAssign
+					prefix := ""
+					if name != "" && forDecl[name] {
+						if initAssign.IsFirst || initAssign.IsDeclare {
+							cp := *initAssign
+							cp.IsFirst = false
+							cp.IsDeclare = false
+							renderInit = &cp
+						}
+					} else if name != "" && (initAssign.IsFirst || initAssign.IsDeclare) {
+						forDecl[name] = true
+					} else if name != "" && ref.Type() != nil {
+						forDecl[name] = true
+						prefix = ref.Type().String(ctx) + " "
+					}
+					initStr = prefix + renderInit.String(ctx)
+				} else {
+					initStr = s.InitVar.String(ctx)
+				}
+			} else {
+				initStr = s.InitVar.String(ctx)
+			}
+			condStr := values.SimplifyConditionValue(s.Condition.Condition).String(ctx)
+			endStr := s.EndExp.String(ctx)
+			bodyStr, okB := renderRetainedPrefixStatements(s.SubStatements, ctx, forDecl)
+			if !okB {
+				return "", false
+			}
+			b.WriteString("for (" + initStr + "; " + condStr + "; " + endStr + ") {\n" + bodyStr + "}\n")
+		case *statements.SwitchStatement:
+			if s.Value == nil {
+				return "", false
+			}
+			if s.Label != "" {
+				b.WriteString(s.Label + ":\n")
+			}
+			b.WriteString("switch (" + s.Value.String(ctx) + ") {\n")
+			swDecl := cloneDeclaredMap(declared)
+			for _, item := range s.Cases {
+				if item == nil {
+					continue
+				}
+				if item.IsDefault {
+					b.WriteString("default:\n")
+				} else {
+					b.WriteString("case " + strconv.Itoa(item.IntValue) + ":\n")
+				}
+				caseStr, okC := renderRetainedPrefixStatements(item.Body, ctx, swDecl)
+				if !okC {
+					return "", false
+				}
+				b.WriteString(caseStr)
+			}
+			b.WriteString("}\n")
+		case *statements.LabeledBlockStatement:
+			bodyStr, okB := renderRetainedPrefixStatements(s.Body, ctx, cloneDeclaredMap(declared))
+			if !okB {
+				return "", false
+			}
+			if s.Label != "" {
+				b.WriteString(s.Label + ": {\n" + bodyStr + "}\n")
+			} else {
+				b.WriteString("{\n" + bodyStr + "}\n")
+			}
+		default:
 			return "", false
 		}
 	}

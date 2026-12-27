@@ -693,18 +693,22 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 }
 
 type dumpClassCache struct {
-	poolStampValid bool
-	poolStamp      [32]byte
-	pool0Ptr       *ConstantInfo
-	pool0Len       int
-	pool1Ptr       *ConstantInfo
-	pool1Len       int
-	bsmValid       bool
-	bsmPoolPtr     *ConstantInfo
-	bsmPoolLen     int
-	bsmRawPtr      **BootstrapMethod
-	bsmRawLen      int
-	bsmDecoded     []*core.BootstrapMethod
+	poolStampValid    bool
+	poolStamp         [32]byte
+	pool0Ptr          *ConstantInfo
+	pool0Len          int
+	pool1Ptr          *ConstantInfo
+	pool1Len          int
+	bsmValid          bool
+	bsmPoolPtr        *ConstantInfo
+	bsmPoolLen        int
+	bsmRawPtr         **BootstrapMethod
+	bsmRawLen         int
+	bsmDecoded        []*core.BootstrapMethod
+	finalFieldsObj    *ClassObject
+	finalFieldsLen    int
+	finalFieldMap     map[string]struct{}
+	finalInitStatuses map[string]bool
 }
 
 func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
@@ -4410,25 +4414,53 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	//	return &dumpedMethods{}, nil
 	//}
 	//println(name)
-	finalFieldMap := map[string]struct{}{}
+	var finalFieldMap map[string]struct{}
+	var finalInitializerKeepsStatus map[string]bool
 	var enumConstantFields map[string]bool
-	if name == "<clinit>" && c.isGenuineEnum() {
+	needEnumConstants := name == "<clinit>" && c.isGenuineEnum()
+	if needEnumConstants {
 		enumConstantFields = make(map[string]bool)
 	}
-	finalInitializerKeepsStatus := c.originalFieldInitializerStatuses()
-	finalFieldRenderNameToRaw := map[string]string{}
 	classStaticInitializersMustHoist := slices.Contains(c.obj.AccessFlagsVerbose, "interface") || slices.Contains(c.obj.AccessFlagsVerbose, "annotation")
-	for _, field := range c.obj.Fields {
-		var finalFalg uint16 = 0x0010
-		if field.AccessFlags&finalFalg == finalFalg {
-			rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
-			if enumConstantFields != nil && field.AccessFlags&0x4000 != 0 {
-				enumConstantFields[rawName] = true
+	needRenderNameToRaw := name == "<clinit>" && classStaticInitializersMustHoist
+	var finalFieldRenderNameToRaw map[string]string
+	if needRenderNameToRaw {
+		finalFieldRenderNameToRaw = map[string]string{}
+	}
+	if cc := c.dumpClassCache; cc != nil && cc.finalFieldsObj == c.obj && cc.finalFieldsLen == len(c.obj.Fields) {
+		finalFieldMap = cc.finalFieldMap
+		finalInitializerKeepsStatus = cc.finalInitStatuses
+	} else {
+		finalFieldMap = make(map[string]struct{}, len(c.obj.Fields))
+		for _, field := range c.obj.Fields {
+			const finalFlag uint16 = 0x0010
+			if field.AccessFlags&finalFlag == finalFlag {
+				rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
+				finalFieldMap[rawName] = struct{}{}
 			}
-			finalFieldMap[rawName] = struct{}{}
-			finalFieldRenderNameToRaw[class_context.SafeIdentifier(rawName)] = rawName
-			if field.AccessFlags&8 != 0 {
-				finalFieldRenderNameToRaw[c.FuncCtx.StaticFieldName(c.obj.GetClassName(), rawName)] = rawName
+		}
+		finalInitializerKeepsStatus = c.originalFieldInitializerStatuses()
+		if cc := c.dumpClassCache; cc != nil {
+			cc.finalFieldsObj = c.obj
+			cc.finalFieldsLen = len(c.obj.Fields)
+			cc.finalFieldMap = finalFieldMap
+			cc.finalInitStatuses = finalInitializerKeepsStatus
+		}
+	}
+	if needEnumConstants || needRenderNameToRaw {
+		for _, field := range c.obj.Fields {
+			const finalFlag uint16 = 0x0010
+			if field.AccessFlags&finalFlag == finalFlag {
+				rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
+				if enumConstantFields != nil && field.AccessFlags&0x4000 != 0 {
+					enumConstantFields[rawName] = true
+				}
+				if finalFieldRenderNameToRaw != nil {
+					finalFieldRenderNameToRaw[class_context.SafeIdentifier(rawName)] = rawName
+					if field.AccessFlags&8 != 0 {
+						finalFieldRenderNameToRaw[c.FuncCtx.StaticFieldName(c.obj.GetClassName(), rawName)] = rawName
+					}
+				}
 			}
 		}
 	}
@@ -4875,6 +4907,17 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				}
 			} else if isLambda && c.lambdaParamsShouldBeImplicit(samParams) {
 				// Implicit: emit only the (unique) parameter names, letting Java infer their types.
+				if funcCtx != nil && funcCtx.RetainUnprovedSource {
+					prevImplicit := funcCtx.ImplicitLambdaParamIDs
+					implicitIDs := make(map[*utils2.VariableId]bool, len(samParams))
+					for _, val := range samParams {
+						if ref, ok := val.(*values.JavaRef); ok && ref != nil && ref.Id != nil {
+							implicitIDs[ref.Id] = true
+						}
+					}
+					funcCtx.ImplicitLambdaParamIDs = implicitIDs
+					defer func() { funcCtx.ImplicitLambdaParamIDs = prevImplicit }()
+				}
 				for _, val := range samParams {
 					nm := ""
 					if val != nil {

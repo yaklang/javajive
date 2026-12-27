@@ -107,6 +107,9 @@ type Decompiler struct {
 	// when this is false.
 	jsrInlined                  bool
 	deconstructionHandlersSplit bool
+	catchCheckedLen             int
+	catchCheckedFirst           *OpCode
+	hasCatchOp                  bool
 	// RecordComponents supplies the declared component order and descriptors
 	// for a record type. Pattern-switch reconstruction uses it to distinguish a
 	// deconstruction accessor prefix from an ordinary method call in the case

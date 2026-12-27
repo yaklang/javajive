@@ -127,6 +127,34 @@ func (d *Decompiler) commonSwitchAncestor(merge *OpCode) bool {
 	return len(common) > 0
 }
 
+func (d *Decompiler) methodHasCatchOpcode() bool {
+	if d == nil {
+		return true
+	}
+	if len(d.ExceptionTable) > 0 {
+		return true
+	}
+	if len(d.opCodes) == 0 {
+		// Synthetic unit tests may construct bare OpCode graphs without populating d.opCodes.
+		return true
+	}
+	first := d.opCodes[0]
+	if d.catchCheckedLen == len(d.opCodes) && d.catchCheckedFirst == first {
+		return d.hasCatchOp
+	}
+	found := false
+	for _, op := range d.opCodes {
+		if op != nil && op.IsCatch {
+			found = true
+			break
+		}
+	}
+	d.catchCheckedLen = len(d.opCodes)
+	d.catchCheckedFirst = first
+	d.hasCatchOp = found
+	return found
+}
+
 // acyclicPhiHasCatchAncestor reports whether any incoming edge is produced on a
 // catch-handler path belonging to an unclosed try/catch spanning this join.
 // Such a merge is owned by the protected stack-store lowering; a synthetic edge

@@ -144,6 +144,22 @@ func ctorStmtsMentionTypeParams(sts []statements.Statement, typeParams []string,
 				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
 				return true
 			}
+		case *statements.WhileStatement:
+			if ctorValuesMentionTypeParams([]values.JavaValue{s.ConditionValue}, typeParams, 0) ||
+				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
+				return true
+			}
+		case *statements.ForStatement:
+			if (s.InitVar != nil && ctorStmtsMentionTypeParams([]statements.Statement{s.InitVar}, typeParams, depth+1)) ||
+				(s.Condition != nil && ctorValuesMentionTypeParams([]values.JavaValue{s.Condition.Condition}, typeParams, 0)) ||
+				(s.EndExp != nil && ctorStmtsMentionTypeParams([]statements.Statement{s.EndExp}, typeParams, depth+1)) ||
+				ctorStmtsMentionTypeParams(s.SubStatements, typeParams, depth+1) {
+				return true
+			}
+		case *statements.LabeledBlockStatement:
+			if ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
+				return true
+			}
 		case *statements.SwitchStatement:
 			if ctorValuesMentionTypeParams([]values.JavaValue{s.Value}, typeParams, 0) {
 				return true
@@ -212,6 +228,18 @@ func collectStmtVarTypeByID(sts []statements.Statement, targetIDs map[*coreutils
 			collectStmtVarTypeByID(s.IfBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
 			collectStmtVarTypeByID(s.ElseBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
 		case *statements.DoWhileStatement:
+			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.WhileStatement:
+			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.ForStatement:
+			if s.InitVar != nil {
+				collectStmtVarTypeByID([]statements.Statement{s.InitVar}, targetIDs, outRef, outType, conflict, ctx, depth+1)
+			}
+			if s.EndExp != nil {
+				collectStmtVarTypeByID([]statements.Statement{s.EndExp}, targetIDs, outRef, outType, conflict, ctx, depth+1)
+			}
+			collectStmtVarTypeByID(s.SubStatements, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.LabeledBlockStatement:
 			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
 		case *statements.SwitchStatement:
 			for _, item := range s.Cases {

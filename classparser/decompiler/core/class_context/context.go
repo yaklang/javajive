@@ -355,6 +355,9 @@ type ClassContext struct {
 	// forwards the same descriptor and original argument categories to its
 	// direct superclass. This affects only source signature lookup; original declarations and invoke witnesses stay.
 	SourceBridgeTarget func(owner, name, descriptor string) (string, bool)
+	// ImplicitLambdaParamIDs tracks VariableIds of lambda formal parameters rendered
+	// without explicit types (`(l0) -> ...`) during the active lambda body dump.
+	ImplicitLambdaParamIDs map[*coreutils.VariableId]bool
 }
 
 // InternalClassName returns the JVM internal class name (slash-separated) for
@@ -1225,6 +1228,7 @@ func (f *ClassContext) CloneForRetry() *ClassContext {
 	out.InheritedMemberTypes = maps.Clone(f.InheritedMemberTypes)
 	out.StaticMethodImports = f.StaticMethodImports.Clone()
 	out.staticImportScopeMemo = maps.Clone(f.staticImportScopeMemo)
+	out.ImplicitLambdaParamIDs = maps.Clone(f.ImplicitLambdaParamIDs)
 	out.lexicalErasureNoScope = nil
 	out.lexicalErasureScoped = nil
 	out.BuildInLibsMap = f.BuildInLibsMap.Copy()

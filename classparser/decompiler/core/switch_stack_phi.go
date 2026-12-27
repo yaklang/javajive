@@ -88,7 +88,7 @@ func (d *Decompiler) prepareAcyclicStackMergeSlot(merge *OpCode, sources []*OpCo
 		// one switch) is safe to materialize here.
 		return nil
 	}
-	if acyclicPhiHasCatchAncestor(merge) {
+	if d.methodHasCatchOpcode() && acyclicPhiHasCatchAncestor(merge) {
 		// One incoming edge comes from a catch handler. The try structurer
 		// owns that merge; do not synthesize edge stores.
 		return nil

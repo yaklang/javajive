@@ -348,15 +348,21 @@ func (f *FunctionCallExpression) retainedErasedObjectArgReceiverRawCast(funcCtx 
 		return ""
 	}
 	ps, ret, err := callbinding.Descriptor(f.Descriptor)
-	if err != nil || ret != "Ljava/lang/Object;" || len(ps) == 0 || len(ps) != len(f.Arguments) {
+	if err != nil || (ret != "Ljava/lang/Object;" && ret != "V") || len(ps) == 0 || len(ps) != len(f.Arguments) {
 		return ""
 	}
 	raw, recvArgs := f.receiverParamTypeArgs(funcCtx)
-	if raw == "" || len(recvArgs) == 0 {
+	implicitLambdaReceiver := false
+	if (raw == "" || len(recvArgs) == 0) && ret == "V" && len(funcCtx.ImplicitLambdaParamIDs) > 0 {
+		if ref, isRef := UnpackSoltValue(f.Object).(*JavaRef); isRef && ref != nil && ref.Id != nil && funcCtx.ImplicitLambdaParamIDs[ref.Id] {
+			implicitLambdaReceiver = true
+		}
+	}
+	if !implicitLambdaReceiver && (raw == "" || len(recvArgs) == 0) {
 		return ""
 	}
 	owner := strings.ReplaceAll(f.ClassName, ".", "/")
-	declaring, _, sig := erasedInvocationDeclaration(funcCtx, owner, f.FunctionName, f.Descriptor)
+	declaring, classSig, sig := erasedInvocationDeclaration(funcCtx, owner, f.FunctionName, f.Descriptor)
 	if declaring == "" || sig == "" || strings.Contains(sig, "^") {
 		return ""
 	}
@@ -376,6 +382,39 @@ func (f *FunctionCallExpression) retainedErasedObjectArgReceiverRawCast(funcCtx 
 	if ferr != nil || !family.Complete || family.Proof != callbinding.Unique || family.Target == nil || !family.Target.Public || family.Target.Static || family.Target.Bridge {
 		return ""
 	}
+	if implicitLambdaReceiver {
+		classFormals := types.ClassFormalTypeParamNames(classSig)
+		if len(classFormals) == 0 || len(types.MethodFormalTypeParamNames(sig)) != 0 {
+			return ""
+		}
+		classFormalSet := make(map[string]bool, len(classFormals))
+		for _, cf := range classFormals {
+			classFormalSet[cf] = true
+		}
+		_, sigParams, _ := types.ParseMethodSignatureFull(sig, funcCtx)
+		if len(sigParams) != len(ps) {
+			return ""
+		}
+		for i, arg := range f.Arguments {
+			if ps[i] != "Ljava/lang/Object;" || arg == nil || sigParams[i] == nil {
+				continue
+			}
+			if IsNullLiteral(UnpackSoltValue(arg)) || isWitnessLambdaArg(UnpackSoltValue(arg)) {
+				continue
+			}
+			if !valueMentionsAnyFormal(sigParams[i], classFormalSet) {
+				continue
+			}
+			srcType := arg.Type()
+			if ref, isRef := UnpackSoltValue(arg).(*JavaRef); isRef && ref != nil && ref.WebDeclType != nil {
+				srcType = ref.WebDeclType
+			}
+			if isJavaLangObjectType(srcType) {
+				return strings.ReplaceAll(declaring, "/", ".")
+			}
+		}
+		return ""
+	}
 	inst, _, methodFormals := types.ResolveInstantiatedSignatureExact(
 		funcCtx,
 		func(n string) (string, map[string]string, bool) { return invocationSignatureEvidence(funcCtx, n) },
@@ -391,7 +430,14 @@ func (f *FunctionCallExpression) retainedErasedObjectArgReceiverRawCast(funcCtx 
 		if IsNullLiteral(UnpackSoltValue(arg)) || isWitnessLambdaArg(UnpackSoltValue(arg)) {
 			continue
 		}
-		if _, isParam := types.AsParameterizedType(inst[i]); !isParam {
+		_, isParam := types.AsParameterizedType(inst[i])
+		wildcardRejectsObject := false
+		if ret == "V" && types.IsWildcardType(inst[i]) {
+			if wc, okW := inst[i].(*types.JavaWildcardType); okW && wc != nil {
+				wildcardRejectsObject = wc.Variant != "super" || wc.Bound == nil || !isJavaLangObjectType(wc.Bound)
+			}
+		}
+		if !isParam && !wildcardRejectsObject {
 			continue
 		}
 		srcType := arg.Type()

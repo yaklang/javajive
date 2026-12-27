@@ -43,9 +43,14 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		}
 	}
 	formals := types.ClassFormalTypeParamNames(classSig)
+	liftedEnclosingFormals := false
+	if len(formals) == 0 && ctx.RetainUnprovedSource && strings.ReplaceAll(ctx.ClassName, "/", ".") == owner && len(ctx.ClassTypeParams) > 0 {
+		formals = append([]string(nil), ctx.ClassTypeParams...)
+		liftedEnclosingFormals = true
+	}
 	// A raw descriptor for `this` still denotes the class's in-scope type
 	// variables. Reconstruct those bindings only for the exact current owner.
-	if !ok && strings.ReplaceAll(ctx.ClassName, "/", ".") == owner {
+	if !ok && strings.ReplaceAll(ctx.ClassName, "/", ".") == owner && len(formals) > 0 {
 		if ref, yes := values.UnpackSoltValue(captured[0]).(*values.JavaRef); yes && methodRefCopiesThis(ref) {
 			args := make([]types.JavaType, len(formals))
 			for i, name := range formals {
@@ -63,7 +68,11 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		selfClass := strings.ReplaceAll(ctx.ClassName, "/", ".")
 		if selfClass != owner {
 			if ref, yes := values.UnpackSoltValue(captured[0]).(*values.JavaRef); yes && methodRefCopiesThis(ref) {
-				if selfFormals := types.ClassFormalTypeParamNames(ctx.ClassSig); len(selfFormals) > 0 {
+				selfFormals := types.ClassFormalTypeParamNames(ctx.ClassSig)
+				if len(selfFormals) == 0 && len(ctx.ClassTypeParams) > 0 {
+					selfFormals = append([]string(nil), ctx.ClassTypeParams...)
+				}
+				if len(selfFormals) > 0 {
 					args := make([]types.JavaType, len(selfFormals))
 					for i, name := range selfFormals {
 						args[i] = types.NewJavaTypeVariable(name)
@@ -147,6 +156,20 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		bindings[name] = receiver.TypeArgs[i]
 	}
 	bounds := types.ClassFormalTypeParamErasures(classSig)
+	if liftedEnclosingFormals {
+		if bounds == nil {
+			bounds = map[string]string{}
+		}
+		for _, f := range formals {
+			if bounds[f] == "" {
+				if erasedDesc, okE := values.SourceTypeErasure(types.NewJavaTypeVariable(f), ctx); okE && strings.HasPrefix(erasedDesc, "L") && strings.HasSuffix(erasedDesc, ";") {
+					bounds[f] = strings.ReplaceAll(erasedDesc[1:len(erasedDesc)-1], "/", ".")
+				} else {
+					bounds[f] = "java.lang.Object"
+				}
+			}
+		}
+	}
 	conflict := false
 	for i, token := range declared {
 		if !strings.HasPrefix(token, "T") {

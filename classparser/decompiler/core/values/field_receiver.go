@@ -52,6 +52,9 @@ func recoverParameterizedFieldReceiver(ctx *class_context.ClassContext, value Ja
 			}
 			return nil
 		}
+		if staticField, ok := UnpackSoltValue(value).(*JavaClassMember); ok && staticField != nil && ctx.RetainUnprovedSource {
+			return recoverStaticFieldParameterizedType(ctx, staticField)
+		}
 		field, ok := UnpackSoltValue(value).(*RefMember)
 		if !ok || field == nil || seen[field] {
 			return nil
@@ -237,4 +240,63 @@ func typeVarParameterizedBound(ctx *class_context.ClassContext, tvName string) *
 		return nil
 	}
 	return nil
+}
+
+func recoverStaticFieldParameterizedType(ctx *class_context.ClassContext, staticField *JavaClassMember) types.JavaType {
+	if ctx == nil || !ctx.RetainUnprovedSource || staticField == nil || staticField.Member == "" {
+		return nil
+	}
+	fieldSig := ""
+	if sameErasureClassName(staticField.Name, ctx.ClassName) {
+		fieldSig = ctx.FieldSignature(class_context.SafeIdentifier(staticField.Member))
+		if fieldSig == "" {
+			fieldSig = ctx.FieldSignature(staticField.Member)
+		}
+	}
+	if fieldSig == "" && ctx.SiblingFieldSig != nil && staticField.Name != "" {
+		fieldSig, _ = ctx.SiblingFieldSig(strings.ReplaceAll(staticField.Name, ".", "/"), staticField.Member)
+	}
+	if fieldSig == "" {
+		return nil
+	}
+	recovered := types.ParseSignature(fieldSig)
+	if recovered == nil || staticFieldTypeHasTypeVar(recovered, 0) {
+		return nil
+	}
+	declaredRaw, declaredOK := types.RawClassFQN(staticField.Type())
+	recoveredRaw, recoveredOK := types.RawClassFQN(recovered)
+	if !declaredOK || !recoveredOK || !sameErasureClassName(declaredRaw, recoveredRaw) || !sourceDenotableJavaType(recovered, ctx) {
+		return nil
+	}
+	return recovered
+}
+
+func staticFieldTypeHasTypeVar(t types.JavaType, depth int) bool {
+	if t == nil || depth > 32 {
+		return depth > 32
+	}
+	if _, isTV := types.TypeVariableName(t); isTV {
+		return true
+	}
+	if t.IsArray() {
+		return staticFieldTypeHasTypeVar(t.ElementType(), depth+1)
+	}
+	if w, ok := t.(*types.JavaWildcardType); ok {
+		return w.Bound != nil && staticFieldTypeHasTypeVar(w.Bound, depth+1)
+	}
+	if pt, ok := types.AsParameterizedType(t); ok && pt != nil {
+		for _, arg := range pt.TypeArgs {
+			if staticFieldTypeHasTypeVar(arg, depth+1) {
+				return true
+			}
+		}
+		for _, seg := range pt.OwnerSegments {
+			for _, arg := range seg.TypeArgs {
+				if staticFieldTypeHasTypeVar(arg, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
