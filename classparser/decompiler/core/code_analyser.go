@@ -3500,7 +3500,8 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			continue
 		}
 		if d.forcedLoweredStackPhis[merge.CurrentOffset] {
-			if !d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) {
+			if !d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) &&
+				!d.lowerForcedAcyclicStackPhi(merge, ternaryExpMergeNodeSlot[merge]) {
 				return fmt.Errorf("unsupported forced stack phi lowering at pc %d", merge.CurrentOffset)
 			}
 			loweredStackPhis[merge] = true

@@ -2,7 +2,9 @@ package ssalower
 
 import (
 	"fmt"
+	"slices"
 	"sort"
+	"sync"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/frametransfer"
 	"github.com/yaklang/javajive/classparser/decompiler/core/methodir"
@@ -29,10 +31,65 @@ type ValueInfo struct {
 // ValueRegistry belongs to one lowering request and reserves temporaries after
 // ALL method values, including values not read on the currently lowered edge.
 type ValueRegistry struct {
-	ids   map[ValueKey]VarID
-	Info  map[VarID]ValueInfo
-	next  VarID
-	temps int
+	fastIDs map[uint64]VarID
+	ids     map[ValueKey]VarID
+	Info    map[VarID]ValueInfo
+	next    VarID
+	temps   int
+}
+
+type registryScratch struct {
+	keys       []ValueKey
+	infos      []ValueInfo
+	hasInfo    []bool
+	keyIdxFast map[uint64]int
+}
+
+var registryScratchPool = sync.Pool{
+	New: func() any {
+		return &registryScratch{
+			keyIdxFast: make(map[uint64]int, 64),
+		}
+	},
+}
+
+func acquireRegistryScratch(est int) *registryScratch {
+	s := registryScratchPool.Get().(*registryScratch)
+	if cap(s.keys) < est {
+		s.keys = make([]ValueKey, 0, est)
+	} else {
+		s.keys = s.keys[:0]
+	}
+	if cap(s.infos) < est {
+		s.infos = make([]ValueInfo, 0, est)
+	} else {
+		s.infos = s.infos[:0]
+	}
+	if cap(s.hasInfo) < est {
+		s.hasInfo = make([]bool, 0, est)
+	} else {
+		s.hasInfo = s.hasInfo[:0]
+	}
+	if s.keyIdxFast == nil {
+		s.keyIdxFast = make(map[uint64]int, est)
+	} else {
+		clear(s.keyIdxFast)
+	}
+	return s
+}
+
+func releaseRegistryScratch(s *registryScratch) {
+	if s == nil || cap(s.infos) > 8192 || len(s.keyIdxFast) > 8192 {
+		return
+	}
+	clear(s.keys)
+	s.keys = s.keys[:0]
+	clear(s.infos)
+	s.infos = s.infos[:0]
+	clear(s.hasInfo)
+	s.hasInfo = s.hasInfo[:0]
+	clear(s.keyIdxFast)
+	registryScratchPool.Put(s)
 }
 
 func NewValueRegistry(keys []ValueKey, aliases map[ValueKey]ValueKey) (*ValueRegistry, error) {
@@ -69,6 +126,161 @@ func newValueRegistryImpl(keys []ValueKey, aliases map[ValueKey]ValueKey, counte
 	}
 	if err := chargeWork(counter, keyCount+2*aliasCount); err != nil {
 		return nil, err
+	}
+	allPackable := true
+	for _, k := range keys {
+		if _, ok := packValueKey(k); !ok {
+			allPackable = false
+			break
+		}
+	}
+	if allPackable && len(aliases) > 0 {
+		for a, b := range aliases {
+			if _, ok := packValueKey(a); !ok {
+				allPackable = false
+				break
+			}
+			if _, ok := packValueKey(b); !ok {
+				allPackable = false
+				break
+			}
+		}
+	}
+	if allPackable && len(aliases) == 0 {
+		var sorted []uint64
+		if keysUnique {
+			sorted = make([]uint64, len(keys))
+			for i, k := range keys {
+				sorted[i], _ = packValueKey(k)
+			}
+		} else {
+			seen := make(map[uint64]struct{}, len(keys))
+			sorted = make([]uint64, 0, len(keys))
+			for _, k := range keys {
+				pk, _ := packValueKey(k)
+				if _, ok := seen[pk]; !ok {
+					seen[pk] = struct{}{}
+					sorted = append(sorted, pk)
+				}
+			}
+		}
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
+		}
+		if err := chargeWork(counter, uint64(len(sorted))); err != nil {
+			return nil, err
+		}
+		if err := chargeWork(counter, sortWork(len(sorted))); err != nil {
+			return nil, err
+		}
+		slices.Sort(sorted)
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
+		}
+		r := &ValueRegistry{fastIDs: make(map[uint64]VarID, len(sorted)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
+		if err := chargeWork(counter, uint64(len(sorted))); err != nil {
+			return nil, err
+		}
+		for _, pk := range sorted {
+			r.fastIDs[pk] = r.next
+			r.next++
+		}
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
+	if allPackable {
+		packedAliases := make(map[uint64]uint64, len(aliases))
+		origKeyByPacked := make(map[uint64]ValueKey, len(aliases))
+		for a, b := range aliases {
+			pa, _ := packValueKey(a)
+			pb, _ := packValueKey(b)
+			packedAliases[pa] = pb
+			origKeyByPacked[pa] = a
+		}
+		canonicalPacked := func(pk uint64) (uint64, error) {
+			start := pk
+			for hops := 0; ; hops++ {
+				if err := chargeWork(counter, 1); err != nil {
+					return 0, err
+				}
+				if hops > len(packedAliases) {
+					return 0, fmt.Errorf("invalid_input: value alias cycle at %+v", origKeyByPacked[start])
+				}
+				n, ok := packedAliases[pk]
+				if !ok {
+					return pk, nil
+				}
+				pk = n
+			}
+		}
+		capHint := len(keys) + len(aliases)*2
+		seenAll := make(map[uint64]struct{}, capHint)
+		uniqueAll := make([]uint64, 0, capHint)
+		for _, k := range keys {
+			pk, _ := packValueKey(k)
+			if _, ok := seenAll[pk]; !ok {
+				seenAll[pk] = struct{}{}
+				uniqueAll = append(uniqueAll, pk)
+			}
+		}
+		for pa, pb := range packedAliases {
+			if _, ok := seenAll[pa]; !ok {
+				seenAll[pa] = struct{}{}
+				uniqueAll = append(uniqueAll, pa)
+			}
+			if _, ok := seenAll[pb]; !ok {
+				seenAll[pb] = struct{}{}
+				uniqueAll = append(uniqueAll, pb)
+			}
+		}
+		set := make(map[uint64]struct{}, len(uniqueAll))
+		sorted := make([]uint64, 0, len(uniqueAll))
+		for _, pk := range uniqueAll {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			c, err := canonicalPacked(pk)
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := set[c]; !ok {
+				set[c] = struct{}{}
+				sorted = append(sorted, c)
+			}
+		}
+		if err := chargeWork(counter, uint64(len(sorted))); err != nil {
+			return nil, err
+		}
+		if err := chargeWork(counter, sortWork(len(sorted))); err != nil {
+			return nil, err
+		}
+		slices.Sort(sorted)
+		if err := chargeScaledWork(counter, len(sorted), 2); err != nil {
+			return nil, err
+		}
+		r := &ValueRegistry{fastIDs: make(map[uint64]VarID, len(uniqueAll)), Info: make(map[VarID]ValueInfo, len(sorted)), next: 1}
+		for _, pk := range sorted {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			r.fastIDs[pk] = r.next
+			r.next++
+		}
+		for _, pk := range uniqueAll {
+			if err := chargeWork(counter, 1); err != nil {
+				return nil, err
+			}
+			c, err := canonicalPacked(pk)
+			if err != nil {
+				return nil, err
+			}
+			if c != pk {
+				r.fastIDs[pk] = r.fastIDs[c]
+			}
+		}
+		return r, nil
 	}
 	if len(aliases) == 0 {
 		var sorted []ValueKey
@@ -198,11 +410,17 @@ func (r *ValueRegistry) Lookup(k ValueKey) (VarID, error) {
 	if r == nil {
 		return 0, fmt.Errorf("invalid_input: nil value registry")
 	}
-	id, ok := r.ids[k]
-	if !ok {
-		return 0, fmt.Errorf("invalid_input: unregistered value %+v", k)
+	if pk, ok := packValueKey(k); ok && r.fastIDs != nil {
+		if id, found := r.fastIDs[pk]; found {
+			return id, nil
+		}
 	}
-	return id, nil
+	if r.ids != nil {
+		if id, ok := r.ids[k]; ok {
+			return id, nil
+		}
+	}
+	return 0, fmt.Errorf("invalid_input: unregistered value %+v", k)
 }
 func (r *ValueRegistry) Origin(o ssabuild.Origin) (VarID, error) { return r.Lookup(OriginKey(o)) }
 func (r *ValueRegistry) Phi(p ssabuild.Phi) (VarID, error)       { return r.Lookup(PhiKey(p)) }
@@ -236,10 +454,17 @@ func packValueKey(k ValueKey) (uint64, bool) {
 
 func registryForWithCounter(fn *ssabuild.Function, counter ssabuild.WorkCounter) (*ValueRegistry, error) {
 	est := len(fn.Instructions) + len(fn.Phis) + 8
-	keys := make([]ValueKey, 0, est)
-	infos := make([]ValueInfo, 0, est)
-	hasInfo := make([]bool, 0, est)
-	keyIdxFast := make(map[uint64]int, est)
+	scratch := acquireRegistryScratch(est)
+	keys := scratch.keys
+	infos := scratch.infos
+	hasInfo := scratch.hasInfo
+	keyIdxFast := scratch.keyIdxFast
+	defer func() {
+		scratch.keys = keys
+		scratch.infos = infos
+		scratch.hasInfo = hasInfo
+		releaseRegistryScratch(scratch)
+	}()
 	var keyIdxSlow map[ValueKey]int
 	lookupKeyIdx := func(k ValueKey) (int, bool) {
 		if pk, ok := packValueKey(k); ok {

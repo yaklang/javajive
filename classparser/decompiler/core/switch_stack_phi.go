@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
@@ -286,6 +287,206 @@ func (d *Decompiler) lowerAcyclicStackPhi(merge *OpCode, slot *values.SlotValue)
 		}
 	}
 	d.disFoldRef = append(d.disFoldRef, ref)
+	return true
+}
+
+// lowerForcedAcyclicStackPhi materializes a forced stack-phi merge onto its
+// incoming forward edges when ternary expression collapse overflowed and
+// lowerClosedStackPhi declined because an arm contains an internal loop or a
+// closed single-arm try/catch. Unlike ternary collapse, edge materialization
+// keeps the entire statement CFG intact and requires only proved post-delegation
+// placement, matching handler coverage at every incoming edge, no unclosed catch
+// ancestor, strictly forward single-target incoming edges, and an unchanged
+// stack lifetime prefix (primitive-only in strict Precision mode).
+func (d *Decompiler) lowerForcedAcyclicStackPhi(merge *OpCode, slot *values.SlotValue) bool {
+	if d == nil || merge == nil || slot == nil || len(merge.Source) < 2 || len(merge.Source) > 512 ||
+		merge.Instr == nil || merge.IsCatch || IsSwitchOpcode(merge.Instr.OpCode) {
+		return false
+	}
+	if d.FunctionContext != nil && d.FunctionContext.FunctionName == "<init>" {
+		if delegation := d.constructorDelegationOffset(); delegation < 0 || int(merge.CurrentOffset) <= delegation {
+			return false
+		}
+	}
+	if merge.IsTryCatchParent {
+		if merge.TryNode == nil || merge.TryNode.CurrentOffset <= merge.CurrentOffset {
+			return false
+		}
+		for _, cn := range merge.CatchNode {
+			if cn == nil || cn.OpCode == nil || cn.OpCode.CurrentOffset <= merge.CurrentOffset {
+				return false
+			}
+		}
+	}
+	if d.methodHasCatchOpcode() && acyclicPhiHasCatchAncestor(merge) {
+		return false
+	}
+	sim := d.opcodeToSimulateStack[merge]
+	if sim == nil {
+		return false
+	}
+	firstPred := merge.Source[0]
+	if firstPred == nil || firstPred.StackEntry == nil {
+		return false
+	}
+	prefix := firstPred.StackEntry.parent
+	domain := d.handlersAt(merge)
+	incoming := make(map[*OpCode]values.JavaValue, len(merge.Source))
+	hasBooleanArm := false
+	for _, slotType := range []types.JavaType{slot.Type(), slot.TmpType} {
+		if slotType != nil {
+			if primer, ok := slotType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaBoolean {
+				hasBooleanArm = true
+			}
+		}
+	}
+	minPredOffset := merge.CurrentOffset
+	for _, pred := range merge.Source {
+		if pred == nil || pred.Instr == nil || pred.StackEntry == nil || pred.StackEntry.parent == nil ||
+			pred.CurrentOffset >= merge.CurrentOffset || len(pred.Target) != 1 || pred.Target[0] != merge ||
+			pred.IsCatch || pred.IsTryCatchParent || d.effectfulStackPhiEdges[pred] != nil {
+			return false
+		}
+		if !slices.EqualFunc(domain, d.handlersAt(pred), func(i, j int) bool {
+			a, b := d.ExceptionTable[i], d.ExceptionTable[j]
+			return a.HandlerPc == b.HandlerPc && a.CatchType == b.CatchType
+		}) {
+			return false
+		}
+		if !d.sameStackLifetimePrefix(prefix, pred.StackEntry.parent) {
+			return false
+		}
+		value := pred.StackEntry.value
+		if value == nil || value.Type() == nil {
+			return false
+		}
+		if prefix != nil && prefix.parent != nil && (d.FunctionContext == nil || !d.FunctionContext.RetainUnprovedSource) {
+			primitive, ok := value.Type().RawType().(*types.JavaPrimer)
+			if !ok || primitive.Name == types.JavaString || primitive.Name == types.JavaVoid {
+				return false
+			}
+		}
+		if pred.CurrentOffset < minPredOffset {
+			minPredOffset = pred.CurrentOffset
+		}
+		incoming[pred] = value
+		if u := values.UnpackSoltValue(value); u == values.JavaNull || values.IsNullLiteral(u) {
+			continue
+		}
+		if incomingType := values.TernaryArmRValueType(value); incomingType != nil {
+			if primer, ok := incomingType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaBoolean {
+				hasBooleanArm = true
+			}
+		}
+	}
+	var typ types.JavaType
+	provider := types.SuperTypeProvider(nil)
+	if d.FunctionContext != nil {
+		provider = d.FunctionContext.SiblingSuperTypes
+	}
+	if hasBooleanArm {
+		coerced := make(map[*OpCode]values.JavaValue, len(incoming))
+		allBool := true
+		for _, pred := range merge.Source {
+			v := incoming[pred]
+			actual, ok := v.Type().RawType().(*types.JavaPrimer)
+			if !ok || (actual.Name != types.JavaBoolean && actual.Name != types.JavaInteger) {
+				allBool = false
+				break
+			}
+			if actual.Name == types.JavaInteger {
+				lit, isLit := values.UnpackSoltValue(v).(*values.JavaLiteral)
+				if !isLit {
+					allBool = false
+					break
+				}
+				n, isInt := lit.Data.(int)
+				if !isInt || (n != 0 && n != 1) {
+					allBool = false
+					break
+				}
+				v = values.NewJavaLiteral(n != 0, types.NewJavaPrimer(types.JavaBoolean))
+			}
+			coerced[pred] = v
+		}
+		if allBool {
+			incoming = coerced
+			typ = types.NewJavaPrimer(types.JavaBoolean)
+		}
+	}
+	if typ == nil {
+		for _, pred := range merge.Source {
+			value := incoming[pred]
+			if u := values.UnpackSoltValue(value); u == values.JavaNull || values.IsNullLiteral(u) {
+				continue
+			}
+			incomingType, valid := d.closedStackPhiValueType(value, provider)
+			if !valid {
+				return false
+			}
+			if incomingType == nil {
+				continue
+			}
+			if primer, ok := incomingType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaString {
+				incomingType = types.NewJavaClass("java.lang.String")
+			}
+			if typ == nil {
+				typ = incomingType
+			} else if !reflect.DeepEqual(typ.RawType(), incomingType.RawType()) {
+				typ = joinStackPhiTypes(typ, incomingType, provider)
+			}
+			if typ == nil {
+				return false
+			}
+		}
+	}
+	if typ == nil {
+		typ = types.NewJavaClass("java.lang.Object")
+	}
+	if evidence, known := stackPhiEvidence(d, merge); known && !stackPhiKindMatches(typ, evidence) {
+		d.unsupportedStackJoin = fmt.Sprintf("ssa stack join type mismatch at pc %d", merge.CurrentOffset)
+		return false
+	}
+	ref := sim.NewVar(values.NewJavaLiteral(nil, typ))
+	ref.ResetVarType(typ)
+	ref.WebDeclType = typ.Copy()
+	ref.MarkStackMergePhi()
+	slot.TmpType = typ.Copy()
+	slot.ResetValue(ref)
+	if d.effectfulStackPhiEdges == nil {
+		d.effectfulStackPhiEdges = map[*OpCode]*statements.AssignStatement{}
+	}
+	for _, pred := range merge.Source {
+		value := incoming[pred]
+		assign := statements.NewAssignStatement(ref, value, false)
+		assign.OriginPC, assign.HasOriginPC = int(pred.CurrentOffset), true
+		d.effectfulStackPhiEdges[pred] = assign
+		if incomingRef, ok := values.UnpackSoltValue(value).(*values.JavaRef); ok && incomingRef != nil {
+			d.disFoldRef = append(d.disFoldRef, incomingRef)
+		}
+	}
+	d.disFoldRef = append(d.disFoldRef, ref)
+	seenCastWalk := map[*OpCode]bool{}
+	pendingCastWalk := make([]*OpCode, len(merge.Source))
+	copy(pendingCastWalk, merge.Source)
+	for steps := 0; len(pendingCastWalk) > 0 && steps < 512; steps++ {
+		op := pendingCastWalk[len(pendingCastWalk)-1]
+		pendingCastWalk = pendingCastWalk[:len(pendingCastWalk)-1]
+		if op == nil || op.Instr == nil || seenCastWalk[op] || op == merge || op.CurrentOffset >= merge.CurrentOffset {
+			continue
+		}
+		seenCastWalk[op] = true
+		if op.Instr.OpCode == OP_CHECKCAST {
+			for _, produced := range op.stackProduced {
+				if producer, ok := values.UnpackSoltValue(produced).(*values.JavaRef); ok && producer != nil {
+					d.disFoldRef = append(d.disFoldRef, producer)
+				}
+			}
+		}
+		if op.CurrentOffset >= minPredOffset {
+			pendingCastWalk = append(pendingCastWalk, op.Source...)
+		}
+	}
 	return true
 }
 

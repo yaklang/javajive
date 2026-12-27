@@ -5,6 +5,7 @@ import (
 	"math/bits"
 	"slices"
 	"sort"
+	"sync"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core"
 	"github.com/yaklang/javajive/classparser/decompiler/core/frametransfer"
@@ -103,8 +104,99 @@ func invalid(format string, args ...any) {
 	checked(fmt.Errorf("invalid_input: coalescing: "+format, args...))
 }
 
+type coalesceScratch struct {
+	blockSlab    []flowBlock
+	pointSlab    []flowPoint
+	pointPtrSlab []*flowPoint
+	edgeSlab     []flowEdge
+	blkPtrSlab   []*flowBlock
+	edgePtrSlab  []*flowEdge
+	webSlab      []webNode
+	blocks       []*flowBlock
+	order        []*flowBlock
+	ids          []VarID
+	params       []VarID
+	affinities   []affinity
+	intCounts    []int
+	points       map[uint16]*flowPoint
+	byBlock      map[methodir.BlockID]*flowBlock
+	edges        map[methodir.EdgeID]*flowEdge
+	vars         map[VarID]*webNode
+}
+
+var coalesceScratchPool = sync.Pool{
+	New: func() any {
+		return &coalesceScratch{
+			points:  make(map[uint16]*flowPoint, 64),
+			byBlock: make(map[methodir.BlockID]*flowBlock, 32),
+			edges:   make(map[methodir.EdgeID]*flowEdge, 64),
+			vars:    make(map[VarID]*webNode, 64),
+		}
+	},
+}
+
+func acquireCoalesceScratch() *coalesceScratch {
+	s := coalesceScratchPool.Get().(*coalesceScratch)
+	clear(s.points)
+	clear(s.byBlock)
+	clear(s.edges)
+	clear(s.vars)
+	s.blocks = s.blocks[:0]
+	s.order = s.order[:0]
+	s.ids = s.ids[:0]
+	s.params = s.params[:0]
+	s.affinities = s.affinities[:0]
+	return s
+}
+
+func releaseCoalesceScratch(s *coalesceScratch) {
+	if s == nil || cap(s.pointSlab) > 8192 || cap(s.edgeSlab) > 16384 || cap(s.webSlab) > 8192 ||
+		len(s.points) > 8192 || len(s.edges) > 16384 || len(s.vars) > 8192 {
+		return
+	}
+	clear(s.blockSlab)
+	s.blockSlab = s.blockSlab[:0]
+	clear(s.pointSlab)
+	s.pointSlab = s.pointSlab[:0]
+	clear(s.pointPtrSlab)
+	s.pointPtrSlab = s.pointPtrSlab[:0]
+	clear(s.edgeSlab)
+	s.edgeSlab = s.edgeSlab[:0]
+	clear(s.blkPtrSlab)
+	s.blkPtrSlab = s.blkPtrSlab[:0]
+	clear(s.edgePtrSlab)
+	s.edgePtrSlab = s.edgePtrSlab[:0]
+	clear(s.webSlab)
+	s.webSlab = s.webSlab[:0]
+	clear(s.blocks)
+	s.blocks = s.blocks[:0]
+	clear(s.order)
+	s.order = s.order[:0]
+	clear(s.ids)
+	s.ids = s.ids[:0]
+	clear(s.params)
+	s.params = s.params[:0]
+	clear(s.affinities)
+	s.affinities = s.affinities[:0]
+	clear(s.points)
+	clear(s.byBlock)
+	clear(s.edges)
+	clear(s.vars)
+	coalesceScratchPool.Put(s)
+}
+
 func CoalesceWithWorkCounter(low *Lowered, opt CoalesceOptions, counter ssabuild.WorkCounter) (plan *CoalescedPlan, err error) {
+	var scratch *coalesceScratch
+	var a coalescer
 	defer func() {
+		if scratch != nil {
+			scratch.blocks = a.blocks
+			scratch.order = a.order
+			scratch.ids = a.ids
+			scratch.params = a.params
+			scratch.affinities = a.affinities
+			releaseCoalesceScratch(scratch)
+		}
 		if r := recover(); r != nil {
 			if failure, ok := r.(analysisFailure); ok {
 				plan, err = nil, failure.err
@@ -116,21 +208,21 @@ func CoalesceWithWorkCounter(low *Lowered, opt CoalesceOptions, counter ssabuild
 	if low == nil || low.IR == nil || low.SSA == nil || low.SSA.IR != low.IR || low.Values == nil {
 		invalid("missing or mismatched lowering input")
 	}
-	nBlocks := len(low.SSA.Blocks)
-	nInstrs := len(low.SSA.Instructions)
-	nEdges := len(low.SSA.EdgeStates)
 	nVars := len(low.Values.Info)
 	var livePhis map[ssabuild.ValueID]bool
 	if len(low.SSA.Phis) > 0 {
 		livePhis = make(map[ssabuild.ValueID]bool, len(low.SSA.Phis))
 	}
-	a := coalescer{
-		low: low, counter: counter,
-		points:  make(map[uint16]*flowPoint, nInstrs),
-		byBlock: make(map[methodir.BlockID]*flowBlock, nBlocks),
-		edges:   make(map[methodir.EdgeID]*flowEdge, nEdges),
-		vars:    make(map[VarID]*webNode, nVars),
-		plan:    &CoalescedPlan{Lowered: low, WebOf: make(map[VarID]WebID, nVars), livePhis: livePhis},
+	scratch = acquireCoalesceScratch()
+	a = coalescer{
+		low: low, counter: counter, scratch: scratch,
+		points:     scratch.points,
+		byBlock:    scratch.byBlock,
+		edges:      scratch.edges,
+		vars:       scratch.vars,
+		params:     scratch.params,
+		affinities: scratch.affinities,
+		plan:       &CoalescedPlan{Lowered: low, WebOf: make(map[VarID]WebID, nVars), livePhis: livePhis},
 	}
 	a.buildCFG()
 	a.dominators()
@@ -201,6 +293,7 @@ type affinity struct {
 type coalescer struct {
 	low           *Lowered
 	counter       ssabuild.WorkCounter
+	scratch       *coalesceScratch
 	plan          *CoalescedPlan
 	blocks, order []*flowBlock
 	byBlock       map[methodir.BlockID]*flowBlock
@@ -235,8 +328,23 @@ func (a *coalescer) buildCFG() {
 			nReachable++
 		}
 	}
-	blockSlab := make([]flowBlock, nReachable)
-	a.blocks = make([]*flowBlock, 0, nReachable)
+	var blockSlab []flowBlock
+	if a.scratch != nil {
+		if cap(a.scratch.blockSlab) < nReachable {
+			a.scratch.blockSlab = make([]flowBlock, nReachable)
+		} else {
+			a.scratch.blockSlab = a.scratch.blockSlab[:nReachable]
+		}
+		blockSlab = a.scratch.blockSlab
+		if cap(a.scratch.blocks) < nReachable {
+			a.blocks = make([]*flowBlock, 0, nReachable)
+		} else {
+			a.blocks = a.scratch.blocks[:0]
+		}
+	} else {
+		blockSlab = make([]flowBlock, nReachable)
+		a.blocks = make([]*flowBlock, 0, nReachable)
+	}
 	bi := 0
 	for i := range fn.Blocks {
 		b := &fn.Blocks[i]
@@ -264,8 +372,25 @@ func (a *coalescer) buildCFG() {
 			nPoints += len(fn.IR.Blocks[i].InstrIDs)
 		}
 	}
-	pointSlab := make([]flowPoint, nPoints)
-	pointPtrSlab := make([]*flowPoint, nPoints)
+	var pointSlab []flowPoint
+	var pointPtrSlab []*flowPoint
+	if a.scratch != nil {
+		if cap(a.scratch.pointSlab) < nPoints {
+			a.scratch.pointSlab = make([]flowPoint, nPoints)
+		} else {
+			a.scratch.pointSlab = a.scratch.pointSlab[:nPoints]
+		}
+		pointSlab = a.scratch.pointSlab
+		if cap(a.scratch.pointPtrSlab) < nPoints {
+			a.scratch.pointPtrSlab = make([]*flowPoint, nPoints)
+		} else {
+			a.scratch.pointPtrSlab = a.scratch.pointPtrSlab[:nPoints]
+		}
+		pointPtrSlab = a.scratch.pointPtrSlab
+	} else {
+		pointSlab = make([]flowPoint, nPoints)
+		pointPtrSlab = make([]*flowPoint, nPoints)
+	}
 	pIdx := 0
 	a.work(len(fn.IR.Blocks))
 	for i := range fn.IR.Blocks {
@@ -294,7 +419,18 @@ func (a *coalescer) buildCFG() {
 			b.points = append(b.points, point)
 		}
 	}
-	edgeSlab := make([]flowEdge, len(fn.EdgeStates))
+	nEdgeStates := len(fn.EdgeStates)
+	var edgeSlab []flowEdge
+	if a.scratch != nil {
+		if cap(a.scratch.edgeSlab) < nEdgeStates {
+			a.scratch.edgeSlab = make([]flowEdge, nEdgeStates)
+		} else {
+			a.scratch.edgeSlab = a.scratch.edgeSlab[:nEdgeStates]
+		}
+		edgeSlab = a.scratch.edgeSlab
+	} else {
+		edgeSlab = make([]flowEdge, nEdgeStates)
+	}
 	edgeIdx := 0
 	allocEdge := func() *flowEdge {
 		if edgeIdx < len(edgeSlab) {
@@ -346,10 +482,26 @@ func (a *coalescer) buildCFG() {
 			edgeStart = 1
 		}
 		liveEdges := edgeSlab[edgeStart : edgeStart+nLiveEdges]
-		succCounts := make([]int, len(a.blocks))
-		predCounts := make([]int, len(a.blocks))
-		normalCounts := make([]int, nPoints)
-		exCounts := make([]int, nPoints)
+		countTotal := len(a.blocks)*2 + nPoints*2
+		var counts []int
+		if a.scratch != nil {
+			if cap(a.scratch.intCounts) < countTotal {
+				a.scratch.intCounts = make([]int, countTotal)
+			} else {
+				counts = a.scratch.intCounts[:countTotal]
+				clear(counts)
+			}
+			if counts == nil {
+				counts = a.scratch.intCounts[:countTotal]
+			}
+		} else {
+			counts = make([]int, countTotal)
+		}
+		nb := len(a.blocks)
+		succCounts := counts[:nb]
+		predCounts := counts[nb : nb*2]
+		normalCounts := counts[nb*2 : nb*2+nPoints]
+		exCounts := counts[nb*2+nPoints : countTotal]
 		for i := range liveEdges {
 			edge := &liveEdges[i]
 			succCounts[edge.from.block.idx]++
@@ -360,7 +512,17 @@ func (a *coalescer) buildCFG() {
 				normalCounts[edge.from.idx]++
 			}
 		}
-		blkPtrSlab := make([]*flowBlock, nLiveEdges*2)
+		var blkPtrSlab []*flowBlock
+		if a.scratch != nil {
+			if cap(a.scratch.blkPtrSlab) < nLiveEdges*2 {
+				a.scratch.blkPtrSlab = make([]*flowBlock, nLiveEdges*2)
+			} else {
+				a.scratch.blkPtrSlab = a.scratch.blkPtrSlab[:nLiveEdges*2]
+			}
+			blkPtrSlab = a.scratch.blkPtrSlab
+		} else {
+			blkPtrSlab = make([]*flowBlock, nLiveEdges*2)
+		}
 		off := 0
 		for i, b := range a.blocks {
 			if c := succCounts[i]; c > 0 {
@@ -372,7 +534,17 @@ func (a *coalescer) buildCFG() {
 				off += c
 			}
 		}
-		edgePtrSlab := make([]*flowEdge, nLiveEdges)
+		var edgePtrSlab []*flowEdge
+		if a.scratch != nil {
+			if cap(a.scratch.edgePtrSlab) < nLiveEdges {
+				a.scratch.edgePtrSlab = make([]*flowEdge, nLiveEdges)
+			} else {
+				a.scratch.edgePtrSlab = a.scratch.edgePtrSlab[:nLiveEdges]
+			}
+			edgePtrSlab = a.scratch.edgePtrSlab
+		} else {
+			edgePtrSlab = make([]*flowEdge, nLiveEdges)
+		}
 		eOff := 0
 		for i := 0; i < nPoints; i++ {
 			if c := normalCounts[i]; c > 0 {
@@ -411,7 +583,11 @@ func (a *coalescer) dominators() {
 		b    *flowBlock
 		next int
 	}
-	a.order = make([]*flowBlock, 0, len(a.blocks))
+	if a.scratch != nil && cap(a.scratch.order) >= len(a.blocks) {
+		a.order = a.scratch.order[:0]
+	} else {
+		a.order = make([]*flowBlock, 0, len(a.blocks))
+	}
 	stack := make([]visit, 1, len(a.blocks))
 	stack[0] = visit{b: root}
 	seen := make([]bool, len(a.blocks))
@@ -573,8 +749,13 @@ func combineSlots(x, y int) int {
 
 func (a *coalescer) indexValues() {
 	fn := a.low.SSA
-	a.work(len(a.low.Values.Info))
-	a.ids = make([]VarID, 0, len(a.low.Values.Info))
+	nInfo := len(a.low.Values.Info)
+	a.work(nInfo)
+	if a.scratch != nil && cap(a.scratch.ids) >= nInfo {
+		a.ids = a.scratch.ids[:0]
+	} else {
+		a.ids = make([]VarID, 0, nInfo)
+	}
 	for id, info := range a.low.Values.Info {
 		if !info.Temporary {
 			a.ids = append(a.ids, id)
@@ -583,7 +764,17 @@ func (a *coalescer) indexValues() {
 	a.sorting(len(a.ids))
 	sort.Slice(a.ids, func(i, j int) bool { return a.ids[i] < a.ids[j] })
 	a.work(len(a.ids))
-	webSlab := make([]webNode, len(a.ids))
+	var webSlab []webNode
+	if a.scratch != nil {
+		if cap(a.scratch.webSlab) < len(a.ids) {
+			a.scratch.webSlab = make([]webNode, len(a.ids))
+		} else {
+			a.scratch.webSlab = a.scratch.webSlab[:len(a.ids)]
+		}
+		webSlab = a.scratch.webSlab
+	} else {
+		webSlab = make([]webNode, len(a.ids))
+	}
 	for i, id := range a.ids {
 		info := a.low.Values.Info[id]
 		if id <= 0 || !info.Type.Computational() || info.Width != info.Type.Width() {

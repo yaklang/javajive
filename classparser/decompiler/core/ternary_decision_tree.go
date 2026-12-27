@@ -167,8 +167,9 @@ func acyclicPhiHasCatchAncestor(merge *OpCode) bool {
 		return true
 	}
 	anyCatch := false
+	ancByPred := make([]map[*OpCode]bool, len(merge.Source))
 	var common map[*OpCode]bool
-	for _, pred := range merge.Source {
+	for i, pred := range merge.Source {
 		if pred == nil || pred.Instr == nil {
 			return true
 		}
@@ -195,8 +196,12 @@ func acyclicPhiHasCatchAncestor(merge *OpCode) bool {
 			}
 			pending = append(pending, node.Source...)
 		}
+		ancByPred[i] = anc
 		if common == nil {
-			common = anc
+			common = make(map[*OpCode]bool, len(anc))
+			for k, v := range anc {
+				common[k] = v
+			}
 		} else {
 			for candidate := range common {
 				if !anc[candidate] {
@@ -225,6 +230,48 @@ func acyclicPhiHasCatchAncestor(merge *OpCode) bool {
 	if limit > 32 {
 		limit = 32
 	}
+	isClosedInnerCatch := func(catchNode, dom *OpCode) bool {
+		if catchNode == nil || len(catchNode.Source) == 0 {
+			return false
+		}
+		for _, src := range catchNode.Source {
+			if src == nil || src.Instr == nil || !src.IsTryCatchParent || len(src.CatchNode) == 0 ||
+				src.CurrentOffset <= dom.CurrentOffset || src.CurrentOffset >= merge.CurrentOffset {
+				return false
+			}
+			ownerPredIdx := -1
+			for i, anc := range ancByPred {
+				if anc[src] {
+					if ownerPredIdx >= 0 {
+						return false
+					}
+					ownerPredIdx = i
+				}
+			}
+			if ownerPredIdx < 0 {
+				return false
+			}
+			ownerPred := merge.Source[ownerPredIdx]
+			matchedHandler := false
+			for _, cn := range src.CatchNode {
+				if cn == nil || cn.OpCode == nil ||
+					cn.OpCode.CurrentOffset <= dom.CurrentOffset || cn.OpCode.CurrentOffset >= merge.CurrentOffset {
+					return false
+				}
+				if cn.OpCode == catchNode {
+					matchedHandler = true
+				}
+				if (ownerPred.CurrentOffset >= cn.StartIndex && ownerPred.CurrentOffset < cn.EndIndex) ||
+					(merge.CurrentOffset >= cn.StartIndex && merge.CurrentOffset < cn.EndIndex) {
+					return false
+				}
+			}
+			if !matchedHandler {
+				return false
+			}
+		}
+		return true
+	}
 	for _, dom := range candidates[:limit] {
 		if dom.IsCatch || dom.IsTryCatchParent {
 			continue
@@ -245,7 +292,7 @@ func acyclicPhiHasCatchAncestor(merge *OpCode) bool {
 			if node == nil || node.Instr == nil || seen[node] || node == merge || node == dom {
 				continue
 			}
-			if node.IsCatch || len(node.Source) == 0 {
+			if len(node.Source) == 0 || (node.IsCatch && !isClosedInnerCatch(node, dom)) {
 				closed = false
 				break
 			}

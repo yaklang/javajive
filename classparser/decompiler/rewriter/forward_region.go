@@ -815,9 +815,8 @@ func closedForwardRegionForLoopExit(manager *RewriteManager, owner, exit *core.N
 		}
 	}
 	remaining := 65536
-	sameDomain := func(n *core.Node) bool {
-		pc, known := forwardEntryPC(manager, n)
-		if !known || owner.OriginPC < 0 || owner.OriginPC > 65535 {
+	sameDomainPC := func(pc int) bool {
+		if pc < 0 || pc > 65535 || owner.OriginPC < 0 || owner.OriginPC > 65535 {
 			return false
 		}
 		remaining -= len(manager.originalHandlers) + 1
@@ -837,6 +836,10 @@ func closedForwardRegionForLoopExit(manager *RewriteManager, owner, exit *core.N
 			}
 		}
 		return slices.Equal(current, original)
+	}
+	sameDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && sameDomainPC(pc)
 	}
 	if !sameDomain(exit) && !typedProtectedIfCollectionStops(manager, owner)[exit] {
 		return false
@@ -859,12 +862,12 @@ func closedForwardRegionForLoopExit(manager *RewriteManager, owner, exit *core.N
 			// dominated by owner; reject all other cycles.
 			return whileSet[n] && n != owner && manager.ownsNode(owner, n) && prev != nil && manager.ownsNode(n, prev)
 		}
-		if n.HasOriginPC && !sameDomain(n) {
-			return false
-		}
-		if forwardOriginalMethodExit(n) {
+		if forwardMethodExitInDomain(n, sameDomainPC) {
 			state[n] = 2
 			return true
+		}
+		if n.HasOriginPC && !sameDomain(n) {
+			return false
 		}
 		switch st := n.Statement.(type) {
 		case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
@@ -1413,9 +1416,8 @@ func closedForwardRegionForTryExit(manager *RewriteManager, owner, exit *core.No
 		}
 	}
 	remaining := 65536
-	compatibleDomain := func(n *core.Node) bool {
-		pc, known := forwardEntryPC(manager, n)
-		if !known {
+	compatibleDomainPC := func(pc int) bool {
+		if pc < 0 || pc > 65535 {
 			return false
 		}
 		remaining -= len(manager.originalHandlers) + 1
@@ -1432,6 +1434,10 @@ func closedForwardRegionForTryExit(manager *RewriteManager, owner, exit *core.No
 			}
 		}
 		return slices.Equal(outer, ownerDomain)
+	}
+	compatibleDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && compatibleDomainPC(pc)
 	}
 	state := map[*core.Node]uint8{}
 	statementBudget := 4096
@@ -1455,12 +1461,12 @@ func closedForwardRegionForTryExit(manager *RewriteManager, owner, exit *core.No
 		if state[n] == 1 {
 			return whileSet[n] && n != owner && manager.ownsNode(owner, n) && prev != nil && manager.ownsNode(n, prev)
 		}
-		if n.HasOriginPC && !compatibleDomain(n) {
-			return false
-		}
-		if forwardOriginalMethodExit(n) {
+		if forwardMethodExitInDomain(n, compatibleDomainPC) {
 			state[n] = 2
 			return true
+		}
+		if n.HasOriginPC && !compatibleDomain(n) {
+			return false
 		}
 		switch st := n.Statement.(type) {
 		case *statements.MiddleStatement:
@@ -1702,9 +1708,8 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	}
 
 	remaining := 65536
-	sameDomain := func(n *core.Node) bool {
-		pc, known := forwardEntryPC(manager, n)
-		if !known || owner.OriginPC < 0 || owner.OriginPC > 65535 {
+	sameDomainPC := func(pc int) bool {
+		if pc < 0 || pc > 65535 || owner.OriginPC < 0 || owner.OriginPC > 65535 {
 			return false
 		}
 		remaining -= len(manager.originalHandlers) + 1
@@ -1728,6 +1733,10 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 			}
 		}
 		return slices.Equal(current, original)
+	}
+	sameDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && sameDomainPC(pc)
 	}
 	// The boundary is not emitted inside the new block. A proved typed-try
 	// continuation may therefore lie outside this domain; the existing try
@@ -1766,14 +1775,15 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		if state[n] != 0 {
 			return state[n] == 2
 		}
-		if n.HasOriginPC && !sameDomain(n) {
-			return false
-		}
 		// A witnessed return/throw closes its own path, not the normal
-		// continuation. Keep that original terminal inside the region.
-		if forwardOriginalMethodExit(n) {
+		// continuation. Keep that original terminal inside the region when its
+		// throwing effects (if any) belong to the owner's handler domain.
+		if forwardMethodExitInDomain(n, sameDomainPC) {
 			state[n] = 2
 			return true
+		}
+		if n.HasOriginPC && !sameDomain(n) {
+			return false
 		}
 		switch n.Statement.(type) {
 		case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
@@ -1887,12 +1897,12 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 			if tailState[n] == 2 {
 				return true
 			}
-			if n.HasOriginPC && !sameDomain(n) {
-				return false
-			}
-			if forwardOriginalMethodExit(n) {
+			if forwardMethodExitInDomain(n, sameDomainPC) {
 				tailState[n] = 2
 				return true
+			}
+			if n.HasOriginPC && !sameDomain(n) {
+				return false
 			}
 			switch n.Statement.(type) {
 			case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
@@ -1956,6 +1966,23 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		}
 	}
 	return true, siblingBreaks, ownerOuterLabel
+}
+
+// forwardMethodExitInDomain reports whether n is an original method exit whose
+// throwing effects (if any) belong to coveredPC. Both javac and ECJ routinely
+// split ExceptionTable intervals around OP_xRETURN because the return opcode
+// itself cannot throw an intra-method caught exception; a ReturnStatement is
+// therefore domain-preserving whenever its operand value is nil or covered.
+// An athrow instruction throws at its own PC and must satisfy coveredPC(OriginPC).
+func forwardMethodExitInDomain(n *core.Node, coveredPC func(int) bool) bool {
+	if !forwardOriginalMethodExit(n) {
+		return false
+	}
+	if coveredPC(n.OriginPC) {
+		return true
+	}
+	ret, ok := n.Statement.(*statements.ReturnStatement)
+	return ok && ret != nil && (ret.JavaValue == nil || finallyCoveredValue(ret.JavaValue, coveredPC))
 }
 
 // A typed original method terminal completes abruptly. Its synthetic END

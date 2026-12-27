@@ -684,13 +684,44 @@ func exceptionOrigins(before, handler frametransfer.Frame, origins []Origin, cau
 }
 
 func assignPhis(fn *Function, ctr WorkCounter) error {
-	type key struct {
-		b methodir.BlockID
-		s SlotKey
+	phiCap, opCap := 0, 0
+	for i := range fn.Blocks {
+		b := &fn.Blocks[i]
+		preds, _ := fn.incomingSlice(b.First)
+		if !b.Reachable || len(preds) < 2 {
+			continue
+		}
+		nloc := len(b.In.Locals)
+		nstack := len(b.In.Stack)
+		limit := nloc + nstack
+		if len(b.InOrig) < limit {
+			limit = len(b.InOrig)
+		}
+		for slot := 0; slot < limit; slot++ {
+			var t frametransfer.Type
+			if slot < nloc {
+				t = b.In.Locals[slot]
+			} else {
+				t = b.In.Stack[slot-nloc]
+			}
+			if t.Kind == frametransfer.Top || t.Kind.IsTail() {
+				continue
+			}
+			if b.InOrig[slot] == (Origin{Kind: OriginPhi, PC: b.First, Slot: slot, Aux: int(b.ID)}) {
+				phiCap++
+				opCap += len(preds)
+			}
+		}
 	}
 	next := ValueID(1)
 	var phis []Phi
-	for _, b := range fn.Blocks {
+	var opSlab []PhiOperand
+	if phiCap > 0 {
+		phis = make([]Phi, 0, phiCap)
+		opSlab = make([]PhiOperand, 0, opCap)
+	}
+	for i := range fn.Blocks {
+		b := &fn.Blocks[i]
 		if err := charge(ctr, uint64(1+len(b.InOrig))); err != nil {
 			return err
 		}
@@ -700,10 +731,10 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 		}
 		nloc := len(b.In.Locals)
 		nstack := len(b.In.Stack)
-		for i := 0; i < nloc+nstack; i++ {
-			sk := SlotKey{Local: i < nloc, Index: i}
-			if i >= nloc {
-				sk.Index = i - nloc
+		for slot := 0; slot < nloc+nstack; slot++ {
+			sk := SlotKey{Local: slot < nloc, Index: slot}
+			if slot >= nloc {
+				sk.Index = slot - nloc
 			}
 			var t frametransfer.Type
 			if sk.Local {
@@ -714,7 +745,9 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 			if t.Kind == frametransfer.Top || t.Kind.IsTail() {
 				continue
 			}
-			var ops []PhiOperand
+			isPhi := slot < len(b.InOrig) && b.InOrig[slot] == (Origin{Kind: OriginPhi, PC: b.First, Slot: slot, Aux: int(b.ID)})
+			startOff := len(opSlab)
+			sorted := true
 			for _, e := range preds {
 				if err := charge(ctr, 1); err != nil {
 					return err
@@ -728,18 +761,22 @@ func assignPhis(fn *Function, ctr WorkCounter) error {
 				if !sk.Local {
 					idx = len(fr.Locals) + sk.Index
 				}
-				var o Origin
-				if idx >= 0 && idx < len(og) {
-					o = og[idx]
-				} else {
+				if idx < 0 || idx >= len(og) {
 					return fmt.Errorf("invalid_input: missing reachable phi origin at %d", idx)
 				}
-				ops = append(ops, PhiOperand{Edge: e.ID, Origin: o})
+				if isPhi {
+					if len(opSlab) > startOff && methodir.CompareEdgeIDLex(opSlab[len(opSlab)-1].Edge, e.ID) > 0 {
+						sorted = false
+					}
+					opSlab = append(opSlab, PhiOperand{Edge: e.ID, Origin: og[idx]})
+				}
 			}
-			if b.InOrig[i] != (Origin{Kind: OriginPhi, PC: b.First, Slot: i, Aux: int(b.ID)}) {
+			if !isPhi {
 				continue
 			}
-			if len(ops) > 1 {
+			endOff := len(opSlab)
+			ops := opSlab[startOff:endOff:endOff]
+			if !sorted && len(ops) > 1 {
 				sort.Slice(ops, func(i, j int) bool { return methodir.CompareEdgeIDLex(ops[i].Edge, ops[j].Edge) < 0 })
 			}
 			p := Phi{ID: next, Block: b.ID, Slot: sk, Type: t.DropValue(), Operands: ops}
