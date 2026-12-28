@@ -340,6 +340,18 @@ func (f *FunctionCallExpression) PlanErasedFormalResult(ctx *class_context.Class
 	return f.PlanErasedResultChain(ctx, ret)
 }
 
+func retainedFactoryCallHasErasedObjectArg(args []JavaValue) bool {
+	for _, arg := range args {
+		if arg == nil || arg.Type() == nil {
+			continue
+		}
+		if raw, ok := types.RawClassFQN(arg.Type()); ok && raw == "java.lang.Object" {
+			return true
+		}
+	}
+	return false
+}
+
 // A zero-input generic factory has no argument constraints from which Java
 // can recover nested result arguments. A descriptor-exact result cast supplies
 // an erased assignment view without adding a check, changing dispatch or
@@ -371,38 +383,71 @@ func erasedFactoryAssignmentView(value JavaValue, target types.JavaType, ctx *cl
 	if !ok {
 		return value
 	}
+	targetDesc := bindingType(target)
 	_, result, err := callbinding.Descriptor(root.Descriptor)
-	if err != nil || result != bindingType(target) {
+	if err != nil {
 		return value
 	}
-	allowFluentArgs := ctx.RetainUnprovedSource && len(root.Arguments) == 0 && retainedParamHasConstrainedArg(targetPT)
+	hasConstrainedTarget := ctx.RetainUnprovedSource && retainedParamHasConstrainedArg(targetPT)
+	sameInnerNormalized := func(a, b string) bool {
+		return strings.ReplaceAll(a, "$", "/") == strings.ReplaceAll(b, "$", "/")
+	}
+	effectiveTargetDesc := targetDesc
+	if result != targetDesc {
+		if hasConstrainedTarget && sameInnerNormalized(result, targetDesc) {
+			effectiveTargetDesc = result
+		} else if !hasConstrainedTarget || !callbinding.Assignable(result, targetDesc, ctx.InvocationMetadata) {
+			return value
+		}
+	}
+	allowFluentArgs := hasConstrainedTarget
+	if allowFluentArgs && len(root.Arguments) > 0 {
+		for _, arg := range root.Arguments {
+			if cv, isCV := UnpackSoltValue(arg).(*CustomValue); isCV && cv != nil && (cv.Flag == "lambda" || cv.IsMethodRef) {
+				allowFluentArgs = false
+				break
+			}
+		}
+	}
 	chainLimit := budget
 	if allowFluentArgs && chainLimit < 256 {
 		chainLimit = 256
 	}
 	call := root
 	for depth := 0; depth < chainLimit; depth++ {
-		if call == nil || !call.HasOriginPC || call.Kind >= InvokeDynamic || call.IsSpecialInvoke {
+		if call == nil || !call.HasOriginPC || call.Kind >= InvokeDynamic ||
+			(call.IsSpecialInvoke && (!hasConstrainedTarget || call.FunctionName == "<init>")) {
 			return value
 		}
-		if len(call.Arguments) != 0 && (!allowFluentArgs || depth == 0 || call.IsStatic) {
+		if len(call.Arguments) != 0 && (!allowFluentArgs || (call.IsStatic && depth > 0)) {
 			return value
 		}
 		ps, ret, err := callbinding.Descriptor(call.Descriptor)
 		if err != nil || len(ps) != len(call.Arguments) || !callbinding.Reference(ret) || strings.HasPrefix(ret, "[") {
 			return value
 		}
-		if call.IsStatic {
+		if call.IsStatic || (hasConstrainedTarget && depth >= 1 && len(ps) == 0) {
+			if call.IsStatic && len(ps) > 0 {
+				if !hasConstrainedTarget || depth != 0 || !retainedFactoryCallHasErasedObjectArg(call.Arguments) {
+					return value
+				}
+			}
 			_, _, sig := erasedInvocationDeclaration(ctx, strings.ReplaceAll(call.ClassName, ".", "/"), call.FunctionName, call.Descriptor)
-			if len(types.MethodFormalTypeParamNames(sig)) == 0 {
+			if len(types.MethodFormalTypeParamNames(sig)) > 0 {
+				_, _, declared := types.ParseMethodSignatureFull(sig, ctx)
+				if _, ok := types.AsParameterizedType(declared); !ok {
+					return value
+				}
+				declDesc := bindingType(declared)
+				if !sameInnerNormalized(declDesc, ret) && !callbinding.Assignable(declDesc, ret, ctx.InvocationMetadata) {
+					return value
+				}
+				raw, _ := types.ParseDescriptor(effectiveTargetDesc)
+				return &CastExpression{Value: value, TargetType: raw, Binding: true, OriginPC: root.OriginPC}
+			}
+			if call.IsStatic {
 				return value
 			}
-			_, _, declared := types.ParseMethodSignatureFull(sig, ctx)
-			if _, ok := types.AsParameterizedType(declared); !ok || bindingType(declared) != ret {
-				return value
-			}
-			raw, _ := types.ParseDescriptor(result)
-			return &CastExpression{Value: value, TargetType: raw, Binding: true, OriginPC: root.OriginPC}
 		}
 		if len(ps) != 0 {
 			_, _, stepSig := erasedInvocationDeclaration(ctx, strings.ReplaceAll(call.ClassName, ".", "/"), call.FunctionName, call.Descriptor)
@@ -414,7 +459,13 @@ func erasedFactoryAssignmentView(value JavaValue, target types.JavaType, ctx *cl
 				return value
 			}
 		}
-		child, ok := UnpackSoltValue(call.Object).(*FunctionCallExpression)
+		recvObj := UnpackSoltValue(call.Object)
+		if hasConstrainedTarget {
+			if ref, isRef := recvObj.(*JavaRef); isRef && ref != nil && !ref.IsParam && !ref.IsThis && !ref.IsStackMergePhi() && ref.Val != nil {
+				recvObj = UnpackSoltValue(ref.Val)
+			}
+		}
+		child, ok := recvObj.(*FunctionCallExpression)
 		if !ok {
 			return value
 		}

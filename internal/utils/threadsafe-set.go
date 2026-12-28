@@ -81,6 +81,17 @@ func (s *Set[T]) AddList(items []T) {
 	}
 }
 
+// Clone copies the set under a single read lock without allocating an element slice.
+func (s *Set[T]) Clone() *Set[T] {
+	s.RLock()
+	defer s.RUnlock()
+	dst := make(map[T]struct{}, len(s.m))
+	for item := range s.m {
+		dst[item] = struct{}{}
+	}
+	return &Set[T]{m: dst}
+}
+
 // CloneWithList copies the set under a single read lock and returns the copied
 // elements. It is cheaper than NewSetSized plus Add because it does not take a
 // write lock per element.

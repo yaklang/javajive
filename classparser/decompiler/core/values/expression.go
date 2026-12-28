@@ -4554,6 +4554,15 @@ func (f *FunctionCallExpression) renderArgAt(i int, funcCtx *class_context.Class
 				f.Arguments[i] = arg
 			}
 		}
+		if !f.IsStatic && f.Object != nil {
+			if _, isCall := UnpackSoltValue(arg).(*FunctionCallExpression); isCall {
+				if rec := f.recoverableGenericParamType(i, funcCtx); rec != nil {
+					if adapted := ErasedFactoryAssignmentView(arg, rec, funcCtx); adapted != arg {
+						arg = adapted
+					}
+				}
+			}
+		}
 	}
 	if f.uniqueDelegationNullArgument(i, funcCtx) {
 		return arg.String(funcCtx)

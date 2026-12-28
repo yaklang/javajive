@@ -341,6 +341,7 @@ func (d *Decompiler) lowerForcedAcyclicStackPhi(merge *OpCode, slot *values.Slot
 		}
 	}
 	minPredOffset := merge.CurrentOffset
+	prefixMatches := true
 	for _, pred := range merge.Source {
 		if pred == nil || pred.Instr == nil || pred.StackEntry == nil || pred.StackEntry.parent == nil ||
 			pred.CurrentOffset >= merge.CurrentOffset || len(pred.Target) != 1 || pred.Target[0] != merge ||
@@ -353,8 +354,8 @@ func (d *Decompiler) lowerForcedAcyclicStackPhi(merge *OpCode, slot *values.Slot
 		}) {
 			return false
 		}
-		if !d.sameStackLifetimePrefix(prefix, pred.StackEntry.parent) {
-			return false
+		if prefixMatches && !d.sameStackLifetimePrefix(prefix, pred.StackEntry.parent) {
+			prefixMatches = false
 		}
 		value := pred.StackEntry.value
 		if value == nil || value.Type() == nil {
@@ -376,6 +377,20 @@ func (d *Decompiler) lowerForcedAcyclicStackPhi(merge *OpCode, slot *values.Slot
 		if incomingType := values.TernaryArmRValueType(value); incomingType != nil {
 			if primer, ok := incomingType.RawType().(*types.JavaPrimer); ok && primer.Name == types.JavaBoolean {
 				hasBooleanArm = true
+			}
+		}
+	}
+	if !prefixMatches {
+		if d.FunctionContext == nil || !d.FunctionContext.RetainUnprovedSource {
+			return false
+		}
+		canonWords, ok := d.proveSpilledStackPrefixWords(merge, merge.Source)
+		if !ok {
+			return false
+		}
+		for _, w := range canonWords {
+			if ref, isRef := values.UnpackSoltValue(w).(*values.JavaRef); isRef && ref != nil {
+				d.disFoldRef = append(d.disFoldRef, ref)
 			}
 		}
 	}
@@ -596,4 +611,329 @@ func joinStackPhiTypes(a, b types.JavaType, provider types.SuperTypeProvider) ty
 		return nil
 	}
 	return types.BridgedCommonSuperType(a, b, provider)
+}
+
+// mergeHasBackwardBranchIfNode reports whether any conditional branch associated
+// with a candidate stack-phi merge carries a backward or self-loop jump target.
+// Java value ternaries are strictly acyclic expressions, so a merge routed by a
+// loop backedge can never collapse into `?:` and should lower directly to edge
+// assignments on the initial pass instead of burning forced-retry attempts.
+func mergeHasBackwardBranchIfNode(ifNodes []*OpCode) bool {
+	for _, ifNode := range ifNodes {
+		if ifNode == nil {
+			continue
+		}
+		for _, target := range ifNode.Target {
+			if target != nil && target.CurrentOffset <= ifNode.CurrentOffset {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Decompiler) canonicalizeSpilledStackPrefix(merge *OpCode, sources []*OpCode, base *StackItem) *StackItem {
+	if d == nil || merge == nil || base == nil || base.parent == nil || len(sources) < 2 ||
+		d.FunctionContext == nil || !d.FunctionContext.RetainUnprovedSource {
+		return base
+	}
+	allSame := true
+	for _, s := range sources[1:] {
+		if s == nil || s.StackEntry == nil || !d.sameStackLifetimePrefix(base, s.StackEntry.parent) {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return base
+	}
+	canonWords, ok := d.proveSpilledStackPrefixWords(merge, sources)
+	if !ok || len(canonWords) == 0 {
+		return base
+	}
+	cur := NewEmptyStackEntry()
+	for _, w := range canonWords {
+		itemVal := w
+		if ref, isRef := values.UnpackSoltValue(w).(*values.JavaRef); isRef && ref != nil {
+			d.disFoldRef = append(d.disFoldRef, ref)
+			itemVal = values.NewStackLifetimeUseView(ref)
+		}
+		cur = newStackItem(cur, itemVal)
+	}
+	return cur
+}
+
+// proveSpilledStackPrefixWords proves under RetainUnprovedSource that every
+// incoming branch to merge carries the exact same pre-branch operand-stack
+// prefix, even when one or more branches temporarily spilled the existing stack
+// prefix into single-assignment local temporaries (such as Kotlin K2's
+// `astore tmp ... aload tmp; swap` around an inlined `takeUnless` or `require`).
+func (d *Decompiler) proveSpilledStackPrefixWords(merge *OpCode, sources []*OpCode) ([]values.JavaValue, bool) {
+	if d == nil || merge == nil || len(sources) < 2 || len(sources) > 64 {
+		return nil, false
+	}
+	cols := make([][]values.JavaValue, len(sources))
+	depth := -1
+	for i, s := range sources {
+		if s == nil || s.StackEntry == nil || s.StackEntry.parent == nil || s.CurrentOffset >= merge.CurrentOffset {
+			return nil, false
+		}
+		var rev []values.JavaValue
+		for item, steps := s.StackEntry.parent, 0; item != nil && item.parent != nil; item, steps = item.parent, steps+1 {
+			if steps >= 64 || item.value == nil {
+				return nil, false
+			}
+			rev = append(rev, item.value)
+		}
+		if len(rev) == 0 {
+			return nil, false
+		}
+		if depth == -1 {
+			depth = len(rev)
+		} else if depth != len(rev) {
+			return nil, false
+		}
+		for l, r := 0, len(rev)-1; l < r; l, r = l+1, r-1 {
+			rev[l], rev[r] = rev[r], rev[l]
+		}
+		cols[i] = rev
+	}
+	if depth <= 0 {
+		return nil, false
+	}
+
+	writeCount := map[string]int{}
+	singleStore := map[string]*OpCode{}
+	for op, entries := range d.opcodeIdToRef {
+		if op == nil || op.CurrentOffset >= merge.CurrentOffset {
+			continue
+		}
+		for _, entry := range entries {
+			ref, ok := entry[0].(*values.JavaRef)
+			if !ok || ref == nil {
+				continue
+			}
+			writeCount[ref.VarUid]++
+			if writeCount[ref.VarUid] == 1 {
+				singleStore[ref.VarUid] = op
+			} else {
+				singleStore[ref.VarUid] = nil
+			}
+		}
+	}
+	iincTouchedSlots := map[int]bool{}
+	putStaticNames := map[string]bool{}
+	putFieldNames := map[string]bool{}
+	for _, op := range d.opCodes {
+		if op == nil || op.Instr == nil || op.CurrentOffset >= merge.CurrentOffset {
+			continue
+		}
+		switch op.Instr.OpCode {
+		case OP_IINC:
+			if op.IsWide {
+				iincTouchedSlots[int(Convert2bytesToInt(op.Data))] = true
+			} else if len(op.Data) > 0 {
+				iincTouchedSlots[int(op.Data[0])] = true
+			}
+		case OP_PUTSTATIC:
+			if len(op.Data) >= 2 && d.constantPoolGetter != nil {
+				if member, ok := d.constantPoolGetter(int(Convert2bytesToInt(op.Data))).(*values.JavaClassMember); ok && member != nil {
+					putStaticNames[member.Member] = true
+				}
+			}
+		case OP_PUTFIELD:
+			if len(op.Data) >= 2 && d.constantPoolGetter != nil {
+				if member, ok := d.constantPoolGetter(int(Convert2bytesToInt(op.Data))).(*values.JavaClassMember); ok && member != nil {
+					putFieldNames[member.Member] = true
+				}
+			}
+		}
+	}
+
+	normalizeWord := func(v values.JavaValue) values.JavaValue {
+		if v == nil {
+			return nil
+		}
+		if saved := d.stackLifetimeCopies[v]; saved != nil {
+			v = saved
+		}
+		if orig := values.OriginalStackLifetimeUse(v); orig != nil {
+			v = orig
+		}
+		if saved := d.stackLifetimeCopies[v]; saved != nil {
+			v = saved
+		}
+		return values.UnpackSoltValue(v)
+	}
+	sameWord := func(a, b values.JavaValue) bool {
+		if a == nil || b == nil {
+			return false
+		}
+		ar, aIsRef := a.(*values.JavaRef)
+		br, bIsRef := b.(*values.JavaRef)
+		if aIsRef || bIsRef {
+			return aIsRef && bIsRef && ar != nil && br != nil && ar.VarUid == br.VarUid
+		}
+		return a == b
+	}
+	refTouchedByIinc := func(ref *values.JavaRef) bool {
+		if ref == nil || len(iincTouchedSlots) == 0 {
+			return false
+		}
+		if slot, ok := ref.OriginalParameterSlot(); ok && iincTouchedSlots[slot] {
+			return true
+		}
+		if st := singleStore[ref.VarUid]; st != nil && st.Instr != nil {
+			if iincTouchedSlots[GetStoreIdx(st)] {
+				return true
+			}
+		}
+		return false
+	}
+
+	type chainStep struct {
+		val        values.JavaValue
+		spillStore *OpCode
+	}
+	buildChain := func(raw values.JavaValue) []chainStep {
+		cur := normalizeWord(raw)
+		if cur == nil {
+			return nil
+		}
+		steps := []chainStep{{val: cur}}
+		for hop := 0; hop < 6; hop++ {
+			ref, ok := cur.(*values.JavaRef)
+			if !ok || ref == nil || ref.IsThis || ref.IsParam || ref.IsStackMergePhi() ||
+				writeCount[ref.VarUid] != 1 || refTouchedByIinc(ref) {
+				break
+			}
+			storeOp := singleStore[ref.VarUid]
+			if storeOp == nil {
+				storeOp = d.refToCreatingStore[ref]
+			}
+			if storeOp == nil || storeOp.CurrentOffset >= merge.CurrentOffset {
+				break
+			}
+			rhs := d.slotStoreValue[storeOp]
+			if rhs == nil {
+				rhs = ref.Val
+			}
+			next := normalizeWord(rhs)
+			if next == nil || sameWord(next, cur) {
+				break
+			}
+			firstSpill := steps[len(steps)-1].spillStore
+			if firstSpill == nil || storeOp.CurrentOffset < firstSpill.CurrentOffset {
+				firstSpill = storeOp
+			}
+			steps = append(steps, chainStep{val: next, spillStore: firstSpill})
+			cur = next
+		}
+		return steps
+	}
+
+	canon := make([]values.JavaValue, depth)
+	for j := 0; j < depth; j++ {
+		firstVal := cols[0][j]
+		if saved := d.stackLifetimeCopies[firstVal]; saved != nil {
+			firstVal = saved
+		}
+		directEqual := firstVal != nil
+		for i := 1; directEqual && i < len(cols); i++ {
+			other := cols[i][j]
+			if saved := d.stackLifetimeCopies[other]; saved != nil {
+				other = saved
+			}
+			if other != firstVal {
+				directEqual = false
+			}
+		}
+		if directEqual {
+			canon[j] = cols[0][j]
+			continue
+		}
+
+		chains := make([][]chainStep, len(cols))
+		for i := range cols {
+			chains[i] = buildChain(cols[i][j])
+			if len(chains[i]) == 0 {
+				return nil, false
+			}
+		}
+		var chosen values.JavaValue
+		for _, candStep := range chains[0] {
+			cand := candStep.val
+			presentAll := true
+			directOnSomeBranch := false
+			minSpillOffset := merge.CurrentOffset
+			for i := range chains {
+				foundIdx := -1
+				for k, st := range chains[i] {
+					if sameWord(cand, st.val) {
+						foundIdx = k
+						if st.spillStore != nil && st.spillStore.CurrentOffset < minSpillOffset {
+							minSpillOffset = st.spillStore.CurrentOffset
+						}
+						break
+					}
+				}
+				if foundIdx < 0 {
+					presentAll = false
+					break
+				}
+				if foundIdx == 0 {
+					directOnSomeBranch = true
+				}
+			}
+			if !presentAll {
+				continue
+			}
+			if candRef, isRef := cand.(*values.JavaRef); isRef && candRef != nil {
+				if refTouchedByIinc(candRef) || writeCount[candRef.VarUid] > 1 {
+					continue
+				}
+				if writeCount[candRef.VarUid] == 1 {
+					candStore := singleStore[candRef.VarUid]
+					if candStore == nil {
+						candStore = d.refToCreatingStore[candRef]
+					}
+					if candStore == nil || candStore.CurrentOffset >= minSpillOffset {
+						continue
+					}
+				}
+				chosen = candRef
+				break
+			}
+			if !directOnSomeBranch {
+				continue
+			}
+			switch v := cand.(type) {
+			case *values.JavaLiteral, *values.JavaClassValue:
+				chosen = cand
+			case *values.JavaClassMember:
+				if v != nil && !putStaticNames[v.Member] {
+					chosen = cand
+				}
+			case *values.RefMember:
+				if v != nil {
+					if _, isClass := values.UnpackSoltValue(v.Object).(*values.JavaClassValue); isClass {
+						if !putStaticNames[v.Member] {
+							chosen = cand
+						}
+					} else if objRef, isObjRef := normalizeWord(v.Object).(*values.JavaRef); isObjRef && objRef != nil &&
+						!refTouchedByIinc(objRef) && writeCount[objRef.VarUid] <= 1 && !putFieldNames[v.Member] {
+						chosen = cand
+					}
+				}
+			}
+			if chosen != nil {
+				break
+			}
+		}
+		if chosen == nil {
+			return nil, false
+		}
+		canon[j] = chosen
+	}
+	return canon, true
 }

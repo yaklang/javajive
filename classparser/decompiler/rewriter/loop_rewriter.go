@@ -641,11 +641,11 @@ func newLoopAnalysisCache() *loopAnalysisCache {
 	}
 }
 
-// loopBaseEntry is an immutable topology-only loop body plus whether the
-// protected-retry augmentation can change it.
+// loopBaseEntry is an immutable topology-only loop body plus any candidate
+// nodes whose protected-retry augmentation can change it.
 type loopBaseEntry struct {
-	body      *utils2.Set[*core.Node]
-	protected bool
+	body           *utils2.Set[*core.Node]
+	protectedNodes []*core.Node
 }
 
 // loopCacheSafe reports whether circleElementSet is a pure function of the
@@ -703,10 +703,10 @@ func (s *RewriteManager) loopBody(loop, start *core.Node, excludePreHeader bool)
 	entry, ok := s.loopBases[key]
 	if !ok {
 		body := circleBaseBodyWithDomInto(loop, start, s.DominatorMap, s.currentDominateIndex(), excludePreHeader, &s.loopScratch)
-		entry = loopBaseEntry{body: body, protected: loopBodyHasProtectedRetry(body)}
+		entry = loopBaseEntry{body: body, protectedNodes: collectProtectedRetryNodes(body)}
 		s.loopBases[key] = entry
 	}
-	return augmentCircleBodyIf(entry.body, loop, entry.protected)
+	return augmentCircleBodyWithNodes(entry.body, loop, entry.protectedNodes)
 }
 
 // currentDominateIndex returns the cached child->parent query for the current
@@ -849,17 +849,21 @@ func circleElementSet(circleNode *core.Node, loopStart *core.Node, domTree map[*
 	return circleElementSetInto(circleNode, loopStart, domTree, excludePreHeader, nil)
 }
 
-// loopElementScratch reuses the index map, node slices, and reverse adjacency
-// across one method's loop-body queries. The returned set never aliases scratch
-// storage, so cached bodies stay independent. Only a single RewriteManager uses
-// a scratch instance, and rewriter analysis is sequential.
+// loopElementScratch reuses the index map, node slices, successor buffer, and
+// CSR reverse-adjacency slab across one method's loop-body queries. The returned
+// set never aliases scratch storage, so cached bodies stay independent. Only a
+// single RewriteManager uses a scratch instance, and rewriter analysis is sequential.
 type loopElementScratch struct {
 	index      map[*core.Node]int
 	nodes      []*core.Node
 	incoming   []int
 	discovered []bool
-	reverseAdj [][]int
-	stack      []*core.Node
+	edgeFrom   []int
+	edgeTo     []int
+	revOffsets []int
+	revEdges   []int
+	succBuf    []*core.Node
+	stackIdx   []int
 	bfsQueue   []int
 }
 
@@ -875,8 +879,27 @@ func (s *loopElementScratch) reset() {
 		s.incoming = s.incoming[:0]
 		s.discovered = s.discovered[:0]
 	}
-	s.stack = s.stack[:0]
+	s.edgeFrom = s.edgeFrom[:0]
+	s.edgeTo = s.edgeTo[:0]
+	s.stackIdx = s.stackIdx[:0]
 	s.bfsQueue = s.bfsQueue[:0]
+}
+
+func (s *loopElementScratch) reachabilitySuccessors(node *core.Node) []*core.Node {
+	if node.HideNext == nil && len(node.ExtraHideNext) == 0 {
+		return node.Next
+	}
+	out := append(s.succBuf[:0], node.Next...)
+	if node.HideNext != nil && !slices.Contains(out, node.HideNext) {
+		out = append(out, node.HideNext)
+	}
+	for _, h := range node.ExtraHideNext {
+		if h != nil && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	s.succBuf = out
+	return out
 }
 
 // circleElementSetInto is circleElementSet with optional reused scratch storage.
@@ -901,12 +924,9 @@ func circleBaseBodyWithDomInto(circleNode *core.Node, loopStart *core.Node, domT
 	}
 	sc := scratch
 	sc.reset()
-	// Step 1: collect all nodes reachable from loopStart and build reverse adjacency.
-	// A plain map plus an append-order slice avoids utils.Set's mutex and avoids
-	// materializing/sorting a map-ordered List for every loop.
-	// A single nodeIndex map owns identity; all sets/adjacency are compact
-	// indexed slices. The previous reverseAdj map plus utils.Set added several
-	// map buckets per loop and dominating allocation traffic.
+	// Step 1: collect all nodes reachable from loopStart and record edges once
+	// into flat scratch slices so reverse CSR adjacency requires zero per-node
+	// heap allocations and zero repeat successor materializations.
 	indexOf := func(node *core.Node) int {
 		if index, ok := sc.index[node]; ok {
 			return index
@@ -920,49 +940,48 @@ func circleBaseBodyWithDomInto(circleNode *core.Node, loopStart *core.Node, domT
 	}
 	startIndex := indexOf(loopStart)
 	sc.discovered[startIndex] = true
-	sc.stack = append(sc.stack[:0], loopStart)
-	for len(sc.stack) > 0 {
-		node := sc.stack[len(sc.stack)-1]
-		sc.stack = sc.stack[:len(sc.stack)-1]
-		for _, next := range loopReachabilitySuccessors(node) {
+	sc.stackIdx = append(sc.stackIdx[:0], startIndex)
+	for len(sc.stackIdx) > 0 {
+		u := sc.stackIdx[len(sc.stackIdx)-1]
+		sc.stackIdx = sc.stackIdx[:len(sc.stackIdx)-1]
+		succs := sc.reachabilitySuccessors(sc.nodes[u])
+		for _, next := range succs {
 			nextIndex := indexOf(next)
 			sc.incoming[nextIndex]++
+			sc.edgeFrom = append(sc.edgeFrom, u)
+			sc.edgeTo = append(sc.edgeTo, nextIndex)
 			if !sc.discovered[nextIndex] {
 				sc.discovered[nextIndex] = true
-				sc.stack = append(sc.stack, next)
+				sc.stackIdx = append(sc.stackIdx, nextIndex)
 			}
 		}
 	}
 	n := len(sc.nodes)
-	if cap(sc.reverseAdj) < n {
-		sc.reverseAdj = make([][]int, n)
+	m := len(sc.edgeTo)
+	if cap(sc.revOffsets) < n+1 {
+		sc.revOffsets = make([]int, n+1)
 	} else {
-		sc.reverseAdj = sc.reverseAdj[:n]
-		for i := range sc.reverseAdj {
-			sc.reverseAdj[i] = sc.reverseAdj[i][:0]
-		}
+		sc.revOffsets = sc.revOffsets[:n+1]
 	}
-	reverseAdj := sc.reverseAdj
-	for index, count := range sc.incoming {
-		if count > 0 && cap(reverseAdj[index]) < count {
-			reverseAdj[index] = make([]int, 0, count)
-		}
+	if cap(sc.revEdges) < m {
+		sc.revEdges = make([]int, m)
+	} else {
+		sc.revEdges = sc.revEdges[:m]
 	}
-	for index, node := range sc.nodes {
-		for _, next := range loopReachabilitySuccessors(node) {
-			target := sc.index[next]
-			reverseAdj[target] = append(reverseAdj[target], index)
-		}
+	sc.revOffsets[0] = 0
+	for i := 0; i < n; i++ {
+		sc.revOffsets[i+1] = sc.revOffsets[i] + sc.incoming[i]
+		sc.incoming[i] = sc.revOffsets[i]
 	}
-	// Step 2: find back-edge sources — nodes whose Next includes circleNode. Only the SET of
-	// sources matters: the reverse reachability query below consumes them as seeds, so
-	// discovery order cannot change membership. The previous sortNodesByID(nodes) paid
-	// O(body log body) on every call (96k calls on one 7 KB loop-heavy class) to order a
-	// map-backed result that is never read in order.
-	//
-	// The traversal is index-based and reuses the scratch's visited marks and queue: the
-	// former reverseBFSStopAt allocated a map and queue sized for the whole reverse
-	// adjacency (the entire reachable graph) on every loop body query.
+	for e := 0; e < m; e++ {
+		target := sc.edgeTo[e]
+		pos := sc.incoming[target]
+		sc.revEdges[pos] = sc.edgeFrom[e]
+		sc.incoming[target] = pos + 1
+	}
+
+	// Step 2: find back-edge sources — reachable nodes whose successors include
+	// circleNode, i.e. exactly the reverse-CSR neighbors of circleIndex.
 	visited := sc.discovered
 	for i := range visited {
 		visited[i] = false
@@ -975,16 +994,15 @@ func circleBaseBodyWithDomInto(circleNode *core.Node, loopStart *core.Node, domT
 	// Dominance antisymmetry (Cooper/Harvey/Kennedy; Dragon book 9.6): a node m != h
 	// that strictly dominates the header h lies on every entry path to h, so it is an
 	// enclosing construct or earlier code and can never belong to the body of the loop
-	// headed by h, reducible or not. Seeding the reverse search from such an m (a
-	// pre-header whose own outer loop reaches h again through a `continue OUTER`)
-	// would absorb the enclosing loop header into the inner body and sever the
-	// outer back edge. The dominator chain of h is only materialized when a
-	// predecessor of h is not dominated by h, the sole situation in which a strict
-	// dominator can be a seed; nested natural loops never pay for it.
+	// headed by h, reducible or not.
 	var strictDominatorsOfHeader map[*core.Node]struct{}
+	hasStrictDomFilter := false
 	isStrictDominator := func(candidate *core.Node) bool {
 		if domTree == nil || excludePreHeader || candidate == circleNode {
 			return false
+		}
+		if domIndex != nil {
+			return domIndex.IsDominate(candidate, circleNode)
 		}
 		if strictDominatorsOfHeader == nil {
 			parent := make(map[*core.Node]*core.Node, len(domTree))
@@ -1010,43 +1028,38 @@ func circleBaseBodyWithDomInto(circleNode *core.Node, loopStart *core.Node, domT
 		}
 		return utils.IsDominate(domTree, a, b)
 	}
-	for index, node := range sc.nodes {
-		if index == circleIndex {
-			continue
-		}
-		if !slices.Contains(loopReachabilitySuccessors(node), circleNode) {
-			continue
-		}
-		if excludePreHeader && !dominates(circleNode, node) {
-			// Drop forward pre-header entry edges. The caller only sets excludePreHeader for a
-			// method whose ORIGINAL CFG is reducible (see RewriteManager.LoopRegionReducible), so a
-			// forward, non-dominated predecessor is a genuine pre-header rather than an alternate
-			// entry of an irreducible tangle. Node IDs are allocation order, not bytecode order; a
-			// preceding loop wrapper can have a larger ID than this header without being a back
-			// edge. Require dominance even for synthetic predecessors; otherwise reverse
-			// reachability leaks through the pre-header into an outer loop.
-			continue
-		}
-		if domTree != nil && !excludePreHeader && !dominates(circleNode, node) && isStrictDominator(node) {
-			continue
-		}
-		if !visited[index] {
+	if circleIndexed {
+		for _, index := range sc.revEdges[sc.revOffsets[circleIndex]:sc.revOffsets[circleIndex+1]] {
+			if index == circleIndex || visited[index] {
+				continue
+			}
+			node := sc.nodes[index]
+			if excludePreHeader && !dominates(circleNode, node) {
+				// Drop forward pre-header entry edges on reducible CFGs so reverse
+				// reachability does not leak through the pre-header into an outer loop.
+				continue
+			}
+			if domTree != nil && !excludePreHeader && !dominates(circleNode, node) {
+				hasStrictDomFilter = true
+				if isStrictDominator(node) {
+					continue
+				}
+			}
 			visited[index] = true
 			queue = append(queue, index)
 		}
 	}
 	for head := 0; head < len(queue); head++ {
-		for _, pred := range reverseAdj[queue[head]] {
-			if pred == circleIndex {
+		u := queue[head]
+		for _, pred := range sc.revEdges[sc.revOffsets[u]:sc.revOffsets[u+1]] {
+			if pred == circleIndex || visited[pred] {
 				continue
 			}
-			if strictDominatorsOfHeader != nil && isStrictDominator(sc.nodes[pred]) {
+			if hasStrictDomFilter && isStrictDominator(sc.nodes[pred]) {
 				continue
 			}
-			if !visited[pred] {
-				visited[pred] = true
-				queue = append(queue, pred)
-			}
+			visited[pred] = true
+			queue = append(queue, pred)
 		}
 	}
 	// Publish the closure as the cached set. The queue length is the exact
@@ -1060,13 +1073,49 @@ func circleBaseBodyWithDomInto(circleNode *core.Node, loopStart *core.Node, domT
 	return utils2.NewSetFromMap(result)
 }
 
+func nodeIsProtectedRetryCandidate(n *core.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.HasProtectedRange || n.SharedProtectedHandler || n.ProtectedEnd != nil || len(n.SharedProtectedRanges) != 0 {
+		return true
+	}
+	if middle, ok := n.Statement.(*statements.MiddleStatement); ok && middle != nil && middle.Flag == statements.MiddleTryStart {
+		return true
+	}
+	return false
+}
+
+// collectProtectedRetryNodes extracts the typically 0–2 nodes in body that can
+// participate in protected-retry augmentation, sorted by Node.Id for determinism.
+func collectProtectedRetryNodes(body *utils2.Set[*core.Node]) []*core.Node {
+	if body == nil {
+		return nil
+	}
+	var out []*core.Node
+	body.ForEach(func(n *core.Node) {
+		if nodeIsProtectedRetryCandidate(n) {
+			out = append(out, n)
+		}
+	})
+	for i := 1; i < len(out); i++ {
+		cur := out[i]
+		j := i - 1
+		for j >= 0 && out[j].Id > cur.Id {
+			out[j+1] = out[j]
+			j--
+		}
+		out[j+1] = cur
+	}
+	return out
+}
+
 // loopBodyHasProtectedRetry reports whether any body node can participate in
 // the protected-retry augmentation. The augmentation is a no-op otherwise.
 func loopBodyHasProtectedRetry(body *utils2.Set[*core.Node]) bool {
 	has := false
 	body.ForEachWhile(func(n *core.Node) bool {
-		if n != nil && (n.HasProtectedRange || n.SharedProtectedHandler ||
-			n.ProtectedEnd != nil || len(n.SharedProtectedRanges) != 0) {
+		if nodeIsProtectedRetryCandidate(n) {
 			has = true
 			return false
 		}
@@ -1079,27 +1128,45 @@ func cloneNodeSetWithList(src *utils2.Set[*core.Node]) (*utils2.Set[*core.Node],
 	return src.CloneWithList()
 }
 
-// augmentCircleBody applies the protected-retry paths on a private copy. The
-// base set stays immutable and cacheable; running the augmentation every query
-// preserves its ProtectedEnd side effects.
+// augmentCircleBody applies the protected-retry paths on a private copy when
+// needed. The base set stays immutable and cacheable; running the augmentation
+// every query preserves its ProtectedEnd side effects.
 func augmentCircleBody(base *utils2.Set[*core.Node], circleNode *core.Node) *utils2.Set[*core.Node] {
-	return augmentCircleBodyIf(base, circleNode, loopBodyHasProtectedRetry(base))
+	return augmentCircleBodyWithNodes(base, circleNode, collectProtectedRetryNodes(base))
 }
 
 func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, protected bool) *utils2.Set[*core.Node] {
 	if !protected {
 		return base
 	}
-	finalSet, bodyNodes := cloneNodeSetWithList(base)
+	return augmentCircleBodyWithNodes(base, circleNode, collectProtectedRetryNodes(base))
+}
+
+func augmentCircleBodyWithNodes(base *utils2.Set[*core.Node], circleNode *core.Node, protectedNodes []*core.Node) *utils2.Set[*core.Node] {
+	if len(protectedNodes) == 0 {
+		return base
+	}
+	finalSet := base
+	cloned := false
+	addNode := func(node *core.Node) {
+		if finalSet.Has(node) {
+			return
+		}
+		if !cloned {
+			finalSet = base.Clone()
+			cloned = true
+		}
+		finalSet.Add(node)
+	}
 	// A retry may return to the header only through its catch. The synthetic
 	// try node represents exceptional edges at region entry, so reverse reachability
 	// alone omits the successful protected path. Include that path up to the
 	// exception table's exclusive end; otherwise the first protected store is
 	// mistaken for the loop exit and moved outside the handler.
-	for _, tr := range bodyNodes {
+	for _, tr := range protectedNodes {
 		if closed := protectedRetryClosedRegion(tr, circleNode, finalSet); closed != nil {
 			for _, node := range closed.path {
-				finalSet.Add(node)
+				addNode(node)
 			}
 			if closed.continuation != nil {
 				tr.ProtectedEnd = closed.continuation
@@ -1108,7 +1175,7 @@ func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, pr
 		}
 		if monitorPath := protectedMonitorLoopExitNodes(tr, circleNode, finalSet); len(monitorPath) > 0 {
 			for _, node := range monitorPath {
-				finalSet.Add(node)
+				addNode(node)
 			}
 			continue
 		}
@@ -1130,7 +1197,7 @@ func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, pr
 		if tr.SharedProtectedHandler {
 			if path, boundaries := splitRetryProtectedFrontiers(tr, circleNode); len(boundaries) > 1 {
 				for _, node := range path {
-					finalSet.Add(node)
+					addNode(node)
 				}
 				continue
 			}
@@ -1138,7 +1205,7 @@ func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, pr
 		if path, boundary := protectedRetryBranchPrefix(tr, circleNode); boundary != nil {
 			tr.ProtectedEnd = boundary
 			for _, n := range path {
-				finalSet.Add(n)
+				addNode(n)
 			}
 			continue
 		}
@@ -1183,7 +1250,7 @@ func augmentCircleBodyIf(base *utils2.Set[*core.Node], circleNode *core.Node, pr
 		}
 		if reachedEnd {
 			for _, n := range path {
-				finalSet.Add(n)
+				addNode(n)
 			}
 		}
 	}

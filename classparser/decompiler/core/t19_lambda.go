@@ -402,8 +402,9 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 	var declaredTarget types.JavaType
 	if len(static) >= 3 {
 		if up := inferDeclaredLambdaTarget(d, resultType, static[0], static[2]); up != nil {
-			if inferLambdaTypeFromInstantiated(resultType, static[2]) == nil {
-				declaredTarget = up
+			if inferLambdaTypeFromInstantiated(resultType, static[2]) == nil ||
+				(!d.blockPartialFunctionalTarget && instantiatedSAMErasesGenericArguments(static[2], d.FunctionContext)) {
+				declaredTarget = methodRefReceiverType(d.FunctionContext, up, impl, static[2], len(capturedArgs))
 			} else {
 				refType = up
 			}
@@ -455,7 +456,13 @@ func t19MethodRef(req CallSiteRequest, d *Decompiler, static []values.JavaValue,
 				return out.WriteString("(" + strings.Join(names, ", ") + ") -> " + call)
 			}
 		}
-		return t19WriteMethodRef(funcCtx, out, kind, owner, member, capturedArgs)
+		renderCaptured := capturedArgs
+		if funcCtx != nil && funcCtx.RetainUnprovedSource && len(static) >= 3 && len(capturedArgs) == 1 && capturedArgs[0] != nil {
+			if _, alreadyCast := values.UnpackSoltValue(capturedArgs[0]).(*values.CastExpression); !alreadyCast {
+				renderCaptured = methodRefErasedReceiver(funcCtx, impl, static[2], capturedArgs, req.CallSiteDescriptor)
+			}
+		}
+		return t19WriteMethodRef(funcCtx, out, kind, owner, member, renderCaptured)
 	}, func() types.JavaType {
 		return refType
 	}, refReplace)

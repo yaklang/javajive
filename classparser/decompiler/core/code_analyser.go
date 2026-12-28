@@ -2755,6 +2755,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				scope := getVarScope(validSource)
 				preSim := NewStackSimulation(validSource.StackEntry, scope.VarTable, scope.VarId)
 				preSim.Pop()
+				if d.FunctionContext != nil && d.FunctionContext.RetainUnprovedSource && len(validSources) == len(code.Source) && len(validSources) >= 2 {
+					preSim.stackEntry = d.canonicalizeSpilledStackPrefix(code, validSources, preSim.stackEntry)
+				}
 				runtimeStackSimulation = NewStackSimulation(preSim.stackEntry, preferConcreteMergeVars(scope.VarTable, validSources), scope.VarId)
 				// Seed the merge slot with a concrete arm value as a conservative fallback. The
 				// ternary reconstruction below will replace it when it can prove the full value tree;
@@ -3509,6 +3512,13 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		}
 		if d.lowerEffectfulStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge]) {
 			loweredStackPhis[merge] = true
+			continue
+		}
+		if mergeHasBackwardBranchIfNode(mergeToIfNode[merge]) {
+			if d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) ||
+				d.lowerForcedAcyclicStackPhi(merge, ternaryExpMergeNodeSlot[merge]) {
+				loweredStackPhis[merge] = true
+			}
 		}
 	}
 	for _, code := range ternaryExpMergeNode {
@@ -4468,13 +4478,13 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 						attr[0]++
 						d.delRefUserAttr[v.VarUid] = attr
 					}
-					if val, ok := val.(*values.JavaRef); ok && val != nil {
-						assignNode := refToNewExpressionAssignNode[val.Id]
+					if refVal, ok := val.(*values.JavaRef); ok && refVal != nil {
+						assignNode := refToNewExpressionAssignNode[refVal.Id]
 						if assignNode != nil {
 							assignSt := assignNode.Statement
 							assignNode.IsDel = true
 
-							users := d.varUserMap.GetMust(val)
+							users := d.varUserMap.GetMust(refVal)
 							for _, user := range users {
 								if user == nil {
 									continue
@@ -4482,6 +4492,18 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 								user.CurrentOpcode = opcode
 							}
 							appendNode(statements.NewSourceAssignmentForward(assignSt.(*statements.AssignStatement)))
+						}
+					} else if directNew, ok := val.(*values.NewExpression); ok && directNew != nil &&
+						d.stackLifetimeCopies[directNew] == nil && d.stackLifetimeCopies[funcCallValue.Object] == nil {
+						stillOnStack := false
+						for item := opcode.StackEntry; item != nil && item.parent != nil; item = item.parent {
+							if UnpackSoltValue(item.value) == directNew || GetRealValue(item.value) == directNew {
+								stillOnStack = true
+								break
+							}
+						}
+						if !stillOnStack {
+							appendNode(statements.NewExpressionStatement(directNew))
 						}
 					}
 				} else {

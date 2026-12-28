@@ -999,6 +999,33 @@ func ParseMethodSignatureWithThrows(sig string) ([]JavaType, JavaType, []JavaTyp
 	return params, retType, throws
 }
 
+// qualifyShadowedFormalBound qualifies a rendered class/interface bound with its
+// package FQN when its simple head name collides with a formal type parameter
+// declared in the same `<...>` section (for example a formal literally named
+// `Object` shadowing `extends Object`, which javac otherwise rejects with
+// "cyclic inheritance involving Object").
+func qualifyShadowedFormalBound(boundType JavaType, rendered string, declaredFormals map[string]bool) string {
+	if len(declaredFormals) == 0 || boundType == nil || rendered == "" {
+		return rendered
+	}
+	raw, known := RawClassFQN(boundType)
+	if !known || !strings.Contains(raw, ".") {
+		return rendered
+	}
+	dot := strings.LastIndexByte(raw, '.')
+	simple := raw[dot+1:]
+	if !declaredFormals[simple] {
+		return rendered
+	}
+	if rendered == simple {
+		return raw
+	}
+	if strings.HasPrefix(rendered, simple+"<") {
+		return raw + rendered[len(simple):]
+	}
+	return rendered
+}
+
 // ParseClassSignature renders a class's formal type parameters and bounds. Using the active
 // context records imports for reference types mentioned in the bounds.
 func ParseClassSignature(sig string, funcCtx *class_context.ClassContext) string {
@@ -1008,6 +1035,13 @@ func ParseClassSignature(sig string, funcCtx *class_context.ClassContext) string
 	boundCtx := funcCtx
 	if boundCtx == nil {
 		boundCtx = &class_context.ClassContext{}
+	}
+	var declaredFormals map[string]bool
+	if names := ClassFormalTypeParamNames(sig); len(names) > 0 {
+		declaredFormals = make(map[string]bool, len(names))
+		for _, n := range names {
+			declaredFormals[n] = true
+		}
 	}
 	rest := sig[1:]
 	var params []string
@@ -1031,7 +1065,8 @@ func ParseClassSignature(sig string, funcCtx *class_context.ClassContext) string
 				return ""
 			}
 			rest = remaining
-			bounds = append(bounds, boundType.String(boundCtx))
+			rendered := qualifyShadowedFormalBound(boundType, boundType.String(boundCtx), declaredFormals)
+			bounds = append(bounds, rendered)
 		}
 		if len(bounds) > 0 {
 			params = append(params, fmt.Sprintf("%s extends %s", typeParamName, strings.Join(bounds, " & ")))
@@ -1535,6 +1570,13 @@ func parseFormalTypeParams(sig string, funcCtx *class_context.ClassContext) stri
 	if funcCtx == nil {
 		funcCtx = &class_context.ClassContext{}
 	}
+	var declaredFormals map[string]bool
+	if names := ClassFormalTypeParamNames(sig); len(names) > 0 {
+		declaredFormals = make(map[string]bool, len(names))
+		for _, n := range names {
+			declaredFormals[n] = true
+		}
+	}
 	rest := sig[1:]
 	var params []string
 	for len(rest) > 0 && rest[0] != '>' {
@@ -1556,7 +1598,7 @@ func parseFormalTypeParams(sig string, funcCtx *class_context.ClassContext) stri
 				return ""
 			}
 			rest = remaining
-			rendered := boundType.String(funcCtx)
+			rendered := qualifyShadowedFormalBound(boundType, boundType.String(funcCtx), declaredFormals)
 			raw, known := RawClassFQN(boundType)
 			soleObject = len(bounds) == 0 && known && raw == "java.lang.Object"
 			bounds = append(bounds, rendered)
