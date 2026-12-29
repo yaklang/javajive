@@ -84,7 +84,7 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 		object := cf
 		if anon {
 			raw, known := z.enumSiblingResolver()(owner)
-			if !known {
+			if !known || (!independent && len(raw) > jarArchiveClassMaxEntryBytes) {
 				return
 			}
 			var e error
@@ -99,6 +99,8 @@ func (z *JarFS) nativeAnonymousSourceTransaction(cf *ClassObject, independent bo
 			if e != nil || object.GetClassName() != owner {
 				return
 			}
+		} else if !independent && object.rawByteLen > jarArchiveClassMaxEntryBytes {
+			return
 		}
 		d := z.nativeMemberReader(object)
 		d.foldSiblingResolver = z.enumSiblingResolver()

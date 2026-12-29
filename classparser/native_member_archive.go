@@ -433,6 +433,8 @@ func (z *JarFS) nativeMemberLocalPlan(obj *ClassObject, owner string) *nativeMem
 		if !valid || root == nil || root.GetClassName() != owner {
 			return nil
 		}
+	} else if root.rawByteLen > jarArchiveClassMaxEntryBytes {
+		return nil
 	}
 	return z.prepareNativeMemberFamilyUnpublished(root)
 }

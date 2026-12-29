@@ -5510,14 +5510,7 @@ func jdkKnownSameArityOverload(className, method string) bool {
 }
 
 func siblingKeysHaveSameArityOverload(name, descriptor string, methodSigs map[string]string) bool {
-	if name == "" || descriptor == "" || methodSigs == nil {
-		return false
-	}
-	keys := make(map[string]bool, len(methodSigs))
-	for k := range methodSigs {
-		keys[k] = true
-	}
-	return class_context.NameHasSameArityOverload(name, descriptor, keys)
+	return class_context.NameHasSameArityOverloadMap(name, descriptor, methodSigs)
 }
 
 // siblingHierarchyProof requires every ancestor table. Seeing one class is not

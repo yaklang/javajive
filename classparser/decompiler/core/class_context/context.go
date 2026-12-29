@@ -531,13 +531,20 @@ func (f *ClassContext) PoolHasSameArityOverload(qualified, descriptor string) bo
 // NameHasSameArityOverload reports whether `keys` contain a different
 // same-arity descriptor for `name` than `descriptor`.
 func NameHasSameArityOverload(name, descriptor string, keys map[string]bool) bool {
+	return NameHasSameArityOverloadMap(name, descriptor, keys)
+}
+
+// NameHasSameArityOverloadMap reports whether `keys` contain a different
+// same-arity descriptor for `name` than `descriptor`, scanning any string-keyed
+// map directly without cloning keys into an intermediate map[string]bool.
+func NameHasSameArityOverloadMap[V any](name, descriptor string, keys map[string]V) bool {
 	if name == "" || descriptor == "" || keys == nil {
 		return false
 	}
 	return nameHasSameArityOverload(name, descriptor, keys)
 }
 
-func nameHasSameArityOverload(name, descriptor string, keys map[string]bool) bool {
+func nameHasSameArityOverload[V any](name, descriptor string, keys map[string]V) bool {
 	argc := descriptorArgc(descriptor)
 	for k := range keys {
 		if len(k) <= len(name) || k[:len(name)] != name {

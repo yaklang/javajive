@@ -31,6 +31,7 @@ type ClassObject struct {
 	Fields              []*MemberInfo
 	Methods             []*MemberInfo
 	Attributes          []AttributeInfo
+	rawByteLen          int
 }
 
 func NewClassObject() *ClassObject {
@@ -338,6 +339,9 @@ func parseWithMetadataLayout(reader *ClassReader, offsets map[*MemberInfo]int, l
 		return nil, err
 	}
 	if obj != nil {
+		if reader != nil {
+			obj.rawByteLen = len(reader.orig)
+		}
 		if err := obj.CheckUtf8UseSites(); err != nil {
 			return nil, err
 		}

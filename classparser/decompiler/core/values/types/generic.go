@@ -1965,11 +1965,7 @@ func resolveParamWalk(funcCtx *class_context.ClassContext, provider ClassSigProv
 		msig := methodSigs[class_context.MethodSigKey(method, argc)]
 		competingHere := false
 		if msig != "" && descriptor != "" {
-			keys := make(map[string]bool, len(methodSigs))
-			for key := range methodSigs {
-				keys[key] = true
-			}
-			competingHere = class_context.NameHasSameArityOverload(method, descriptor, keys)
+			competingHere = class_context.NameHasSameArityOverloadMap(method, descriptor, methodSigs)
 		}
 		if msig != "" && !competingHere {
 			if len(lexical) > 0 && !lexicalMethodDescriptorMatches(funcCtx, provider, internal, msig, descriptor) {
@@ -2230,11 +2226,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 		msig := methodSigs[class_context.MethodSigKey(method, argc)]
 		competingHere := false
 		if msig != "" && descriptor != "" {
-			keys := make(map[string]bool, len(methodSigs))
-			for key := range methodSigs {
-				keys[key] = true
-			}
-			competingHere = class_context.NameHasSameArityOverload(method, descriptor, keys)
+			competingHere = class_context.NameHasSameArityOverloadMap(method, descriptor, methodSigs)
 		}
 		if msig != "" && !competingHere {
 			if !calleeSignatureVariablesBound(msig, sigma) {
