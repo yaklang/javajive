@@ -306,6 +306,14 @@ func (d *Decompiler) tryInlineJSR(ops []*OpCode) bool {
 		return job, true
 	}
 	jsrFirstNew := map[uint16]*OpCode{} // original jsr offset -> first opcode emitted in its place
+	type jsrSiteRange struct {
+		jsrOff uint16
+		retOff uint16
+		subLo  uint16
+		subHi  uint16
+		first  *OpCode
+	}
+	var jsrSites []jsrSiteRange
 	// excJobs: try/catch entries nested inside a finally, to be re-emitted (one per inline site)
 	// with PCs mapped through the call site's cloneMap once final offsets are assigned.
 	type excCloneJob struct {
@@ -396,6 +404,13 @@ func (d *Decompiler) tryInlineJSR(ops []*OpCode) bool {
 				firstEmitted = tail
 			}
 			jsrFirstNew[op.CurrentOffset] = firstEmitted
+			jsrSites = append(jsrSites, jsrSiteRange{
+				jsrOff: op.CurrentOffset,
+				retOff: returnSite.CurrentOffset,
+				subLo:  ops[sub.entryIdx].CurrentOffset,
+				subHi:  ops[sub.retIdx].CurrentOffset,
+				first:  firstEmitted,
+			})
 
 			// Record branch fixups for cloned body branches: internal targets map through
 			// cloneMap; exits to outside code keep the original (survivor) pointer.
@@ -626,11 +641,35 @@ func (d *Decompiler) tryInlineJSR(ops []*OpCode) bool {
 	newExc := make([]*ExceptionTableEntry, 0, len(d.ExceptionTable))
 	for _, e := range outsideExc {
 		s, ok1 := mapPc(e.StartPc, false)
-		en, ok2 := mapPc(e.EndPc, true)
+		var en uint16
+		var ok2 bool
+		// Pre-Java-6 javac emits catch-any intervals ending right after `jsr <finally>`
+		// (e.g. `[tryStart, jsr+3) -> catchAny` and `[catchAnyAstore, jsr+3) -> catchAnyAstore`).
+		// On the JVM, `jsr` itself cannot throw and the subroutine `[subLo, subHi]` executed
+		// outside `[StartPc, EndPc)`, so the post-inline exclusive end must stop before
+		// the inlined finally body rather than wrapping the inlined finally body in its own handler.
+		for _, site := range jsrSites {
+			if e.EndPc == site.retOff && e.StartPc <= site.jsrOff && !(site.subLo >= e.StartPc && site.subHi < e.EndPc) {
+				en, ok2 = site.first.CurrentOffset, true
+				break
+			}
+		}
+		if !ok2 {
+			en, ok2 = mapPc(e.EndPc, true)
+		}
 		h, ok3 := mapPc(e.HandlerPc, false)
 		if !ok1 || !ok2 || !ok3 {
 			bail("exception PC unmappable")
 			return false // unmappable PC: abandon the rewrite (d.opCodes not yet reassigned)
+		}
+		if s >= en {
+			continue
+		}
+		if s == h && e.CatchType == 0 {
+			if idx, ok := offsetToIndex[s]; ok && idx >= 0 && idx < len(newOps) &&
+				isAstore(newOps[idx].Instr.OpCode) && s+uint16(opByteLen(newOps[idx])) == en {
+				continue
+			}
 		}
 		newExc = append(newExc, &ExceptionTableEntry{StartPc: s, EndPc: en, HandlerPc: h, CatchType: e.CatchType})
 	}

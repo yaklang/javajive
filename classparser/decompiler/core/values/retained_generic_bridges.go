@@ -264,8 +264,8 @@ func (f *FunctionCallExpression) retainedBoundedZeroArgFactoryRawBridge(i int, a
 		fOwner := strings.ReplaceAll(f.ClassName, ".", "/")
 		var fSig string
 		if f.FunctionName == "<init>" {
-			if _, methods, known := invocationSignatureEvidence(funcCtx, fOwner); known {
-				fSig = methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+			if _, sig, declared, known := invocationMethodSignatureEvidence(funcCtx, fOwner, f.FunctionName, f.Descriptor); known && declared {
+				fSig = sig
 			}
 			if fSig == "" && funcCtx.SiblingCtorSig != nil {
 				fSig, _ = funcCtx.SiblingCtorSig(fOwner, len(f.Arguments))
@@ -415,9 +415,9 @@ func (f *FunctionCallExpression) retainedErasedObjectArgReceiverRawCast(funcCtx 
 		}
 		return ""
 	}
-	inst, _, methodFormals := types.ResolveInstantiatedSignatureExact(
+	inst, _, methodFormals := types.ResolveInstantiatedSignatureExactLookup(
 		funcCtx,
-		func(n string) (string, map[string]string, bool) { return invocationSignatureEvidence(funcCtx, n) },
+		invocationMethodSigLookup(funcCtx, f.FunctionName, f.Descriptor, len(ps)),
 		raw, recvArgs, f.FunctionName, f.Descriptor, len(ps),
 	)
 	if len(inst) != len(ps) || len(methodFormals) != 0 {
@@ -948,13 +948,11 @@ func (f *FunctionCallExpression) retainedBoundedMethodTypeVarArgCast(i int, arg 
 	if recvRaw == "" {
 		return ""
 	}
-	provider := func(name string) (string, map[string]string, bool) {
-		return invocationSignatureEvidence(funcCtx, name)
-	}
 	var declSig string
 	var declSigma map[string]types.JavaType
-	_, _, methodFormals := types.ResolveInstantiatedSignatureWithDeclaration(
-		funcCtx, provider, recvRaw, recvArgs, f.FunctionName, f.Descriptor, len(f.Arguments),
+	_, _, methodFormals := types.ResolveInstantiatedSignatureWithDeclarationLookup(
+		funcCtx, invocationMethodSigLookup(funcCtx, f.FunctionName, f.Descriptor, len(f.Arguments)),
+		recvRaw, recvArgs, f.FunctionName, f.Descriptor, len(f.Arguments),
 		func(sig string, sigma map[string]types.JavaType) {
 			declSig = sig
 			declSigma = sigma

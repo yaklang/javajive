@@ -472,8 +472,11 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 			last.AddNext(next)
 		}
 	}
-	if declaration == nil && len(tail) == 0 {
-		retargetProtectedTryBoundary(manager.TryNodes, node, tryNode)
+	if declaration == nil {
+		rememberForwardTryEntry(manager, node, tryNode)
+		if len(tail) == 0 {
+			retargetProtectedTryBoundary(manager.TryNodes, node, tryNode)
+		}
 	}
 	return finishForwardRegion(manager, node, regionStart)
 }

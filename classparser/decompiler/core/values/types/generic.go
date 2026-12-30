@@ -2125,12 +2125,43 @@ func resolveReturnWalk(funcCtx *class_context.ClassContext, provider ClassSigPro
 // callee declares no recoverable generic Signature for (method, argc) anywhere in the hierarchy. A
 // walk that reaches a stable JDK declaration can return a PARTIAL parameter slice from the bounded
 // JDK table while leaving the return nil; no return type is invented at that external boundary.
+// MethodSigLookup resolves one target method's signature metadata on internalName
+// without requiring callers to materialize a map over every method of internalName.
+// When needMethods is false, only classSig and ok are inspected.
+type MethodSigLookup func(internalName string, needMethods bool) (classSig, exactSig string, exactDeclared bool, aritySig string, competingSameArity, ok bool)
+
+func methodSigLookupFromClassProvider(provider ClassSigProvider, method, descriptor string, argc int) MethodSigLookup {
+	var descKey string
+	if descriptor != "" {
+		descKey = class_context.MethodDescKey(method, descriptor)
+	}
+	arityKey := class_context.MethodSigKey(method, argc)
+	return func(internal string, needMethods bool) (string, string, bool, string, bool, bool) {
+		classSig, methodSigs, ok := provider(internal)
+		if !ok || !needMethods || methodSigs == nil {
+			return classSig, "", false, "", false, ok
+		}
+		if descriptor != "" {
+			if msig, declared := methodSigs[descKey]; declared {
+				return classSig, msig, true, "", false, true
+			}
+		}
+		aritySig := methodSigs[arityKey]
+		competing := false
+		if aritySig != "" && descriptor != "" {
+			competing = class_context.NameHasSameArityOverloadMap(method, descriptor, methodSigs)
+		}
+		return classSig, "", false, aritySig, competing, true
+	}
+}
+
 func ResolveInstantiatedSignature(funcCtx *class_context.ClassContext, provider ClassSigProvider, recvRaw string, recvArgs []JavaType, method string, argc int) ([]JavaType, JavaType) {
 	if funcCtx == nil || provider == nil || recvRaw == "" || method == "" {
 		return nil, nil
 	}
 	visited := map[string]bool{}
-	params, ret, _ := resolveSignatureWalk(funcCtx, provider, dotToInternal(recvRaw), recvArgs, method, "", argc, visited, nil)
+	lookup := methodSigLookupFromClassProvider(provider, method, "", argc)
+	params, ret, _ := resolveSignatureWalkLookup(funcCtx, lookup, dotToInternal(recvRaw), recvArgs, method, "", argc, visited, nil)
 	return params, ret
 }
 
@@ -2145,25 +2176,41 @@ func ResolveInstantiatedSignatureExact(funcCtx *class_context.ClassContext, prov
 	return ResolveInstantiatedSignatureWithDeclaration(funcCtx, provider, recvRaw, recvArgs, method, descriptor, argc, nil)
 }
 
+// ResolveInstantiatedSignatureExactLookup is the zero-map-allocation counterpart
+// of ResolveInstantiatedSignatureExact using MethodSigLookup directly.
+func ResolveInstantiatedSignatureExactLookup(funcCtx *class_context.ClassContext, lookup MethodSigLookup, recvRaw string, recvArgs []JavaType, method, descriptor string, argc int) (params []JavaType, ret JavaType, methodFormals []string) {
+	return ResolveInstantiatedSignatureWithDeclarationLookup(funcCtx, lookup, recvRaw, recvArgs, method, descriptor, argc, nil)
+}
+
 // ResolveInstantiatedSignatureWithDeclaration also reports the selected method
 // Signature and the receiver substitutions in that declaration's scope.
 func ResolveInstantiatedSignatureWithDeclaration(funcCtx *class_context.ClassContext, provider ClassSigProvider, recvRaw string, recvArgs []JavaType, method, descriptor string, argc int, declaration func(string, map[string]JavaType)) ([]JavaType, JavaType, []string) {
 	if funcCtx == nil || provider == nil || recvRaw == "" || method == "" || descriptor == "" {
 		return nil, nil, nil
 	}
-	visited := map[string]bool{}
-	return resolveSignatureWalk(funcCtx, provider, dotToInternal(recvRaw), recvArgs, method, descriptor, argc, visited, declaration)
+	lookup := methodSigLookupFromClassProvider(provider, method, descriptor, argc)
+	return ResolveInstantiatedSignatureWithDeclarationLookup(funcCtx, lookup, recvRaw, recvArgs, method, descriptor, argc, declaration)
 }
 
-// resolveSignatureWalk performs the depth-first hierarchy walk for ResolveInstantiatedSignature, binding
+// ResolveInstantiatedSignatureWithDeclarationLookup resolves the instantiated
+// signature using MethodSigLookup without building per-class method maps.
+func ResolveInstantiatedSignatureWithDeclarationLookup(funcCtx *class_context.ClassContext, lookup MethodSigLookup, recvRaw string, recvArgs []JavaType, method, descriptor string, argc int, declaration func(string, map[string]JavaType)) ([]JavaType, JavaType, []string) {
+	if funcCtx == nil || lookup == nil || recvRaw == "" || method == "" || descriptor == "" {
+		return nil, nil, nil
+	}
+	visited := map[string]bool{}
+	return resolveSignatureWalkLookup(funcCtx, lookup, dotToInternal(recvRaw), recvArgs, method, descriptor, argc, visited, declaration)
+}
+
+// resolveSignatureWalkLookup performs the depth-first hierarchy walk for ResolveInstantiatedSignature, binding
 // both the callee's PARAMETER types and RETURN type. sigma maps the current node's formal
 // type-parameter names to their actual arguments (in call-site-denotable terms), recomposed per edge.
-func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSigProvider, internal string, args []JavaType, method, descriptor string, argc int, visited map[string]bool, declaration func(string, map[string]JavaType)) ([]JavaType, JavaType, []string) {
+func resolveSignatureWalkLookup(funcCtx *class_context.ClassContext, lookup MethodSigLookup, internal string, args []JavaType, method, descriptor string, argc int, visited map[string]bool, declaration func(string, map[string]JavaType)) ([]JavaType, JavaType, []string) {
 	if internal == "" || visited[internal] {
 		return nil, nil, nil
 	}
 	visited[internal] = true
-	classSig, methodSigs, ok := provider(internal)
+	classSig, exactSig, exactDeclared, aritySig, competingHere, ok := lookup(internal, true)
 	if !ok {
 		// The jar hierarchy may terminate at Map<K,V>/ConcurrentMap<K,V>. The
 		// composed args remain authoritative even though the JDK class bytes are
@@ -2191,62 +2238,53 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 			sigma[formals[i]] = args[i]
 		}
 	}
-	if methodSigs != nil {
-		// Prefer the exact declaration. An empty descriptor-keyed entry means
-		// this class declares the selected overload without a Signature; that
-		// declaration is authoritative and the walk must not borrow an
-		// ancestor's unrelated generic method.
-		if descriptor != "" {
-			if msig, declared := methodSigs[class_context.MethodDescKey(method, descriptor)]; declared {
-				if len(formals) > 0 && len(args) != len(formals) {
-					return nil, nil, nil
-				}
-				if msig == "" {
-					return resolveSourceBridgeSignature(funcCtx, provider, internal, classSig, sigma, method, descriptor, argc, visited)
-				}
-				if !calleeSignatureVariablesBound(msig, sigma) {
-					return nil, nil, nil
-				}
-				if _, params, ret := ParseMethodSignatureFull(msig, funcCtx); ret != nil {
-					// Method formals shadow same-spelled class formals. Never
-					// bind a callee's independent <T> to the receiver's class T.
-					methodSigma := methodDeclarationSubstitution(msig, sigma)
-					if declaration != nil {
-						declaration(msig, methodSigma)
-					}
-					subParams := make([]JavaType, len(params))
-					for i, p := range params {
-						subParams[i] = SubstituteTypeVars(p, methodSigma)
-					}
-					return subParams, SubstituteTypeVars(ret, methodSigma), MethodFormalTypeParamNames(msig)
-				}
-				return nil, nil, nil
-			}
-		}
-		msig := methodSigs[class_context.MethodSigKey(method, argc)]
-		competingHere := false
-		if msig != "" && descriptor != "" {
-			competingHere = class_context.NameHasSameArityOverloadMap(method, descriptor, methodSigs)
-		}
-		if msig != "" && !competingHere {
-			if !calleeSignatureVariablesBound(msig, sigma) {
-				return nil, nil, nil
-			}
-			if _, params, ret := ParseMethodSignatureFull(msig, funcCtx); ret != nil {
-				// Method formals shadow same-spelled class formals. Never
-				// bind a callee's independent <T> to the receiver's class T.
-				methodSigma := methodDeclarationSubstitution(msig, sigma)
-				if declaration != nil {
-					declaration(msig, methodSigma)
-				}
-				subParams := make([]JavaType, len(params))
-				for i, p := range params {
-					subParams[i] = SubstituteTypeVars(p, methodSigma)
-				}
-				return subParams, SubstituteTypeVars(ret, methodSigma), MethodFormalTypeParamNames(msig)
-			}
+	// Prefer the exact declaration. An empty descriptor-keyed entry means
+	// this class declares the selected overload without a Signature; that
+	// declaration is authoritative and the walk must not borrow an
+	// ancestor's unrelated generic method.
+	if descriptor != "" && exactDeclared {
+		if len(formals) > 0 && len(args) != len(formals) {
 			return nil, nil, nil
 		}
+		if exactSig == "" {
+			return resolveSourceBridgeSignatureLookup(funcCtx, lookup, internal, classSig, sigma, method, descriptor, argc, visited)
+		}
+		if !calleeSignatureVariablesBound(exactSig, sigma) {
+			return nil, nil, nil
+		}
+		if _, params, ret := ParseMethodSignatureFull(exactSig, funcCtx); ret != nil {
+			// Method formals shadow same-spelled class formals. Never
+			// bind a callee's independent <T> to the receiver's class T.
+			methodSigma := methodDeclarationSubstitution(exactSig, sigma)
+			if declaration != nil {
+				declaration(exactSig, methodSigma)
+			}
+			subParams := make([]JavaType, len(params))
+			for i, p := range params {
+				subParams[i] = SubstituteTypeVars(p, methodSigma)
+			}
+			return subParams, SubstituteTypeVars(ret, methodSigma), MethodFormalTypeParamNames(exactSig)
+		}
+		return nil, nil, nil
+	}
+	if aritySig != "" && !competingHere {
+		if !calleeSignatureVariablesBound(aritySig, sigma) {
+			return nil, nil, nil
+		}
+		if _, params, ret := ParseMethodSignatureFull(aritySig, funcCtx); ret != nil {
+			// Method formals shadow same-spelled class formals. Never
+			// bind a callee's independent <T> to the receiver's class T.
+			methodSigma := methodDeclarationSubstitution(aritySig, sigma)
+			if declaration != nil {
+				declaration(aritySig, methodSigma)
+			}
+			subParams := make([]JavaType, len(params))
+			for i, p := range params {
+				subParams[i] = SubstituteTypeVars(p, methodSigma)
+			}
+			return subParams, SubstituteTypeVars(ret, methodSigma), MethodFormalTypeParamNames(aritySig)
+		}
+		return nil, nil, nil
 	}
 	sup, ifaces := ParseClassSignatureSupers(classSig)
 	supers := make([]JavaType, 0, len(ifaces)+1)
@@ -2258,9 +2296,9 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 		pt, isPT := st.RawType().(*JavaParameterizedType)
 		if !isPT || pt.RawClassName == "" {
 			raw, known := RawClassFQN(st)
-			parentSig, _, available := provider(dotToInternal(raw))
+			parentSig, _, _, _, _, available := lookup(dotToInternal(raw), false)
 			if known && available && !HasClassFormalTypeParams(parentSig) {
-				if ps, r, fs := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(ps) > 0 || r != nil {
+				if ps, r, fs := resolveSignatureWalkLookup(funcCtx, lookup, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(ps) > 0 || r != nil {
 					return ps, r, fs
 				}
 			}
@@ -2270,7 +2308,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 		for i, ta := range pt.TypeArgs {
 			childArgs[i] = SubstituteTypeVars(ta, sigma)
 		}
-		if params, ret, methodFormals := resolveSignatureWalk(funcCtx, provider, dotToInternal(pt.RawClassName), childArgs, method, descriptor, argc, visited, declaration); len(params) > 0 || ret != nil {
+		if params, ret, methodFormals := resolveSignatureWalkLookup(funcCtx, lookup, dotToInternal(pt.RawClassName), childArgs, method, descriptor, argc, visited, declaration); len(params) > 0 || ret != nil {
 			return params, ret, methodFormals
 		}
 	}
@@ -2279,7 +2317,7 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 	if classSig == "" && funcCtx.SiblingSuperTypes != nil {
 		if rawSupers, found := funcCtx.SiblingSuperTypes(internal); found {
 			for _, raw := range rawSupers {
-				if params, ret, methodFormals := resolveSignatureWalk(funcCtx, provider, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(params) > 0 || ret != nil {
+				if params, ret, methodFormals := resolveSignatureWalkLookup(funcCtx, lookup, dotToInternal(raw), nil, method, descriptor, argc, visited, declaration); len(params) > 0 || ret != nil {
 					return params, ret, methodFormals
 				}
 			}
@@ -2288,12 +2326,16 @@ func resolveSignatureWalk(funcCtx *class_context.ClassContext, provider ClassSig
 	return nil, nil, nil
 }
 
+func resolveSourceBridgeSignature(ctx *class_context.ClassContext, provider ClassSigProvider, owner, classSig string, sigma map[string]JavaType, method, descriptor string, argc int, visited map[string]bool) ([]JavaType, JavaType, []string) {
+	return resolveSourceBridgeSignatureLookup(ctx, methodSigLookupFromClassProvider(provider, method, descriptor, argc), owner, classSig, sigma, method, descriptor, argc, visited)
+}
+
 // The empty exact entry still blocks ordinary inheritance. A separately
 // witnessed omitted bridge can expose its direct parent's source declaration;
 // compose that exact superclass edge rather than searching sibling interfaces
 // or falling back to an arity-only overload. The callback certifies the exact
 // argument loads and invokespecial/return protocol; no runtime cast is added.
-func resolveSourceBridgeSignature(ctx *class_context.ClassContext, provider ClassSigProvider, owner, classSig string, sigma map[string]JavaType, method, descriptor string, argc int, visited map[string]bool) ([]JavaType, JavaType, []string) {
+func resolveSourceBridgeSignatureLookup(ctx *class_context.ClassContext, lookup MethodSigLookup, owner, classSig string, sigma map[string]JavaType, method, descriptor string, argc int, visited map[string]bool) ([]JavaType, JavaType, []string) {
 	if ctx.SourceBridgeTarget == nil || len(sigma) != len(ClassFormalTypeParamNames(classSig)) {
 		return nil, nil, nil
 	}
@@ -2323,12 +2365,12 @@ func resolveSourceBridgeSignature(ctx *class_context.ClassContext, provider Clas
 			args[i] = SubstituteTypeVars(t, sigma)
 		}
 	} else {
-		parent, _, ok := provider(target)
+		parent, _, _, _, _, ok := lookup(target, false)
 		if !ok || HasClassFormalTypeParams(parent) {
 			return nil, nil, nil
 		}
 	}
-	params, result, formals := resolveSignatureWalk(ctx, provider, target, args, method, descriptor, argc, visited, nil)
+	params, result, formals := resolveSignatureWalkLookup(ctx, lookup, target, args, method, descriptor, argc, visited, nil)
 	if len(params) != argc || len(formals) != 0 {
 		return nil, nil, nil
 	}

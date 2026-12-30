@@ -26,27 +26,24 @@ func DefaultFactory(reader *JavaByteCodeReader, opcode *OpCode) error {
 	return err
 }
 func OperationFactoryLookupSwitch(reader *JavaByteCodeReader, opcode *OpCode) error {
-	opcode.Data = make([]byte, opcode.Instr.Length)
+	if opcode.Instr.Length > 0 {
+		opcode.Data = make([]byte, opcode.Instr.Length)
+	}
+	var scratch [12]byte
 	var startOffset uint16
 	if overflow := (opcode.CurrentOffset + 1) % 4; overflow != 0 {
 		startOffset = 4 - overflow
 	}
-	_, err := reader.Read(make([]byte, startOffset))
-	if err != nil {
+	if startOffset > 0 {
+		if _, err := reader.Read(scratch[:startOffset]); err != nil {
+			return err
+		}
+	}
+	if _, err := reader.Read(scratch[:8]); err != nil {
 		return err
 	}
-	var defaultValue = make([]byte, 4)
-	var pairsValue = make([]byte, 4)
-	_, err = reader.Read(defaultValue)
-	if err != nil {
-		return err
-	}
-	_, err = reader.Read(pairsValue)
-	if err != nil {
-		return err
-	}
-	defaultTargetPos := Convert4bytesToInt(defaultValue)
-	pairN := int32(Convert4bytesToInt(pairsValue))
+	defaultTargetPos := Convert4bytesToInt(scratch[:4])
+	pairN := int32(Convert4bytesToInt(scratch[4:8]))
 	if pairN < 0 || int64(pairN)*8 > int64(reader.reader.Len()) {
 		return fmt.Errorf("invalid lookupswitch pair count %d at PC %d", pairN, opcode.CurrentOffset)
 	}
@@ -54,22 +51,15 @@ func OperationFactoryLookupSwitch(reader *JavaByteCodeReader, opcode *OpCode) er
 	opcode.SwitchJmpCase = omap.NewEmptyOrderedMap[int, int32]()
 	opcode.SwitchJmpCase1 = omap.NewEmptyOrderedMap[int, int]()
 	for i := 0; i < int(pairN); i++ {
-		val := make([]byte, 4)
-		_, err = reader.Read(val)
-		if err != nil {
+		if _, err := reader.Read(scratch[:8]); err != nil {
 			return err
 		}
-		target := make([]byte, 4)
-		_, err = reader.Read(target)
-		if err != nil {
-			return err
-		}
-		targetPos := Convert4bytesToInt(target)
+		targetPos := Convert4bytesToInt(scratch[4:8])
 
 		// The lookupswitch match key is a signed 32-bit int (JVMS 6.5 lookupswitch); reading it as
 		// uint32 turns negative labels like -5 into 4294967291, which renders as `case 4294967291`
 		// and breaks recompilation ("integer number too large"). Sign-extend through int32.
-		key := int32(Convert4bytesToInt(val))
+		key := int32(Convert4bytesToInt(scratch[:4]))
 		if i > 0 && key <= previous {
 			return fmt.Errorf("unsorted lookupswitch keys at PC %d", opcode.CurrentOffset)
 		}
@@ -80,28 +70,20 @@ func OperationFactoryLookupSwitch(reader *JavaByteCodeReader, opcode *OpCode) er
 	return nil
 }
 func OperationFactoryTableSwitch(reader *JavaByteCodeReader, opcode *OpCode) error {
-	opcode.Data = make([]byte, opcode.Instr.Length)
+	if opcode.Instr.Length > 0 {
+		opcode.Data = make([]byte, opcode.Instr.Length)
+	}
+	var scratch [12]byte
 	var startOffset uint16
 	if overflow := (opcode.CurrentOffset + 1) % 4; overflow != 0 {
 		startOffset = 4 - overflow
 	}
-	_, err := reader.Read(make([]byte, startOffset))
-	if err != nil {
-		return err
+	if startOffset > 0 {
+		if _, err := reader.Read(scratch[:startOffset]); err != nil {
+			return err
+		}
 	}
-	var defaultValue = make([]byte, 4)
-	var lowValue = make([]byte, 4)
-	var highValue = make([]byte, 4)
-	_, err = reader.Read(defaultValue)
-	if err != nil {
-		return err
-	}
-	_, err = reader.Read(lowValue)
-	if err != nil {
-		return err
-	}
-	_, err = reader.Read(highValue)
-	if err != nil {
+	if _, err := reader.Read(scratch[:12]); err != nil {
 		return err
 	}
 	// tableswitch low/high are signed 32-bit ints (JVMS 6.5 tableswitch); reading them as uint32
@@ -109,22 +91,20 @@ func OperationFactoryTableSwitch(reader *JavaByteCodeReader, opcode *OpCode) err
 	// Sign-extend through int32 so the generated labels keep their sign. The case count is the signed
 	// span high-low+1 (the unsigned subtraction happens to cancel the 2^32 bias, but compute it
 	// signed to stay obviously correct).
-	startVal := int32(Convert4bytesToInt(lowValue))
-	highVal := int32(Convert4bytesToInt(highValue))
+	startVal := int32(Convert4bytesToInt(scratch[4:8]))
+	highVal := int32(Convert4bytesToInt(scratch[8:12]))
 	targetN := int64(highVal) - int64(startVal) + 1
 	if targetN <= 0 || targetN*4 > int64(reader.reader.Len()) {
 		return fmt.Errorf("invalid tableswitch range %d..%d at PC %d", startVal, highVal, opcode.CurrentOffset)
 	}
-	defaultTargetPos := Convert4bytesToInt(defaultValue)
+	defaultTargetPos := Convert4bytesToInt(scratch[:4])
 	opcode.SwitchJmpCase = omap.NewEmptyOrderedMap[int, int32]()
 	opcode.SwitchJmpCase1 = omap.NewEmptyOrderedMap[int, int]()
 	for i := 0; int64(i) < targetN; i++ {
-		target := make([]byte, 4)
-		_, err = reader.Read(target)
-		if err != nil {
+		if _, err := reader.Read(scratch[:4]); err != nil {
 			return err
 		}
-		targetPos := Convert4bytesToInt(target)
+		targetPos := Convert4bytesToInt(scratch[:4])
 
 		opcode.SwitchJmpCase.Set(int(startVal)+i, int32(uint32(opcode.CurrentOffset)+targetPos))
 	}

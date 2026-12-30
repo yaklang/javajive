@@ -2246,15 +2246,14 @@ func (f *FunctionCallExpression) resolvedParamType(i int, funcCtx *class_context
 		// Constructors are declared on the selected owner. Substitute that
 		// owner's arguments, but never inherit an ancestor's constructor.
 		owner := strings.ReplaceAll(f.ClassName, ".", "/")
-		classSig, methods, _ := provider(owner)
-		key := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
-		sig, declared := methods[key]
+		classSig, sig, declared, _ := invocationMethodSignatureEvidence(funcCtx, owner, f.FunctionName, f.Descriptor)
 		if !declared && funcCtx.SiblingCtorSig != nil {
 			sig, _ = funcCtx.SiblingCtorSig(owner, len(f.Arguments))
 		}
 		if !methodSignatureAgrees(funcCtx, classSig, sig, f.Descriptor) {
 			return nil
 		}
+		key := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
 		provider = func(name string) (string, map[string]string, bool) {
 			return classSig, map[string]string{key: sig}, name == owner
 		}
@@ -3548,8 +3547,8 @@ func (f *FunctionCallExpression) wildcardObjectParamRawCast(i int, ctx *class_co
 			signature, _ = ctx.SiblingCtorSig(strings.ReplaceAll(f.ClassName, ".", "/"), len(f.Arguments))
 		} else if ctx.RetainUnprovedSource && f.ClassName != "" {
 			owner := strings.ReplaceAll(f.ClassName, ".", "/")
-			if _, methods, known := invocationSignatureEvidence(ctx, owner); known && methods != nil {
-				signature = methods[class_context.MethodDescKey(f.FunctionName, f.Descriptor)]
+			if _, sig, declared, known := invocationMethodSignatureEvidence(ctx, owner, f.FunctionName, f.Descriptor); known && declared {
+				signature = sig
 			}
 			if signature == "" && ctx.SiblingCtorSig != nil {
 				signature, _ = ctx.SiblingCtorSig(owner, len(f.Arguments))
