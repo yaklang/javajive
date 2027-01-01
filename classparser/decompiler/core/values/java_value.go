@@ -541,6 +541,11 @@ func (j *JavaClassMember) ReplaceVar(oldId *utils.VariableId, newId *utils.Varia
 }
 
 func (j *JavaClassMember) Type() types.JavaType {
+	if j != nil && j.JavaType != nil {
+		if _, primitive := j.JavaType.RawType().(*types.JavaPrimer); primitive {
+			return j.JavaType.Copy()
+		}
+	}
 	return j.JavaType
 }
 
@@ -579,6 +584,11 @@ func (j *RefMember) replaceVarBudget(oldId *utils.VariableId, newId *utils.Varia
 }
 
 func (j *RefMember) Type() types.JavaType {
+	if j != nil && j.JavaType != nil {
+		if _, primitive := j.JavaType.RawType().(*types.JavaPrimer); primitive {
+			return j.JavaType.Copy()
+		}
+	}
 	return j.JavaType
 }
 

@@ -89,6 +89,81 @@ func SlashToDot(s string) string {
 	return sb.String()
 }
 
+// DotToSlash converts a dotted binary class name ("java.lang.String") to its JVM
+// internal form ("java/lang/String") with zero allocation for common JDK classes
+// and separator-free names.
+func DotToSlash(s string) string {
+	switch s {
+	case "java.lang.Object":
+		return "java/lang/Object"
+	case "java.lang.String":
+		return "java/lang/String"
+	case "java.lang.Integer":
+		return "java/lang/Integer"
+	case "java.lang.Long":
+		return "java/lang/Long"
+	case "java.lang.Boolean":
+		return "java/lang/Boolean"
+	case "java.lang.Double":
+		return "java/lang/Double"
+	case "java.lang.Float":
+		return "java/lang/Float"
+	case "java.lang.Number":
+		return "java/lang/Number"
+	case "java.lang.Class":
+		return "java/lang/Class"
+	case "java.lang.Enum":
+		return "java/lang/Enum"
+	case "java.lang.Throwable":
+		return "java/lang/Throwable"
+	case "java.lang.Exception":
+		return "java/lang/Exception"
+	case "java.lang.Comparable":
+		return "java/lang/Comparable"
+	case "java.lang.CharSequence":
+		return "java/lang/CharSequence"
+	case "java.lang.Iterable":
+		return "java/lang/Iterable"
+	case "java.lang.Void":
+		return "java/lang/Void"
+	case "java.util.List":
+		return "java/util/List"
+	case "java.util.Map":
+		return "java/util/Map"
+	case "java.util.Set":
+		return "java/util/Set"
+	case "java.util.Collection":
+		return "java/util/Collection"
+	case "java.util.Optional":
+		return "java/util/Optional"
+	case "java.util.function.Function":
+		return "java/util/function/Function"
+	case "java.util.function.Predicate":
+		return "java/util/function/Predicate"
+	case "java.util.function.Supplier":
+		return "java/util/function/Supplier"
+	case "java.util.function.Consumer":
+		return "java/util/function/Consumer"
+	}
+	i := strings.IndexByte(s, '.')
+	if i < 0 {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for {
+		sb.WriteString(s[:i])
+		sb.WriteByte('/')
+		s = s[i+1:]
+		i = strings.IndexByte(s, '.')
+		if i < 0 {
+			sb.WriteString(s)
+			break
+		}
+	}
+	return sb.String()
+}
+
 // javaClassTypeCache memoizes the immutable *JavaClass produced for each JVM internal
 // class name. Descriptor parsing is one of the hottest paths (every method/field/lambda
 // descriptor) and the same names ("java/lang/Object", ...) recur enormously, so this
@@ -194,9 +269,35 @@ func ParseMethodDescriptor(descriptor string) (JavaType, error) {
 	return newJavaTypeWrap(NewJavaFuncType(descriptor, paramTypes, returnType)), nil
 }
 
+// countDescriptorTypes computes the exact parameter count for valid JVM field descriptor
+// sequences so parseTypes allocates the result slice once with zero doubling.
+func countDescriptorTypes(descriptor string) int {
+	n := 0
+	for i := 0; i < len(descriptor); {
+		switch descriptor[i] {
+		case '[':
+			i++
+		case 'L':
+			semi := strings.IndexByte(descriptor[i+1:], ';')
+			if semi < 0 {
+				return n + 1
+			}
+			n++
+			i += semi + 2
+		default:
+			n++
+			i++
+		}
+	}
+	return n
+}
+
 // parseTypes 解析多个类型描述符
 func parseTypes(descriptor string) ([]JavaType, error) {
-	var types []JavaType
+	if len(descriptor) == 0 {
+		return nil, nil
+	}
+	types := make([]JavaType, 0, countDescriptorTypes(descriptor))
 	for len(descriptor) > 0 {
 		t, rest, err := ParseJavaDescription(descriptor)
 		if err != nil {

@@ -880,9 +880,11 @@ func nativeMemberSiblingSuperClosed(child *nativeMemberClass, p *nativeMemberFam
 }
 
 func (p *nativeMemberFamily) sourceName(binary string) (string, bool) {
-	binary = strings.ReplaceAll(binary, ".", "/")
-	if p == nil {
+	if p == nil || (len(p.children) == 0 && len(p.sourceDependencies) == 0) {
 		return "", false
+	}
+	if strings.ContainsRune(binary, '.') {
+		binary = strings.ReplaceAll(binary, ".", "/")
 	}
 	if child := p.children[binary]; child != nil {
 		if child.sourceName != "" {
@@ -1627,13 +1629,19 @@ func (c *ClassObjectDumper) wireNativeMemberSource() {
 		}
 	}
 	prior := ctx.DeclarationSourceName
+	lookedRaw := map[string]bool{}
 	ctx.DeclarationSourceName = func(n string) (string, bool) {
-		if anchor := p.anonymousNamedAnchor(n); anchor != "" && (p.lexicalObjects[c.obj.GetClassName()] != c.obj || !p.anonymousNamedScopeContains(anchor, c.obj.GetClassName())) {
-			p.failed = true
-			return "", false
+		if len(p.children) > 0 {
+			if anchor := p.anonymousNamedAnchor(n); anchor != "" && (p.lexicalObjects[c.obj.GetClassName()] != c.obj || !p.anonymousNamedScopeContains(anchor, c.obj.GetClassName())) {
+				p.failed = true
+				return "", false
+			}
 		}
 		if local := c.nativeMethodLocalCurrent; local != nil {
-			binary := strings.ReplaceAll(n, ".", "/")
+			binary := n
+			if strings.ContainsRune(binary, '.') {
+				binary = strings.ReplaceAll(binary, ".", "/")
+			}
 			if binary == p.owner || p.children[binary] != nil {
 				scope := c.nativeMethodLocalTypeScope(p, local, ctx)
 				if scope != nil {
@@ -1645,16 +1653,22 @@ func (c *ClassObjectDumper) wireNativeMemberSource() {
 				return "", false
 			}
 		}
-		if source, known := p.sourceName(n); known {
-			return source, true
+		if len(p.children) > 0 || len(p.sourceDependencies) > 0 {
+			if source, known := p.sourceName(n); known {
+				return source, true
+			}
 		}
-		if c.nativeMemberLookup != nil {
-			key := strings.ReplaceAll(n, ".", "/")
+		if c.nativeMemberLookup != nil && !lookedRaw[n] {
+			lookedRaw[n] = true
+			key := n
+			if strings.ContainsRune(key, '.') {
+				key = strings.ReplaceAll(key, ".", "/")
+			}
 			if !looked[key] {
 				looked[key] = true
 				if child := c.nativeMemberLookup(key); child != nil {
 					p.children[key] = child
-					return p.sourceName(n)
+					return p.sourceName(key)
 				}
 			}
 		}

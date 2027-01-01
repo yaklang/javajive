@@ -75,35 +75,37 @@ func ctorTypeMentionsTypeParams(t types.JavaType, typeParams []string, depth int
 	return false
 }
 
+func ctorValueMentionsTypeParams(v values.JavaValue, typeParams []string, depth int) bool {
+	if v == nil || len(typeParams) == 0 || depth > 64 {
+		return false
+	}
+	if ctorTypeMentionsTypeParams(v.Type(), typeParams, 0) {
+		return true
+	}
+	if cast, ok := values.UnpackSoltValue(v).(*values.CastExpression); ok && cast != nil {
+		if ctorTypeMentionsTypeParams(cast.TargetType, typeParams, 0) {
+			return true
+		}
+	}
+	if call, ok := values.UnpackSoltValue(v).(*values.FunctionCallExpression); ok && call != nil {
+		if ctorValuesMentionTypeParams(call.Arguments, typeParams, depth+1) {
+			return true
+		}
+		return !call.IsStatic && call.Object != nil && ctorValueMentionsTypeParams(call.Object, typeParams, depth+1)
+	}
+	if children, known := values.Children(v); known {
+		return ctorValuesMentionTypeParams(children, typeParams, depth+1)
+	}
+	return false
+}
+
 func ctorValuesMentionTypeParams(vals []values.JavaValue, typeParams []string, depth int) bool {
 	if len(typeParams) == 0 || depth > 64 {
 		return false
 	}
 	for _, v := range vals {
-		if v == nil {
-			continue
-		}
-		if ctorTypeMentionsTypeParams(v.Type(), typeParams, 0) {
+		if ctorValueMentionsTypeParams(v, typeParams, depth) {
 			return true
-		}
-		if cast, ok := values.UnpackSoltValue(v).(*values.CastExpression); ok && cast != nil {
-			if ctorTypeMentionsTypeParams(cast.TargetType, typeParams, 0) {
-				return true
-			}
-		}
-		if call, ok := values.UnpackSoltValue(v).(*values.FunctionCallExpression); ok && call != nil {
-			if ctorValuesMentionTypeParams(call.Arguments, typeParams, depth+1) {
-				return true
-			}
-			if !call.IsStatic && call.Object != nil && ctorValuesMentionTypeParams([]values.JavaValue{call.Object}, typeParams, depth+1) {
-				return true
-			}
-			continue
-		}
-		if children, known := values.Children(v); known {
-			if ctorValuesMentionTypeParams(children, typeParams, depth+1) {
-				return true
-			}
 		}
 	}
 	return false
@@ -113,90 +115,19 @@ func ctorStmtsMentionTypeParams(sts []statements.Statement, typeParams []string,
 	if len(typeParams) == 0 || depth > 32 {
 		return false
 	}
-	for _, st := range sts {
-		if st == nil {
-			continue
+	return walkCtorStatements(sts, 32-depth, func(st statements.Statement) bool {
+		if s, ok := st.(*statements.AssignStatement); ok {
+			if s == nil {
+				return false
+			}
+			return ctorValueMentionsTypeParams(s.LeftValue, typeParams, 0) ||
+				ctorValueMentionsTypeParams(s.JavaValue, typeParams, 0) ||
+				(s.ArrayMember != nil && ctorValueMentionsTypeParams(s.ArrayMember, typeParams, 0))
 		}
-		switch s := st.(type) {
-		case *statements.AssignStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.LeftValue, s.JavaValue}, typeParams, 0) {
-				return true
-			}
-			if s.ArrayMember != nil && ctorValuesMentionTypeParams([]values.JavaValue{s.ArrayMember}, typeParams, 0) {
-				return true
-			}
-		case *statements.ExpressionStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.Expression}, typeParams, 0) {
-				return true
-			}
-		case *statements.ReturnStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.JavaValue}, typeParams, 0) {
-				return true
-			}
-		case *statements.IfStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.Condition}, typeParams, 0) ||
-				ctorStmtsMentionTypeParams(s.IfBody, typeParams, depth+1) ||
-				ctorStmtsMentionTypeParams(s.ElseBody, typeParams, depth+1) {
-				return true
-			}
-		case *statements.DoWhileStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.ConditionValue}, typeParams, 0) ||
-				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
-				return true
-			}
-		case *statements.WhileStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.ConditionValue}, typeParams, 0) ||
-				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
-				return true
-			}
-		case *statements.ForStatement:
-			if (s.InitVar != nil && ctorStmtsMentionTypeParams([]statements.Statement{s.InitVar}, typeParams, depth+1)) ||
-				(s.Condition != nil && ctorValuesMentionTypeParams([]values.JavaValue{s.Condition.Condition}, typeParams, 0)) ||
-				(s.EndExp != nil && ctorStmtsMentionTypeParams([]statements.Statement{s.EndExp}, typeParams, depth+1)) ||
-				ctorStmtsMentionTypeParams(s.SubStatements, typeParams, depth+1) {
-				return true
-			}
-		case *statements.LabeledBlockStatement:
-			if ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
-				return true
-			}
-		case *statements.SynchronizedStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.Argument}, typeParams, 0) ||
-				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
-				return true
-			}
-		case *statements.TryCatchStatement:
-			if ctorStmtsMentionTypeParams(s.TryBody, typeParams, depth+1) {
-				return true
-			}
-			for _, cb := range s.CatchBodies {
-				if ctorStmtsMentionTypeParams(cb, typeParams, depth+1) {
-					return true
-				}
-			}
-		case *statements.SwitchStatement:
-			if ctorValuesMentionTypeParams([]values.JavaValue{s.Value}, typeParams, 0) {
-				return true
-			}
-			for _, item := range s.Cases {
-				if item != nil && ctorStmtsMentionTypeParams(item.Body, typeParams, depth+1) {
-					return true
-				}
-			}
-		case *statements.CustomStatement:
-			if a, ok := s.SourceAssignmentForward(); ok && a != nil {
-				if ctorStmtsMentionTypeParams([]statements.Statement{a}, typeParams, depth+1) {
-					return true
-				}
-			}
-			if v, ok := s.SourceThrowOperand(); ok && v != nil {
-				if ctorValuesMentionTypeParams([]values.JavaValue{v}, typeParams, 0) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+		return visitCtorStmtExprs(st, func(v values.JavaValue) bool {
+			return ctorValueMentionsTypeParams(v, typeParams, 0)
+		})
+	})
 }
 
 func collectStmtVarTypeByID(sts []statements.Statement, targetIDs map[*coreutils.VariableId]bool, outRef map[*coreutils.VariableId]*values.JavaRef, outType map[*coreutils.VariableId]types.JavaType, conflict map[*coreutils.VariableId]bool, ctx *class_context.ClassContext, depth int) {
@@ -223,53 +154,14 @@ func collectStmtVarTypeByID(sts []statements.Statement, targetIDs map[*coreutils
 		}
 		outType[ref.Id] = rt
 	}
-	for _, st := range sts {
-		if st == nil {
-			continue
-		}
-		switch s := st.(type) {
-		case *statements.AssignStatement:
-			if s.ArrayMember == nil {
-				if ref, ok := values.UnpackSoltValue(s.LeftValue).(*values.JavaRef); ok && ref != nil {
-					recordRef(ref)
-				}
-			}
-		case *statements.CustomStatement:
-			if as, ok := s.SourceAssignmentForward(); ok && as != nil {
-				collectStmtVarTypeByID([]statements.Statement{as}, targetIDs, outRef, outType, conflict, ctx, depth+1)
-			}
-		case *statements.IfStatement:
-			collectStmtVarTypeByID(s.IfBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
-			collectStmtVarTypeByID(s.ElseBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
-		case *statements.DoWhileStatement:
-			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
-		case *statements.WhileStatement:
-			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
-		case *statements.ForStatement:
-			if s.InitVar != nil {
-				collectStmtVarTypeByID([]statements.Statement{s.InitVar}, targetIDs, outRef, outType, conflict, ctx, depth+1)
-			}
-			if s.EndExp != nil {
-				collectStmtVarTypeByID([]statements.Statement{s.EndExp}, targetIDs, outRef, outType, conflict, ctx, depth+1)
-			}
-			collectStmtVarTypeByID(s.SubStatements, targetIDs, outRef, outType, conflict, ctx, depth+1)
-		case *statements.LabeledBlockStatement:
-			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
-		case *statements.SynchronizedStatement:
-			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
-		case *statements.TryCatchStatement:
-			collectStmtVarTypeByID(s.TryBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
-			for _, cb := range s.CatchBodies {
-				collectStmtVarTypeByID(cb, targetIDs, outRef, outType, conflict, ctx, depth+1)
-			}
-		case *statements.SwitchStatement:
-			for _, item := range s.Cases {
-				if item != nil {
-					collectStmtVarTypeByID(item.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
-				}
+	walkCtorStatements(sts, 64-depth, func(st statements.Statement) bool {
+		if s, ok := st.(*statements.AssignStatement); ok && s != nil && s.ArrayMember == nil {
+			if ref, ok := values.UnpackSoltValue(s.LeftValue).(*values.JavaRef); ok && ref != nil {
+				recordRef(ref)
 			}
 		}
-	}
+		return false
+	})
 }
 
 func unpackFromObjectArray(arrName string, index int, typ types.JavaType, ctx *class_context.ClassContext) string {
@@ -505,17 +397,7 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	}
 
 	// Fold redundant bare declarations in postSuper for locals restored right after super().
-	for _, st := range postSuper {
-		as, _ := unwrapAssignStmtSimple(st)
-		if as != nil && as.IsDeclare && as.JavaValue == nil && as.ArrayMember == nil {
-			if ref, ok := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok && ref != nil && escapedSet[ref.Id] {
-				if p.foldedStatements == nil {
-					p.foldedStatements = map[statements.Statement]bool{}
-				}
-				p.foldedStatements[st] = true
-			}
-		}
-	}
+	foldRedundantPostSuperDecls(p, postSuper, escapedSet)
 
 	p.packCarrier = true
 	p.retainCarrier = true
@@ -530,77 +412,45 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	return true
 }
 
-func unwrapAssignStmtSimple(st statements.Statement) (*statements.AssignStatement, bool) {
-	if as, ok := st.(*statements.AssignStatement); ok && as != nil {
-		return as, false
-	}
-	if cs, ok := st.(*statements.CustomStatement); ok && cs != nil {
-		if as, ok := cs.SourceAssignmentForward(); ok && as != nil {
-			return as, true
+func foldRedundantPostSuperDecls(p *constructorSourceBoundary, postSuper []statements.Statement, escapedSet map[*coreutils.VariableId]bool) {
+	for _, st := range postSuper {
+		as := ctorAssignStmt(st)
+		if as != nil && as.IsDeclare && as.JavaValue == nil && as.ArrayMember == nil {
+			if ref, ok := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok && ref != nil && escapedSet[ref.Id] {
+				if p.foldedStatements == nil {
+					p.foldedStatements = map[statements.Statement]bool{}
+				}
+				p.foldedStatements[st] = true
+			}
 		}
 	}
-	return nil, false
 }
 
 func prefixStmtHasBarrier(sts []statements.Statement, depth int) bool {
 	if depth > 16 {
 		return false
 	}
-	for _, st := range sts {
-		if st == nil {
-			continue
-		}
-		if as, _ := unwrapAssignStmtSimple(st); as != nil {
-			if as.JavaValue != nil {
-				if eff, _ := values.InspectValue(as.JavaValue); eff&values.BarrierEffects != 0 {
+	return walkCtorStatements(sts, 16-depth, func(st statements.Statement) bool {
+		switch s := st.(type) {
+		case *statements.AssignStatement:
+			if s != nil && s.JavaValue != nil {
+				if eff, _ := values.InspectValue(s.JavaValue); eff&values.BarrierEffects != 0 {
 					return true
 				}
 			}
-			continue
-		}
-		switch s := st.(type) {
 		case *statements.ExpressionStatement:
-			if s.Expression != nil {
+			if s != nil && s.Expression != nil {
 				if eff, _ := values.InspectValue(s.Expression); eff&values.BarrierEffects != 0 {
 					return true
 				}
 			}
-		case *statements.IfStatement:
-			if prefixStmtHasBarrier(s.IfBody, depth+1) || prefixStmtHasBarrier(s.ElseBody, depth+1) {
-				return true
-			}
-		case *statements.DoWhileStatement:
-			if prefixStmtHasBarrier(s.Body, depth+1) {
-				return true
-			}
-		case *statements.WhileStatement:
-			if prefixStmtHasBarrier(s.Body, depth+1) {
-				return true
-			}
-		case *statements.ForStatement:
-			if (s.InitVar != nil && prefixStmtHasBarrier([]statements.Statement{s.InitVar}, depth+1)) ||
-				(s.EndExp != nil && prefixStmtHasBarrier([]statements.Statement{s.EndExp}, depth+1)) ||
-				prefixStmtHasBarrier(s.SubStatements, depth+1) {
-				return true
-			}
-		case *statements.LabeledBlockStatement:
-			if prefixStmtHasBarrier(s.Body, depth+1) {
-				return true
-			}
 		case *statements.SynchronizedStatement:
-			return true
-		case *statements.TryCatchStatement:
-			if prefixStmtHasBarrier(s.TryBody, depth+1) {
+			if s != nil {
 				return true
-			}
-			for _, cb := range s.CatchBodies {
-				if prefixStmtHasBarrier(cb, depth+1) {
-					return true
-				}
 			}
 		}
-	}
-	return false
+		return false
+	})
 }
 
 func hasOutOfOrderPrefixDelegateBarriers(prefix []statements.Statement, args []values.JavaValue, ctx *class_context.ClassContext) bool {
@@ -755,7 +605,7 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 	aliasAssigns := map[statements.Statement]*coreutils.VariableId{}
 	thisAliasIDs := map[*coreutils.VariableId]bool{}
 	isThisAliasAssign := func(st statements.Statement) (*coreutils.VariableId, bool) {
-		as, _ := unwrapAssignStmtSimple(st)
+		as := ctorAssignStmt(st)
 		if as == nil || as.ArrayMember != nil || as.LeftValue == nil || as.JavaValue == nil {
 			return nil, false
 		}
@@ -1162,17 +1012,7 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 		packParam += "$"
 	}
 
-	for _, st := range postSuper {
-		as, _ := unwrapAssignStmtSimple(st)
-		if as != nil && as.IsDeclare && as.JavaValue == nil && as.ArrayMember == nil {
-			if ref, ok := values.UnpackSoltValue(as.LeftValue).(*values.JavaRef); ok && ref != nil && escapedSet[ref.Id] {
-				if p.foldedStatements == nil {
-					p.foldedStatements = map[statements.Statement]bool{}
-				}
-				p.foldedStatements[st] = true
-			}
-		}
-	}
+	foldRedundantPostSuperDecls(p, postSuper, escapedSet)
 
 	synthDelegate := &values.FunctionCallExpression{
 		ClassName:       first.ClassName,

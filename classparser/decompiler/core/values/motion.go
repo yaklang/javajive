@@ -12,45 +12,63 @@ func SameLocal(a, b *JavaRef) bool {
 	return a != nil && b != nil && (a == b || a.VarUid != "" && a.VarUid == b.VarUid)
 }
 func InspectAccess(value JavaValue) Access {
-	effects, reads := InspectValue(value)
-	out := Access{Effects: effects, Reads: reads, Writes: map[*JavaRef]bool{}}
-	seen := map[JavaValue]bool{}
+	var out Access
+	var seen valueSeenSet
 	heapWrite := false
 	var visit func(JavaValue)
 	visit = func(v JavaValue) {
-		if isNilJavaValue(v) || seen[v] {
+		if isNilJavaValue(v) || !seen.add(v) {
 			return
 		}
-		seen[v] = true
 		var target JavaValue
 		switch x := v.(type) {
+		case *JavaRef:
+			if x != nil {
+				if out.Reads == nil {
+					out.Reads = make(map[*JavaRef]bool, 4)
+				}
+				out.Reads[x] = true
+			}
 		case *AssignmentExpression:
+			out.Effects |= EffectWriteMemory
 			target = x.Target
 		case *JavaExpression:
 			switch x.Op {
 			case INC, DEC, "++", "--", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=":
+				out.Effects |= EffectWriteMemory
 				if len(x.Values) > 0 {
 					target = x.Values[0]
 				}
+			case "/", "%":
+				out.Effects |= EffectThrow
 			}
 		case *FunctionCallExpression:
+			out.Effects |= EffectCall | EffectReadMemory | EffectWriteMemory | EffectThrow
+			if x != nil && (x.FunctionName == "<clinit>" || x.FunctionName == "<init>") {
+				out.Effects |= EffectClassInit
+			}
 			heapWrite = true
 		case *EffectTag:
-			heapWrite = heapWrite || x.Extra&EffectWriteMemory != 0
+			if x != nil {
+				out.Effects |= x.Extra
+				heapWrite = heapWrite || x.Extra&EffectWriteMemory != 0
+			}
+		default:
+			out.Effects |= nodeEffects(v)
 		}
 		if target != nil {
 			if ref, ok := UnpackSoltValue(target).(*JavaRef); ok && ref != nil {
+				if out.Writes == nil {
+					out.Writes = make(map[*JavaRef]bool, 2)
+				}
 				out.Writes[ref] = true
 			} else {
 				heapWrite = true
 			}
 		}
-		children, known := Children(v)
-		if !known {
+		if !VisitChildren(v, visit) {
+			out.Effects |= EffectOpaque
 			heapWrite = true
-		}
-		for _, c := range children {
-			visit(c)
 		}
 	}
 	visit(value)

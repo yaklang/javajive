@@ -538,7 +538,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 					retainedPrefixOrder := c.options.RetainUnprovedSource && sourcePlan != nil && int(site.pc) < delegatePC &&
 						(sourcePlan.omitExplicitSuper || sourcePlan.emitPrefixAfterSuper || sourcePlan.carrier != "" || sourcePlan.packCarrier)
 					if !retainedPrefixOrder && (delegatePC < 0 || int(site.pc) <= delegatePC) {
-						if c.options.RetainUnprovedSource && delegatePC >= 0 && int(site.pc) == delegatePC {
+						if c.options.RetainUnprovedSource && delegatePC >= 0 && int(site.pc) <= delegatePC {
 							continue
 						}
 						// Java requires this/super (including its argument effects)

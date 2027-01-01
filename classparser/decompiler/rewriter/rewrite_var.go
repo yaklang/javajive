@@ -23,6 +23,9 @@ func RewriteVar(sts *[]statements.Statement, startVarId int, params []*values.Ja
 	dropEmptySlotAssignments(sts)
 	dropDanglingCaughtExceptionDiscards(sts)
 	placeLocalDeclarations(sts, startVarId, params, ctx)
+	if ctx != nil && ctx.RetainUnprovedSource {
+		foldArrayCompoundAssignments(sts, params)
+	}
 }
 
 func unwrapAssignStatement(st statements.Statement) (*statements.AssignStatement, bool) {

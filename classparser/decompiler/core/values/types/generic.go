@@ -1847,11 +1847,11 @@ func TypeHasOutOfScopeTypeVar(t JavaType, allowed map[string]bool) bool {
 type ClassSigProvider func(internalName string) (classSig string, methodSigs map[string]string, ok bool)
 
 func dotToInternal(name string) string {
-	return strings.ReplaceAll(name, ".", "/")
+	return DotToSlash(name)
 }
 
 func internalToDot(name string) string {
-	return strings.ReplaceAll(name, "/", ".")
+	return SlashToDot(name)
 }
 
 // ResolveInstantiatedParamType recovers the generic type of a callee method's paramIndex-th formal

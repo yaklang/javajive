@@ -358,6 +358,83 @@ type ClassContext struct {
 	// ImplicitLambdaParamIDs tracks VariableIds of lambda formal parameters rendered
 	// without explicit types (`(l0) -> ...`) during the active lambda body dump.
 	ImplicitLambdaParamIDs map[*coreutils.VariableId]bool
+
+	cachedPkgSrc    string
+	cachedPkgPrefix string
+}
+
+func dotToSlash(s string) string {
+	i := strings.IndexByte(s, '.')
+	if i < 0 {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for {
+		sb.WriteString(s[:i])
+		sb.WriteByte('/')
+		s = s[i+1:]
+		i = strings.IndexByte(s, '.')
+		if i < 0 {
+			sb.WriteString(s)
+			break
+		}
+	}
+	return sb.String()
+}
+
+func slashToDot(s string) string {
+	i := strings.IndexByte(s, '/')
+	if i < 0 {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for {
+		sb.WriteString(s[:i])
+		sb.WriteByte('.')
+		s = s[i+1:]
+		i = strings.IndexByte(s, '/')
+		if i < 0 {
+			sb.WriteString(s)
+			break
+		}
+	}
+	return sb.String()
+}
+
+// pkgClassInternal builds `dotToSlash(pkg) + "/" + dotToSlash(className)` in one
+// allocation without an intermediate `pkg + "." + className` string.
+func pkgClassInternal(pkg, className string) string {
+	var sb strings.Builder
+	sb.Grow(len(pkg) + 1 + len(className))
+	writeReplaced := func(s string) {
+		for {
+			i := strings.IndexByte(s, '.')
+			if i < 0 {
+				sb.WriteString(s)
+				return
+			}
+			sb.WriteString(s[:i])
+			sb.WriteByte('/')
+			s = s[i+1:]
+		}
+	}
+	writeReplaced(pkg)
+	sb.WriteByte('/')
+	writeReplaced(className)
+	return sb.String()
+}
+
+func (f *ClassContext) internalPackagePrefix() string {
+	if f.PackageName == "" {
+		return ""
+	}
+	if f.cachedPkgSrc != f.PackageName || f.cachedPkgPrefix == "" {
+		f.cachedPkgSrc = f.PackageName
+		f.cachedPkgPrefix = dotToSlash(f.PackageName) + "/"
+	}
+	return f.cachedPkgPrefix
 }
 
 // InternalClassName returns the JVM internal class name (slash-separated) for
@@ -368,9 +445,9 @@ func (f *ClassContext) InternalClassName() string {
 		return ""
 	}
 	if f.BinaryClassName != "" {
-		return strings.ReplaceAll(f.BinaryClassName, ".", "/")
+		return dotToSlash(f.BinaryClassName)
 	}
-	return strings.ReplaceAll(f.ClassName, ".", "/")
+	return dotToSlash(f.ClassName)
 }
 
 // Original declaration and compiler-bridge evidence follow per request; no process environment overrides apply.
@@ -944,15 +1021,17 @@ func (f *ClassContext) Import(name string) {
 				name = pkg + "." + outer
 			}
 		}
+		if f.KeySet.Has(className) {
+			return
+		}
 		// JLS 7.5.1 forbids importing a non-accessible type from another package.
 		if f.SiblingClassAccessible != nil && pkg != f.PackageName {
-			fullBin := strings.ReplaceAll(pkg+"."+className, ".", "/")
+			fullBin := pkgClassInternal(pkg, className)
 			if accessible, known := f.SiblingClassAccessible(fullBin); known && !accessible {
 				return
 			}
 		}
-	}
-	if f.KeySet.Has(className) {
+	} else if f.KeySet.Has(className) {
 		return
 	}
 	// One simple name can only bind one type per compilation unit (JLS 7.5.1).
@@ -960,7 +1039,7 @@ func (f *ClassContext) Import(name string) {
 	// name -- its own qualified spelling is illegal -- this owner must not
 	// bind it first and silently steal the reference.
 	if owner := f.typeImportOwner(className); owner != "" {
-		dotted := strings.ReplaceAll(name, "/", ".")
+		dotted := slashToDot(name)
 		if dotted != owner && dotted != f.ClassName {
 			return
 		}
@@ -981,8 +1060,8 @@ func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
 	if f == nil {
 		return isStdlibNestedDottedPackage(pkg)
 	}
-	binaryName := pkg + "." + className
 	if f.DeclarationSourceName != nil {
+		binaryName := pkg + "." + className
 		if source, known := f.DeclarationSourceName(binaryName); known {
 			return source != binaryName
 		}
@@ -995,12 +1074,11 @@ func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
 	if pkg == f.PackageName {
 		return false
 	}
-	fullBin := strings.ReplaceAll(binaryName, ".", "/")
-	outerBin := pkg + "." + className
+	fullBin := pkgClassInternal(pkg, className)
+	outerClass := className
 	if i := strings.IndexByte(className, '$'); i >= 0 {
-		outerBin = pkg + "." + className[:i]
+		outerClass = className[:i]
 	}
-	outerBin = strings.ReplaceAll(outerBin, ".", "/")
 	// SiblingClassAccessible is backed by the archive-only resolver, unlike
 	// SiblingSuperTypes which also knows JDK/dependency declarations. Only an
 	// actual emitted sibling unit may use the flat `Outer$Inner` spelling.
@@ -1008,8 +1086,10 @@ func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
 		if _, known := f.SiblingClassAccessible(fullBin); known {
 			return false
 		}
-		if _, known := f.SiblingClassAccessible(outerBin); known {
-			return false
+		if outerClass != className {
+			if _, known := f.SiblingClassAccessible(pkgClassInternal(pkg, outerClass)); known {
+				return false
+			}
 		}
 		return true
 	}
@@ -1024,8 +1104,10 @@ func (f *ClassContext) nestedTypeShouldDot(pkg, className string) bool {
 		if _, ok := f.SiblingSuperTypes(fullBin); ok {
 			return false
 		}
-		if _, ok := f.SiblingSuperTypes(outerBin); ok {
-			return false
+		if outerClass != className {
+			if _, ok := f.SiblingSuperTypes(pkgClassInternal(pkg, outerClass)); ok {
+				return false
+			}
 		}
 	}
 	return true
@@ -1068,8 +1150,9 @@ func (f *ClassContext) ShortTypeName(name string) string {
 			// same-package shortening so the reference uses the flat simple
 			// name, exactly like every other unit in the emitted family. A
 			// nested source spelling (Outer.Inner) is still returned as is.
-			if source != strings.ReplaceAll(name, "/", ".") {
-				if rawPkg, _ := SplitPackageClassName(strings.ReplaceAll(name, "/", ".")); rawPkg != "" {
+			dottedName := slashToDot(name)
+			if source != dottedName {
+				if rawPkg, _ := SplitPackageClassName(dottedName); rawPkg != "" {
 					if safePkg := SafePackageName(rawPkg); safePkg != rawPkg && strings.HasPrefix(source, rawPkg+".") {
 						return safePkg + source[len(rawPkg):]
 					}
@@ -1101,7 +1184,7 @@ func (f *ClassContext) ShortTypeName(name string) string {
 		// to the formal; bare type-variable inputs returned above stay bare.
 		return SafePackageName(pkg) + "." + dotted
 	}
-	if inherited := f.InheritedMemberTypes[first]; inherited != "" && strings.ReplaceAll(name, ".", "/") != inherited {
+	if inherited := f.InheritedMemberTypes[first]; inherited != "" && dotToSlash(name) != inherited {
 		// A member type inherited from a supertype is in scope throughout the
 		// class body and shadows any imported or same-package type of the same
 		// simple name (JLS 6.4.1, 8.5). Only the qualified spelling is stable.
@@ -1132,8 +1215,8 @@ func (f *ClassContext) ShortTypeName(name string) string {
 		// on the precomputed inventory of original type references.
 		if pkg == "java.lang" && f.InvocationMetadata != nil {
 			own := importSimple
-			if f.PackageName != "" {
-				own = strings.ReplaceAll(f.PackageName, ".", "/") + "/" + importSimple
+			if prefix := f.internalPackagePrefix(); prefix != "" {
+				own = prefix + importSimple
 			}
 			if declaration, known := f.InvocationMetadata(own); known && declaration.Name == own {
 				return SafePackageName(pkg) + "." + dotted

@@ -131,14 +131,16 @@ func placeLocalDeclarations(root *[]statements.Statement, firstName int, params 
 					local.embedded = true
 				}
 			}
-			children, known := values.Children(v)
 			if cv, ok := v.(*values.CustomValue); ok && cv != nil && cv.CapturesKnown {
-				children, known = cv.Captures, true
+				stack = append(stack, cv.Captures...)
+			} else {
+				known := values.VisitChildren(v, func(child values.JavaValue) {
+					stack = append(stack, child)
+				})
+				if !known {
+					opaqueSites = append(opaqueSites, opaqueSite{v, at})
+				}
 			}
-			if !known {
-				opaqueSites = append(opaqueSites, opaqueSite{v, at})
-			}
-			stack = append(stack, children...)
 		}
 	}
 	var visit func(*[]statements.Statement, declarationPoint)

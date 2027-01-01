@@ -140,20 +140,41 @@ func (c *ClassObjectDumper) nativeAnonymousForestNamedMembers(forest *nativeAnon
 // The anonymous owner cannot be named in Java source. A named descendant has
 // a relative spelling only inside that exact original anonymous source scope.
 func (p *nativeMemberFamily) anonymousNamedAnchor(binary string) string {
-	seen := map[string]bool{}
-	for child := p.children[strings.ReplaceAll(binary, ".", "/")]; child != nil; child = p.children[child.owner] {
+	if p == nil || len(p.children) == 0 {
+		return ""
+	}
+	if strings.ContainsRune(binary, '.') {
+		binary = strings.ReplaceAll(binary, ".", "/")
+	}
+	child := p.children[binary]
+	if child == nil {
+		return ""
+	}
+	var seen map[string]bool
+	hops := 0
+	for child != nil {
 		if child.sourceAnonymousOwner != "" {
 			return child.sourceAnonymousOwner
 		}
-		if seen[child.owner] || len(seen) >= 64 {
+		if hops >= 64 {
 			return ""
 		}
-		seen[child.owner] = true
+		if hops > 0 {
+			if seen == nil {
+				seen = make(map[string]bool, 4)
+			}
+			if seen[child.owner] {
+				return ""
+			}
+			seen[child.owner] = true
+		}
+		hops++
 		if object := p.lexicalObjects[child.owner]; object != nil {
 			if _, _, anonymous := originalAnonymousOwner(object); anonymous {
 				return child.owner
 			}
 		}
+		child = p.children[child.owner]
 	}
 	return ""
 }
