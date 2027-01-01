@@ -1,13 +1,13 @@
 /* =============================================================================
    charts.js — Nature-Publication-Grade Vector SVG Figures & Booktabs Tables
-   Single source of truth for all verified JavaJive v1.4.3 & historical data.
+   Single source of truth for all verified JavaJive v1.4.4 & historical data.
    Zero external dependencies; theme-aware (CSS variables) & bilingual (EN/ZH).
    ============================================================================= */
 (function () {
   "use strict";
 
   // ---------------------------------------------------------------------------
-  // 1. Verified Benchmark Datasets (verbatim from BENCHMARK.md & v1.4.3 ledger)
+  // 1. Verified Benchmark Datasets (verbatim from BENCHMARK.md & v1.4.4 ledger)
   // ---------------------------------------------------------------------------
   const JARS_V1 = [
     // Known-13 (7,303 / 7,326 = 99.69% in v1.2–v1.4 GA zero-patch; 98.72% in pure precision)
@@ -104,10 +104,12 @@
     { name: "fastjson2", classes: 681, sec: 25.64, cps: 27, outlier: true }
   ];
 
-  // Representative v1.3–v1.4.3 Unseen Differential Runtime Oracles (+114 unseen -> 129/129 Combined IDENTICAL=true)
+  // Representative v1.3–v1.4.4 Unseen Differential Runtime Oracles (+145 unseen -> 160/160 Combined IDENTICAL=true)
   const V13_ORACLES = [
-    { name: "10 New v1.4.3 APKs (nissanconnect / Quickoffice / Shosetsu / YTDLnis +6)", wave: "apk", scope: "10 new R13–R22 GitHub production APKs DEX→JAR→Java E2E (incl. RFC 1320 Md4, TOTP)", out: "18 APK E2E exact", mode: "rebuilt-only" },
-    { name: "bifurcan / concurrent-trees / nanohttpd / dyn4j / streamex (+42)", wave: "r22", scope: "47 new R13–R22 GitHub libs: persistent graphs, radix trees, HTTP server, 2D physics, XZ/LZMA/Brotli, CBOR, J21 patterns", out: "47 full libs exact", mode: "rebuilt-only" },
+    { name: "8 New v1.4.4 APKs (SafeHabits / prempoddar-oaf / AutoTools / DCScanner +4)", wave: "apk", scope: "8 new R23–R30 GitHub multi-DEX APKs DEX→JAR→Java E2E (incl. 19-cls RFC 7932 Brotli, POI, codecs)", out: "26 APK E2E exact", mode: "rebuilt-only" },
+    { name: "kanzi / jbbp / dampcake-bencode / nayuki-flac / twitter-hpack (+18)", wave: "r30", scope: "23 new R23–R30 GitHub libs: ANS/BWT/ROLZ/FLAC/HPACK codecs, bit-stream DSL, Bencode, DFA, JavaEWAH", out: "23 full libs exact", mode: "rebuilt-only" },
+    { name: "10 v1.4.3 APKs (nissanconnect / Quickoffice / Shosetsu / YTDLnis +6)", wave: "apk", scope: "10 R13–R22 GitHub production APKs DEX→JAR→Java E2E (incl. RFC 1320 Md4, TOTP)", out: "10 APK E2E exact", mode: "rebuilt-only" },
+    { name: "bifurcan / concurrent-trees / nanohttpd / dyn4j / streamex (+42)", wave: "r22", scope: "47 R13–R22 GitHub libs: persistent graphs, radix trees, HTTP server, 2D physics, XZ/LZMA/Brotli, CBOR, J21 patterns", out: "47 full libs exact", mode: "rebuilt-only" },
     { name: "SD Maid SE & AdAway APKs (DEX→Java E2E)", wave: "apk", scope: "2 v1.4.1 GitHub production APKs (16,935 cls) DEX→JAR→Java E2E", out: "2 APK E2E exact", mode: "rebuilt-only" },
     { name: "dev-mccue-json / luaj-core / yamlbeans / json-java", wave: "r11", scope: "Java 21 Records & SwitchBootstraps, Lua 5.2 VM, YAML 1.1, JSON", out: "4 full libs exact", mode: "rebuilt-only" },
     { name: "automaton / ed25519 / qr-code-gen / parsii / exp4j / jchardet (+4)", wave: "r12", scope: "10 v1.4.1 R12 GitHub libs: NFA→DFA, Curve25519, GF(256) ECC, SemVer, Mustache", out: "10 full libs exact", mode: "rebuilt-only" },
@@ -121,7 +123,7 @@
     { name: "bcprov-1.79 / snakeyaml / jackson-core / commons-*", wave: "w3", scope: "SHA-256, AES-128, YAML, JSON, Math3, Compress, Codec, Imaging, Text", out: "12 libs bit-exact", mode: "rebuilt-only" }
   ];
 
-  // Head-to-Head A/B Performance & Streaming Memory Breakthroughs (v1.3–v1.4.3, same host)
+  // Head-to-Head A/B Performance & Streaming Memory Breakthroughs (v1.3–v1.4.4, same host)
   const V13_SPEEDUPS = [
     { name: "jsqlparser-5.4 (Stage B)", kind: "decompile", classes: 1581, base: 14.12, opt: 2.04, speedup: 6.92, alloc: "-80.7% total allocs (UTF-8 & parser fast paths)", note: "Zero-alloc ASCII UTF-8 & parser hot-path rewrite (diff -rq == 0)" },
     { name: "zio-streams_3 (Stage B)", kind: "decompile", classes: 1842, base: 42.19, opt: 6.16, speedup: 6.85, alloc: "-82.6% / -9.47 GB allocs (Scala 3)", note: "SSA/expression/rewriter hot paths + CSR graph (diff -rq == 0)" },
@@ -146,8 +148,10 @@
     { cycle: 200, heap: 14.8, inuse: 89.2, label: "+80 Conc" }
   ];
 
-  // Representative Production APKs across 145 Verified Apps (v1.2–v1.4.3, 0 VerifyError, 0 syntax err)
+  // Representative Production APKs across 174 Verified Apps (v1.2–v1.4.4, 0 VerifyError, 0 syntax err)
   const V13_PROD_APKS = [
+    { name: "com.safehabits.app_100.apk (v1.4.4 R30 E2E)", wave: "v144", size: "54.8 MB", dex: 4, classes: 29001, verify: "0 VerifyErr", highlight: "v1.4.4 R30 CP slab -21.1% time / -18.5% RSS + 19-cls Brotli APK E2E PASS" },
+    { name: "org.opensource.pdfreader_18.apk (13 DEX)", wave: "v144", size: "54.2 MB", dex: 13, classes: 27141, verify: "0 VerifyErr", highlight: "v1.4.4 R30 13-DEX Compose/PDF app — Stage B -16.5%, 0 VerifyError, 0 synErr" },
     { name: "nextcloud-files-gplay-350010090.apk", wave: "w1", size: "147.2 MB", dex: 7, classes: 58432, verify: "0 VerifyErr", highlight: "v1.2 crashed 0.6s → 22.08s exit=0" },
     { name: "Home Assistant (app-full-release.apk)", wave: "w3", size: "85.5 MB", dex: 9, classes: 54589, verify: "2 → 0", highlight: "+56 API 34 Throwable superclasses; 22.16s" },
     { name: "jellyfin-android-v2.7.3-libre-debug.apk", wave: "w2", size: "32.9 MB", dex: 21, classes: 43758, verify: "45 → 0", highlight: "Float↔Int/Double↔Long bit-cast + Bits32 zero-web" },
@@ -168,8 +172,9 @@
     { name: "termux-app_v0.118.3+github-debug.apk", wave: "w2", size: "33.5 MB", dex: 29, classes: 8160, verify: "0 VerifyErr", highlight: "29 DEX entries — 0 VerifyError, 0 syntax err" }
   ];
 
-  // Representative Production JARs & Containers across 366 Verified JARs + 3 AARs + JImage
+  // Representative Production JARs & Containers across 446 Verified JARs + 3 AARs + JImage
   const V13_PROD_JARS = [
+    { name: "kanzi / jbbp / dampcake-bencode / nayuki-flac (+26)", wave: "v144", files: "5,415", stubs: "0", syn: "0", highlight: "v1.4.4 R28–R30: 3 consecutive 0-stub JAR rounds + 100% Java 21 javac + oracles" },
     { name: "leiningen-2.13.1-standalone.jar (Clojure)", wave: "v141", files: "10,965", stubs: "25", syn: "0", highlight: "v1.4.1 R11 Clojure AOT uberjar — 10,965 files, 0 syntax err" },
     { name: "jruby-core-9.4.9.0.jar", wave: "w3", files: "9,256", stubs: "2", syn: "0", highlight: "2 → 0 panics; 140.89s → 43.99s (3.20×, -144.1 GB)" },
     { name: "plantuml-1.2026.10.jar", wave: "v141", files: "7,949", stubs: "0", syn: "0", highlight: "v1.4.1 R11 Java 8–21 diagramming engine — 7,949 files, 0 synErr" },
@@ -231,22 +236,22 @@
       unseenTag: "unseen", bugTag: "oracle bug caught",
       identical: "IDENTICAL", rebuiltOnly: "rebuilt-only", fallback: "fallback",
       stageA: "Stage A · DEX → JVM", stageB: "Stage B · Decompile", stageC: "Stage C · Phantom javac",
-      p1TitleA: "Pure-Go Single-Core SSA Pipeline (CGO_ENABLED=0 · 0 Text Patches · v1.4.3)",
-      p1TitleB: "Four-Pillar Industrial Verification (515 Artifacts · 2.18M+ Cls · 129 Oracles · Stage A+B RSS)",
-      fig2PanelA: "Per-JAR unit-clean rate (v1.2→v1.4.3, 0 sourceRewrite, 0 syntax errors)",
-      fig2PanelB: "Phase 0 bare core → v1.4.3 pure SSA gains (0 patches)",
+      p1TitleA: "Pure-Go Single-Core SSA Pipeline (CGO_ENABLED=0 · 0 Text Patches · v1.4.4)",
+      p1TitleB: "Four-Pillar Industrial Verification (624 Artifacts · 2.73M+ Cls · 160 Oracles · CP Slab + RSS)",
+      fig2PanelA: "Per-JAR unit-clean rate (v1.2→v1.4.4, 0 sourceRewrite, 0 syntax errors)",
+      fig2PanelB: "Phase 0 bare core → v1.4.4 pure SSA gains (0 patches)",
       fig2PanelC: "Cohort summary (29 JARs · 13,755 units · 29/29 -Xverify:all)",
       fig3PanelA: "Clean outer-class rate (%, higher is better)",
       fig3PanelB: "Defective outer classes (count, lower is better)",
-      fig4PanelA: "Core 15-library execution coverage under -Xverify:all (+114 unseen v1.3–v1.4.3 oracles incl. 18 APKs below)",
+      fig4PanelA: "Core 15-library execution coverage under -Xverify:all (+145 unseen v1.3–v1.4.4 oracles incl. 26 APKs below)",
       fig5PanelA: "Per-APK phantom-classpath javac lower bound (11 apps · 91,386 classes)",
-      fig5PanelB: "Three-stage pipeline integrity across 91,386 classes (+145 verified APKs in §6)",
+      fig5PanelB: "Three-stage pipeline integrity across 91,386 classes (+174 verified APKs in §6)",
       fig6IndPanelA: "Head-to-head pprof & memory breakthroughs: up to 6.92× faster · Stage B RSS -71.7%",
       fig6IndPanelB: "200-cycle soak (14.8 MiB flat) & Stage A (-54.9%) + Stage B (-71.7%) RSS overhaul",
       fig6PanelA: "End-to-end throughput: unzip + decompile + dump (darwin/arm64)",
       outlierNote: "1 oversized tail method (ObjectReaderBaseModule)",
       kotlinSep: "Pure-Kotlin stress JAR (JLS 3.8 / 8.1.5 + 123 invokeSuspend stubs; 0 syntax err)",
-      tipClean: "Clean / Total", tipDelta: "Pure Precision / P0 → v1.4.3", tipVerify: "-Xverify:all", tipStubs: "Method stubs", tipErr: "Error lines",
+      tipClean: "Clean / Total", tipDelta: "Pure Precision / P0 → v1.4.4", tipVerify: "-Xverify:all", tipStubs: "Method stubs", tipErr: "Error lines",
       tipOuter: "Outer classes", tipJJ: "JavaJive", tipVF: "Vineflower 1.10.1", tipCFR: "CFR 0.152",
       tipRebuilt: "Rebuilt classes", tipOrig: "Original fallback", tipBytes: "Verified byte stream", tipMode: "Mode",
       tipDex: "DEX entries", tipCls: "Total classes", tipLower: "Phantom javac ≥", tipSplit: "Cohort",
@@ -263,22 +268,22 @@
       unseenTag: "盲测", bugTag: "预言机捕获缺陷",
       identical: "逐字节一致", rebuiltOnly: "仅重编译", fallback: "原库回退",
       stageA: "Stage A · DEX → JVM", stageB: "Stage B · 反编译", stageC: "Stage C · 幻影重编译",
-      p1TitleA: "纯 Go 单核科学 SSA 管线（CGO_ENABLED=0 · 0 文本补丁 · v1.4.3）",
-      p1TitleB: "工业级验证体系（515 构件 · 218 万+ 类 · 129 预言机 · Stage A+B RSS 降峰）",
-      fig2PanelA: "逐 JAR 单元级干净率（v1.2→v1.4.3，0 sourceRewrite，0 语法错）",
-      fig2PanelB: "Phase 0 裸核 → v1.4.3 纯 SSA 算法跃升（0 补丁）",
+      p1TitleA: "纯 Go 单核科学 SSA 管线（CGO_ENABLED=0 · 0 文本补丁 · v1.4.4）",
+      p1TitleB: "工业级验证体系（624 构件 · 273 万+ 类 · 160 预言机 · 常量池 Slab + RSS）",
+      fig2PanelA: "逐 JAR 单元级干净率（v1.2→v1.4.4，0 sourceRewrite，0 语法错）",
+      fig2PanelB: "Phase 0 裸核 → v1.4.4 纯 SSA 算法跃升（0 补丁）",
       fig2PanelC: "各波次汇总（29 JAR · 13,755 单元 · 29/29 通过 -Xverify:all）",
       fig3PanelA: "外层类干净率对比（%，越高越好）",
       fig3PanelB: "缺陷外层类数量对比（越低越好）",
-      fig4PanelA: "核心 15 库 -Xverify:all 运行覆盖率（下表另附 v1.3–v1.4.3 新增 114 组预言机含 18 APK）",
+      fig4PanelA: "核心 15 库 -Xverify:all 运行覆盖率（下表另附 v1.3–v1.4.4 新增 145 组预言机含 26 APK）",
       fig5PanelA: "逐 APK 幻影类路径重编译保守下界（11 应用 · 91,386 类）",
-      fig5PanelB: "91,386 个类三阶段完整性漏斗（第 6 节另扩展至 145 款生产 APK）",
+      fig5PanelB: "91,386 个类三阶段完整性漏斗（第 6 节另扩展至 174 款生产 APK）",
       fig6IndPanelA: "基于 pprof 与内存重构的同机 A/B（最高 6.92× · Stage B RSS -71.7%）",
       fig6IndPanelB: "200 轮长稳压测（14.8 MiB 恒定堆）与 Stage A (-54.9%) + Stage B (-71.7%) 内存重构",
       fig6PanelA: "端到端吞吐：解包 + 反编译 + 落盘（darwin/arm64）",
       outlierNote: "单个超大方法体尾类（ObjectReaderBaseModule）",
       kotlinSep: "纯 Kotlin 压力库（受限于无 Java 语法的 JLS 3.8 / 8.1.5 及 123 个桩；0 语法错）",
-      tipClean: "干净 / 总数", tipDelta: "纯 Precision / P0 → v1.4.3", tipVerify: "-Xverify:all", tipStubs: "方法桩", tipErr: "错误行数",
+      tipClean: "干净 / 总数", tipDelta: "纯 Precision / P0 → v1.4.4", tipVerify: "-Xverify:all", tipStubs: "方法桩", tipErr: "错误行数",
       tipOuter: "外层类数", tipJJ: "JavaJive", tipVF: "Vineflower 1.10.1", tipCFR: "CFR 0.152",
       tipRebuilt: "重编译运行类", tipOrig: "原 JAR 回退类", tipBytes: "比对字节流", tipMode: "运行模式",
       tipDex: "DEX 条目", tipCls: "总类数", tipLower: "幻影 javac ≥", tipSplit: "数据集分组",
@@ -482,22 +487,22 @@
 
   <!-- 4 Verification Dimension Boxes -->
   <rect x="8" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.crimson}" stroke-width="1.1"/>
-  <text x="18" y="294" class="svg-val" style="fill:${C.crimson}">D1 · ${isZh ? "366 个开源 JAR (22 轮)" : "366 Open-Source JARs"}</text>
+  <text x="18" y="294" class="svg-val" style="fill:${C.crimson}">D1 · ${isZh ? "446 个开源 JAR (30 轮)" : "446 Open-Source JARs"}</text>
   <text x="18" y="312" class="svg-tick">28 core = 99.67% (98.62% Prec)</text>
-  <text x="18" y="328" class="svg-tick">366 JARs + 3 AARs + JImage</text>
+  <text x="18" y="328" class="svg-tick">446 JARs + 3 AARs + JImage</text>
   <text x="18" y="346" class="svg-sub">${isZh ? "Java 6–24 · 0 语法错 · 6.92×" : "Java 6–24 · 0 synErr · 6.92×"}</text>
 
   <rect x="258" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.blue}" stroke-width="1.1"/>
-  <text x="268" y="294" class="svg-val" style="fill:${C.blue}">D2 · ${isZh ? "145 款生产 APK (2.18M+ 类)" : "145 Prod APKs (2.18M+ Cls)"}</text>
-  <text x="268" y="312" class="svg-tick">515 artifacts · 2,184,983 cls</text>
+  <text x="268" y="294" class="svg-val" style="fill:${C.blue}">D2 · ${isZh ? "174 款生产 APK (2.73M+ 类)" : "174 Prod APKs (2.73M+ Cls)"}</text>
+  <text x="268" y="312" class="svg-tick">624 artifacts · 2,733,277 cls</text>
   <text x="268" y="328" class="svg-tick">0 VerifyError · 0 ClassFormatErr</text>
   <text x="268" y="346" class="svg-sub">${isZh ? "Stage A -54.9% / Stage B -71.7% RSS" : "Stage A -54.9% / Stage B -71.7% RSS"}</text>
 
   <rect x="508" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.teal}" stroke-width="1.1"/>
-  <text x="518" y="294" class="svg-val" style="fill:${C.teal}">D3 · ${isZh ? "129 预言机 + 11.7M Fuzz" : "129 Oracles + 11.7M Fuzz"}</text>
-  <text x="518" y="312" class="svg-tick">111 JAR + 18 APK E2E (129 / 129)</text>
+  <text x="518" y="294" class="svg-val" style="fill:${C.teal}">D3 · ${isZh ? "160 预言机 + 11.7M Fuzz" : "160 Oracles + 11.7M Fuzz"}</text>
+  <text x="518" y="312" class="svg-tick">134 JAR + 26 APK E2E (160 / 160)</text>
   <text x="518" y="328" class="svg-tick">200 gen + 10 Go fuzzers (11.7M)</text>
-  <text x="518" y="346" class="svg-sub">${isZh ? "0 崩溃 · 129 / 129 逐字节一致" : "0 crashes · 129 / 129 byte-exact"}</text>
+  <text x="518" y="346" class="svg-sub">${isZh ? "0 崩溃 · 160 / 160 逐字节一致" : "0 crashes · 160 / 160 byte-exact"}</text>
 
   <rect x="758" y="274" width="234" height="90" rx="3" fill="${C.paper}" stroke="${C.ochre}" stroke-width="1.1"/>
   <text x="768" y="294" class="svg-val" style="fill:${C.ochre}">D4 · ${isZh ? "审计加固 · 内联与长稳 CI" : "Hardening · Inline &amp; Soak CI"}</text>
@@ -659,7 +664,7 @@
         title: d.name,
         rows: [
           ["Phase 0 (0 patches)", d.p0.toFixed(2) + "%"],
-          ["v1.4.3 (0 patches)", d.v100.toFixed(2) + "% (" + d.clean + "/" + d.total + ")"],
+          ["v1.4.4 (0 patches)", d.v100.toFixed(2) + "% (" + d.clean + "/" + d.total + ")"],
           ["Pure Precision", d.prec.toFixed(2) + "%"],
           ["Δ gain", "+" + delta + " pp"]
         ]
@@ -959,7 +964,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 7b. FIGURE 6 (v1.4.3): Head-to-Head pprof/Streaming Speedups & Soak
+  // 7b. FIGURE 6 (v1.4.4): Head-to-Head pprof/Streaming Speedups & Soak
   // ---------------------------------------------------------------------------
   function renderFigIndustrial() {
     const el = document.getElementById("fig-industrial");
@@ -997,7 +1002,7 @@
       tips[tipId] = {
         title: d.name + " (" + fmtInt(d.classes) + " cls)",
         rows: [
-          [isZh ? "基线 → v1.4.3" : "Baseline → v1.4.3", d.base.toFixed(2) + "s → " + d.opt.toFixed(2) + "s (" + d.speedup.toFixed(2) + "×)"],
+          [isZh ? "基线 → v1.4.4" : "Baseline → v1.4.4", d.base.toFixed(2) + "s → " + d.opt.toFixed(2) + "s (" + d.speedup.toFixed(2) + "×)"],
           [isZh ? "内存分配 / 指标" : "Alloc / Metric", d.alloc],
           [isZh ? "核心优化" : "Key Optimization", d.note]
         ]
@@ -1063,7 +1068,7 @@
     // Compact industrial telemetry cards below soak curve
     const cardY = pTop + pH + 30;
     const cards = [
-      { title: isZh ? "Stage B RSS 重构 + SSA 优化 (v1.4.3)" : "Stage B RSS Overhaul + SSA Opts (v1.4.3)", val: isZh ? "TwidereX -71.7% (507 MB) · smarttube -69.2% · DSU 3.09×" : "TwidereX -71.7% (507 MB) · smarttube -69.2% · DSU 3.09×", col: C.crimson },
+      { title: isZh ? "Stage B 常量池 Slab + RSS 重构 (v1.4.4)" : "Stage B CP Slab + RSS Overhaul (v1.4.4)", val: isZh ? "对象分配 -48.1% · APK 提速 -21.9% · TwidereX RSS -71.7%" : "Heap objs -48.1% · APK time -21.9% · TwidereX RSS -71.7%", col: C.crimson },
       { title: isZh ? "Stage A 流式重构 (myexpenses 11-DEX)" : "Stage A Streaming Overhaul (11-DEX)", val: isZh ? "峰值 RSS -54.9% (436 MB) · 分配 -78.9% · cmp==0" : "Peak RSS -54.9% (436 MB) · Allocs -78.9% · cmp==0", col: C.blue }
     ];
     cards.forEach(function (c, i) {
@@ -1073,7 +1078,7 @@
       out += `<text x="${bx + 10}" y="${cy + 32}" class="svg-sub">${c.val}</text>`;
     });
 
-    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="v1.4.3 pprof speedups, Stage A/B RSS overhaul, and 200-cycle production soak profile">${out}</svg>`;
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="v1.4.4 pprof speedups, constantPoolArena slab, Stage A/B RSS overhaul, and 200-cycle production soak profile">${out}</svg>`;
     bindInteractive(el, tips);
   }
 
@@ -1238,12 +1243,12 @@
       tApk.innerHTML = html;
     }
 
-    // Table 3b: v1.3–v1.4.3 Unseen Runtime Oracles (+114 unseen incl. 18 Android APK E2E -> 129 / 129 Combined)
+    // Table 3b: v1.3–v1.4.4 Unseen Runtime Oracles (+145 unseen incl. 26 Android APK E2E -> 160 / 160 Combined)
     const tOr13 = document.getElementById("tbl-oracle-v13-body");
     if (tOr13) {
       let html = V13_ORACLES.map(function (d) {
         const cls = d.wave === "apk" ? "wave-known" : d.wave === "r22" || d.wave === "r12" || d.wave === "r11" || d.wave === "r10" || d.wave === "r9" ? "wave-w3" : d.wave === "r8" || d.wave === "r6" ? "wave-w2" : "wave-w1";
-        const waveTxt = d.wave === "apk" ? "APK E2E" : d.wave === "r22" ? "v1.4.3 R13–22" : d.wave === "r12" ? "v1.4.1 R12" : d.wave === "r11" ? "v1.4.1 R11" : d.wave === "r10" ? "v1.4 R10" : d.wave === "r9" ? "v1.4 R9" : d.wave === "r8" ? "v1.4 R8" : d.wave === "r6" ? "v1.4 R5–6" : d.wave === "w2" ? "v1.3 W2" : "v1.3–1.4";
+        const waveTxt = d.wave === "apk" ? "APK E2E" : d.wave === "r30" ? "v1.4.4 R23–30" : d.wave === "r22" ? "v1.4.3 R13–22" : d.wave === "r12" ? "v1.4.1 R12" : d.wave === "r11" ? "v1.4.1 R11" : d.wave === "r10" ? "v1.4 R10" : d.wave === "r9" ? "v1.4 R9" : d.wave === "r8" ? "v1.4 R8" : d.wave === "r6" ? "v1.4 R5–6" : d.wave === "w2" ? "v1.3 W2" : "v1.3–1.4";
         const modeHtml = d.mode === "rebuilt-only" ? `<span class="col-ok">${t("rebuiltOnly")}</span>` : t("fallback");
         return `<tr>
           <td><code>${d.name}</code> <span class="wave-badge ${cls}">${waveTxt}</span></td>
@@ -1254,20 +1259,20 @@
         </tr>`;
       }).join("");
       html += `<tr class="row-total">
-        <td colspan="2">${isZh ? "v1.3–v1.4.3 新增 114 组未见预言机含 18 款 APK 端到端（全仓累计 129 / 129）" : "+114 Unseen v1.3–v1.4.3 Oracles incl. 18 APK E2E (129 / 129 Combined)"}</td>
-        <td class="num-col">129 / 129</td>
+        <td colspan="2">${isZh ? "v1.3–v1.4.4 新增 145 组未见预言机含 26 款 APK 端到端（全仓累计 160 / 160）" : "+145 Unseen v1.3–v1.4.4 Oracles incl. 26 APK E2E (160 / 160 Combined)"}</td>
+        <td class="num-col">160 / 160</td>
         <td>-Xverify:all -ea</td>
         <td class="num-col col-ok">✓ 100%</td>
       </tr>`;
       tOr13.innerHTML = html;
     }
 
-    // Table 5a: 145 Production APKs Showcase (v1.2–v1.4.3)
+    // Table 5a: 174 Production APKs Showcase (v1.2–v1.4.4)
     const tProdApk = document.getElementById("tbl-prod-apks-body");
     if (tProdApk) {
       let html = V13_PROD_APKS.map(function (d) {
-        const cls = d.wave === "v143" || d.wave === "v141" || d.wave === "v14" ? "wave-known" : d.wave === "w1" ? "wave-w1" : d.wave === "w2" ? "wave-w2" : "wave-w3";
-        const waveTxt = d.wave === "v143" ? "v1.4.3" : d.wave === "v141" ? "v1.4.1" : d.wave === "v14" ? "v1.4 LT" : d.wave === "w1" ? "Wave-1" : d.wave === "w2" ? "Wave-2" : "Wave-4";
+        const cls = d.wave === "v144" || d.wave === "v143" || d.wave === "v141" || d.wave === "v14" ? "wave-known" : d.wave === "w1" ? "wave-w1" : d.wave === "w2" ? "wave-w2" : "wave-w3";
+        const waveTxt = d.wave === "v144" ? "v1.4.4" : d.wave === "v143" ? "v1.4.3" : d.wave === "v141" ? "v1.4.1" : d.wave === "v14" ? "v1.4 LT" : d.wave === "w1" ? "Wave-1" : d.wave === "w2" ? "Wave-2" : "Wave-4";
         return `<tr>
           <td><code>${d.name}</code> <span class="wave-badge ${cls}">${waveTxt}</span></td>
           <td class="num-col">${d.size}</td>
@@ -1278,22 +1283,22 @@
         </tr>`;
       }).join("");
       html += `<tr class="row-total">
-        <td>${isZh ? "v1.4.3 全量 145 款真实生产 APK 台账合计（含其余 127 款应用）" : "All 145 Verified Production APKs in v1.4.3 Ledger (incl. 127 additional apps)"}</td>
+        <td>${isZh ? "v1.4.4 全量 174 款真实生产 APK 台账合计（含其余 154 款应用）" : "All 174 Verified Production APKs in v1.4.4 Ledger (incl. 154 additional apps)"}</td>
         <td class="num-col">≤ 338.6 MB</td>
         <td class="num-col">≤ 29 DEX</td>
         <td class="num-col col-hi">1.85M+ cls</td>
         <td class="num-col col-ok">0 VerifyErr</td>
-        <td>${isZh ? "145 / 145 默认 CLI exit=0 · 18 款 APK 端到端预言机全绿 · Stage B RSS -71.7%" : "145 / 145 default CLI exit=0 · 18 APK E2E runtime oracles PASS · Stage B RSS -71.7%"}</td>
+        <td>${isZh ? "174 / 174 默认 CLI exit=0 · 26 款 APK 端到端预言机全绿 · CP Slab -21.9% / RSS -71.7%" : "174 / 174 default CLI exit=0 · 26 APK E2E runtime oracles PASS · CP Slab -21.9% / RSS -71.7%"}</td>
       </tr>`;
       tProdApk.innerHTML = html;
     }
 
-    // Table 5b: 366 JARs, 3 AARs & JDK 21 JImage Production Matrix (v1.4.3)
+    // Table 5b: 446 JARs, 3 AARs & JDK 21 JImage Production Matrix (v1.4.4)
     const tProdJar = document.getElementById("tbl-prod-jars-body");
     if (tProdJar) {
       let html = V13_PROD_JARS.map(function (d) {
-        const cls = d.wave === "v143" || d.wave === "v141" || d.wave === "v14" ? "wave-known" : d.wave === "w1" ? "wave-w1" : d.wave === "w2" ? "wave-w2" : "wave-w3";
-        const waveTxt = d.wave === "v143" ? "v1.4.3" : d.wave === "v141" ? "v1.4.1" : d.wave === "v14" ? "v1.4 LT" : d.wave === "w1" ? "Wave-1" : d.wave === "w2" ? "Wave-2" : "Wave-4";
+        const cls = d.wave === "v144" || d.wave === "v143" || d.wave === "v141" || d.wave === "v14" ? "wave-known" : d.wave === "w1" ? "wave-w1" : d.wave === "w2" ? "wave-w2" : "wave-w3";
+        const waveTxt = d.wave === "v144" ? "v1.4.4" : d.wave === "v143" ? "v1.4.3" : d.wave === "v141" ? "v1.4.1" : d.wave === "v14" ? "v1.4 LT" : d.wave === "w1" ? "Wave-1" : d.wave === "w2" ? "Wave-2" : "Wave-4";
         return `<tr>
           <td><code>${d.name}</code> <span class="wave-badge ${cls}">${waveTxt}</span></td>
           <td class="num-col">${d.files}</td>
@@ -1303,11 +1308,11 @@
         </tr>`;
       }).join("");
       html += `<tr class="row-total">
-        <td>${isZh ? "v1.4.3 全量台账：366 JAR + 145 APK + 3 AAR + JImage（515 构件 / 507 家族）" : "Full v1.4.3 Ledger: 366 JARs + 145 APKs + 3 AARs + JImage (515 artifacts / 507 families)"}</td>
-        <td class="num-col col-hi">2,184,983</td>
+        <td>${isZh ? "v1.4.4 全量台账：446 JAR + 174 APK + 3 AAR + JImage（624 构件 / 616 家族）" : "Full v1.4.4 Ledger: 446 JARs + 174 APKs + 3 AARs + JImage (624 artifacts / 616 families)"}</td>
+        <td class="num-col col-hi">2,733,277</td>
         <td class="num-col">0 panics</td>
         <td class="num-col col-ok">0</td>
-        <td>${isZh ? "2,184,983 类/文件零 panic、零 VerifyError、零 ClassFormatError、零语法错" : "2,184,983 verified classes/files · 0 panics · 0 VerifyError · 0 javac synErr"}</td>
+        <td>${isZh ? "2,733,277 类/文件零 panic、零 VerifyError、零 ClassFormatError、零语法错" : "2,733,277 verified classes/files · 0 panics · 0 VerifyError · 0 javac synErr"}</td>
       </tr>`;
       tProdJar.innerHTML = html;
     }
