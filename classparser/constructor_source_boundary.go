@@ -51,6 +51,7 @@ type constructorSourceBoundary struct {
 	// via this(helper(params...), params...) to a private carrier constructor.
 	packCarrier          bool
 	packHelperName       string
+	packHelperTypeParams string
 	packParamName        string
 	packMethod           *MemberInfo
 	packMethodType       *types.JavaFuncType

@@ -1,6 +1,7 @@
 package javaclassparser
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	coreutils "github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
+	"github.com/yaklang/javajive/classparser/decompiler/rewriter"
 )
 
 func collectValueVarReads(v values.JavaValue, ctx *class_context.ClassContext, outIDs map[*coreutils.VariableId]bool, outNames map[string]bool, usesThis *bool, depth int) {
@@ -211,6 +213,8 @@ func collectStmtVarReads(sts []statements.Statement, ctx *class_context.ClassCon
 			for _, body := range s.CatchBodies {
 				collectStmtVarReads(body, ctx, reads, depth+1)
 			}
+		case *statements.LabeledBlockStatement:
+			collectStmtVarReads(s.Body, ctx, reads, depth+1)
 		case *statements.CustomStatement:
 			if v, ok := s.SourceThrowOperand(); ok && v != nil {
 				collectValueVarReads(v, ctx, reads, nil, nil, 0)
@@ -323,6 +327,10 @@ func countStmtVarRefs(sts []statements.Statement, targetID *coreutils.VariableId
 				for _, body := range s.CatchBodies {
 					total += countStmtVarRefs(body, targetID, targetName, ctx, depth+1)
 				}
+			}
+		case *statements.LabeledBlockStatement:
+			if s != nil {
+				total += countStmtVarRefs(s.Body, targetID, targetName, ctx, depth+1)
 			}
 		}
 	}
@@ -748,7 +756,9 @@ func ctorDelegateEvalOrder(args []values.JavaValue) (useRank map[*coreutils.Vari
 		case *values.CastExpression:
 			if x != nil {
 				walk(x.Value, inCond, depth+1)
-				recordBarrier()
+				if x.OriginalCheckCast {
+					recordBarrier()
+				}
 			}
 		case *values.RefMember:
 			if x != nil {
@@ -2073,6 +2083,13 @@ func collectRetainedPrefixHoistedDecls(prefix []statements.Statement, targetArg 
 				}
 			case *statements.LabeledBlockStatement:
 				walkNested(s.Body, topIdx, scopeHits)
+			case *statements.SynchronizedStatement:
+				walkNested(s.Body, topIdx, scopeHits)
+			case *statements.TryCatchStatement:
+				walkNested(s.TryBody, topIdx, scopeHits)
+				for _, cb := range s.CatchBodies {
+					walkNested(cb, topIdx, scopeHits)
+				}
 			case *statements.DoWhileStatement:
 				bodyHits := map[string]bool{}
 				walkNested(s.Body, topIdx, bodyHits)
@@ -2206,6 +2223,28 @@ func collectRetainedPrefixHoistedDecls(prefix []statements.Statement, targetArg 
 			blkHits := map[string]bool{}
 			walkNested(s.Body, idx, blkHits)
 			for n := range blkHits {
+				ensureInfo(n).scopeCount++
+			}
+		case *statements.SynchronizedStatement:
+			argNames := map[string]bool{}
+			collectValueVarReads(s.Argument, ctx, nil, argNames, nil, 0)
+			for name := range argNames {
+				if info, ok := infos[name]; ok && info.firstNestedIdx >= 0 && idx > info.firstNestedIdx {
+					info.escapedTopOrArg = true
+				}
+			}
+			syncHits := map[string]bool{}
+			walkNested(s.Body, idx, syncHits)
+			for n := range syncHits {
+				ensureInfo(n).scopeCount++
+			}
+		case *statements.TryCatchStatement:
+			tryHits := map[string]bool{}
+			walkNested(s.TryBody, idx, tryHits)
+			for _, cb := range s.CatchBodies {
+				walkNested(cb, idx, tryHits)
+			}
+			for n := range tryHits {
 				ensureInfo(n).scopeCount++
 			}
 		case *statements.DoWhileStatement:
@@ -2421,11 +2460,159 @@ func renderRetainedPrefixStatements(sts []statements.Statement, ctx *class_conte
 			} else {
 				b.WriteString("{\n" + bodyStr + "}\n")
 			}
+		case *statements.SynchronizedStatement:
+			if s == nil || s.Argument == nil {
+				return "", false
+			}
+			bodyStr, okB := renderRetainedPrefixStatements(s.Body, ctx, cloneDeclaredMap(declared))
+			if !okB {
+				return "", false
+			}
+			b.WriteString("synchronized (" + s.Argument.String(ctx) + ") {\n" + bodyStr + "}\n")
+		case *statements.TryCatchStatement:
+			if s == nil {
+				return "", false
+			}
+			if view, okF := rewriter.RecoverCatchAllFinally(s); okF && view != nil &&
+				len(view.SourcePrologue) == 0 && len(view.SourceEpilogue) == 0 && view.Continuation == nil &&
+				len(view.Exceptions) == len(view.CatchBodies) {
+				tryStr, okT := renderRetainedPrefixStatements(view.TryBody, ctx, cloneDeclaredMap(declared))
+				if !okT {
+					return "", false
+				}
+				b.WriteString("try {\n" + tryStr + "}")
+				for ci, cb := range view.CatchBodies {
+					exc := view.Exceptions[ci]
+					if exc == nil || exc.Type() == nil {
+						return "", false
+					}
+					excName := exc.String(ctx)
+					if excName == "" || declared[excName] {
+						return "", false
+					}
+					cDecl := cloneDeclaredMap(declared)
+					cDecl[excName] = true
+					cStr, okC := renderRetainedPrefixStatements(cb, ctx, cDecl)
+					if !okC {
+						return "", false
+					}
+					b.WriteString(" catch (" + exc.Type().String(ctx) + " " + excName + ") {\n" + cStr + "}")
+				}
+				finStr, okFin := renderRetainedPrefixStatements(view.Cleanup, ctx, cloneDeclaredMap(declared))
+				if !okFin {
+					return "", false
+				}
+				b.WriteString(" finally {\n" + finStr + "}\n")
+			} else {
+				if len(s.Exception) == 0 || len(s.Exception) != len(s.CatchBodies) {
+					return "", false
+				}
+				tryStr, okT := renderRetainedPrefixStatements(s.TryBody, ctx, cloneDeclaredMap(declared))
+				if !okT {
+					return "", false
+				}
+				b.WriteString("try {\n" + tryStr + "}")
+				for ci, cb := range s.CatchBodies {
+					exc := s.Exception[ci]
+					if exc == nil || exc.Type() == nil {
+						return "", false
+					}
+					excName := exc.String(ctx)
+					if excName == "" || declared[excName] {
+						return "", false
+					}
+					cDecl := cloneDeclaredMap(declared)
+					cDecl[excName] = true
+					cStr, okC := renderRetainedPrefixStatements(cb, ctx, cDecl)
+					if !okC {
+						return "", false
+					}
+					b.WriteString(" catch (" + exc.Type().String(ctx) + " " + excName + ") {\n" + cStr + "}")
+				}
+				b.WriteString("\n")
+			}
 		default:
 			return "", false
 		}
 	}
 	return b.String(), true
+}
+
+func (c *ClassObjectDumper) staticHelperTypeParamsClause(method *MemberInfo) (clause string, disallowed []string) {
+	if c == nil || c.obj == nil || c.FuncCtx == nil || len(c.FuncCtx.TypeParams) == 0 {
+		return "", nil
+	}
+	if c.sourceInnerClassBody {
+		return "", slices.Clone(c.FuncCtx.TypeParams)
+	}
+	if method != nil {
+		for _, attr := range method.Attributes {
+			if sig, ok := attr.(*SignatureAttribute); ok && sig != nil {
+				if sigStr, err := c.obj.getUtf8(sig.SignatureIndex); err == nil && strings.HasPrefix(sigStr, "<") {
+					return "", slices.Clone(c.FuncCtx.TypeParams)
+				}
+			}
+		}
+	}
+	var classSigStr string
+	for _, attr := range c.obj.Attributes {
+		if sig, ok := attr.(*SignatureAttribute); ok && sig != nil {
+			if s, err := c.obj.getUtf8(sig.SignatureIndex); err == nil && s != "" {
+				classSigStr = s
+				break
+			}
+		}
+	}
+	if classSigStr == "" {
+		return "", slices.Clone(c.FuncCtx.TypeParams)
+	}
+	ownNames := types.ClassFormalTypeParamNames(classSigStr)
+	if len(ownNames) == 0 {
+		return "", slices.Clone(c.FuncCtx.TypeParams)
+	}
+	parsedClause := strings.TrimSpace(types.ParseClassSignature(classSigStr, c.FuncCtx))
+	if !strings.HasPrefix(parsedClause, "<") || !strings.HasSuffix(parsedClause, ">") {
+		return "", slices.Clone(c.FuncCtx.TypeParams)
+	}
+	for _, tp := range c.FuncCtx.TypeParams {
+		if !slices.Contains(ownNames, tp) {
+			disallowed = append(disallowed, tp)
+		}
+	}
+	return parsedClause, disallowed
+}
+
+func (c *ClassObjectDumper) resolveConstructorFuncType(method *MemberInfo, erased *types.JavaFuncType) *types.JavaFuncType {
+	if c == nil || c.obj == nil || c.FuncCtx == nil || method == nil || erased == nil {
+		return erased
+	}
+	for _, attr := range method.Attributes {
+		sig, ok := attr.(*SignatureAttribute)
+		if !ok || sig == nil {
+			continue
+		}
+		sigStr, err := c.obj.getUtf8(sig.SignatureIndex)
+		if err != nil || !strings.HasPrefix(sigStr, "(") {
+			continue
+		}
+		tps, sigParams, _ := types.ParseMethodSignatureFull(sigStr, c.FuncCtx)
+		if tps != "" || len(sigParams) != len(erased.ParamTypes) {
+			continue
+		}
+		valid := true
+		for _, sp := range sigParams {
+			if sp == nil {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			cp := *erased
+			cp.ParamTypes = sigParams
+			return &cp
+		}
+	}
+	return erased
 }
 
 func (c *ClassObjectDumper) planRetainedConstructorPrefixFallback(p *constructorSourceBoundary, code *CodeAttribute, method *MemberInfo, postSuper []statements.Statement) bool {
@@ -2513,6 +2700,25 @@ func (c *ClassObjectDumper) planRetainedConstructorPrefixFallback(p *constructor
 	if err != nil || len(target.FunctionType().ParamTypes) != len(p.delegate.Arguments) {
 		return false
 	}
+	helperTP, disallowedTP := c.staticHelperTypeParamsClause(method)
+	ft := mt.FunctionType()
+	if helperTP != "" {
+		ft = c.resolveConstructorFuncType(method, ft)
+	}
+	if len(disallowedTP) > 0 {
+		if ctorStmtsMentionTypeParams(p.prefix, disallowedTP, 0) ||
+			ctorValuesMentionTypeParams([]values.JavaValue{p.delegate.Arguments[targetArgIdx]}, disallowedTP, 0) {
+			return false
+		}
+		for _, pt := range ft.ParamTypes {
+			if ctorTypeMentionsTypeParams(pt, disallowedTP, 0) {
+				return false
+			}
+		}
+		if ctorTypeMentionsTypeParams(target.FunctionType().ParamTypes[targetArgIdx], disallowedTP, 0) {
+			return false
+		}
+	}
 	declared := map[string]bool{}
 	paramIDs := map[*coreutils.VariableId]bool{}
 	declarations := make([]string, 0, len(p.params))
@@ -2524,7 +2730,7 @@ func (c *ClassObjectDumper) planRetainedConstructorPrefixFallback(p *constructor
 		name := ref.String(c.FuncCtx)
 		declared[name] = true
 		paramIDs[ref.Id] = true
-		declarations = append(declarations, mt.FunctionType().ParamTypes[i].String(c.FuncCtx)+" "+name)
+		declarations = append(declarations, ft.ParamTypes[i].String(c.FuncCtx)+" "+name)
 	}
 	helperReads := map[*coreutils.VariableId]bool{}
 	collectStmtVarReads(p.prefix, c.FuncCtx, helperReads, 0)
@@ -2554,12 +2760,16 @@ func (c *ClassObjectDumper) planRetainedConstructorPrefixFallback(p *constructor
 	}
 	helperBody := prefixCode + "return (" + retType + ")(" + argStrings[targetArgIdx] + ");"
 	helperBody = c.wrapCheckedEscapeBody(helperBody)
+	tpSpace := " "
+	if helperTP != "" {
+		tpSpace = " " + helperTP + " "
+	}
 	p.carrier = helperName
 	p.carrierArgIndex = targetArgIdx
 	p.retainCarrier = true
 	p.helpers = append(p.helpers, &dumpedMethods{
 		methodName:    helperName,
-		code:          "private static " + retType + " " + helperName + "(" + strings.Join(declarations, ",") + ") {" + helperBody + "}",
+		code:          "private static" + tpSpace + retType + " " + helperName + "(" + strings.Join(declarations, ",") + ") {" + helperBody + "}",
 		bodyCode:      helperBody,
 		checkedEscape: true,
 	})

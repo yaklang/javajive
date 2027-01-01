@@ -66,6 +66,48 @@ func Selection(p Provider, widen func(string, string) bool, receiver, owner, nam
 	}
 	return "", false
 }
+
+// SuperSelection reports whether `super.name` inside `caller` is both accessible
+// (including JLS 6.6.2.1 cross-package protected access) and uniquely resolves
+// to the exact JVM target declaration when bare `this.name` would select a
+// hiding field or be ambiguous.
+func SuperSelection(p Provider, widen func(string, string) bool, caller, owner, name, descriptor string, work *workbudget.Budget) bool {
+	if p == nil || widen == nil || caller == "" || owner == "" || caller == owner || name == "" || descriptor == "" {
+		return false
+	}
+	w := walker{provider: p, remaining: 65536, active: map[string]bool{}, work: work}
+	wanted := w.lookup(owner, name, descriptor, true)
+	if !wanted.complete || !wanted.found || wanted.ambiguous || wanted.declaration.field.Access&8 != 0 {
+		return false
+	}
+	actual := w.lookup(caller, name, "", false)
+	if !actual.complete || !actual.found {
+		return false
+	}
+	if !actual.ambiguous && actual.declaration == wanted.declaration {
+		return false
+	}
+	callerView, known := p(caller)
+	if !known || callerView.Name != caller || !callerView.Complete || callerView.Super == "" {
+		return false
+	}
+	selected := w.lookup(callerView.Super, name, "", false)
+	if !selected.complete || !selected.found || selected.ambiguous || selected.declaration != wanted.declaration {
+		return false
+	}
+	access := wanted.declaration.field.Access
+	if access&1 != 0 {
+		return true
+	}
+	if access&2 == 0 && pkg(wanted.declaration.owner) == pkg(caller) {
+		return true
+	}
+	if access&4 != 0 && access&2 == 0 {
+		return widen(caller, wanted.declaration.owner)
+	}
+	return false
+}
+
 func pkg(name string) string {
 	if i := strings.LastIndexByte(name, '/'); i >= 0 {
 		return name[:i]

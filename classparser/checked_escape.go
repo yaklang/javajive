@@ -386,6 +386,11 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 			}
 		}
 	}
+	if delegatePC < 0 && c.options.RetainUnprovedSource {
+		if mName, _ := c.obj.getUtf8(method.NameIndex); mName == "<init>" {
+			delegatePC = c.retainedOmittedSuperInitPC(code)
+		}
+	}
 	thrownTypes := checkedEscapeThrownTypes(body, provider)
 	if len(thrownTypes) != 0 {
 		for pc, precise := range c.preciseCatchRethrows(body, code) {
@@ -408,6 +413,10 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 		}
 	}
 	absorbing := typedAbsorbingHandlers(body, permittedThrows)
+	var retainedCatchAllAbsorbing map[int]bool
+	if c.options.RetainUnprovedSource {
+		retainedCatchAllAbsorbing = catchAllNonFinallyAbsorbingHandlers(body, permittedThrows)
+	}
 	for _, site := range sites {
 		var exceptions []string
 		invocationAllowed := declared
@@ -497,7 +506,18 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 				continue
 			}
 			for _, entry := range code.ExceptionTable {
-				if entry == nil || entry.CatchType == 0 || site.pc < entry.StartPc || site.pc >= entry.EndPc || !absorbing[int(entry.HandlerPc)] {
+				if entry == nil || site.pc < entry.StartPc || site.pc >= entry.EndPc {
+					continue
+				}
+				if entry.CatchType == 0 {
+					if c.options.RetainUnprovedSource && retainedCatchAllAbsorbing[int(entry.HandlerPc)] &&
+						(int(site.opcode) != core.OP_ATHROW || checkedEscapeThrowableType(exception, provider)) {
+						covered = true
+						break
+					}
+					continue
+				}
+				if !absorbing[int(entry.HandlerPc)] {
 					continue
 				}
 				catch, ok := GetValueFromCP(c.ConstantPool, int(entry.CatchType)).(*values.JavaClassValue)
@@ -516,7 +536,7 @@ func (c *ClassObjectDumper) methodNeedsCheckedEscapeAllProof(code *CodeAttribute
 						continue
 					}
 					retainedPrefixOrder := c.options.RetainUnprovedSource && sourcePlan != nil && int(site.pc) < delegatePC &&
-						(sourcePlan.omitExplicitSuper || sourcePlan.emitPrefixAfterSuper || sourcePlan.carrier != "")
+						(sourcePlan.omitExplicitSuper || sourcePlan.emitPrefixAfterSuper || sourcePlan.carrier != "" || sourcePlan.packCarrier)
 					if !retainedPrefixOrder && (delegatePC < 0 || int(site.pc) <= delegatePC) {
 						if c.options.RetainUnprovedSource && delegatePC >= 0 && int(site.pc) == delegatePC {
 							continue
@@ -934,4 +954,248 @@ func (c *ClassObjectDumper) checkedEscapeHelper() *dumpedMethods {
 		code = fmt.Sprintf("class %s {public static <E extends java.lang.Throwable> java.lang.RuntimeException rethrow(java.lang.Throwable failure) throws E {%s}}", name, body)
 	}
 	return &dumpedMethods{methodName: name, code: code, bodyCode: body, checkedEscapeTemporary: access == "private static" && !c.isInterfaceLike()}
+}
+
+// retainedOmittedSuperInitPC locates an omitted implicit no-argument `super()`
+// invocation at the head of a straight-line DEX/JVM constructor prologue (which
+// may zero-initialize high local slots or alias `aload_0` into a low register
+// before `invokespecial Super.<init>:()V`). Any control flow, side effect, or
+// handler entry aborts the scan and returns -1.
+func (c *ClassObjectDumper) retainedOmittedSuperInitPC(code *CodeAttribute) int {
+	if c == nil || c.obj == nil || code == nil || len(code.Code) == 0 {
+		return -1
+	}
+	superName := c.obj.GetSupperClassName()
+	if superName == "" {
+		return -1
+	}
+	handlerEntries := map[uint16]bool{}
+	for _, entry := range code.ExceptionTable {
+		if entry != nil {
+			handlerEntries[entry.HandlerPc] = true
+		}
+	}
+	thisSlots := map[int]bool{0: true}
+	prevLoadedThis := false
+	foundPC := -1
+	_ = core.ScanBytecode(code.Code, func(opcode int, pc uint16, isWide bool, data []byte) bool {
+		if handlerEntries[pc] {
+			return false
+		}
+		wasLoadedThis := prevLoadedThis
+		prevLoadedThis = false
+		readSlot := func() int {
+			if isWide && len(data) >= 2 {
+				return int(core.Convert2bytesToInt(data[:2]))
+			}
+			if len(data) >= 1 {
+				return int(data[0])
+			}
+			return -1
+		}
+		switch {
+		case opcode == core.OP_NOP || (opcode >= core.OP_ACONST_NULL && opcode <= core.OP_LDC2_W):
+			return true
+		case opcode >= core.OP_ALOAD_0 && opcode <= core.OP_ALOAD_3:
+			prevLoadedThis = thisSlots[opcode-core.OP_ALOAD_0]
+			return true
+		case opcode == core.OP_ALOAD:
+			slot := readSlot()
+			if slot < 0 {
+				return false
+			}
+			prevLoadedThis = thisSlots[slot]
+			return true
+		case opcode >= core.OP_ILOAD && opcode <= core.OP_DLOAD_3:
+			return true
+		case opcode >= core.OP_ASTORE_0 && opcode <= core.OP_ASTORE_3:
+			slot := opcode - core.OP_ASTORE_0
+			if wasLoadedThis {
+				thisSlots[slot] = true
+			} else {
+				delete(thisSlots, slot)
+			}
+			return true
+		case opcode == core.OP_ASTORE:
+			slot := readSlot()
+			if slot < 0 {
+				return false
+			}
+			if wasLoadedThis {
+				thisSlots[slot] = true
+			} else {
+				delete(thisSlots, slot)
+			}
+			return true
+		case opcode >= core.OP_ISTORE && opcode <= core.OP_DSTORE_3:
+			var slot int
+			wideVal := false
+			switch {
+			case opcode >= core.OP_ISTORE_0 && opcode <= core.OP_ISTORE_3:
+				slot = opcode - core.OP_ISTORE_0
+			case opcode >= core.OP_LSTORE_0 && opcode <= core.OP_LSTORE_3:
+				slot, wideVal = opcode-core.OP_LSTORE_0, true
+			case opcode >= core.OP_FSTORE_0 && opcode <= core.OP_FSTORE_3:
+				slot = opcode - core.OP_FSTORE_0
+			case opcode >= core.OP_DSTORE_0 && opcode <= core.OP_DSTORE_3:
+				slot, wideVal = opcode-core.OP_DSTORE_0, true
+			default:
+				slot = readSlot()
+				wideVal = opcode == core.OP_LSTORE || opcode == core.OP_DSTORE
+			}
+			if slot < 0 {
+				return false
+			}
+			delete(thisSlots, slot)
+			if wideVal {
+				delete(thisSlots, slot+1)
+			}
+			return true
+		case opcode == core.OP_INVOKESPECIAL:
+			if wasLoadedThis && len(data) >= 2 {
+				cpIdx := int(core.Convert2bytesToInt(data[:2]))
+				if member, ok := GetValueFromCP(c.ConstantPool, cpIdx).(*values.JavaClassMember); ok && member != nil &&
+					strings.ReplaceAll(member.Name, ".", "/") == superName && member.Member == "<init>" && member.Description == "()V" {
+					foundPC = int(pc)
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	})
+	return foundPC
+}
+
+// catchAllNonFinallyAbsorbingHandlers identifies DEX/bytecode `CatchType == 0`
+// handlers that are NOT `finally` rethrow cleanups (i.e. rendered in Java source
+// as explicit `catch (Throwable exN) { ... }` blocks) and whose entire body
+// completes normally or throws only permitted exceptions.
+func catchAllNonFinallyAbsorbingHandlers(body []statements.Statement, permittedThrows map[int]bool) map[int]bool {
+	result := map[int]bool{}
+	remaining := 1024
+	var absorbs func([]statements.Statement) bool
+	absorbs = func(list []statements.Statement) bool {
+		for _, statement := range list {
+			remaining--
+			if remaining < 0 || statement == nil {
+				return false
+			}
+			switch x := statement.(type) {
+			case *statements.CustomStatement:
+				if x.SourceTransferOnly() {
+					continue
+				}
+				if x == nil || x.ThrownValue == nil || !x.HasOriginPC || !permittedThrows[x.OriginPC] {
+					return false
+				}
+			case *statements.IfStatement:
+				if x == nil || !absorbs(x.IfBody) || !absorbs(x.ElseBody) {
+					return false
+				}
+			case *statements.TryCatchStatement:
+				if x == nil || !absorbs(x.TryBody) {
+					return false
+				}
+				for _, arm := range x.CatchBodies {
+					if !absorbs(arm) {
+						return false
+					}
+				}
+			case *statements.WhileStatement:
+				if x == nil || x.ConditionValue == nil || !absorbs(x.Body) {
+					return false
+				}
+			case *statements.DoWhileStatement:
+				if x == nil || x.ConditionValue == nil || !absorbs(x.Body) {
+					return false
+				}
+			case *statements.ForStatement:
+				if x == nil || x.Condition == nil || !absorbs([]statements.Statement{x.InitVar, x.EndExp}) || !absorbs(x.SubStatements) {
+					return false
+				}
+			case *statements.SwitchStatement:
+				if x == nil || x.Value == nil {
+					return false
+				}
+				for _, arm := range x.Cases {
+					if arm == nil || !absorbs(arm.Body) {
+						return false
+					}
+				}
+			case *statements.SynchronizedStatement:
+				if x == nil {
+					return false
+				}
+				if _, known := x.OriginalMonitorEnterPC(); !known || !absorbs(x.Body) {
+					return false
+				}
+			case *statements.AssignStatement, *statements.ExpressionStatement, *statements.ReturnStatement, *values.JavaExpression:
+			case *statements.MiddleStatement:
+				if x == nil || x.Data != nil || (x.Flag != "start" && x.Flag != "end") {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	var visit func([]statements.Statement)
+	visit = func(list []statements.Statement) {
+		for _, statement := range list {
+			remaining--
+			if remaining < 0 {
+				return
+			}
+			switch x := statement.(type) {
+			case *statements.TryCatchStatement:
+				if x == nil {
+					continue
+				}
+				if _, isFinally := rewriter.RecoverCatchAllFinally(x); !isFinally {
+					for i, handler := range x.Handlers {
+						if handler.CatchAll && handler.EntryPC >= 0 && i < len(x.CatchBodies) && absorbs(x.CatchBodies[i]) {
+							result[handler.EntryPC] = true
+						}
+					}
+				}
+				visit(x.TryBody)
+				for _, arm := range x.CatchBodies {
+					visit(arm)
+				}
+			case *statements.IfStatement:
+				if x != nil {
+					visit(x.IfBody)
+					visit(x.ElseBody)
+				}
+			case *statements.WhileStatement:
+				if x != nil {
+					visit(x.Body)
+				}
+			case *statements.DoWhileStatement:
+				if x != nil {
+					visit(x.Body)
+				}
+			case *statements.ForStatement:
+				if x != nil {
+					visit(x.SubStatements)
+				}
+			case *statements.SynchronizedStatement:
+				if x != nil {
+					visit(x.Body)
+				}
+			case *statements.SwitchStatement:
+				if x != nil {
+					for _, arm := range x.Cases {
+						if arm != nil {
+							visit(arm.Body)
+						}
+					}
+				}
+			}
+		}
+	}
+	visit(body)
+	return result
 }
