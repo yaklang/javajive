@@ -133,12 +133,20 @@ func buildRecordLayout(c *ClassObjectDumper, comps []recordComponent) *RecordLay
 			}
 		}
 	}
+	canonicalDesc := canonicalCtorDesc(comps)
+	canonicalVarargs := false
+	for _, m := range c.obj.Methods {
+		name, err1 := c.obj.getUtf8(m.NameIndex)
+		desc, err2 := c.obj.getUtf8(m.DescriptorIndex)
+		if err1 == nil && err2 == nil && name == "<init>" && desc == canonicalDesc {
+			canonicalVarargs = (m.AccessFlags & 0x0080) != 0
+			break
+		}
+	}
 	parts := make([]string, 0, len(comps))
 	skipFields := map[string]bool{}
 	skipMethods := map[string]bool{}
-	var descBuf strings.Builder
-	descBuf.WriteByte('(')
-	for _, rc := range comps {
+	for i, rc := range comps {
 		skipFields[rc.Name] = true
 		annos := ""
 		for _, an := range rc.Annos {
@@ -148,11 +156,12 @@ func buildRecordLayout(c *ClassObjectDumper, comps []recordComponent) *RecordLay
 				}
 			}
 		}
-		parts = append(parts, strings.TrimSpace(annos+renderComponentType(c, rc)+" "+rc.Name))
-		descBuf.WriteString(rc.Descriptor)
+		compType := renderComponentType(c, rc)
+		if canonicalVarargs && i == len(comps)-1 && strings.HasPrefix(rc.Descriptor, "[") && strings.HasSuffix(compType, "[]") {
+			compType = strings.TrimSuffix(compType, "[]") + "..."
+		}
+		parts = append(parts, strings.TrimSpace(annos+compType+" "+rc.Name))
 	}
-	descBuf.WriteString(")V")
-	canonicalDesc := descBuf.String()
 	skipMethods["<init>"+canonicalDesc] = true
 
 	for _, m := range c.obj.Methods {

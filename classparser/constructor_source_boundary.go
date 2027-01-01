@@ -603,18 +603,27 @@ func (c *ClassObjectDumper) planConstructorArgumentBridges(p *constructorSourceB
 	remaining := 1024
 	for _, arg := range p.delegate.Arguments {
 		if !constructorBoundaryValue(arg, allowed, map[values.JavaValue]bool{}, calls, &remaining) {
+			if c.options.RetainUnprovedSource {
+				return nil
+			}
 			return fmt.Errorf("unproved constructor argument effect graph")
 		}
 	}
 	for _, st := range p.sourcePrefixEffects() {
 		if expr, ok := st.(*statements.ExpressionStatement); ok && expr != nil {
 			if !constructorBoundaryValue(expr.Expression, allowed, map[values.JavaValue]bool{}, calls, &remaining) {
+				if c.options.RetainUnprovedSource {
+					return nil
+				}
 				return fmt.Errorf("unproved constructor prefix dependency graph")
 			}
 		}
 	}
 	declared, known := originalMethodExceptions(c.obj, method)
 	if !known {
+		if c.options.RetainUnprovedSource {
+			return nil
+		}
 		return fmt.Errorf("unknown constructor Exceptions metadata")
 	}
 	decoder := core.NewDecompiler(code.Code, func(index int) values.JavaValue { return GetValueFromCP(c.ConstantPool, index) })
@@ -672,15 +681,26 @@ func (c *ClassObjectDumper) planConstructorArgumentBridges(p *constructorSourceB
 			return fmt.Errorf("constructor argument owner is not source-accessible")
 		}
 		matches := 0
+		unprovedTarget := false
 		for _, target := range table.Methods {
 			if target.Name == call.FunctionName && target.Desc == call.Descriptor {
 				matches++
 				if target.Generic || (!target.Public && strings.ReplaceAll(call.ClassName, ".", "/") != c.obj.GetClassName()) || target.Static != call.IsStatic {
+					if c.options.RetainUnprovedSource {
+						unprovedTarget = true
+						break
+					}
 					return fmt.Errorf("constructor argument source binding is unproved")
 				}
 			}
 		}
+		if unprovedTarget {
+			continue
+		}
 		if matches != 1 {
+			if c.options.RetainUnprovedSource {
+				continue
+			}
 			return fmt.Errorf("constructor argument declaration is ambiguous")
 		}
 		typ, err := types.ParseMethodDescriptor(call.Descriptor)

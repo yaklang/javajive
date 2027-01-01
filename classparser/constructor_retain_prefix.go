@@ -59,20 +59,126 @@ func collectValueVarReads(v values.JavaValue, ctx *class_context.ClassContext, o
 	}
 }
 
+// walkCtorStatements traverses sts up to maxDepth nested statement levels,
+// calling visit on each non-nil statement (and recursing into CustomStatement
+// SourceAssignmentForward wrappers). Returning true from visit stops early.
+// Centralizing container traversal prevents case drift across constructor
+// variable, type, and barrier analyses.
+func walkCtorStatements(sts []statements.Statement, maxDepth int, visit func(statements.Statement) bool) bool {
+	var walk func([]statements.Statement, int) bool
+	walk = func(list []statements.Statement, depth int) bool {
+		if depth > maxDepth {
+			return false
+		}
+		for _, st := range list {
+			if st == nil {
+				continue
+			}
+			if visit(st) {
+				return true
+			}
+			switch s := st.(type) {
+			case *statements.IfStatement:
+				if s != nil && (walk(s.IfBody, depth+1) || walk(s.ElseBody, depth+1)) {
+					return true
+				}
+			case *statements.WhileStatement:
+				if s != nil && walk(s.Body, depth+1) {
+					return true
+				}
+			case *statements.DoWhileStatement:
+				if s != nil && walk(s.Body, depth+1) {
+					return true
+				}
+			case *statements.ForStatement:
+				if s != nil {
+					if (s.InitVar != nil && walk([]statements.Statement{s.InitVar}, depth+1)) ||
+						(s.EndExp != nil && walk([]statements.Statement{s.EndExp}, depth+1)) ||
+						walk(s.SubStatements, depth+1) {
+						return true
+					}
+				}
+			case *statements.SwitchStatement:
+				if s != nil {
+					for _, item := range s.Cases {
+						if item != nil && walk(item.Body, depth+1) {
+							return true
+						}
+					}
+				}
+			case *statements.SynchronizedStatement:
+				if s != nil && walk(s.Body, depth+1) {
+					return true
+				}
+			case *statements.TryCatchStatement:
+				if s != nil {
+					if walk(s.TryBody, depth+1) {
+						return true
+					}
+					for _, body := range s.CatchBodies {
+						if walk(body, depth+1) {
+							return true
+						}
+					}
+				}
+			case *statements.LabeledBlockStatement:
+				if s != nil && walk(s.Body, depth+1) {
+					return true
+				}
+			case *statements.CustomStatement:
+				if s != nil {
+					if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
+						if walk([]statements.Statement{assign}, depth+1) {
+							return true
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+	return walk(sts, 0)
+}
+
+// visitCtorStmtExprs visits direct non-assignment expression operands carried
+// by a statement node. Returning true from visitVal stops early.
+func visitCtorStmtExprs(st statements.Statement, visitVal func(values.JavaValue) bool) bool {
+	switch s := st.(type) {
+	case *statements.ReturnStatement:
+		return s != nil && s.JavaValue != nil && visitVal(s.JavaValue)
+	case *statements.ExpressionStatement:
+		return s != nil && s.Expression != nil && visitVal(s.Expression)
+	case *statements.IfStatement:
+		return s != nil && s.Condition != nil && visitVal(s.Condition)
+	case *statements.WhileStatement:
+		return s != nil && s.ConditionValue != nil && visitVal(s.ConditionValue)
+	case *statements.DoWhileStatement:
+		return s != nil && s.ConditionValue != nil && visitVal(s.ConditionValue)
+	case *statements.ForStatement:
+		return s != nil && s.Condition != nil && s.Condition.Condition != nil && visitVal(s.Condition.Condition)
+	case *statements.SwitchStatement:
+		return s != nil && s.Value != nil && visitVal(s.Value)
+	case *statements.SynchronizedStatement:
+		return s != nil && s.Argument != nil && visitVal(s.Argument)
+	case *statements.CustomStatement:
+		if s != nil {
+			if v, ok := s.SourceThrowOperand(); ok && v != nil {
+				return visitVal(v)
+			}
+		}
+	}
+	return false
+}
+
 func collectStmtVars(sts []statements.Statement, ctx *class_context.ClassContext, ids, writtenIDs map[*coreutils.VariableId]bool, names map[string]bool, usesThis *bool, depth int) {
 	if depth > 64 {
 		return
 	}
-	for _, st := range sts {
-		if st == nil {
-			continue
-		}
-		switch s := st.(type) {
-		case *statements.ReturnStatement:
-			if s.JavaValue != nil {
-				collectValueVarReads(s.JavaValue, ctx, ids, names, usesThis, 0)
+	walkCtorStatements(sts, 64-depth, func(st statements.Statement) bool {
+		if s, ok := st.(*statements.AssignStatement); ok {
+			if s == nil {
+				return false
 			}
-		case *statements.AssignStatement:
 			if s.ArrayMember != nil {
 				collectValueVarReads(s.ArrayMember, ctx, ids, names, usesThis, 0)
 			}
@@ -96,71 +202,25 @@ func collectStmtVars(sts []statements.Statement, ctx *class_context.ClassContext
 			if s.JavaValue != nil {
 				collectValueVarReads(s.JavaValue, ctx, ids, names, usesThis, 0)
 			}
-		case *statements.ExpressionStatement:
-			if s.Expression != nil {
-				collectValueVarReads(s.Expression, ctx, ids, names, usesThis, 0)
-			}
-		case *statements.IfStatement:
-			collectValueVarReads(s.Condition, ctx, ids, names, usesThis, 0)
-			collectStmtVars(s.IfBody, ctx, ids, writtenIDs, names, usesThis, depth+1)
-			collectStmtVars(s.ElseBody, ctx, ids, writtenIDs, names, usesThis, depth+1)
-		case *statements.WhileStatement:
-			collectValueVarReads(s.ConditionValue, ctx, ids, names, usesThis, 0)
-			collectStmtVars(s.Body, ctx, ids, writtenIDs, names, usesThis, depth+1)
-		case *statements.DoWhileStatement:
-			collectValueVarReads(s.ConditionValue, ctx, ids, names, usesThis, 0)
-			collectStmtVars(s.Body, ctx, ids, writtenIDs, names, usesThis, depth+1)
-		case *statements.ForStatement:
-			if s.InitVar != nil {
-				collectStmtVars([]statements.Statement{s.InitVar}, ctx, ids, writtenIDs, names, usesThis, depth+1)
-			}
-			if s.Condition != nil {
-				collectValueVarReads(s.Condition.Condition, ctx, ids, names, usesThis, 0)
-			}
-			if s.EndExp != nil {
-				collectStmtVars([]statements.Statement{s.EndExp}, ctx, ids, writtenIDs, names, usesThis, depth+1)
-			}
-			collectStmtVars(s.SubStatements, ctx, ids, writtenIDs, names, usesThis, depth+1)
-		case *statements.SwitchStatement:
-			collectValueVarReads(s.Value, ctx, ids, names, usesThis, 0)
-			for _, item := range s.Cases {
-				if item != nil {
-					collectStmtVars(item.Body, ctx, ids, writtenIDs, names, usesThis, depth+1)
-				}
-			}
-		case *statements.SynchronizedStatement:
-			collectValueVarReads(s.Argument, ctx, ids, names, usesThis, 0)
-			collectStmtVars(s.Body, ctx, ids, writtenIDs, names, usesThis, depth+1)
-		case *statements.TryCatchStatement:
-			collectStmtVars(s.TryBody, ctx, ids, writtenIDs, names, usesThis, depth+1)
-			for _, body := range s.CatchBodies {
-				collectStmtVars(body, ctx, ids, writtenIDs, names, usesThis, depth+1)
-			}
-		case *statements.CustomStatement:
-			if v, ok := s.SourceThrowOperand(); ok && v != nil {
-				collectValueVarReads(v, ctx, ids, names, usesThis, 0)
-			}
-			if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
-				collectStmtVars([]statements.Statement{assign}, ctx, ids, writtenIDs, names, usesThis, depth+1)
-			}
+			return false
 		}
-	}
+		visitCtorStmtExprs(st, func(v values.JavaValue) bool {
+			collectValueVarReads(v, ctx, ids, names, usesThis, 0)
+			return false
+		})
+		return false
+	})
 }
 
 func collectStmtVarReads(sts []statements.Statement, ctx *class_context.ClassContext, reads map[*coreutils.VariableId]bool, depth int) {
 	if depth > 64 || reads == nil {
 		return
 	}
-	for _, st := range sts {
-		if st == nil {
-			continue
-		}
-		switch s := st.(type) {
-		case *statements.ReturnStatement:
-			if s.JavaValue != nil {
-				collectValueVarReads(s.JavaValue, ctx, reads, nil, nil, 0)
+	walkCtorStatements(sts, 64-depth, func(st statements.Statement) bool {
+		if s, ok := st.(*statements.AssignStatement); ok {
+			if s == nil {
+				return false
 			}
-		case *statements.AssignStatement:
 			if s.ArrayMember != nil {
 				collectValueVarReads(s.ArrayMember, ctx, reads, nil, nil, 0)
 			}
@@ -173,57 +233,14 @@ func collectStmtVarReads(sts []statements.Statement, ctx *class_context.ClassCon
 			if s.JavaValue != nil {
 				collectValueVarReads(s.JavaValue, ctx, reads, nil, nil, 0)
 			}
-		case *statements.ExpressionStatement:
-			if s.Expression != nil {
-				collectValueVarReads(s.Expression, ctx, reads, nil, nil, 0)
-			}
-		case *statements.IfStatement:
-			collectValueVarReads(s.Condition, ctx, reads, nil, nil, 0)
-			collectStmtVarReads(s.IfBody, ctx, reads, depth+1)
-			collectStmtVarReads(s.ElseBody, ctx, reads, depth+1)
-		case *statements.WhileStatement:
-			collectValueVarReads(s.ConditionValue, ctx, reads, nil, nil, 0)
-			collectStmtVarReads(s.Body, ctx, reads, depth+1)
-		case *statements.DoWhileStatement:
-			collectValueVarReads(s.ConditionValue, ctx, reads, nil, nil, 0)
-			collectStmtVarReads(s.Body, ctx, reads, depth+1)
-		case *statements.ForStatement:
-			if s.InitVar != nil {
-				collectStmtVarReads([]statements.Statement{s.InitVar}, ctx, reads, depth+1)
-			}
-			if s.Condition != nil {
-				collectValueVarReads(s.Condition.Condition, ctx, reads, nil, nil, 0)
-			}
-			if s.EndExp != nil {
-				collectStmtVarReads([]statements.Statement{s.EndExp}, ctx, reads, depth+1)
-			}
-			collectStmtVarReads(s.SubStatements, ctx, reads, depth+1)
-		case *statements.SwitchStatement:
-			collectValueVarReads(s.Value, ctx, reads, nil, nil, 0)
-			for _, item := range s.Cases {
-				if item != nil {
-					collectStmtVarReads(item.Body, ctx, reads, depth+1)
-				}
-			}
-		case *statements.SynchronizedStatement:
-			collectValueVarReads(s.Argument, ctx, reads, nil, nil, 0)
-			collectStmtVarReads(s.Body, ctx, reads, depth+1)
-		case *statements.TryCatchStatement:
-			collectStmtVarReads(s.TryBody, ctx, reads, depth+1)
-			for _, body := range s.CatchBodies {
-				collectStmtVarReads(body, ctx, reads, depth+1)
-			}
-		case *statements.LabeledBlockStatement:
-			collectStmtVarReads(s.Body, ctx, reads, depth+1)
-		case *statements.CustomStatement:
-			if v, ok := s.SourceThrowOperand(); ok && v != nil {
-				collectValueVarReads(v, ctx, reads, nil, nil, 0)
-			}
-			if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
-				collectStmtVarReads([]statements.Statement{assign}, ctx, reads, depth+1)
-			}
+			return false
 		}
-	}
+		visitCtorStmtExprs(st, func(v values.JavaValue) bool {
+			collectValueVarReads(v, ctx, reads, nil, nil, 0)
+			return false
+		})
+		return false
+	})
 }
 
 func countValueVarRefs(v values.JavaValue, targetID *coreutils.VariableId, targetName string, ctx *class_context.ClassContext, depth int) int {
@@ -249,91 +266,26 @@ func countStmtVarRefs(sts []statements.Statement, targetID *coreutils.VariableId
 		return 0
 	}
 	total := 0
-	for _, st := range sts {
-		switch s := st.(type) {
-		case *statements.AssignStatement:
-			if s != nil {
-				if s.LeftValue != nil {
-					if ref, ok := values.UnpackSoltValue(s.LeftValue).(*values.JavaRef); !ok || ref == nil || ref.IsThis || ref.CustomValue != nil || ref.StackVar != nil {
-						total += countValueVarRefs(s.LeftValue, targetID, targetName, ctx, 0)
-					}
-				}
-				total += countValueVarRefs(s.ArrayMember, targetID, targetName, ctx, 0)
-				total += countValueVarRefs(s.JavaValue, targetID, targetName, ctx, 0)
+	walkCtorStatements(sts, 64-depth, func(st statements.Statement) bool {
+		if s, ok := st.(*statements.AssignStatement); ok {
+			if s == nil {
+				return false
 			}
-		case *statements.ExpressionStatement:
-			if s != nil {
-				total += countValueVarRefs(s.Expression, targetID, targetName, ctx, 0)
-			}
-		case *statements.IfStatement:
-			if s != nil {
-				total += countValueVarRefs(s.Condition, targetID, targetName, ctx, 0)
-				total += countStmtVarRefs(s.IfBody, targetID, targetName, ctx, depth+1)
-				total += countStmtVarRefs(s.ElseBody, targetID, targetName, ctx, depth+1)
-			}
-		case *statements.ReturnStatement:
-			if s != nil {
-				total += countValueVarRefs(s.JavaValue, targetID, targetName, ctx, 0)
-			}
-		case *statements.CustomStatement:
-			if s != nil {
-				if v, ok := s.SourceThrowOperand(); ok && v != nil {
-					total += countValueVarRefs(v, targetID, targetName, ctx, 0)
-				}
-				if assign, ok := s.SourceAssignmentForward(); ok && assign != nil {
-					total += countStmtVarRefs([]statements.Statement{assign}, targetID, targetName, ctx, depth+1)
+			if s.LeftValue != nil {
+				if ref, ok := values.UnpackSoltValue(s.LeftValue).(*values.JavaRef); !ok || ref == nil || ref.IsThis || ref.CustomValue != nil || ref.StackVar != nil {
+					total += countValueVarRefs(s.LeftValue, targetID, targetName, ctx, 0)
 				}
 			}
-		case *statements.WhileStatement:
-			if s != nil {
-				total += countValueVarRefs(s.ConditionValue, targetID, targetName, ctx, 0)
-				total += countStmtVarRefs(s.Body, targetID, targetName, ctx, depth+1)
-			}
-		case *statements.DoWhileStatement:
-			if s != nil {
-				total += countValueVarRefs(s.ConditionValue, targetID, targetName, ctx, 0)
-				total += countStmtVarRefs(s.Body, targetID, targetName, ctx, depth+1)
-			}
-		case *statements.ForStatement:
-			if s != nil {
-				if s.InitVar != nil {
-					total += countStmtVarRefs([]statements.Statement{s.InitVar}, targetID, targetName, ctx, depth+1)
-				}
-				if s.Condition != nil {
-					total += countValueVarRefs(s.Condition.Condition, targetID, targetName, ctx, 0)
-				}
-				if s.EndExp != nil {
-					total += countStmtVarRefs([]statements.Statement{s.EndExp}, targetID, targetName, ctx, depth+1)
-				}
-				total += countStmtVarRefs(s.SubStatements, targetID, targetName, ctx, depth+1)
-			}
-		case *statements.SwitchStatement:
-			if s != nil {
-				total += countValueVarRefs(s.Value, targetID, targetName, ctx, 0)
-				for _, item := range s.Cases {
-					if item != nil {
-						total += countStmtVarRefs(item.Body, targetID, targetName, ctx, depth+1)
-					}
-				}
-			}
-		case *statements.SynchronizedStatement:
-			if s != nil {
-				total += countValueVarRefs(s.Argument, targetID, targetName, ctx, 0)
-				total += countStmtVarRefs(s.Body, targetID, targetName, ctx, depth+1)
-			}
-		case *statements.TryCatchStatement:
-			if s != nil {
-				total += countStmtVarRefs(s.TryBody, targetID, targetName, ctx, depth+1)
-				for _, body := range s.CatchBodies {
-					total += countStmtVarRefs(body, targetID, targetName, ctx, depth+1)
-				}
-			}
-		case *statements.LabeledBlockStatement:
-			if s != nil {
-				total += countStmtVarRefs(s.Body, targetID, targetName, ctx, depth+1)
-			}
+			total += countValueVarRefs(s.ArrayMember, targetID, targetName, ctx, 0)
+			total += countValueVarRefs(s.JavaValue, targetID, targetName, ctx, 0)
+			return false
 		}
-	}
+		visitCtorStmtExprs(st, func(v values.JavaValue) bool {
+			total += countValueVarRefs(v, targetID, targetName, ctx, 0)
+			return false
+		})
+		return false
+	})
 	return total
 }
 
@@ -665,15 +617,7 @@ func substCtorValue(v values.JavaValue, env map[*coreutils.VariableId]values.Jav
 }
 
 func ctorRefLHS(st statements.Statement) (*values.JavaRef, values.JavaValue, bool) {
-	var assign *statements.AssignStatement
-	switch s := st.(type) {
-	case *statements.AssignStatement:
-		assign = s
-	case *statements.CustomStatement:
-		if s != nil {
-			assign, _ = s.SourceAssignmentForward()
-		}
-	}
+	assign := ctorAssignStmt(st)
 	if assign == nil || assign.ArrayMember != nil {
 		return nil, nil, false
 	}

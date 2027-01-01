@@ -209,7 +209,15 @@ func (r *ClassReader) need(n int, field string) bool {
 // advances by length immediately so a child cannot consume the next attribute.
 // If length exceeds remaining, the parent fails without advancing past Bound.
 func (r *ClassReader) Subreader(length uint32) *ClassReader {
-	child := &ClassReader{
+	child := &ClassReader{}
+	r.initSubreader(child, length)
+	return child
+}
+
+// initSubreader initializes child in place with identical semantics and work
+// budget accounting to Subreader, avoiding a heap allocation per attribute.
+func (r *ClassReader) initSubreader(child *ClassReader, length uint32) {
+	*child = ClassReader{
 		orig:    r.orig,
 		pos:     r.pos,
 		end:     r.pos,
@@ -222,7 +230,7 @@ func (r *ClassReader) Subreader(length uint32) *ClassReader {
 	}
 	if r.err != nil {
 		child.syncData()
-		return child
+		return
 	}
 	if !r.hasUint32(length) {
 		r.field = "subreader"
@@ -233,12 +241,12 @@ func (r *ClassReader) Subreader(length uint32) *ClassReader {
 		r.fail(code, fmt.Sprintf("subreader length %d exceeds remaining %d", length, r.Remaining()))
 		child.err = r.err
 		child.syncData()
-		return child
+		return
 	}
 	if !r.chargeRead(0) {
 		child.err = r.err
 		child.syncData()
-		return child
+		return
 	}
 	n := int(length)
 	child.end = r.pos + n
@@ -246,7 +254,6 @@ func (r *ClassReader) Subreader(length uint32) *ClassReader {
 	child.syncData()
 	r.pos += n
 	r.syncData()
-	return child
 }
 
 /*

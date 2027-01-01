@@ -192,7 +192,7 @@ func (r *ReturnStatement) String(funcCtx *class_context.ClassContext) string {
 	value := r.JavaValue
 	if funcCtx != nil {
 		if ft, ok := funcCtx.FunctionType.(*types.JavaFuncType); ok && ft != nil {
-			if values.OriginalBooleanStackWord(value) {
+			if values.OriginalBooleanStackWord(value) || funcCtx.RetainUnprovedSource {
 				value = values.CoerceIntAssignRHS(ft.ReturnType, value, funcCtx)
 			}
 		}
@@ -2441,7 +2441,10 @@ type AssignStatement struct {
 	OriginPC    int
 	HasOriginPC bool
 	// ReferenceArrayStore is a decoded AASTORE witness, never an inferred cast.
-	ReferenceArrayStore    bool
+	ReferenceArrayStore bool
+	// CompoundOp, when non-empty on a primitive array store (e.g. "+", "^"),
+	// renders as `arr[idx] op= rhs` (JLS 15.26.2).
+	CompoundOp             string
 	originalLocalStore     *originalLocalStore
 	originalParameterStore *originalParameterStore
 	originalInstanceStore  *originalInstanceStore
@@ -2762,6 +2765,9 @@ func (a *AssignStatement) String(funcCtx *class_context.ClassContext) (source st
 	if a.ArrayMember != nil {
 		if a.JavaValue == nil {
 			return fmt.Sprintf("%s = %s", a.ArrayMember.String(funcCtx), values.IncompleteSourceValue(funcCtx))
+		}
+		if a.CompoundOp != "" {
+			return fmt.Sprintf("%s %s= %s", a.ArrayMember.String(funcCtx), a.CompoundOp, a.JavaValue.String(funcCtx))
 		}
 		if a.referenceArrayStoreNeedsObjectView(funcCtx) {
 			return fmt.Sprintf("((java.lang.Object[]) (%s))[%s] = %s", values.AssignmentOperand(a.ArrayMember.Object, funcCtx), a.ArrayMember.Index.String(funcCtx), a.JavaValue.String(funcCtx))

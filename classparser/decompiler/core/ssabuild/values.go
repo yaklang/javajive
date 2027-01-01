@@ -108,14 +108,19 @@ func bindValues(fn *Function, ctr WorkCounter) error {
 		}
 	}
 	var prevSlice []Origin
+	scannedLen := make(map[*Origin]int, 16)
 	add := func(slice []Origin) {
 		if len(slice) == 0 {
 			return
 		}
-		if len(prevSlice) > 0 && &slice[0] == &prevSlice[0] && len(slice) <= len(prevSlice) {
+		base := &slice[0]
+		start := scannedLen[base]
+		if start >= len(slice) {
 			return
 		}
-		for i, o := range slice {
+		scannedLen[base] = len(slice)
+		for i := start; i < len(slice); i++ {
+			o := slice[i]
 			if o.Kind == OriginTop {
 				continue
 			}

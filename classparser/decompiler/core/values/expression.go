@@ -524,6 +524,12 @@ func (j *JavaExpression) String(funcCtx *class_context.ClassContext) string {
 				if numeric {
 					if _, ok := boolOperandCondition(v); ok {
 						v = booleanStackWord(v)
+					} else if funcCtx != nil && funcCtx.RetainUnprovedSource {
+						if target := renderedFoldedRefValue(v); target != nil {
+							if _, ok := boolOperandCondition(target); ok {
+								v = booleanStackWord(target)
+							}
+						}
 					}
 				}
 				return v
@@ -651,6 +657,33 @@ func (j *JavaExpression) String(funcCtx *class_context.ClassContext) string {
 	return finishExpressionRender(funcCtx, guard, sb.String())
 }
 
+// renderedFoldedRefValue follows a JavaRef's active StackVar/CustomValue
+// forwarding chain so numeric operators observe the actual expression type that
+// JavaRef.String will emit (for example, a boolean field folded into an int-typed
+// JVM local slot reused across `getfield Z; iconst_1; ixor; ireturn`).
+func renderedFoldedRefValue(v JavaValue) JavaValue {
+	cur := UnpackSoltValue(v)
+	var target JavaValue
+	for depth := 0; depth < 8; depth++ {
+		ref, ok := cur.(*JavaRef)
+		if !ok || ref == nil || ref.IsThis {
+			break
+		}
+		if ref.CustomValue != nil {
+			cur = UnpackSoltValue(ref.CustomValue)
+			target = cur
+			continue
+		}
+		if ref.StackVar != nil {
+			cur = UnpackSoltValue(ref.StackVar)
+			target = cur
+			continue
+		}
+		break
+	}
+	return target
+}
+
 func (j *JavaExpression) consumesNumericWords(ctx *class_context.ClassContext) bool {
 	switch j.Op {
 	case ADD, SUB, MUL, DIV, REM, AND, OR, XOR, SHL, SHR, USHR, LT, LTE, GT, GTE:
@@ -659,7 +692,14 @@ func (j *JavaExpression) consumesNumericWords(ctx *class_context.ClassContext) b
 		if len(j.Values) != 2 {
 			return false
 		}
-		return (isBooleanTyped(j.Values[0]) && isIntTyped(j.Values[1])) || (isIntTyped(j.Values[0]) && isBooleanTyped(j.Values[1]))
+		if (isBooleanTyped(j.Values[0]) && isIntTyped(j.Values[1])) || (isIntTyped(j.Values[0]) && isBooleanTyped(j.Values[1])) {
+			return true
+		}
+		if ctx != nil && ctx.RetainUnprovedSource {
+			b0 := isBooleanTyped(j.Values[0]) || isBooleanTyped(renderedFoldedRefValue(j.Values[0]))
+			b1 := isBooleanTyped(j.Values[1]) || isBooleanTyped(renderedFoldedRefValue(j.Values[1]))
+			return (b0 && isIntTyped(j.Values[1])) || (isIntTyped(j.Values[0]) && b1)
+		}
 	}
 	return false
 }
@@ -2478,10 +2518,18 @@ func (f *FunctionCallExpression) genericMethodWitnessArgParamType(i int, funcCtx
 				continue
 			}
 			ap, ok := types.AsParameterizedType(at)
+			if !ok && funcCtx.RetainUnprovedSource {
+				if ajc, isJC := at.RawType().(*types.JavaClass); isJC && ajc != nil && funcCtx.IsTypeParam(ajc.Name) {
+					if bpt := typeVarParameterizedBound(funcCtx, ajc.Name); bpt != nil {
+						at = types.NewParameterizedType(bpt.RawClassName, bpt.TypeArgs)
+						ap, ok = bpt, true
+					}
+				}
+			}
 			if !ok {
 				continue
 			}
-			if ap.RawClassName != wp.RawClassName {
+			if !sameErasureClassName(ap.RawClassName, wp.RawClassName) {
 				if funcCtx.InvocationMetadata == nil {
 					continue
 				}

@@ -8,11 +8,13 @@ import (
 )
 
 type ClassParser struct {
-	reader    *ClassReader
-	classObj  *ClassObject
-	attrCtx   attrContext
-	annoDepth int
-	cpArena   *constantPoolArena
+	reader     *ClassReader
+	classObj   *ClassObject
+	attrCtx    attrContext
+	annoDepth  int
+	cpArena    *constantPoolArena
+	subreaders [4]ClassReader
+	subDepth   int
 	// Optional offsets for metadata-only edits of an already compiled class.
 	// Ordinary parsing retains no byte positions or additional member map.
 	fieldFlagOffsets map[*MemberInfo]int
@@ -168,20 +170,28 @@ func (this *ClassParser) readAttributes() []AttributeInfo {
 	if err := this.reader.Err(); err != nil {
 		return nil
 	}
-	seen := map[string]int{}
 	if !this.reader.reserve(int64(attributesCount), 6) {
 		return nil
 	}
+	if attributesCount == 0 {
+		return []AttributeInfo{}
+	}
+	var seenSmall [8]string
+	seenSmallLen := 0
+	var seenMap map[string]int
+	if int(attributesCount) > len(seenSmall) {
+		seenMap = make(map[string]int, attributesCount)
+	}
 	attributes := make([]AttributeInfo, attributesCount)
 	for i := range attributes {
-		attributes[i] = this.readAttribute(seen)
+		attributes[i] = this.readAttribute(attributesCount > 1, &seenSmall, &seenSmallLen, seenMap)
 		if err := this.reader.Err(); err != nil {
 			return attributes[:i+1]
 		}
 	}
 	return attributes
 }
-func (this *ClassParser) readAttribute(seen map[string]int) AttributeInfo {
+func (this *ClassParser) readAttribute(checkDup bool, seenSmall *[8]string, seenSmallLen *int, seenMap map[string]int) AttributeInfo {
 	start, context := this.reader.Offset(), this.attrCtx
 	this.reader.SetStage("attribute", "name_index")
 	attributeNameIndex := this.reader.readUint16()
@@ -200,24 +210,54 @@ func (this *ClassParser) readAttribute(seen map[string]int) AttributeInfo {
 	}
 	if !attrAllowedIn(attrName, this.attrCtx) {
 		this.reader.fail(ParseCodeAttrPlacement, fmt.Sprintf("attribute %s is not valid on %s", attrName, this.attrCtx))
-		_ = this.reader.Subreader(attrLen)
+		var discard ClassReader
+		this.reader.initSubreader(&discard, attrLen)
 		return &UnparsedAttribute{Name: attrName, Length: attrLen}
 	}
-	if seen != nil {
-		seen[attrName]++
-		if attrMustBeUnique(attrName) && seen[attrName] > 1 {
+	if checkDup {
+		dup := false
+		if seenMap != nil {
+			seenMap[attrName]++
+			dup = seenMap[attrName] > 1
+		} else {
+			for k := 0; k < *seenSmallLen; k++ {
+				if seenSmall[k] == attrName {
+					dup = true
+					break
+				}
+			}
+			if !dup && *seenSmallLen < len(seenSmall) {
+				seenSmall[*seenSmallLen] = attrName
+				*seenSmallLen++
+			}
+		}
+		if dup && attrMustBeUnique(attrName) {
 			this.reader.fail(ParseCodeAttrDuplicate, fmt.Sprintf("duplicate attribute %s on %s", attrName, this.attrCtx))
-			_ = this.reader.Subreader(attrLen)
+			var discard ClassReader
+			this.reader.initSubreader(&discard, attrLen)
 			return &UnparsedAttribute{Name: attrName, Length: attrLen}
 		}
 	}
 	parent := this.reader
-	sub := parent.Subreader(attrLen)
+	var sub *ClassReader
+	usedSlab := false
+	if this.subDepth < len(this.subreaders) {
+		sub = &this.subreaders[this.subDepth]
+		this.subDepth++
+		usedSlab = true
+		parent.initSubreader(sub, attrLen)
+	} else {
+		sub = parent.Subreader(attrLen)
+	}
 	this.reader = sub
 	attrInfo := newAttributeInfo(attrName, attrLen)
 	attrInfo.readInfo(this)
 	this.reader = parent
 	requireKnownAttrExactEnd(sub, attrInfo, attrName)
+	if usedSlab {
+		*sub = ClassReader{}
+		this.subDepth--
+	}
 	if this.metadataLayout != nil && context == attrCtxClass {
 		if inner, ok := attrInfo.(*InnerClassesAttribute); ok {
 			this.metadataLayout.innerClasses = inner

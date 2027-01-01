@@ -109,6 +109,122 @@ func Children(value JavaValue) ([]JavaValue, bool) {
 	}
 }
 
+// VisitChildren invokes fn on every direct dependency of value without
+// allocating a slice. It reports whether the value node's dependencies are
+// completely known (matching Children).
+func VisitChildren(value JavaValue, fn func(JavaValue)) bool {
+	if isNilJavaValue(value) {
+		return true
+	}
+	switch v := value.(type) {
+	case *SlotValue:
+		if v != nil {
+			fn(v.GetValue())
+		}
+		return true
+	case *JavaRef:
+		if v == nil {
+			return true
+		}
+		if v.CustomValue != nil {
+			fn(v.CustomValue)
+		} else if v.StackVar != nil {
+			fn(v.StackVar)
+		}
+		return true
+	case *JavaLiteral, *JavaClassValue, *JavaClassMember, *types.JavaClass, javaNull:
+		return true
+	case *booleanStackView:
+		if v == nil || isNilJavaValue(v.operand) {
+			return false
+		}
+		fn(v.operand)
+		return true
+	case *JavaExpression:
+		for _, ch := range v.Values {
+			fn(ch)
+		}
+		return true
+	case *JavaArrayMember:
+		fn(v.Object)
+		fn(v.Index)
+		return true
+	case *ArrayLengthExpression:
+		fn(v.Array)
+		return true
+	case *RefMember:
+		fn(v.Object)
+		return true
+	case *TernaryExpression:
+		fn(v.Condition)
+		fn(v.TrueValue)
+		fn(v.FalseValue)
+		return true
+	case *FunctionCallExpression:
+		fn(v.Object)
+		for _, arg := range v.Arguments {
+			fn(arg)
+		}
+		return true
+	case *NewExpression:
+		for _, ch := range v.Length {
+			fn(ch)
+		}
+		for _, ch := range v.Initializer {
+			fn(ch)
+		}
+		if v.ConstructorCall != nil {
+			for _, ch := range v.ConstructorCall.Arguments {
+				fn(ch)
+			}
+		}
+		return v.ArgumentsGetter == nil || v.ConstructorCall != nil
+	case *LambdaIntersection:
+		fn(v.Value)
+		return true
+	case *CastExpression:
+		fn(v.Value)
+		return true
+	case *AssignmentExpression:
+		fn(v.Target)
+		fn(v.Value)
+		return true
+	case *JavaCompare:
+		fn(v.JavaValue1)
+		fn(v.JavaValue2)
+		return true
+	case *JavaArray:
+		fn(v.Length)
+		return true
+	case *EffectTag:
+		if v != nil && v.Inner != nil {
+			fn(v.Inner)
+		}
+		return true
+	case *CustomValue:
+		if operand, _, _, known := v.OriginalInstanceOfSource(); known {
+			fn(operand)
+			return true
+		}
+		if operand, _, _, known := v.SourcePrimitiveConversion(); known {
+			fn(operand)
+			return true
+		}
+		if _, known := v.SourceCaughtExceptionEntry(); known {
+			return true
+		}
+		if v.CapturesKnown && (v.Flag == "lambda" || v.Flag == "primitive_cast" || v.Flag == "concat" || v.Flag == "instanceof") {
+			for _, ch := range v.Captures {
+				fn(ch)
+			}
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 // isNilJavaValue handles typed nil pointers before a visitor dereferences them.
 // JavaValue is an interface, so a nil *JavaArrayMember (for example) is not equal
 // to a nil interface even though it represents no expression node.
@@ -164,83 +280,139 @@ func isNilJavaValue(value JavaValue) bool {
 	}
 }
 
+func nodeEffects(value JavaValue) Effects {
+	switch v := value.(type) {
+	case *JavaExpression:
+		switch v.Op {
+		case INC, DEC, "++", "--", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=":
+			return EffectWriteMemory
+		case "/", "%":
+			return EffectThrow
+		}
+	case *JavaArrayMember, *ArrayLengthExpression:
+		return EffectReadMemory | EffectThrow
+	case *RefMember:
+		return EffectReadMemory | EffectThrow
+	case *JavaClassMember:
+		// Static field access is getstatic/putstatic: it may run <clinit>
+		// and cannot be moved across class-init boundaries.
+		return EffectReadMemory | EffectThrow | EffectClassInit
+	case *JavaClassValue:
+		// A decoded ldc Class resolves at its original PC and may throw a
+		// linkage error. It does not initialize the referenced class.
+		// Symbolic invocation owners carry no evaluation PC.
+		if v != nil && v.HasOriginPC {
+			return EffectThrow
+		}
+	case *FunctionCallExpression:
+		eff := EffectCall | EffectReadMemory | EffectWriteMemory | EffectThrow
+		if v != nil && (v.FunctionName == "<clinit>" || v.FunctionName == "<init>") {
+			eff |= EffectClassInit
+		}
+		return eff
+	case *NewExpression:
+		return EffectAllocate | EffectThrow | EffectClassInit
+	case *CastExpression:
+		return EffectThrow
+	case *AssignmentExpression:
+		return EffectWriteMemory
+	case *EffectTag:
+		if v != nil {
+			return v.Extra
+		}
+	case *CustomValue:
+		var eff Effects
+		if _, _, _, known := v.OriginalInstanceOfSource(); known {
+			// Resolution may fail; a type test never licenses moving its
+			// original evaluation across handlers or other effects.
+			eff |= EffectThrow
+		}
+		if _, known := v.SourceCaughtExceptionEntry(); known {
+			// Dependency completeness does not license moving an implicit
+			// handler-entry word outside its original catch binding.
+			eff |= EffectOpaque
+		}
+		if v.CapturesKnown && v.Flag == "concat" {
+			eff |= EffectCall | EffectThrow
+		}
+		if v.CapturesKnown && v.Flag == "lambda" {
+			eff |= EffectAllocate | EffectThrow
+		}
+		return eff
+	}
+	return 0
+}
+
+// valueSeenSet deduplicates visited JavaValue nodes with a small stack buffer
+// before spilling to a heap map on larger expression graphs.
+type valueSeenSet struct {
+	small [8]JavaValue
+	n     int
+	large map[JavaValue]struct{}
+}
+
+func (s *valueSeenSet) add(v JavaValue) bool {
+	if s.large != nil {
+		if _, ok := s.large[v]; ok {
+			return false
+		}
+		s.large[v] = struct{}{}
+		return true
+	}
+	for i := 0; i < s.n; i++ {
+		if s.small[i] == v {
+			return false
+		}
+	}
+	if s.n < len(s.small) {
+		s.small[s.n] = v
+		s.n++
+		return true
+	}
+	s.large = make(map[JavaValue]struct{}, len(s.small)*2)
+	for i := 0; i < s.n; i++ {
+		s.large[s.small[i]] = struct{}{}
+	}
+	s.large[v] = struct{}{}
+	return true
+}
+
+func inspectEffectsOnly(value JavaValue) Effects {
+	var effect Effects
+	var seen valueSeenSet
+	var visit func(JavaValue)
+	visit = func(v JavaValue) {
+		if isNilJavaValue(v) || !seen.add(v) {
+			return
+		}
+		effect |= nodeEffects(v)
+		if !VisitChildren(v, visit) {
+			effect |= EffectOpaque
+		}
+	}
+	visit(value)
+	return effect
+}
+
 // InspectValue walks all explicit dependencies once. RefUses are keyed by stable
 // JavaRef identity, not local names or printed types.
 func InspectValue(value JavaValue) (effect Effects, refs map[*JavaRef]bool) {
 	refs = map[*JavaRef]bool{}
-	seen := map[JavaValue]bool{}
+	var seen valueSeenSet
 	var visit func(JavaValue)
-	visit = func(value JavaValue) {
-		if isNilJavaValue(value) || seen[value] {
+	visit = func(v JavaValue) {
+		if isNilJavaValue(v) || !seen.add(v) {
 			return
 		}
-		seen[value] = true
-		switch v := value.(type) {
-		case *JavaRef:
-			if v != nil {
-				refs[v] = true
+		if ref, ok := v.(*JavaRef); ok {
+			if ref != nil {
+				refs[ref] = true
 			}
-		case *JavaExpression:
-			switch v.Op {
-			case INC, DEC, "++", "--", "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=":
-				effect |= EffectWriteMemory
-			case "/", "%":
-				effect |= EffectThrow
-			}
-		case *JavaArrayMember, *ArrayLengthExpression:
-			effect |= EffectReadMemory | EffectThrow
-		case *RefMember:
-			effect |= EffectReadMemory | EffectThrow
-		case *JavaClassMember:
-			// Static field access is getstatic/putstatic: it may run <clinit>
-			// and cannot be moved across class-init boundaries.
-			effect |= EffectReadMemory | EffectThrow | EffectClassInit
-		case *JavaClassValue:
-			// A decoded ldc Class resolves at its original PC and may throw a
-			// linkage error. It does not initialize the referenced class.
-			// Symbolic invocation owners carry no evaluation PC.
-			if v != nil && v.HasOriginPC {
-				effect |= EffectThrow
-			}
-		case *FunctionCallExpression:
-			effect |= EffectCall | EffectReadMemory | EffectWriteMemory | EffectThrow
-			if v != nil && (v.FunctionName == "<clinit>" || v.FunctionName == "<init>") {
-				effect |= EffectClassInit
-			}
-		case *NewExpression:
-			effect |= EffectAllocate | EffectThrow | EffectClassInit
-		case *CastExpression:
-			effect |= EffectThrow
-		case *AssignmentExpression:
-			effect |= EffectWriteMemory
-		case *EffectTag:
-			if v != nil {
-				effect |= v.Extra
-			}
-		case *CustomValue:
-			if _, _, _, known := v.OriginalInstanceOfSource(); known {
-				// Resolution may fail; a type test never licenses moving its
-				// original evaluation across handlers or other effects.
-				effect |= EffectThrow
-			}
-			if _, known := v.SourceCaughtExceptionEntry(); known {
-				// Dependency completeness does not license moving an implicit
-				// handler-entry word outside its original catch binding.
-				effect |= EffectOpaque
-			}
-			if v.CapturesKnown && v.Flag == "concat" {
-				effect |= EffectCall | EffectThrow
-			}
-			if v.CapturesKnown && v.Flag == "lambda" {
-				effect |= EffectAllocate | EffectThrow
-			}
+		} else {
+			effect |= nodeEffects(v)
 		}
-		children, known := Children(value)
-		if !known {
+		if !VisitChildren(v, visit) {
 			effect |= EffectOpaque
-		}
-		for _, child := range children {
-			visit(child)
 		}
 	}
 	visit(value)
@@ -254,8 +426,7 @@ func MayFold(value JavaValue) bool {
 	if value == nil {
 		return true
 	}
-	effect, _ := InspectValue(value)
-	return mayFoldEffects(effect)
+	return mayFoldEffects(inspectEffectsOnly(value))
 }
 
 func mayFoldEffects(effect Effects) bool {
@@ -277,14 +448,12 @@ func IsPure(value JavaValue) bool {
 	if value == nil {
 		return true
 	}
-	effect, _ := InspectValue(value)
-	return effect == 0
+	return inspectEffectsOnly(value) == 0
 }
 
 // EffectSummary names the conservative effect classes of value.
 func EffectSummary(value JavaValue) string {
-	effect, _ := InspectValue(value)
-	return summarizeEffects(effect)
+	return summarizeEffects(inspectEffectsOnly(value))
 }
 
 func summarizeEffects(effect Effects) string {

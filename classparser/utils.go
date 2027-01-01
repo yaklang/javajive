@@ -192,22 +192,27 @@ func annotationGetUtf8(cp *ClassParser, index uint16) string {
 }
 
 func ParseAnnotationElementValue(cp *ClassParser) *ElementValuePairAttribute {
+	ele := &ElementValuePairAttribute{}
+	parseAnnotationElementValueInto(cp, ele)
+	return ele
+}
+
+func parseAnnotationElementValueInto(cp *ClassParser, ele *ElementValuePairAttribute) {
 	if cp.annoDepth >= maxAnnotationNesting {
 		cp.reader.fail(ParseCodeResourceLimit, "annotation element nesting exceeds limit")
-		return &ElementValuePairAttribute{}
+		return
 	}
 	cp.annoDepth++
-	defer func() { cp.annoDepth-- }()
 	if !cp.reader.reserve(1, 1) {
-		return &ElementValuePairAttribute{}
+		cp.annoDepth--
+		return
 	}
 	reader := cp.reader
 	tag := reader.readUint8()
-	ele := &ElementValuePairAttribute{
-		Tag: tag,
-	}
+	ele.Tag = tag
 	if reader != nil && reader.Err() != nil {
-		return ele
+		cp.annoDepth--
+		return
 	}
 	switch tag {
 	case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z':
@@ -218,19 +223,20 @@ func ParseAnnotationElementValue(cp *ClassParser) *ElementValuePairAttribute {
 			if reader != nil {
 				reader.fail(ParseCodeCPIndex, fmt.Sprintf("get constant info error: %s", err))
 			} else {
+				cp.annoDepth--
 				panic(fmt.Errorf("get constant info error: %s", err))
 			}
 		}
 	case 's':
 		idx := reader.readUint16()
-		units, err := cp.classObj.getUtf8Units(idx)
+		u, err := cp.classObj.getUtf8String(idx)
 		if err != nil {
 			if reader != nil {
 				reader.fail(ParseCodeCPIndex, err.Error())
 			}
-			ele.Value = utf8StringFromUnits(units)
+			ele.Value = Utf8String{}
 		} else {
-			ele.Value = utf8StringFromUnits(units)
+			ele.Value = u
 		}
 	case 'e':
 		val := &EnumConstValue{
@@ -245,33 +251,49 @@ func ParseAnnotationElementValue(cp *ClassParser) *ElementValuePairAttribute {
 	case '[':
 		length := reader.readUint16()
 		if !reader.reserve(int64(length), 1) {
-			return ele
+			cp.annoDepth--
+			return
 		}
-		l := []*ElementValuePairAttribute{}
+		if length == 0 {
+			ele.Value = []*ElementValuePairAttribute{}
+			cp.annoDepth--
+			return
+		}
+		slab := make([]ElementValuePairAttribute, length)
+		l := make([]*ElementValuePairAttribute, length)
 		for k := 0; k < int(length); k++ {
-			val := ParseAnnotationElementValue(cp)
-			l = append(l, val)
+			parseAnnotationElementValueInto(cp, &slab[k])
+			l[k] = &slab[k]
 			if reader.Err() != nil {
-				return ele
+				cp.annoDepth--
+				return
 			}
 		}
 		ele.Value = l
 	default:
 		if reader != nil {
 			reader.fail(ParseCodeInvalidInput, fmt.Sprintf("parse annotation error, unknown tag: %c", tag))
-			return ele
+			cp.annoDepth--
+			return
 		}
+		cp.annoDepth--
 		panic(fmt.Errorf("parse annotation error, unknown tag: %c", tag))
 	}
+	cp.annoDepth--
+}
+
+func ParseAnnotationElementValuePair(cp *ClassParser) *ElementValuePairAttribute {
+	ele := &ElementValuePairAttribute{}
+	parseAnnotationElementValuePairInto(cp, ele)
 	return ele
 }
-func ParseAnnotationElementValuePair(cp *ClassParser) *ElementValuePairAttribute {
+
+func parseAnnotationElementValuePairInto(cp *ClassParser, ele *ElementValuePairAttribute) {
 	reader := cp.reader
 	nameIndex := reader.readUint16()
 	name := annotationGetUtf8(cp, nameIndex)
-	value := ParseAnnotationElementValue(cp)
-	value.Name = name
-	return value
+	parseAnnotationElementValueInto(cp, ele)
+	ele.Name = name
 }
 func WriteAnnotation(cp *ConstantPool, anno *AnnotationAttribute, writer *JavaBufferWriter) {
 	if anno == nil || writer == nil {
@@ -464,33 +486,45 @@ func WriteElementValue(cp *ConstantPool, element *ElementValuePairAttribute, wri
 }
 
 func ParseAnnotation(cp *ClassParser) *AnnotationAttribute {
+	anno := &AnnotationAttribute{}
+	parseAnnotationInto(cp, anno)
+	return anno
+}
+
+func parseAnnotationInto(cp *ClassParser, anno *AnnotationAttribute) {
 	if cp.annoDepth >= maxAnnotationNesting {
 		if cp.reader != nil {
 			cp.reader.fail(ParseCodeResourceLimit, fmt.Sprintf("annotation nesting exceeds %d", maxAnnotationNesting))
 		}
-		return &AnnotationAttribute{}
+		return
 	}
 	cp.annoDepth++
-	defer func() { cp.annoDepth-- }()
 	reader := cp.reader
 	typeIndex := reader.readUint16()
 	elementLen := reader.readUint16()
 	if reader != nil && reader.Err() != nil {
-		return &AnnotationAttribute{}
+		cp.annoDepth--
+		return
 	}
 	if !reader.reserve(int64(elementLen), 3) {
-		return &AnnotationAttribute{}
+		cp.annoDepth--
+		return
 	}
-	typeName := annotationGetUtf8(cp, typeIndex)
-	anno := &AnnotationAttribute{
-		TypeName:          typeName,
-		ElementValuePairs: make([]*ElementValuePairAttribute, elementLen),
+	anno.TypeName = annotationGetUtf8(cp, typeIndex)
+	if elementLen == 0 {
+		anno.ElementValuePairs = []*ElementValuePairAttribute{}
+		cp.annoDepth--
+		return
 	}
+	pairsSlab := make([]ElementValuePairAttribute, elementLen)
+	anno.ElementValuePairs = make([]*ElementValuePairAttribute, elementLen)
 	for j := range anno.ElementValuePairs {
-		anno.ElementValuePairs[j] = ParseAnnotationElementValuePair(cp)
+		parseAnnotationElementValuePairInto(cp, &pairsSlab[j])
+		anno.ElementValuePairs[j] = &pairsSlab[j]
 		if reader != nil && reader.Err() != nil {
-			return anno
+			cp.annoDepth--
+			return
 		}
 	}
-	return anno
+	cp.annoDepth--
 }

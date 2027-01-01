@@ -224,15 +224,21 @@ func (self *LineNumberTableAttribute) readInfo(cp *ClassParser) {
 	if !cp.reader.reserve(int64(lineNumberTableLength), 4) {
 		return
 	}
+	if lineNumberTableLength == 0 {
+		self.LineNumberTable = []*LineNumberTableEntry{}
+		return
+	}
+	entries := make([]LineNumberTableEntry, lineNumberTableLength)
 	self.LineNumberTable = make([]*LineNumberTableEntry, lineNumberTableLength)
 	for i := range self.LineNumberTable {
 		if cp.reader.Err() != nil {
 			return
 		}
-		self.LineNumberTable[i] = &LineNumberTableEntry{
+		entries[i] = LineNumberTableEntry{
 			StartPc:    cp.reader.readUint16(),
 			LineNumber: cp.reader.readUint16(),
 		}
+		self.LineNumberTable[i] = &entries[i]
 	}
 }
 
@@ -406,13 +412,18 @@ func (r *RuntimeVisibleAnnotationsAttribute) readInfo(cp *ClassParser) {
 	if !cp.reader.reserve(int64(annotationsCount), 4) {
 		return
 	}
+	if annotationsCount == 0 {
+		r.Annotations = []*AnnotationAttribute{}
+		return
+	}
+	slab := make([]AnnotationAttribute, annotationsCount)
 	r.Annotations = make([]*AnnotationAttribute, annotationsCount)
 	for i := range r.Annotations {
 		if cp.reader.Err() != nil {
 			return
 		}
-		anno := ParseAnnotation(cp)
-		r.Annotations[i] = anno
+		parseAnnotationInto(cp, &slab[i])
+		r.Annotations[i] = &slab[i]
 	}
 }
 
@@ -434,17 +445,22 @@ func readExceptionTable(reader *ClassReader) []*ExceptionTableEntry {
 	if !reader.reserve(int64(exceptionTableLength), 8) {
 		return nil
 	}
+	if exceptionTableLength == 0 {
+		return []*ExceptionTableEntry{}
+	}
+	slab := make([]ExceptionTableEntry, exceptionTableLength)
 	exceptionTable := make([]*ExceptionTableEntry, exceptionTableLength)
 	for i := range exceptionTable {
 		if reader.Err() != nil {
 			return nil
 		}
-		exceptionTable[i] = &ExceptionTableEntry{
+		slab[i] = ExceptionTableEntry{
 			StartPc:   reader.readUint16(),
 			EndPc:     reader.readUint16(),
 			HandlerPc: reader.readUint16(),
 			CatchType: reader.readUint16(),
 		}
+		exceptionTable[i] = &slab[i]
 	}
 	return exceptionTable
 }

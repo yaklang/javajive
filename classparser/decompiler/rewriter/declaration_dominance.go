@@ -152,24 +152,58 @@ func statementHeadReferencesIdentity(st statements.Statement, id *utils.Variable
 }
 
 func valueReferencesIdentity(value values.JavaValue, id *utils.VariableId) bool {
-	seen := map[values.JavaValue]bool{}
+	var small [8]values.JavaValue
+	smallN := 0
+	var seen map[values.JavaValue]struct{}
+	markSeen := func(v values.JavaValue) bool {
+		if seen != nil {
+			if _, ok := seen[v]; ok {
+				return false
+			}
+			seen[v] = struct{}{}
+			return true
+		}
+		for i := 0; i < smallN; i++ {
+			if small[i] == v {
+				return false
+			}
+		}
+		if smallN < len(small) {
+			small[smallN] = v
+			smallN++
+			return true
+		}
+		seen = make(map[values.JavaValue]struct{}, len(small)*2)
+		for i := 0; i < smallN; i++ {
+			seen[small[i]] = struct{}{}
+		}
+		seen[v] = struct{}{}
+		return true
+	}
 	var visit func(values.JavaValue) bool
 	visit = func(v values.JavaValue) bool {
-		if v == nil || seen[v] {
+		if v == nil || !markSeen(v) {
 			return false
 		}
-		seen[v] = true
 		if ref, ok := v.(*values.JavaRef); ok && ref != nil && ref.Id == id {
 			return true
 		}
-		children, known := values.Children(v)
-		// Explicit dependencies are usable for identity analysis even when the
-		// expression's effects remain opaque. This does not grant motion/purity.
+		found := false
+		var known bool
 		if custom, ok := v.(*values.CustomValue); ok && custom != nil && custom.CapturesKnown {
-			children, known = custom.Captures, true
-		}
-		for _, child := range children {
-			if visit(child) {
+			known = true
+			for _, child := range custom.Captures {
+				if visit(child) {
+					return true
+				}
+			}
+		} else {
+			known = values.VisitChildren(v, func(child values.JavaValue) {
+				if !found && visit(child) {
+					found = true
+				}
+			})
+			if found {
 				return true
 			}
 		}

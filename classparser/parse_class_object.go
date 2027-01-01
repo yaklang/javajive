@@ -226,6 +226,31 @@ func (this *ClassObject) getUtf8Units(index uint16) ([]uint16, error) {
 	}
 }
 
+// getUtf8String returns a lossless Utf8String for annotation 's' elements,
+// reusing ConstantUtf8Info's already-decoded Units and Value without copying
+// when they match (always true for freshly parsed classfiles).
+func (this *ClassObject) getUtf8String(index uint16) (Utf8String, error) {
+	utf8Info, err := this.getConstantInfo(index)
+	if err != nil {
+		return Utf8String{}, err
+	}
+	switch ret := utf8Info.(type) {
+	case *ConstantUtf8Info:
+		if ret.Units != nil && unitsMatchDisplay(ret.Units, ret.Value) {
+			return Utf8String{Units: ret.Units, Value: ret.Value}, nil
+		}
+		return utf8StringFromUnits(ret.semanticUnits()), nil
+	case *ConstantStringInfo:
+		return this.getUtf8String(ret.StringIndex)
+	default:
+		s, err := this.getUtf8(index)
+		if err != nil {
+			return Utf8String{}, err
+		}
+		return Utf8String{Units: utf16.Encode([]rune(s)), Value: s}, nil
+	}
+}
+
 func (this *ClassObject) getUtf8(index uint16) (string, error) {
 	utf8Info, err := this.getConstantInfo(index)
 	if err != nil {

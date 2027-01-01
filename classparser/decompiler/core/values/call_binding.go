@@ -16,7 +16,21 @@ func bindingType(t types.JavaType) string {
 		return "[" + bindingType(t.ElementType())
 	}
 	if n := witnessRawClassName(t); n != "" {
-		return "L" + strings.ReplaceAll(n, ".", "/") + ";"
+		if !strings.ContainsRune(n, '.') {
+			return "L" + n + ";"
+		}
+		var b strings.Builder
+		b.Grow(len(n) + 2)
+		b.WriteByte('L')
+		for i := 0; i < len(n); i++ {
+			c := n[i]
+			if c == '.' {
+				c = '/'
+			}
+			b.WriteByte(c)
+		}
+		b.WriteByte(';')
+		return b.String()
 	}
 	var prim string
 	if p, ok := t.RawType().(*types.JavaPrimer); ok {
