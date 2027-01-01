@@ -181,8 +181,9 @@ func enumConstantBodyProof(parent *ClassObject, plan nativeEnumConstantAllocatio
 			// The compiler-generated constant-body constructor is not a
 			// source member. Older javac emits it package-private; modern
 			// javac emits the same forwarding packet as private. Both keep
-			// the allocation inaccessible outside the body class.
-			if ctor != nil || descriptor != plan.descriptor || m.AccessFlags != 0 && m.AccessFlags != 0x2 {
+			// the allocation inaccessible outside the body class, and javac
+			// propagates ACC_VARARGS (0x0080) when the enum constructor is varargs.
+			if ctor != nil || descriptor != plan.descriptor || m.AccessFlags&^0x82 != 0 {
 				return nil
 			}
 			ctor = m
@@ -192,7 +193,7 @@ func enumConstantBodyProof(parent *ClassObject, plan nativeEnumConstantAllocatio
 		return nil
 	}
 	params, bridgeReturn, err := callbinding.Descriptor(plan.descriptor)
-	if err != nil || bridgeReturn != "V" || len(params) < 2 || params[0] != "Ljava/lang/String;" || params[1] != "I" {
+	if err != nil || bridgeReturn != "V" || len(params) < 2 || params[0] != "Ljava/lang/String;" || params[1] != "I" || (ctor.AccessFlags&0x80 != 0 && (len(params) == 2 || params[len(params)-1][0] != '[')) {
 		return nil
 	}
 	var code *CodeAttribute
@@ -345,7 +346,7 @@ func enumConstantBodyProof(parent *ClassObject, plan nativeEnumConstantAllocatio
 				parentCtor = m
 			}
 		}
-		if parentCtor == nil || parentCtor.AccessFlags != 0x2 {
+		if parentCtor == nil || (parentCtor.AccessFlags != 0x2 && parentCtor.AccessFlags != 0x82) || (ctor.AccessFlags&0x80) != (parentCtor.AccessFlags&0x80) {
 			return nil
 		}
 		superDescriptor = target.Description

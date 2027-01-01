@@ -39,7 +39,11 @@ func factorFinallyFallthroughTail(tr *statements.TryCatchStatement) []statements
 		return nil
 	}
 	outside := func(pc int) bool { return pc >= 0 && !finallyContains(ranges, pc) }
-	for split := 2; split < len(body); split++ {
+	minSplit := 2
+	if _, nestedTry := body[0].(*statements.TryCatchStatement); nestedTry {
+		minSplit = 1
+	}
+	for split := minSplit; split < len(body); split++ {
 		proof := outsideHandlerDomainProof(ranges)
 		if !proof.block(body[split:], outside, 0) {
 			continue

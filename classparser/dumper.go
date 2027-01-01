@@ -693,18 +693,22 @@ func (c *ClassObjectDumper) computeSamePkgFQNames() map[string]bool {
 }
 
 type dumpClassCache struct {
-	poolStampValid bool
-	poolStamp      [32]byte
-	pool0Ptr       *ConstantInfo
-	pool0Len       int
-	pool1Ptr       *ConstantInfo
-	pool1Len       int
-	bsmValid       bool
-	bsmPoolPtr     *ConstantInfo
-	bsmPoolLen     int
-	bsmRawPtr      **BootstrapMethod
-	bsmRawLen      int
-	bsmDecoded     []*core.BootstrapMethod
+	poolStampValid    bool
+	poolStamp         [32]byte
+	pool0Ptr          *ConstantInfo
+	pool0Len          int
+	pool1Ptr          *ConstantInfo
+	pool1Len          int
+	bsmValid          bool
+	bsmPoolPtr        *ConstantInfo
+	bsmPoolLen        int
+	bsmRawPtr         **BootstrapMethod
+	bsmRawLen         int
+	bsmDecoded        []*core.BootstrapMethod
+	finalFieldsObj    *ClassObject
+	finalFieldsLen    int
+	finalFieldMap     map[string]struct{}
+	finalInitStatuses map[string]bool
 }
 
 func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
@@ -953,6 +957,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	funcCtx := &class_context.ClassContext{
 		Work:                 c.Work,
 		ClassName:            c.ClassName,
+		BinaryClassName:      c.obj.GetClassName(),
 		SupperClassName:      supperClassName,
 		PackageName:          c.PackageName,
 		StaticMethodImports:  class_context.NewStaticMethodImports(),
@@ -1069,6 +1074,22 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 					return
 				}
 				rendered := t.String(funcCtx)
+				if !strings.Contains(rendered, "<") && c.options.RetainUnprovedSource &&
+					len(funcCtx.TypeParams) > 0 && len(funcCtx.StandaloneEraseTypeVars) > 0 &&
+					funcCtx.SiblingClassSig != nil {
+					if rawSig, _, ok := funcCtx.SiblingClassSig(strings.ReplaceAll(raw, ".", "/")); ok &&
+						len(types.ClassFormalTypeParamNames(rawSig)) > 0 && len(types.FormalTypeParamBounds(rawSig)) == 0 {
+						superCtx := *funcCtx
+						superCtx.RawEraseTypeVars = nil
+						candidate := t.String(&superCtx)
+						for _, ownParam := range funcCtx.TypeParams {
+							if strings.Contains(candidate, ownParam) {
+								rendered = candidate
+								break
+							}
+						}
+					}
+				}
 				// Only override when the recovered type actually carries type arguments; a raw
 				// supertype in the signature adds nothing and must not shadow the erased name.
 				if strings.Contains(rendered, "<") {
@@ -1175,8 +1196,10 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 				// "cannot find symbol" for the missing import.
 				boundCtx := funcCtx
 
-				if tp := types.ParseClassSignature(sigStr, boundCtx); tp != "" {
-					classTypeParams = tp
+				if !isEnum && !isAnnotation {
+					if tp := types.ParseClassSignature(sigStr, boundCtx); tp != "" {
+						classTypeParams = tp
+					}
 				}
 			}
 			break
@@ -1203,12 +1226,15 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// (its own formal parameters, or the free variables injected on a flattened inner class).
 	// It is propagated to the render context so statement renderers can recognize type-variable
 	// references (e.g. to emit an unchecked `(T)` cast on an erased return value).
-	classTypeParamNames := types.ClassFormalTypeParamNames(classSigStr)
-	if c.nativeCaptureFields != nil {
-		classTypeParamNames = append(classTypeParamNames, c.nativeTypeParams...)
+	var classTypeParamNames []string
+	if !isEnum && !isAnnotation {
+		classTypeParamNames = types.ClassFormalTypeParamNames(classSigStr)
+		if c.nativeCaptureFields != nil {
+			classTypeParamNames = append(classTypeParamNames, c.nativeTypeParams...)
+		}
 	}
 	var unprovedDroppedFree []string
-	if c.nativeCaptureFields == nil && len(classTypeParamNames) == 0 {
+	if !isEnum && !isAnnotation && c.nativeCaptureFields == nil && len(classTypeParamNames) == 0 {
 		free := flattenedFreeTypeVariables(c.obj, classSigStr, true)
 		// Variables are emitted in first-seen (supertype-then-field) order. The canonical enclosing order
 		// is NOT recoverable from single-class bytecode (the synthetic this$0 field is erased to the raw
@@ -1289,8 +1315,13 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 	// matching the local var already emitted raw. Derived from THIS class's own bytecode only (no sibling
 	// resolver), so it works under single-class decompile too..
 	var rawEraseTypeVars map[string]bool
-	if ownFormalNames := types.ClassFormalTypeParamNames(classSigStr); c.nativeCaptureFields == nil {
-		if flags, ok := c.selfInnerClassAccessFlags(); ok && flags&StaticFlag == 0 {
+	if c.nativeCaptureFields == nil {
+		var ownFormalNames []string
+		if !isEnum && !isAnnotation {
+			ownFormalNames = types.ClassFormalTypeParamNames(classSigStr)
+		}
+		flags, hasInnerFlags := c.selfInnerClassAccessFlags()
+		if (hasInnerFlags && flags&StaticFlag == 0) || isEnum || isAnnotation {
 			own := make(map[string]bool, len(ownFormalNames))
 			for _, n := range ownFormalNames {
 				own[n] = true
@@ -1304,10 +1335,12 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			// A flattened non-static inner class that has its OWN formal type parameters cannot ALSO
 			// declare the enclosing class's variables (arity of its `<ownParam>` reference sites), so
 			// enclosing variables in its supertype + field signatures are raw-erased at render
-			// (`Node<K,V>` -> `Node`). Restricted to own-formal classes: a no-own-formal inner class
-			// instead gets those variables DECLARED via the enclosing-arity injection above, so erasing
-			// them here would clobber legitimate generics.
-			if len(ownFormalNames) > 0 {
+			// (`Node<K,V>` -> `Node`). Restricted to own-formal classes (plus enum/annotation types,
+			// which JLS §8.9/§9.6 forbid from declaring formal type parameters even when R8 copies an
+			// uninstantiated superinterface Signature like `(TT;)Z` onto a synthetic abstract method):
+			// a no-own-formal inner class instead gets those variables DECLARED via the enclosing-arity
+			// injection above, so erasing them here would clobber legitimate generics.
+			if len(ownFormalNames) > 0 || isEnum || isAnnotation {
 				if classSigStr != "" {
 					_, refs, valid := types.SignatureTypeVariableReferences(classSigStr)
 					if !valid {
@@ -1348,7 +1381,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 			// Consumer<? super Entry>)) is EXCLUDED (its super has no `$`), so a genuine JDK-generic
 			// override keeps its parameterized parameter and is not broken. Kill-switch
 			// legacy option.
-			eraseMethodParams := len(ownFormalNames) > 0
+			eraseMethodParams := len(ownFormalNames) > 0 || isEnum || isAnnotation
 			// Case (b): a NO-own-formal flattened class whose SUPERCLASS is an own-formal `$`-named
 			// SIBLING (same top-level nest) that itself raw-erased its method params via case (a). The
 			// subclass DECLARES the enclosing vars (K/V) via enclosing-arity injection and renders its
@@ -1371,7 +1404,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 								if !valid {
 									return "", utils.Error("invalid method signature in lexical erasure")
 								}
-								if len(ownFormalNames) == 0 {
+								if len(ownFormalNames) == 0 && !isEnum && !isAnnotation {
 									references = types.TypeVarRefsInMethodParams(ms)
 								}
 								local := make(map[string]bool, len(formals))
@@ -1503,7 +1536,7 @@ func (c *ClassObjectDumper) DumpClass() (rendered string, dumpError error) {
 		// Own bounds are rendered only after hidden enclosing bindings have
 		// their proved source erasures. Rendering them during signature discovery
 		// leaves an out-of-scope outer variable in a physical member's class head.
-		if len(standaloneEraseTypeVars) != 0 && len(types.ClassFormalTypeParamNames(classSigStr)) != 0 {
+		if !isEnum && !isAnnotation && len(standaloneEraseTypeVars) != 0 && len(types.ClassFormalTypeParamNames(classSigStr)) != 0 {
 			classTypeParams = types.ParseClassSignature(classSigStr, c.FuncCtx)
 		}
 		// A no-own-formal subclass that DECLARES the enclosing vars (injected) must still
@@ -4409,25 +4442,53 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 	//	return &dumpedMethods{}, nil
 	//}
 	//println(name)
-	finalFieldMap := map[string]struct{}{}
+	var finalFieldMap map[string]struct{}
+	var finalInitializerKeepsStatus map[string]bool
 	var enumConstantFields map[string]bool
-	if name == "<clinit>" && c.isGenuineEnum() {
+	needEnumConstants := name == "<clinit>" && c.isGenuineEnum()
+	if needEnumConstants {
 		enumConstantFields = make(map[string]bool)
 	}
-	finalInitializerKeepsStatus := c.originalFieldInitializerStatuses()
-	finalFieldRenderNameToRaw := map[string]string{}
 	classStaticInitializersMustHoist := slices.Contains(c.obj.AccessFlagsVerbose, "interface") || slices.Contains(c.obj.AccessFlagsVerbose, "annotation")
-	for _, field := range c.obj.Fields {
-		var finalFalg uint16 = 0x0010
-		if field.AccessFlags&finalFalg == finalFalg {
-			rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
-			if enumConstantFields != nil && field.AccessFlags&0x4000 != 0 {
-				enumConstantFields[rawName] = true
+	needRenderNameToRaw := name == "<clinit>" && classStaticInitializersMustHoist
+	var finalFieldRenderNameToRaw map[string]string
+	if needRenderNameToRaw {
+		finalFieldRenderNameToRaw = map[string]string{}
+	}
+	if cc := c.dumpClassCache; cc != nil && cc.finalFieldsObj == c.obj && cc.finalFieldsLen == len(c.obj.Fields) {
+		finalFieldMap = cc.finalFieldMap
+		finalInitializerKeepsStatus = cc.finalInitStatuses
+	} else {
+		finalFieldMap = make(map[string]struct{}, len(c.obj.Fields))
+		for _, field := range c.obj.Fields {
+			const finalFlag uint16 = 0x0010
+			if field.AccessFlags&finalFlag == finalFlag {
+				rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
+				finalFieldMap[rawName] = struct{}{}
 			}
-			finalFieldMap[rawName] = struct{}{}
-			finalFieldRenderNameToRaw[class_context.SafeIdentifier(rawName)] = rawName
-			if field.AccessFlags&8 != 0 {
-				finalFieldRenderNameToRaw[c.FuncCtx.StaticFieldName(c.obj.GetClassName(), rawName)] = rawName
+		}
+		finalInitializerKeepsStatus = c.originalFieldInitializerStatuses()
+		if cc := c.dumpClassCache; cc != nil {
+			cc.finalFieldsObj = c.obj
+			cc.finalFieldsLen = len(c.obj.Fields)
+			cc.finalFieldMap = finalFieldMap
+			cc.finalInitStatuses = finalInitializerKeepsStatus
+		}
+	}
+	if needEnumConstants || needRenderNameToRaw {
+		for _, field := range c.obj.Fields {
+			const finalFlag uint16 = 0x0010
+			if field.AccessFlags&finalFlag == finalFlag {
+				rawName := c.obj.ConstantPoolManager.GetUtf8(int(field.NameIndex)).Value
+				if enumConstantFields != nil && field.AccessFlags&0x4000 != 0 {
+					enumConstantFields[rawName] = true
+				}
+				if finalFieldRenderNameToRaw != nil {
+					finalFieldRenderNameToRaw[class_context.SafeIdentifier(rawName)] = rawName
+					if field.AccessFlags&8 != 0 {
+						finalFieldRenderNameToRaw[c.FuncCtx.StaticFieldName(c.obj.GetClassName(), rawName)] = rawName
+					}
+				}
 			}
 		}
 	}
@@ -4874,6 +4935,17 @@ func (c *ClassObjectDumper) dumpMethodMemberWithSourceRequest(method *MemberInfo
 				}
 			} else if isLambda && c.lambdaParamsShouldBeImplicit(samParams) {
 				// Implicit: emit only the (unique) parameter names, letting Java infer their types.
+				if funcCtx != nil && funcCtx.RetainUnprovedSource {
+					prevImplicit := funcCtx.ImplicitLambdaParamIDs
+					implicitIDs := make(map[*utils2.VariableId]bool, len(samParams))
+					for _, val := range samParams {
+						if ref, ok := val.(*values.JavaRef); ok && ref != nil && ref.Id != nil {
+							implicitIDs[ref.Id] = true
+						}
+					}
+					funcCtx.ImplicitLambdaParamIDs = implicitIDs
+					defer func() { funcCtx.ImplicitLambdaParamIDs = prevImplicit }()
+				}
 				for _, val := range samParams {
 					nm := ""
 					if val != nil {

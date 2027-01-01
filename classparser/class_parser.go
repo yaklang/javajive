@@ -12,6 +12,7 @@ type ClassParser struct {
 	classObj  *ClassObject
 	attrCtx   attrContext
 	annoDepth int
+	cpArena   *constantPoolArena
 	// Optional offsets for metadata-only edits of an already compiled class.
 	// Ordinary parsing retains no byte positions or additional member map.
 	fieldFlagOffsets map[*MemberInfo]int
@@ -272,6 +273,10 @@ func (this *ClassParser) readConstantPool() error {
 		}
 		this.metadataLayout.constants = make([]compiledMetadataSpan, cpCount-1)
 	}
+	this.cpArena = buildConstantPoolArena(this.reader.data, cpCount)
+	defer func() {
+		this.cpArena = nil
+	}()
 
 	//索引从1开始，这里用了 <cpCount 说明index是从1到cpCount-1 及上文的1 ~ n-1
 	for i := 0; i < cpCount-1; i++ {
@@ -308,7 +313,13 @@ func (this *ClassParser) readConstantInfo() (ConstantInfo, error) {
 	if err := this.reader.Err(); err != nil {
 		return nil, err
 	}
-	c, err := newConstantInfo(tag)
+	var c ConstantInfo
+	var err error
+	if this.cpArena != nil {
+		c, err = this.cpArena.alloc(tag)
+	} else {
+		c, err = newConstantInfo(tag)
+	}
 	if err != nil {
 		return nil, this.reader.fail(ParseCodeCPTag, err.Error())
 	}

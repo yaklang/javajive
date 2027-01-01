@@ -310,26 +310,28 @@ func (f *FunctionCallExpression) instantiatedReceiverSignature(ctx *class_contex
 	if ctx == nil || f == nil || raw == "" || f.Descriptor == "" {
 		return nil, nil, nil
 	}
-	key := class_context.MethodDescKey(f.FunctionName, f.Descriptor)
-	arity := class_context.MethodSigKey(f.FunctionName, len(f.Arguments))
+	baseLookup := invocationMethodSigLookup(ctx, f.FunctionName, f.Descriptor, len(f.Arguments))
 	failed := false
-	evidence := func(n string) (string, map[string]string, bool) {
+	evidence := func(n string, needMethods bool) (string, string, bool, string, bool, bool) {
 		if failed || ctx.Work != nil && ctx.Work.Charge(workbudget.CounterGraphScans, 1) != nil {
 			failed = true
-			return "", nil, false
+			return "", "", false, "", false, false
 		}
-		owner, methods, known := invocationSignatureEvidence(ctx, n)
-		sig, exact := methods[key]
-		if !exact {
-			sig = methods[arity]
+		owner, exactSig, exactDeclared, aritySig, competing, known := baseLookup(n, true)
+		sig := exactSig
+		if !exactDeclared {
+			sig = aritySig
 		}
 		if sig != "" && !methodSignatureAgrees(ctx, owner, sig, f.Descriptor) {
 			failed = true
-			return "", nil, false
+			return "", "", false, "", false, false
 		}
-		return owner, methods, known
+		if !needMethods {
+			return owner, "", false, "", false, known
+		}
+		return owner, exactSig, exactDeclared, aritySig, competing, known
 	}
-	params, ret, formals := types.ResolveInstantiatedSignatureWithDeclaration(ctx, evidence, raw, args, f.FunctionName, f.Descriptor, len(f.Arguments), declaration)
+	params, ret, formals := types.ResolveInstantiatedSignatureWithDeclarationLookup(ctx, evidence, raw, args, f.FunctionName, f.Descriptor, len(f.Arguments), declaration)
 	if failed {
 		return nil, nil, nil
 	}

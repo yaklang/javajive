@@ -232,7 +232,7 @@ func (f *FunctionCallExpression) planErasedInvocationProof(ctx *class_context.Cl
 			}
 		}
 	}
-	inst, _, formals := types.ResolveInstantiatedSignatureExact(ctx, func(n string) (string, map[string]string, bool) { return invocationSignatureEvidence(ctx, n) }, raw, args, f.FunctionName, f.Descriptor, len(params))
+	inst, _, formals := types.ResolveInstantiatedSignatureExactLookup(ctx, invocationMethodSigLookup(ctx, f.FunctionName, f.Descriptor, len(params)), raw, args, f.FunctionName, f.Descriptor, len(params))
 	if len(inst) != len(params) || len(formals) != 0 {
 		return nil, false
 	}
@@ -386,10 +386,27 @@ func erasedInvocationCallerFormal(param types.JavaType, descriptor string, ctx *
 // Find a real declaration, never an arity-only inherited signature. Multiple
 // equally near declarations, incomplete metadata and cycles fail closed.
 func erasedInvocationDeclaration(ctx *class_context.ClassContext, owner, name, desc string) (string, string, string) {
-	seen := map[string]bool{}
-	level := []string{owner}
+	meta0, known0 := ctx.InvocationMetadata(owner)
+	if !known0 || meta0.Name != owner || !meta0.MembersComplete || !meta0.ParentsComplete {
+		return "", "", ""
+	}
+	switch meta0.ExactMethodCount(name, desc) {
+	case 1:
+		cs, sig, _, ok := invocationMethodSignatureEvidence(ctx, owner, name, desc)
+		if !ok {
+			return "", "", ""
+		}
+		return owner, cs, sig
+	case 2:
+		return "", "", ""
+	}
+	if len(meta0.Parents) == 0 {
+		return "", "", ""
+	}
+	seen := map[string]bool{owner: true}
+	level := meta0.Parents
 	for len(level) > 0 && len(seen) < 64 {
-		next := []string{}
+		var next []string
 		found, classSig, signature := "", "", ""
 		for _, node := range level {
 			if seen[node] {
@@ -400,15 +417,15 @@ func erasedInvocationDeclaration(ctx *class_context.ClassContext, owner, name, d
 			if !known || meta.Name != node || !meta.MembersComplete || !meta.ParentsComplete {
 				return "", "", ""
 			}
-			for _, m := range meta.Methods {
-				if m.Name != name || m.Desc != desc {
-					continue
-				}
-				cs, sig, _, known := invocationMethodSignatureEvidence(ctx, node, name, desc)
-				if !known || found != "" {
+			switch meta.ExactMethodCount(name, desc) {
+			case 1:
+				cs, sig, _, ok := invocationMethodSignatureEvidence(ctx, node, name, desc)
+				if !ok || found != "" {
 					return "", "", ""
 				}
 				found, classSig, signature = node, cs, sig
+			case 2:
+				return "", "", ""
 			}
 			next = append(next, meta.Parents...)
 		}
@@ -569,6 +586,56 @@ func invocationMethodSignatureEvidence(ctx *class_context.ClassContext, owner, m
 		}
 	}
 	return meta.Signature, methodSig, declared, true
+}
+
+func invocationMethodSigLookup(ctx *class_context.ClassContext, methodName, methodDesc string, argc int) types.MethodSigLookup {
+	var descKey string
+	if methodDesc != "" {
+		descKey = class_context.MethodDescKey(methodName, methodDesc)
+	}
+	arityKey := class_context.MethodSigKey(methodName, argc)
+	return func(owner string, needMethods bool) (classSig, exactSig string, exactDeclared bool, aritySig string, competingSameArity, known bool) {
+		if ctx == nil {
+			return "", "", false, "", false, false
+		}
+		if ctx.SiblingClassSig != nil {
+			if cs, m, ok := ctx.SiblingClassSig(owner); ok {
+				if !needMethods || m == nil {
+					return cs, "", false, "", false, true
+				}
+				if methodDesc != "" {
+					if sig, decl := m[descKey]; decl {
+						return cs, sig, true, "", false, true
+					}
+				}
+				aSig := m[arityKey]
+				competing := false
+				if aSig != "" && methodDesc != "" {
+					competing = class_context.NameHasSameArityOverloadMap(methodName, methodDesc, m)
+				}
+				return cs, "", false, aSig, competing, true
+			}
+		}
+		if ctx.InvocationMetadata == nil {
+			return "", "", false, "", false, false
+		}
+		meta, ok := ctx.InvocationMetadata(owner)
+		if !ok || meta.Name != owner || !meta.MembersComplete || !meta.ParentsComplete {
+			return "", "", false, "", false, false
+		}
+		if ctx.Work.Charge(workbudget.CounterGraphEdges, int64(len(meta.Methods))+1) != nil {
+			return "", "", false, "", false, false
+		}
+		if needMethods && methodDesc != "" {
+			for _, method := range meta.Methods {
+				if method.Name == methodName && method.Desc == methodDesc {
+					exactSig = method.Signature
+					exactDeclared = true
+				}
+			}
+		}
+		return meta.Signature, exactSig, exactDeclared, "", false, true
+	}
 }
 
 // SourceTypeErasure requires a denotable caller type with an exact JVM erasure.

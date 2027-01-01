@@ -144,6 +144,36 @@ func ctorStmtsMentionTypeParams(sts []statements.Statement, typeParams []string,
 				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
 				return true
 			}
+		case *statements.WhileStatement:
+			if ctorValuesMentionTypeParams([]values.JavaValue{s.ConditionValue}, typeParams, 0) ||
+				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
+				return true
+			}
+		case *statements.ForStatement:
+			if (s.InitVar != nil && ctorStmtsMentionTypeParams([]statements.Statement{s.InitVar}, typeParams, depth+1)) ||
+				(s.Condition != nil && ctorValuesMentionTypeParams([]values.JavaValue{s.Condition.Condition}, typeParams, 0)) ||
+				(s.EndExp != nil && ctorStmtsMentionTypeParams([]statements.Statement{s.EndExp}, typeParams, depth+1)) ||
+				ctorStmtsMentionTypeParams(s.SubStatements, typeParams, depth+1) {
+				return true
+			}
+		case *statements.LabeledBlockStatement:
+			if ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
+				return true
+			}
+		case *statements.SynchronizedStatement:
+			if ctorValuesMentionTypeParams([]values.JavaValue{s.Argument}, typeParams, 0) ||
+				ctorStmtsMentionTypeParams(s.Body, typeParams, depth+1) {
+				return true
+			}
+		case *statements.TryCatchStatement:
+			if ctorStmtsMentionTypeParams(s.TryBody, typeParams, depth+1) {
+				return true
+			}
+			for _, cb := range s.CatchBodies {
+				if ctorStmtsMentionTypeParams(cb, typeParams, depth+1) {
+					return true
+				}
+			}
 		case *statements.SwitchStatement:
 			if ctorValuesMentionTypeParams([]values.JavaValue{s.Value}, typeParams, 0) {
 				return true
@@ -213,6 +243,25 @@ func collectStmtVarTypeByID(sts []statements.Statement, targetIDs map[*coreutils
 			collectStmtVarTypeByID(s.ElseBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
 		case *statements.DoWhileStatement:
 			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.WhileStatement:
+			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.ForStatement:
+			if s.InitVar != nil {
+				collectStmtVarTypeByID([]statements.Statement{s.InitVar}, targetIDs, outRef, outType, conflict, ctx, depth+1)
+			}
+			if s.EndExp != nil {
+				collectStmtVarTypeByID([]statements.Statement{s.EndExp}, targetIDs, outRef, outType, conflict, ctx, depth+1)
+			}
+			collectStmtVarTypeByID(s.SubStatements, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.LabeledBlockStatement:
+			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.SynchronizedStatement:
+			collectStmtVarTypeByID(s.Body, targetIDs, outRef, outType, conflict, ctx, depth+1)
+		case *statements.TryCatchStatement:
+			collectStmtVarTypeByID(s.TryBody, targetIDs, outRef, outType, conflict, ctx, depth+1)
+			for _, cb := range s.CatchBodies {
+				collectStmtVarTypeByID(cb, targetIDs, outRef, outType, conflict, ctx, depth+1)
+			}
 		case *statements.SwitchStatement:
 			for _, item := range s.Cases {
 				if item != nil {
@@ -393,7 +442,13 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 		declared[ref.String(c.FuncCtx)] = true
 	}
 
-	escaped, escapedSet, ok := c.collectPackedEscapedVars(p, p.prefix, p.delegate.Arguments, postSuper, paramIndexByID, mt.FunctionType().ParamTypes)
+	helperTP, disallowedTP := c.staticHelperTypeParamsClause(method)
+	ft := mt.FunctionType()
+	if helperTP != "" {
+		ft = c.resolveConstructorFuncType(method, ft)
+	}
+
+	escaped, escapedSet, ok := c.collectPackedEscapedVars(p, p.prefix, p.delegate.Arguments, postSuper, paramIndexByID, ft.ParamTypes)
 	allowEscaped := c.options.RetainUnprovedSource
 	if !ok || (!allowEscaped && len(escaped) != 0) || len(escaped) > 16 {
 		return false
@@ -401,22 +456,24 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	if hasOutOfOrderPrefixDelegateBarriers(p.prefix, p.delegate.Arguments, c.FuncCtx) {
 		return false
 	}
-	if ctorStmtsMentionTypeParams(p.prefix, c.FuncCtx.TypeParams, 0) ||
-		ctorValuesMentionTypeParams(p.delegate.Arguments, c.FuncCtx.TypeParams, 0) {
-		return false
-	}
-	for _, pt := range mt.FunctionType().ParamTypes {
-		if ctorTypeMentionsTypeParams(pt, c.FuncCtx.TypeParams, 0) {
+	if len(disallowedTP) > 0 {
+		if ctorStmtsMentionTypeParams(p.prefix, disallowedTP, 0) ||
+			ctorValuesMentionTypeParams(p.delegate.Arguments, disallowedTP, 0) {
 			return false
 		}
-	}
-	for _, pt := range target.FunctionType().ParamTypes {
-		if ctorTypeMentionsTypeParams(pt, c.FuncCtx.TypeParams, 0) {
-			return false
+		for _, pt := range ft.ParamTypes {
+			if ctorTypeMentionsTypeParams(pt, disallowedTP, 0) {
+				return false
+			}
+		}
+		for _, pt := range target.FunctionType().ParamTypes {
+			if ctorTypeMentionsTypeParams(pt, disallowedTP, 0) {
+				return false
+			}
 		}
 	}
 	for _, ev := range escaped {
-		if (ev.typ != nil && ev.typ.IsArray()) || ctorTypeMentionsTypeParams(ev.typ, c.FuncCtx.TypeParams, 0) {
+		if (ev.typ != nil && ev.typ.IsArray()) || (len(disallowedTP) > 0 && ctorTypeMentionsTypeParams(ev.typ, disallowedTP, 0)) {
 			return false
 		}
 	}
@@ -463,9 +520,10 @@ func (c *ClassObjectDumper) planRetainedPackCarrier(p *constructorSourceBoundary
 	p.packCarrier = true
 	p.retainCarrier = true
 	p.packHelperName = helperName
+	p.packHelperTypeParams = helperTP
 	p.packParamName = packParam
 	p.packMethod = method
-	p.packMethodType = mt.FunctionType()
+	p.packMethodType = ft
 	p.packTargetParamTypes = target.FunctionType().ParamTypes
 	p.packEscaped = escaped
 	p.packEscapedByID = escapedSet
@@ -518,6 +576,27 @@ func prefixStmtHasBarrier(sts []statements.Statement, depth int) bool {
 		case *statements.WhileStatement:
 			if prefixStmtHasBarrier(s.Body, depth+1) {
 				return true
+			}
+		case *statements.ForStatement:
+			if (s.InitVar != nil && prefixStmtHasBarrier([]statements.Statement{s.InitVar}, depth+1)) ||
+				(s.EndExp != nil && prefixStmtHasBarrier([]statements.Statement{s.EndExp}, depth+1)) ||
+				prefixStmtHasBarrier(s.SubStatements, depth+1) {
+				return true
+			}
+		case *statements.LabeledBlockStatement:
+			if prefixStmtHasBarrier(s.Body, depth+1) {
+				return true
+			}
+		case *statements.SynchronizedStatement:
+			return true
+		case *statements.TryCatchStatement:
+			if prefixStmtHasBarrier(s.TryBody, depth+1) {
+				return true
+			}
+			for _, cb := range s.CatchBodies {
+				if prefixStmtHasBarrier(cb, depth+1) {
+					return true
+				}
 			}
 		}
 	}
@@ -898,26 +977,34 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 		declared[ref.String(c.FuncCtx)] = true
 	}
 
-	escaped, escapedSet, ok := c.collectPackedEscapedVars(p, purePre, allArgVals, allPost, paramIndexByID, mt.FunctionType().ParamTypes)
+	helperTP, disallowedTP := c.staticHelperTypeParamsClause(method)
+	ft := mt.FunctionType()
+	if helperTP != "" {
+		ft = c.resolveConstructorFuncType(method, ft)
+	}
+
+	escaped, escapedSet, ok := c.collectPackedEscapedVars(p, purePre, allArgVals, allPost, paramIndexByID, ft.ParamTypes)
 	if !ok {
 		return false
 	}
-	if ctorStmtsMentionTypeParams(purePre, c.FuncCtx.TypeParams, 0) ||
-		ctorValuesMentionTypeParams(allArgVals, c.FuncCtx.TypeParams, 0) {
-		return false
-	}
-	for _, pt := range mt.FunctionType().ParamTypes {
-		if ctorTypeMentionsTypeParams(pt, c.FuncCtx.TypeParams, 0) {
+	if len(disallowedTP) > 0 {
+		if ctorStmtsMentionTypeParams(purePre, disallowedTP, 0) ||
+			ctorValuesMentionTypeParams(allArgVals, disallowedTP, 0) {
 			return false
 		}
-	}
-	for _, pt := range target.FunctionType().ParamTypes {
-		if ctorTypeMentionsTypeParams(pt, c.FuncCtx.TypeParams, 0) {
-			return false
+		for _, pt := range ft.ParamTypes {
+			if ctorTypeMentionsTypeParams(pt, disallowedTP, 0) {
+				return false
+			}
+		}
+		for _, pt := range target.FunctionType().ParamTypes {
+			if ctorTypeMentionsTypeParams(pt, disallowedTP, 0) {
+				return false
+			}
 		}
 	}
 	for _, ev := range escaped {
-		if (ev.typ != nil && ev.typ.IsArray()) || ctorTypeMentionsTypeParams(ev.typ, c.FuncCtx.TypeParams, 0) {
+		if (ev.typ != nil && ev.typ.IsArray()) || (len(disallowedTP) > 0 && ctorTypeMentionsTypeParams(ev.typ, disallowedTP, 0)) {
 			return false
 		}
 	}
@@ -1107,9 +1194,10 @@ func (c *ClassObjectDumper) planSwitchIfConstructorPackCarrier(p *constructorSou
 	p.retainCarrier = true
 	p.packBranchDelegate = true
 	p.packHelperName = helperName
+	p.packHelperTypeParams = helperTP
 	p.packParamName = packParam
 	p.packMethod = method
-	p.packMethodType = mt.FunctionType()
+	p.packMethodType = ft
 	p.packTargetParamTypes = target.FunctionType().ParamTypes
 	p.packEscaped = escaped
 	p.packEscapedByID = escapedSet
@@ -1372,9 +1460,13 @@ func (p *constructorSourceBoundary) buildPackHelper(c *ClassObjectDumper, funcCt
 	}
 
 	wrappedBody := c.wrapCheckedEscapeBody(bodyStr)
+	tpSpace := " "
+	if p.packHelperTypeParams != "" {
+		tpSpace = " " + p.packHelperTypeParams + " "
+	}
 	p.helpers = append(p.helpers, &dumpedMethods{
 		methodName:    p.packHelperName,
-		code:          "private static Object[] " + p.packHelperName + "(" + strings.Join(decls, ",") + ") {" + wrappedBody + "}",
+		code:          "private static" + tpSpace + "Object[] " + p.packHelperName + "(" + strings.Join(decls, ",") + ") {" + wrappedBody + "}",
 		bodyCode:      wrappedBody,
 		checkedEscape: true,
 	})

@@ -145,7 +145,7 @@ func newDecompilerHierarchyOracle(dec *core.Decompiler) typesolve.HierarchyOracl
 		return nil
 	}
 	ctx := dec.FunctionContext
-	if (ctx == nil || (ctx.InvocationMetadata == nil && ctx.SiblingSuperTypes == nil && ctx.ClassName == "")) && dec.TypeSupertypes == nil {
+	if (ctx == nil || (ctx.InvocationMetadata == nil && ctx.SiblingSuperTypes == nil && ctx.InternalClassName() == "")) && dec.TypeSupertypes == nil {
 		return nil
 	}
 	return decompilerHierarchyOracle{dec: dec}
@@ -199,7 +199,7 @@ func (o decompilerHierarchyOracle) lookupParents(internalName string) (parents [
 			return out, true, isIface, kindKnown
 		}
 	}
-	if ctx != nil && strings.ReplaceAll(ctx.ClassName, ".", "/") == name && ctx.SupperClassName != "" {
+	if ctx != nil && ctx.InternalClassName() == name && ctx.SupperClassName != "" {
 		return []string{strings.ReplaceAll(ctx.SupperClassName, ".", "/")}, false, false, false
 	}
 	return nil, false, isIface, kindKnown

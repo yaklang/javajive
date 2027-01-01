@@ -119,12 +119,7 @@ func (d *Decompiler) lowerClosedStackPhi(merge *OpCode, conditions []*OpCode, sl
 	// A Boolean consumer can constrain JVM int-category constant arms. Copy
 	// only literal 0/1 into that source type; arbitrary ints remain unproved.
 	incomingValues := map[*OpCode]values.JavaValue{}
-	booleanTarget := false
-	if target := slot.Type(); target != nil {
-		if primitive, ok := target.RawType().(*types.JavaPrimer); ok {
-			booleanTarget = primitive.Name == types.JavaBoolean
-		}
-	}
+	booleanTarget := d.closedStackPhiBooleanTarget(merge, slot)
 	var typ types.JavaType
 	var provider types.SuperTypeProvider
 	if d.FunctionContext != nil {
@@ -291,4 +286,44 @@ func (d *Decompiler) isInlineArrayInitStore(cur *OpCode) bool {
 		return true
 	}
 	return false
+}
+
+func isJavaBooleanType(t types.JavaType) bool {
+	if t == nil {
+		return false
+	}
+	primitive, ok := t.RawType().(*types.JavaPrimer)
+	return ok && primitive.Name == types.JavaBoolean
+}
+
+func (d *Decompiler) closedStackPhiBooleanTarget(merge *OpCode, slot *values.SlotValue) bool {
+	if merge != nil && merge.Instr != nil && merge.Instr.OpCode == OP_IRETURN && d.FunctionContext != nil {
+		if funcType, ok := d.FunctionContext.FunctionType.(*types.JavaFuncType); ok && funcType != nil && funcType.ReturnType != nil {
+			return isJavaBooleanType(funcType.ReturnType)
+		}
+	}
+	if isJavaBooleanType(slot.Type()) || isJavaBooleanType(slot.TmpType) || isJavaBooleanType(d.stackPhiTypes[slot]) {
+		return true
+	}
+	if slot.Type() == nil && slot.TmpType == nil {
+		return false
+	}
+	slotVal := slot.GetValue()
+	if slotVal == nil {
+		return false
+	}
+	slotSeededFromSource := false
+	hasBooleanArm := false
+	for _, pred := range merge.Source {
+		if pred == nil || pred.StackEntry == nil || pred.StackEntry.value == nil {
+			continue
+		}
+		if pred.StackEntry.value == slotVal {
+			slotSeededFromSource = true
+		}
+		if isJavaBooleanType(pred.StackEntry.value.Type()) {
+			hasBooleanArm = true
+		}
+	}
+	return slotSeededFromSource && hasBooleanArm
 }

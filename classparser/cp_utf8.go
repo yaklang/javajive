@@ -54,6 +54,17 @@ func (self *ConstantUtf8Info) readInfo(cp *ClassParser) {
 	if cp.reader != nil && cp.reader.Err() != nil {
 		return
 	}
+	if cp.cpArena != nil && isPureMUTF8ASCII(raw) {
+		n := len(raw)
+		off := cp.cpArena.asciiCursor
+		if off+n <= len(cp.cpArena.asciiRaw) {
+			cp.cpArena.asciiCursor = off + n
+			self.Raw = cp.cpArena.asciiRaw[off : off+n : off+n]
+			self.Units = cp.cpArena.asciiUnits[off : off+n : off+n]
+			self.Value = cp.cpArena.asciiStr[off : off+n]
+			return
+		}
+	}
 	self.Raw = bytes.Clone(raw)
 	if isPureMUTF8ASCII(self.Raw) {
 		units := make([]uint16, len(self.Raw))
@@ -126,7 +137,7 @@ func (u *ConstantUtf8Info) semanticUnits() []uint16 {
 	if u == nil {
 		return nil
 	}
-	if u.Units != nil && u.Value == unitsToDisplay(u.Units) {
+	if u.Units != nil && unitsMatchDisplay(u.Units, u.Value) {
 		return u.Units
 	}
 	return utf16.Encode([]rune(u.Value))
@@ -145,6 +156,26 @@ func (u *ConstantUtf8Info) mutf8BytesChecked() ([]byte, error) {
 		return nil, fmt.Errorf("CONSTANT_Utf8 payload length %d exceeds u2 (65535)", len(payload))
 	}
 	return payload, nil
+}
+
+func unitsMatchDisplay(units []uint16, s string) bool {
+	if len(s) != len(units) {
+		for _, u := range units {
+			if u >= 0x80 {
+				return s == unitsToDisplay(units)
+			}
+		}
+		return false
+	}
+	for i, u := range units {
+		if u >= 0x80 {
+			return s == unitsToDisplay(units)
+		}
+		if uint16(s[i]) != u {
+			return false
+		}
+	}
+	return true
 }
 
 func unitsToDisplay(units []uint16) string {

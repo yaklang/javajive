@@ -230,7 +230,7 @@ func (c *ClassObjectDumper) parseResolvedNamed(internalName string, data []byte)
 	if err := c.checkWork(); err != nil {
 		return nil, err
 	}
-	if c.parsedJar != nil && !c.Work.HasReadLimits() && len(data) > 0 && len(data) <= jarParsedClassMaxEntryBytes {
+	if c.parsedJar != nil && !c.Work.HasReadLimits() && len(data) > 0 && len(data) <= jarArchiveClassMaxEntryBytes {
 		if internalName != "" {
 			if cached := c.parsedJar.lookupParsedByNameRaw(internalName, data); cached != nil {
 				return cached, nil

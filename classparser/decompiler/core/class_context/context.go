@@ -169,8 +169,13 @@ type ClassContext struct {
 	// unit). It is not intermediate concat fragments.
 	OutputHeld int64
 
-	ClassName    string
-	FunctionName string
+	ClassName string
+	// BinaryClassName preserves the exact JVM binary internal class name
+	// (e.g. from ClassObject.GetClassName()) before SafeIdentifier source
+	// sanitization so bytecode/SSA verification matches constant-pool owners
+	// containing non-Java characters such as value-class hyphens.
+	BinaryClassName string
+	FunctionName    string
 	// CurrentMethodDesc is the JVM descriptor of the method being rendered. Constructor self-calls
 	// can use it to preserve the selected overload.
 	CurrentMethodDesc string
@@ -350,6 +355,22 @@ type ClassContext struct {
 	// forwards the same descriptor and original argument categories to its
 	// direct superclass. This affects only source signature lookup; original declarations and invoke witnesses stay.
 	SourceBridgeTarget func(owner, name, descriptor string) (string, bool)
+	// ImplicitLambdaParamIDs tracks VariableIds of lambda formal parameters rendered
+	// without explicit types (`(l0) -> ...`) during the active lambda body dump.
+	ImplicitLambdaParamIDs map[*coreutils.VariableId]bool
+}
+
+// InternalClassName returns the JVM internal class name (slash-separated) for
+// bytecode/SSA verification. It prefers BinaryClassName (the raw constant-pool
+// name before SafeIdentifier source sanitization) and falls back to ClassName.
+func (f *ClassContext) InternalClassName() string {
+	if f == nil {
+		return ""
+	}
+	if f.BinaryClassName != "" {
+		return strings.ReplaceAll(f.BinaryClassName, ".", "/")
+	}
+	return strings.ReplaceAll(f.ClassName, ".", "/")
 }
 
 // Original declaration and compiler-bridge evidence follow per request; no process environment overrides apply.
@@ -510,13 +531,20 @@ func (f *ClassContext) PoolHasSameArityOverload(qualified, descriptor string) bo
 // NameHasSameArityOverload reports whether `keys` contain a different
 // same-arity descriptor for `name` than `descriptor`.
 func NameHasSameArityOverload(name, descriptor string, keys map[string]bool) bool {
+	return NameHasSameArityOverloadMap(name, descriptor, keys)
+}
+
+// NameHasSameArityOverloadMap reports whether `keys` contain a different
+// same-arity descriptor for `name` than `descriptor`, scanning any string-keyed
+// map directly without cloning keys into an intermediate map[string]bool.
+func NameHasSameArityOverloadMap[V any](name, descriptor string, keys map[string]V) bool {
 	if name == "" || descriptor == "" || keys == nil {
 		return false
 	}
 	return nameHasSameArityOverload(name, descriptor, keys)
 }
 
-func nameHasSameArityOverload(name, descriptor string, keys map[string]bool) bool {
+func nameHasSameArityOverload[V any](name, descriptor string, keys map[string]V) bool {
 	argc := descriptorArgc(descriptor)
 	for k := range keys {
 		if len(k) <= len(name) || k[:len(name)] != name {
@@ -1207,6 +1235,7 @@ func (f *ClassContext) CloneForRetry() *ClassContext {
 	out.InheritedMemberTypes = maps.Clone(f.InheritedMemberTypes)
 	out.StaticMethodImports = f.StaticMethodImports.Clone()
 	out.staticImportScopeMemo = maps.Clone(f.staticImportScopeMemo)
+	out.ImplicitLambdaParamIDs = maps.Clone(f.ImplicitLambdaParamIDs)
 	out.lexicalErasureNoScope = nil
 	out.lexicalErasureScoped = nil
 	out.BuildInLibsMap = f.BuildInLibsMap.Copy()

@@ -43,9 +43,14 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		}
 	}
 	formals := types.ClassFormalTypeParamNames(classSig)
+	liftedEnclosingFormals := false
+	if len(formals) == 0 && ctx.RetainUnprovedSource && strings.ReplaceAll(ctx.ClassName, "/", ".") == owner && len(ctx.ClassTypeParams) > 0 {
+		formals = append([]string(nil), ctx.ClassTypeParams...)
+		liftedEnclosingFormals = true
+	}
 	// A raw descriptor for `this` still denotes the class's in-scope type
 	// variables. Reconstruct those bindings only for the exact current owner.
-	if !ok && strings.ReplaceAll(ctx.ClassName, "/", ".") == owner {
+	if !ok && strings.ReplaceAll(ctx.ClassName, "/", ".") == owner && len(formals) > 0 {
 		if ref, yes := values.UnpackSoltValue(captured[0]).(*values.JavaRef); yes && methodRefCopiesThis(ref) {
 			args := make([]types.JavaType, len(formals))
 			for i, name := range formals {
@@ -63,7 +68,11 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		selfClass := strings.ReplaceAll(ctx.ClassName, "/", ".")
 		if selfClass != owner {
 			if ref, yes := values.UnpackSoltValue(captured[0]).(*values.JavaRef); yes && methodRefCopiesThis(ref) {
-				if selfFormals := types.ClassFormalTypeParamNames(ctx.ClassSig); len(selfFormals) > 0 {
+				selfFormals := types.ClassFormalTypeParamNames(ctx.ClassSig)
+				if len(selfFormals) == 0 && len(ctx.ClassTypeParams) > 0 {
+					selfFormals = append([]string(nil), ctx.ClassTypeParams...)
+				}
+				if len(selfFormals) > 0 {
 					args := make([]types.JavaType, len(selfFormals))
 					for i, name := range selfFormals {
 						args[i] = types.NewJavaTypeVariable(name)
@@ -147,6 +156,20 @@ func methodRefErasedReceiver(ctx *class_context.ClassContext, impl *values.JavaC
 		bindings[name] = receiver.TypeArgs[i]
 	}
 	bounds := types.ClassFormalTypeParamErasures(classSig)
+	if liftedEnclosingFormals {
+		if bounds == nil {
+			bounds = map[string]string{}
+		}
+		for _, f := range formals {
+			if bounds[f] == "" {
+				if erasedDesc, okE := values.SourceTypeErasure(types.NewJavaTypeVariable(f), ctx); okE && strings.HasPrefix(erasedDesc, "L") && strings.HasSuffix(erasedDesc, ";") {
+					bounds[f] = strings.ReplaceAll(erasedDesc[1:len(erasedDesc)-1], "/", ".")
+				} else {
+					bounds[f] = "java.lang.Object"
+				}
+			}
+		}
+	}
 	conflict := false
 	for i, token := range declared {
 		if !strings.HasPrefix(token, "T") {
@@ -222,10 +245,24 @@ func retainedMethodRefParameterizedReceiver(ctx *class_context.ClassContext, cap
 	}
 	// Bare type variable whose upper bound is a parameterized owner
 	// (e.g. `<T, R extends Collection<T>>`, `R var4`, `var4::add` bound to `Consumer<Object>`).
+	isInScopeTypeVar := func(name string) bool {
+		if name == "" {
+			return false
+		}
+		if ctx.IsTypeParam(name) {
+			return true
+		}
+		for _, m := range types.MethodFormalTypeParamNames(ctx.CurrentMethodSig) {
+			if m == name {
+				return true
+			}
+		}
+		return false
+	}
 	tvName := ""
-	if n, ok := types.TypeVariableName(candidate); ok && ctx.IsTypeParam(n) {
+	if n, ok := types.TypeVariableName(candidate); ok && isInScopeTypeVar(n) {
 		tvName = n
-	} else if jc, ok := candidate.RawType().(*types.JavaClass); ok && jc != nil && ctx.IsTypeParam(jc.Name) {
+	} else if jc, ok := candidate.RawType().(*types.JavaClass); ok && jc != nil && isInScopeTypeVar(jc.Name) {
 		tvName = jc.Name
 	}
 	if tvName == "" {
@@ -236,8 +273,14 @@ func retainedMethodRefParameterizedReceiver(ctx *class_context.ClassContext, cap
 			continue
 		}
 		if b := types.FormalTypeParamBounds(sig)[tvName]; b != nil {
-			if pt, ok := types.AsParameterizedType(b); ok && pt != nil && pt.RawClassName == owner {
-				return pt, true
+			if pt, ok := types.AsParameterizedType(b); ok && pt != nil {
+				if pt.RawClassName == owner {
+					return pt, true
+				}
+				if ctx.InvocationMetadata != nil &&
+					callbinding.Assignable("L"+strings.ReplaceAll(pt.RawClassName, ".", "/")+";", "L"+strings.ReplaceAll(owner, ".", "/")+";", ctx.InvocationMetadata) {
+					return pt, true
+				}
 			}
 		}
 	}
@@ -253,16 +296,28 @@ func retainedTypeVarMethodRefNeedsOwnerErase(ctx *class_context.ClassContext, re
 		!callbinding.Assignable(implTokens[last], actualTokens[last], ctx.InvocationMetadata) {
 		return false
 	}
+	methodFormals := types.MethodFormalTypeParamNames(ctx.CurrentMethodSig)
+	isInScope := func(name string) bool {
+		if ctx.IsTypeParam(name) {
+			return true
+		}
+		for _, m := range methodFormals {
+			if m == name {
+				return true
+			}
+		}
+		return false
+	}
 	tvBounds := map[string]bool{}
 	for _, ta := range receiver.TypeArgs {
 		if ta == nil {
 			continue
 		}
 		tvName := ""
-		if n, ok := types.TypeVariableName(ta); ok && ctx.IsTypeParam(n) {
+		if n, ok := types.TypeVariableName(ta); ok && isInScope(n) {
 			tvName = n
 		} else if !types.IsWildcardType(ta) {
-			if jc, ok := ta.RawType().(*types.JavaClass); ok && jc != nil && ctx.IsTypeParam(jc.Name) {
+			if jc, ok := ta.RawType().(*types.JavaClass); ok && jc != nil && isInScope(jc.Name) {
 				tvName = jc.Name
 			}
 		}

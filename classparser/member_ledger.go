@@ -102,20 +102,36 @@ func (c *ClassObjectDumper) recordMembers(methods []*dumpedMethods, fields []dum
 	if c.report == nil {
 		return
 	}
+	ownerName := c.obj.GetClassName()
+	fieldNames := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		fieldNames[f.fieldName] = struct{}{}
+	}
+	var stubSet map[string]struct{}
+	if len(c.report.StubMethods) > 0 {
+		stubSet = make(map[string]struct{}, len(c.report.StubMethods))
+		for _, s := range c.report.StubMethods {
+			stubSet[s] = struct{}{}
+		}
+	}
+	emittedMethods := make(map[[2]string]struct{}, len(methods))
+	for _, m := range methods {
+		if m != nil {
+			emittedMethods[[2]string{m.methodName, m.descriptor}] = struct{}{}
+		}
+	}
+	var objMethods map[[2]string]*MemberInfo
 	for i := range c.report.Members {
 		row := &c.report.Members[i]
-		if row.Owner != c.obj.GetClassName() {
+		if row.Owner != ownerName {
 			continue
 		}
 		row.State = "unsupported"
 		row.Evidence = "declaration not emitted; no regeneration proof"
 		if row.Kind == "field" {
-			for _, f := range fields {
-				if f.fieldName == class_context.SafeIdentifier(row.Name) {
-					row.State = "preserved"
-					row.Evidence = "field emitted from declaration metadata"
-					break
-				}
+			if _, ok := fieldNames[class_context.SafeIdentifier(row.Name)]; ok {
+				row.State = "preserved"
+				row.Evidence = "field emitted from declaration metadata"
 			}
 			if c.recordKeyword != "" && c.recordSkipFields[row.Name] {
 				row.State = "regenerated"
@@ -123,30 +139,29 @@ func (c *ClassObjectDumper) recordMembers(methods []*dumpedMethods, fields []dum
 			}
 			continue
 		}
-		if slices.Contains(c.report.StubMethods, row.Name+row.Descriptor) {
+		if _, ok := stubSet[row.Name+row.Descriptor]; ok {
 			row.State = "stub"
 			row.Evidence = "decompiler emitted a throwing or empty initializer fallback"
 			continue
 		}
-		for _, m := range methods {
-			if m != nil && m.methodName == row.Name && m.descriptor == row.Descriptor {
-				row.State = "preserved"
-				row.Evidence = "method emitted from original declaration"
-				break
-			}
-		}
-		if row.State == "preserved" {
+		methodKey := [2]string{row.Name, row.Descriptor}
+		if _, ok := emittedMethods[methodKey]; ok {
+			row.State = "preserved"
+			row.Evidence = "method emitted from original declaration"
 			continue
 		}
-		var member *MemberInfo
-		for _, m := range c.obj.Methods {
-			n, _ := c.obj.getUtf8(m.NameIndex)
-			d, _ := c.obj.getUtf8(m.DescriptorIndex)
-			if n == row.Name && d == row.Descriptor {
-				member = m
-				break
+		if objMethods == nil {
+			objMethods = make(map[[2]string]*MemberInfo, len(c.obj.Methods))
+			for _, m := range c.obj.Methods {
+				n, _ := c.obj.getUtf8(m.NameIndex)
+				d, _ := c.obj.getUtf8(m.DescriptorIndex)
+				k := [2]string{n, d}
+				if _, exists := objMethods[k]; !exists {
+					objMethods[k] = m
+				}
 			}
 		}
+		member := objMethods[methodKey]
 		if c.isRegenerableInheritedBridge(member, row.Name, row.Descriptor) {
 			row.State = "regenerated"
 			row.Evidence = "javac regenerates inherited bridge for a public interface method"

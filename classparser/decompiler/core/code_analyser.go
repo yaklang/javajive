@@ -107,6 +107,9 @@ type Decompiler struct {
 	// when this is false.
 	jsrInlined                  bool
 	deconstructionHandlersSplit bool
+	catchCheckedLen             int
+	catchCheckedFirst           *OpCode
+	hasCatchOp                  bool
 	// RecordComponents supplies the declared component order and descriptors
 	// for a record type. Pattern-switch reconstruction uses it to distinguish a
 	// deconstruction accessor prefix from an ordinary method call in the case
@@ -599,12 +602,23 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 	if len(bytecodes) == 0 || len(bytecodes) > 65535 {
 		return nil, nil, 0, fmt.Errorf("invalid Code length %d", len(bytecodes))
 	}
-	sizeHint := len(bytecodes)/2 + 4
-	opcodes = make([]*OpCode, 0, sizeHint+1)
-	slabHint := len(bytecodes)/3 + 2
+	exactOps, exactDataBytes, exactOK := countDecodedOpcodes(bytecodes)
+	sizeHint := exactOps
+	slabHint := exactOps
+	var dataSlab []byte
+	dataIdx := 0
+	if exactOK {
+		if exactDataBytes > 0 {
+			dataSlab = make([]byte, exactDataBytes)
+		}
+	} else {
+		sizeHint = len(bytecodes)/2 + 5
+		slabHint = sizeHint
+	}
 	if slabHint < 4 {
 		slabHint = 4
 	}
+	opcodes = make([]*OpCode, 0, sizeHint)
 	slab := make([]OpCode, slabHint)
 	slabIdx := 0
 	allocOp := func() *OpCode {
@@ -624,7 +638,11 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 	startOp.Instr = &startInstruction
 	opcodes = append(opcodes, startOp)
 	if trackOffsets {
-		offsetToIndex = make(map[uint16]int, sizeHint)
+		mapHint := sizeHint - 1
+		if mapHint < 0 {
+			mapHint = 0
+		}
+		offsetToIndex = make(map[uint16]int, mapHint)
 	}
 	reader := NewJavaByteCodeReader(bytecodes)
 	id := 1
@@ -657,23 +675,37 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 			opcode.CurrentOffset = wideOffset
 			isWide = false
 		}
-		var factory OpFactory
 		switch instr.HandleName {
-		case "OperationFactoryDefault":
-			factory = DefaultFactory
 		case "OperationFactoryTableSwitch":
-			factory = OperationFactoryTableSwitch
-		case "OperationFactoryLookupSwitch":
-			factory = OperationFactoryLookupSwitch
-		default:
-			if v, ok := OpFactories[instr.HandleName]; ok {
-				factory = v
-			} else {
-				factory = DefaultFactory
+			if facErr := OperationFactoryTableSwitch(reader, opcode); facErr != nil {
+				return nil, nil, 0, facErr
 			}
-		}
-		if facErr := factory(reader, opcode); facErr != nil {
-			return nil, nil, 0, facErr
+		case "OperationFactoryLookupSwitch":
+			if facErr := OperationFactoryLookupSwitch(reader, opcode); facErr != nil {
+				return nil, nil, 0, facErr
+			}
+		default:
+			if v, ok := OpFactories[instr.HandleName]; ok && instr.HandleName != "OperationFactoryDefault" {
+				if facErr := v(reader, opcode); facErr != nil {
+					return nil, nil, 0, facErr
+				}
+			} else {
+				length := instr.Length
+				if opcode.IsWide {
+					length *= 2
+				}
+				if length > 0 {
+					if dataIdx+length <= len(dataSlab) {
+						opcode.Data = dataSlab[dataIdx : dataIdx+length : dataIdx+length]
+						dataIdx += length
+						if _, facErr := reader.Read(opcode.Data); facErr != nil {
+							return nil, nil, 0, facErr
+						}
+					} else if facErr := DefaultFactory(reader, opcode); facErr != nil {
+						return nil, nil, 0, facErr
+					}
+				}
+			}
 		}
 		opcodes = append(opcodes, opcode)
 		if trackOffsets {
@@ -685,6 +717,84 @@ func decodeOpcodes(bytecodes []byte, trackOffsets bool) (opcodes []*OpCode, offs
 		return nil, nil, 0, fmt.Errorf("truncated wide at PC %d", wideOffset)
 	}
 	return opcodes, offsetToIndex, id, nil
+}
+
+func countDecodedOpcodes(bytecodes []byte) (opCount int, operandBytes int, ok bool) {
+	opCount = 1 // startOp
+	pos := 0
+	isWide := false
+	n := len(bytecodes)
+	for pos < n {
+		b := bytecodes[pos]
+		pos++
+		instr := instrInfoByByte[b]
+		if instr == nil {
+			return 0, 0, false
+		}
+		if isWide && !LocalAccessOf(instr.OpCode).Wide {
+			return 0, 0, false
+		}
+		if instr.OpCode == OP_WIDE {
+			isWide = true
+			continue
+		}
+		curOff := pos - 1
+		switch instr.HandleName {
+		case "OperationFactoryLookupSwitch":
+			pad := 0
+			if overflow := (curOff + 1) % 4; overflow != 0 {
+				pad = 4 - overflow
+			}
+			if pos+pad+8 > n {
+				return 0, 0, false
+			}
+			pos += pad
+			pairN := int32(binary.BigEndian.Uint32(bytecodes[pos+4 : pos+8]))
+			pos += 8
+			if pairN < 0 || int64(pairN)*8 > int64(n-pos) {
+				return 0, 0, false
+			}
+			pos += int(pairN) * 8
+			opCount++
+		case "OperationFactoryTableSwitch":
+			pad := 0
+			if overflow := (curOff + 1) % 4; overflow != 0 {
+				pad = 4 - overflow
+			}
+			if pos+pad+12 > n {
+				return 0, 0, false
+			}
+			pos += pad
+			low := int32(binary.BigEndian.Uint32(bytecodes[pos+4 : pos+8]))
+			high := int32(binary.BigEndian.Uint32(bytecodes[pos+8 : pos+12]))
+			pos += 12
+			targetN := int64(high) - int64(low) + 1
+			if targetN <= 0 || targetN*4 > int64(n-pos) {
+				return 0, 0, false
+			}
+			pos += int(targetN) * 4
+			opCount++
+		default:
+			if _, custom := OpFactories[instr.HandleName]; custom && instr.HandleName != "OperationFactoryDefault" {
+				return 0, 0, false
+			}
+			length := instr.Length
+			if isWide {
+				length *= 2
+				isWide = false
+			}
+			if pos+length > n {
+				return 0, 0, false
+			}
+			pos += length
+			operandBytes += length
+			opCount++
+		}
+	}
+	if isWide {
+		return 0, 0, false
+	}
+	return opCount, operandBytes, true
 }
 
 var startInstruction = Instruction{OpCode: OP_START}
@@ -2752,6 +2862,9 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 				scope := getVarScope(validSource)
 				preSim := NewStackSimulation(validSource.StackEntry, scope.VarTable, scope.VarId)
 				preSim.Pop()
+				if d.FunctionContext != nil && d.FunctionContext.RetainUnprovedSource && len(validSources) == len(code.Source) && len(validSources) >= 2 {
+					preSim.stackEntry = d.canonicalizeSpilledStackPrefix(code, validSources, preSim.stackEntry)
+				}
 				runtimeStackSimulation = NewStackSimulation(preSim.stackEntry, preferConcreteMergeVars(scope.VarTable, validSources), scope.VarId)
 				// Seed the merge slot with a concrete arm value as a conservative fallback. The
 				// ternary reconstruction below will replace it when it can prove the full value tree;
@@ -3497,7 +3610,8 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 			continue
 		}
 		if d.forcedLoweredStackPhis[merge.CurrentOffset] {
-			if !d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) {
+			if !d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) &&
+				!d.lowerForcedAcyclicStackPhi(merge, ternaryExpMergeNodeSlot[merge]) {
 				return fmt.Errorf("unsupported forced stack phi lowering at pc %d", merge.CurrentOffset)
 			}
 			loweredStackPhis[merge] = true
@@ -3505,6 +3619,13 @@ func (d *Decompiler) CalcOpcodeStackInfo() error {
 		}
 		if d.lowerEffectfulStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge]) {
 			loweredStackPhis[merge] = true
+			continue
+		}
+		if mergeHasBackwardBranchIfNode(mergeToIfNode[merge]) {
+			if d.lowerClosedStackPhi(merge, mergeToIfNode[merge], ternaryExpMergeNodeSlot[merge], false) ||
+				d.lowerForcedAcyclicStackPhi(merge, ternaryExpMergeNodeSlot[merge]) {
+				loweredStackPhis[merge] = true
+			}
 		}
 	}
 	for _, code := range ternaryExpMergeNode {
@@ -4464,13 +4585,13 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 						attr[0]++
 						d.delRefUserAttr[v.VarUid] = attr
 					}
-					if val, ok := val.(*values.JavaRef); ok && val != nil {
-						assignNode := refToNewExpressionAssignNode[val.Id]
+					if refVal, ok := val.(*values.JavaRef); ok && refVal != nil {
+						assignNode := refToNewExpressionAssignNode[refVal.Id]
 						if assignNode != nil {
 							assignSt := assignNode.Statement
 							assignNode.IsDel = true
 
-							users := d.varUserMap.GetMust(val)
+							users := d.varUserMap.GetMust(refVal)
 							for _, user := range users {
 								if user == nil {
 									continue
@@ -4478,6 +4599,18 @@ func (d *Decompiler) parseStatement(layout *missingTryBody, perSite bool) error 
 								user.CurrentOpcode = opcode
 							}
 							appendNode(statements.NewSourceAssignmentForward(assignSt.(*statements.AssignStatement)))
+						}
+					} else if directNew, ok := val.(*values.NewExpression); ok && directNew != nil &&
+						d.stackLifetimeCopies[directNew] == nil && d.stackLifetimeCopies[funcCallValue.Object] == nil {
+						stillOnStack := false
+						for item := opcode.StackEntry; item != nil && item.parent != nil; item = item.parent {
+							if UnpackSoltValue(item.value) == directNew || GetRealValue(item.value) == directNew {
+								stillOnStack = true
+								break
+							}
+						}
+						if !stillOnStack {
+							appendNode(statements.NewExpressionStatement(directNew))
 						}
 					}
 				} else {

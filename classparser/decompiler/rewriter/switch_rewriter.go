@@ -240,17 +240,32 @@ func sharedSwitchTailCompletes(st statements.Statement) bool {
 // goto out of the case). The returned set is the nodes this case "breaks to". startSwitchNode bounds
 // the walk exactly as the body collection later does.
 func caseBodyExitNodes(manager *RewriteManager, startSwitchNode, startNode *core.Node) map[*core.Node]struct{} {
+	return caseBodyExitNodesWithDomSet(manager, startSwitchNode, startNode, nil)
+}
+
+func caseBodyExitNodesWithDomSet(
+	manager *RewriteManager,
+	startSwitchNode, startNode *core.Node,
+	switchDomSet map[*core.Node]struct{},
+) map[*core.Node]struct{} {
 	exits := map[*core.Node]struct{}{}
 	if startNode == nil {
 		return exits
 	}
 	_ = core.WalkGraph[*core.Node](startNode, func(n *core.Node) ([]*core.Node, error) {
-		if n == startNode && !slices.Contains(manager.DominatorMap[startSwitchNode], n) {
-			return nil, nil
+		if n == startNode {
+			if switchDomSet != nil {
+				if _, ok := switchDomSet[n]; !ok {
+					return nil, nil
+				}
+			} else if !slices.Contains(manager.DominatorMap[startSwitchNode], n) {
+				return nil, nil
+			}
 		}
 		var next []*core.Node
+		domChildren := manager.DominatorMap[n]
 		for _, nx := range n.Next {
-			if slices.Contains(manager.DominatorMap[n], nx) {
+			if slices.Contains(domChildren, nx) {
 				next = append(next, nx)
 			} else {
 				exits[nx] = struct{}{}
@@ -259,6 +274,64 @@ func caseBodyExitNodes(manager *RewriteManager, startSwitchNode, startNode *core
 		return next, nil
 	})
 	return exits
+}
+
+type switchCaseExitSummary struct {
+	exitsByStart map[*core.Node]map[*core.Node]struct{}
+	exitCounts   map[*core.Node]int
+}
+
+func buildSwitchCaseExitSummary(manager *RewriteManager, switchNode *core.Node, caseStarts []*core.Node) *switchCaseExitSummary {
+	summary := &switchCaseExitSummary{
+		exitsByStart: make(map[*core.Node]map[*core.Node]struct{}, len(caseStarts)),
+		exitCounts:   make(map[*core.Node]int),
+	}
+	if manager == nil || switchNode == nil {
+		return summary
+	}
+	var switchDomSet map[*core.Node]struct{}
+	if domChildren := manager.DominatorMap[switchNode]; len(domChildren) > 8 {
+		switchDomSet = make(map[*core.Node]struct{}, len(domChildren))
+		for _, c := range domChildren {
+			switchDomSet[c] = struct{}{}
+		}
+	}
+	for _, s := range caseStarts {
+		if s == nil {
+			continue
+		}
+		if _, seen := summary.exitsByStart[s]; seen {
+			continue
+		}
+		exits := caseBodyExitNodesWithDomSet(manager, switchNode, s, switchDomSet)
+		summary.exitsByStart[s] = exits
+		for exit := range exits {
+			summary.exitCounts[exit]++
+		}
+	}
+	return summary
+}
+
+func (s *switchCaseExitSummary) countOtherCasesExitingTo(cand *core.Node) int {
+	if s == nil || cand == nil {
+		return 0
+	}
+	cnt := s.exitCounts[cand]
+	if exits, ok := s.exitsByStart[cand]; ok {
+		if _, selfExits := exits[cand]; selfExits {
+			cnt--
+		}
+	}
+	return cnt
+}
+
+func (s *switchCaseExitSummary) caseExits(manager *RewriteManager, switchNode, start *core.Node) map[*core.Node]struct{} {
+	if s != nil {
+		if exits, ok := s.exitsByStart[start]; ok {
+			return exits
+		}
+	}
+	return caseBodyExitNodes(manager, switchNode, start)
 }
 
 // countOtherCasesExitingTo counts how many case bodies OTHER than the one rooted at cand exit (break /
@@ -286,6 +359,68 @@ func countOtherCasesExitingTo(manager *RewriteManager, switchNode, cand *core.No
 		}
 	}
 	return cnt
+}
+
+// nonAdjacentCaseExitsToDefault reports whether a non-default case exits to
+// default across at least one physically intervening distinct case body.
+// Java source cannot fall through over another case into default, so that
+// edge witnesses an explicit `break;` targeting an empty-default post-switch
+// continuation.
+func nonAdjacentCaseExitsToDefault(
+	manager *RewriteManager,
+	switchNode, defTarget *core.Node,
+	switchData []any,
+	caseMap *omap.OrderedMap[switchLabel, *core.Node],
+) bool {
+	return nonAdjacentCaseExitsToDefaultWithSummary(manager, switchNode, defTarget, switchData, caseMap, nil)
+}
+
+func nonAdjacentCaseExitsToDefaultWithSummary(
+	manager *RewriteManager,
+	switchNode, defTarget *core.Node,
+	switchData []any,
+	caseMap *omap.OrderedMap[switchLabel, *core.Node],
+	summary *switchCaseExitSummary,
+) bool {
+	if manager == nil || switchNode == nil || defTarget == nil || caseMap == nil || len(switchData) < 4 {
+		return false
+	}
+	offsets, ok := switchData[2].(*omap.OrderedMap[int, int32])
+	if !ok || offsets == nil {
+		return false
+	}
+	defInfo, ok := switchData[3].(statements.SwitchDefault)
+	if !ok {
+		return false
+	}
+	defOffset := int(defInfo.Offset)
+	targetMaxOffset := map[*core.Node]int{}
+	caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
+		if lbl.Default || tgt == nil || tgt == defTarget {
+			return true
+		}
+		if off, found := offsets.Get(int(lbl.Value)); found {
+			o := int(off)
+			if cur, exists := targetMaxOffset[tgt]; !exists || o > cur {
+				targetMaxOffset[tgt] = o
+			}
+		}
+		return true
+	})
+	for s, sOff := range targetMaxOffset {
+		if sOff >= defOffset {
+			continue
+		}
+		if _, exitsToDef := summary.caseExits(manager, switchNode, s)[defTarget]; !exitsToDef {
+			continue
+		}
+		for other, otherOff := range targetMaxOffset {
+			if other != s && sOff < otherOff && otherOff < defOffset {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A join also used by an empty case can have just ONE other case body: e.g.
@@ -410,6 +545,15 @@ func switchNodeJumpOnlyTargets(node *core.Node, middle *statements.MiddleStateme
 // bodies. A label remains a label (real fall-through); terminal returns were
 // already isolated above. Only switch-owned predecessors become break leaves.
 func externalSharedSwitchContinuation(manager *RewriteManager, owner *core.Node, starts []*core.Node) *core.Node {
+	return externalSharedSwitchContinuationWithSummary(manager, owner, starts, nil)
+}
+
+func externalSharedSwitchContinuationWithSummary(
+	manager *RewriteManager,
+	owner *core.Node,
+	starts []*core.Node,
+	summary *switchCaseExitSummary,
+) *core.Node {
 	if manager == nil || owner == nil || !owner.HasOriginPC || len(starts) > 256 {
 		return nil
 	}
@@ -424,7 +568,7 @@ func externalSharedSwitchContinuation(manager *RewriteManager, owner *core.Node,
 			continue
 		}
 		seen[start] = true
-		for exit := range caseBodyExitNodes(manager, owner, start) {
+		for exit := range summary.caseExits(manager, owner, start) {
 			if exit == nil || labels[exit] || IsEndNode(exit) || exit.IsCatchStart || !exit.HasOriginPC || exit.OriginPC <= owner.OriginPC || manager.ownsNode(owner, exit) {
 				continue
 			}
@@ -496,6 +640,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	if len(endNodes) == 1 {
 		mergeNode = endNodes[0]
 	}
+	exitSummary := buildSwitchCaseExitSummary(manager, node, startNodes)
 	// An enclosing condition can bypass this switch to its unmatched-value
 	// continuation. That exact shared CFG edge is still a normal switch exit,
 	// even when all explicit cases return and none contributes a break edge.
@@ -503,7 +648,8 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	// into a default arm or let dominance-based collection discard it.
 	def := caseMap.GetMust(switchLabel{Default: true})
 	promoteDefault := externalSharedSwitchDefaultContinuation(manager, node, def) ||
-		def != nil && countOtherCasesExitingTo(manager, node, def, startNodes) >= 2
+		def != nil && (exitSummary.countOtherCasesExitingTo(def) >= 2 ||
+			(!def.IsCatchStart && !def.IsCircle && manager.ownsNode(node, def) && nonAdjacentCaseExitsToDefaultWithSummary(manager, node, def, switchData, caseMap, exitSummary)))
 	// A switch can have a common tail reached by >=2 cases (mergeNode) that
 	// then flows into the default target (def), while default (and/or other
 	// cases) skips mergeNode to jump directly to def. Even when the switch
@@ -512,8 +658,8 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	// def so bypassing labels emit labeled breaks instead of duplicating def or
 	// falling into mergeNode.
 	sharedTail := mergeNode != nil && def != nil && def != mergeNode && !def.IsCatchStart && !def.IsCircle &&
-		countOtherCasesExitingTo(manager, node, mergeNode, startNodes) >= 2 && switchTailReaches(manager, node, mergeNode, def)
-	if !sharedTail && encodeSwitchSharedInternalRegions(manager, node, startNodes, def, promoteDefault, domJoins) {
+		exitSummary.countOtherCasesExitingTo(mergeNode) >= 2 && switchTailReaches(manager, node, mergeNode, def)
+	if !sharedTail && encodeSwitchSharedInternalRegionsWithSummary(manager, node, startNodes, def, promoteDefault, domJoins, exitSummary) {
 		node.SwitchHasProvedMerge = true
 		node.MergeNode = nil
 		node.SwitchPrepared = true
@@ -566,7 +712,6 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 	}
 	if mergeNode == nil {
 		// An empty case can jump directly to the switch continuation.
-		caseStarts := caseMap.Values()
 		jumpOnly := switchJumpOnlyTargets(node, caseMap)
 		var best *core.Node
 		bestCnt := 0
@@ -575,19 +720,24 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 			if cand == nil {
 				return true
 			}
-			c := countOtherCasesExitingTo(manager, node, cand, caseStarts)
+			c := exitSummary.countOtherCasesExitingTo(cand)
 			isJumpOnly := jumpOnly[cand]
-			if !isJumpOnly && k.Default && cand == defTarget && node.SwitchJumpOnlyDefault &&
+			if !isJumpOnly && k.Default && cand == defTarget &&
 				!cand.IsCatchStart && !cand.IsCircle && manager.ownsNode(node, cand) {
-				allJump := true
-				caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
-					if tgt == cand && !lbl.Default && !node.SwitchJumpOnlyCases[int(lbl.Value)] {
-						allJump = false
-						return false
-					}
-					return true
-				})
-				isJumpOnly = allJump
+				if node.SwitchJumpOnlyDefault {
+					allJump := true
+					caseMap.ForEachReadOnly(func(lbl switchLabel, tgt *core.Node) bool {
+						if tgt == cand && !lbl.Default && !node.SwitchJumpOnlyCases[int(lbl.Value)] {
+							allJump = false
+							return false
+						}
+						return true
+					})
+					isJumpOnly = allJump
+				}
+				if !isJumpOnly && c == 1 && nonAdjacentCaseExitsToDefaultWithSummary(manager, node, cand, switchData, caseMap, exitSummary) {
+					isJumpOnly = true
+				}
 			}
 			if (c >= 2 || (c == 1 && isJumpOnly)) && c > bestCnt {
 				best = cand
@@ -606,7 +756,7 @@ func SwitchRewriter1(manager *RewriteManager, node *core.Node) error {
 		}
 	}
 	if !sharedTail {
-		if shared := externalSharedSwitchContinuation(manager, node, startNodes); shared != nil {
+		if shared := externalSharedSwitchContinuationWithSummary(manager, node, startNodes, exitSummary); shared != nil {
 			mergeNode = shared
 		}
 	}
@@ -1058,7 +1208,16 @@ func SwitchRewriter(manager *RewriteManager, node *core.Node) error {
 		err := core.WalkGraph(startNode, func(node *core.Node) ([]*core.Node, error) {
 			sts = append(sts, node)
 			var next []*core.Node
+			_, isCond := node.Statement.(*statements.ConditionStatement)
+			_, isMiddle := node.Statement.(*statements.MiddleStatement)
+			var normalSucc *core.Node
 			for _, n := range node.Next {
+				if !isCond && !isMiddle && !encodedJumpTo(node, n) && !n.IsCatchStart && !IsEndNode(n) {
+					if normalSucc != nil && normalSucc != n {
+						return nil, &MultipleNormalSuccessorsError{NodeID: node.Id, FirstID: normalSucc.Id, SecondID: n.Id}
+					}
+					normalSucc = n
+				}
 				if slices.Contains(manager.DominatorMap[node], n) {
 					next = append(next, n)
 				} else {
@@ -1335,11 +1494,23 @@ func encodeSwitchSharedInternalRegions(
 	promoteDefault bool,
 	domJoins []*core.Node,
 ) bool {
+	return encodeSwitchSharedInternalRegionsWithSummary(manager, owner, startNodes, def, promoteDefault, domJoins, nil)
+}
+
+func encodeSwitchSharedInternalRegionsWithSummary(
+	manager *RewriteManager,
+	owner *core.Node,
+	startNodes []*core.Node,
+	def *core.Node,
+	promoteDefault bool,
+	domJoins []*core.Node,
+	summary *switchCaseExitSummary,
+) bool {
 	if manager == nil || owner == nil || len(domJoins) == 0 || len(domJoins) > 8 {
 		return false
 	}
 	var outerExit *core.Node
-	if ext := externalSharedSwitchContinuation(manager, owner, startNodes); ext != nil {
+	if ext := externalSharedSwitchContinuationWithSummary(manager, owner, startNodes, summary); ext != nil {
 		outerExit = ext
 	} else if len(domJoins) >= 2 {
 		// Find a unique dominated join reachable from all other dominated joins
@@ -1377,7 +1548,13 @@ func encodeSwitchSharedInternalRegions(
 		if t == def || t.IsCircle || t.IsInCircle || t.IsCatchStart {
 			return false
 		}
-		if countOtherCasesExitingTo(manager, owner, t, startNodes) < 2 {
+		var otherExitCnt int
+		if summary != nil {
+			otherExitCnt = summary.countOtherCasesExitingTo(t)
+		} else {
+			otherExitCnt = countOtherCasesExitingTo(manager, owner, t, startNodes)
+		}
+		if otherExitCnt < 2 {
 			return false
 		}
 		if !switchTailReaches(manager, owner, t, outerExit) {

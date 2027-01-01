@@ -323,10 +323,54 @@ func instantiatedSAMErasesGenericArguments(instantiated values.JavaValue, ctx *c
 	if err != nil {
 		return false
 	}
+	var inScopeVarErasures map[string]bool
+	if ctx.RetainUnprovedSource {
+		recordErasures := func(sig string) {
+			if sig == "" {
+				return
+			}
+			for _, bound := range types.ClassFormalTypeParamErasures(sig) {
+				if bound == "" {
+					continue
+				}
+				if inScopeVarErasures == nil {
+					inScopeVarErasures = map[string]bool{}
+				}
+				inScopeVarErasures["L"+strings.ReplaceAll(bound, ".", "/")+";"] = true
+			}
+		}
+		recordErasures(ctx.ClassSig)
+		recordErasures(ctx.CurrentMethodSig)
+		for _, names := range [][]string{ctx.TypeParams, ctx.ClassTypeParams} {
+			for _, n := range names {
+				if n == "" {
+					continue
+				}
+				if inScopeVarErasures == nil {
+					inScopeVarErasures = map[string]bool{}
+				}
+				if clause := ctx.InjectedTypeParamBounds[n]; clause != "" {
+					head := clause
+					if idx := strings.IndexAny(head, "< &"); idx > 0 {
+						head = head[:idx]
+					}
+					head = strings.TrimSpace(head)
+					if strings.Contains(head, ".") {
+						inScopeVarErasures["L"+strings.ReplaceAll(head, ".", "/")+";"] = true
+						continue
+					}
+				}
+				inScopeVarErasures["Ljava/lang/Object;"] = true
+			}
+		}
+	}
 	for _, token := range append(ps, ret) {
 		token = strings.TrimLeft(token, "[")
 		if len(token) < 3 || token[0] != 'L' || token[len(token)-1] != ';' {
 			continue
+		}
+		if inScopeVarErasures[token] {
+			return true
 		}
 		metadata, ok := ctx.InvocationMetadata(token[1 : len(token)-1])
 		if ok && len(types.ClassFormalTypeParamNames(metadata.Signature)) > 0 {

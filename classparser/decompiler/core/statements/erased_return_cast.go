@@ -66,13 +66,26 @@ func erasedFactoryReturnCast(ctx *class_context.ClassContext, value values.JavaV
 	if !ok || ft == nil {
 		return "", ""
 	}
-	p, ok := types.AsParameterizedType(ft.ReturnType)
+	returnType := ft.ReturnType
+	p, ok := types.AsParameterizedType(returnType)
+	if (!ok || len(p.TypeArgs) == 0) && ctx.RetainUnprovedSource && ctx.CurrentMethodSig != "" {
+		if _, _, sigRet := types.ParseMethodSignatureFull(ctx.CurrentMethodSig, ctx); sigRet != nil && !sigRet.IsArray() {
+			if sp, sok := types.AsParameterizedType(sigRet); sok && len(sp.TypeArgs) > 0 {
+				returnType = sigRet
+				p, ok = sp, true
+			}
+		}
+	}
 	if !ok || len(p.TypeArgs) == 0 {
 		return "", ""
 	}
 	_, ret, e := callbinding.Descriptor(ctx.CurrentMethodDesc)
-	raw := strings.ReplaceAll(p.RawClassName, ".", "/")
-	if e != nil || ret != "L"+raw+";" {
+	if e != nil || len(ret) < 3 || ret[0] != 'L' || ret[len(ret)-1] != ';' {
+		return "", ""
+	}
+	retInternal := ret[1 : len(ret)-1]
+	rawNorm := strings.ReplaceAll(strings.ReplaceAll(p.RawClassName, ".", "/"), "$", "/")
+	if rawNorm != strings.ReplaceAll(retInternal, "$", "/") {
 		return "", ""
 	}
 	var prove func(values.JavaValue, int) bool
@@ -83,7 +96,8 @@ func erasedFactoryReturnCast(ctx *class_context.ClassContext, value values.JavaV
 		if t, ok := values.UnpackSoltValue(v).(*values.TernaryExpression); ok {
 			return prove(t.TrueValue, depth+1) && prove(t.FalseValue, depth+1)
 		}
-		if values.IsNullLiteral(values.UnpackSoltValue(v)) || values.ErasedFactoryReturn(ctx, v, ret) {
+		if values.IsNullLiteral(values.UnpackSoltValue(v)) || values.ErasedFactoryReturn(ctx, v, ret) ||
+			(ctx.RetainUnprovedSource && values.ErasedFactoryAssignmentView(v, returnType, ctx) != v) {
 			return true
 		}
 		call, ok := values.UnpackSoltValue(v).(*values.FunctionCallExpression)
@@ -98,7 +112,7 @@ func erasedFactoryReturnCast(ctx *class_context.ClassContext, value values.JavaV
 	if !prove(value, 0) {
 		return "", ""
 	}
-	return ft.ReturnType.String(ctx), ctx.ShortTypeName(strings.ReplaceAll(raw, "/", "."))
+	return returnType.String(ctx), ctx.ShortTypeName(strings.ReplaceAll(retInternal, "/", "."))
 }
 
 // Zero arguments do not make an invocation a generic poly factory. A fixed
@@ -261,8 +275,23 @@ func retainedErasedStaticFactoryReturn(ctx *class_context.ClassContext, call *va
 		return false
 	}
 	declPT, ok := types.AsParameterizedType(declaredRet)
-	if !ok || declPT == nil || len(declPT.TypeArgs) != len(target.TypeArgs) ||
-		strings.ReplaceAll(declPT.RawClassName, ".", "/") != strings.ReplaceAll(target.RawClassName, ".", "/") {
+	if !ok || declPT == nil {
+		return false
+	}
+	if strings.ReplaceAll(declPT.RawClassName, ".", "/") != strings.ReplaceAll(target.RawClassName, ".", "/") {
+		if ctx.InvocationMetadata == nil {
+			return false
+		}
+		projected, proved := types.ProjectInstantiatedSupertype(ctx, declaredRet, target.RawClassName, ctx.InvocationMetadata)
+		if !proved {
+			return false
+		}
+		declPT, ok = types.AsParameterizedType(projected)
+		if !ok || declPT == nil {
+			return false
+		}
+	}
+	if len(declPT.TypeArgs) != len(target.TypeArgs) {
 		return false
 	}
 	constrainedFormals := map[string]bool{}

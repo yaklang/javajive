@@ -48,8 +48,56 @@ type Class struct {
 	Public, MembersComplete, ParentsComplete bool
 	IsInterface                              bool
 	// Final is positive original ACC_FINAL evidence; false supplies no finality proof.
-	Final bool
+	Final         bool
+	exactIndex    map[string]int
+	exactIndexLen int
 }
+
+// IndexMethods builds an immutable exact (Name, Desc) lookup table when Methods
+// is large enough to amortize a map allocation. Subsequent in-place slice length
+// changes automatically invalidate the index and fall back to scanning Methods.
+func (c *Class) IndexMethods() {
+	if c == nil || len(c.Methods) <= 16 {
+		return
+	}
+	idx := make(map[string]int, len(c.Methods))
+	for i := range c.Methods {
+		key := c.Methods[i].Name + "\x00" + c.Methods[i].Desc
+		if idx[key] != 0 {
+			idx[key] = -1
+		} else {
+			idx[key] = i + 1
+		}
+	}
+	c.exactIndex = idx
+	c.exactIndexLen = len(c.Methods)
+}
+
+// ExactMethodCount returns the number of declarations in Methods matching (name, desc),
+// capped at 2 when duplicates exist.
+func (c Class) ExactMethodCount(name, desc string) int {
+	if c.exactIndex != nil && len(c.Methods) == c.exactIndexLen {
+		v := c.exactIndex[name+"\x00"+desc]
+		if v == 0 {
+			return 0
+		}
+		if v < 0 {
+			return 2
+		}
+		return 1
+	}
+	count := 0
+	for i := range c.Methods {
+		if c.Methods[i].Name == name && c.Methods[i].Desc == desc {
+			count++
+			if count > 1 {
+				return 2
+			}
+		}
+	}
+	return count
+}
+
 type Provider func(string) (Class, bool)
 type Witness struct {
 	Owner, Name, Desc string

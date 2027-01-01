@@ -195,6 +195,21 @@ func (z *JarFS) nativeMemberOutermostNamedOwner(owner string, work *workbudget.B
 			return "", false
 		}
 		seen[owner] = true
+		if s := z.lookupSiblingOwnerSummary(owner); s != nil && (s.selfValid || (!s.hasEnclosing && s.topLevelValid)) {
+			if p, err := z.boundJarReleaseSelection(); err == nil && !p.hasArchiveByteLimit() {
+				if !nativeProofWork(work, 1) || p.work(1) != nil {
+					return "", false
+				}
+				if s.selfValid {
+					owner = s.selfOwner
+					continue
+				}
+				if !nativeProofWork(work, s.attrCount) {
+					return "", false
+				}
+				return owner, nativeProofWork(work, s.topLevelWork)
+			}
+		}
 		obj, _, _, valid := z.loadCachedArchiveClass(owner, work)
 		if !valid || obj == nil || obj.GetClassName() != owner {
 			return "", false

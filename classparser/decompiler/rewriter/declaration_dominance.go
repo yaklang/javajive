@@ -2,12 +2,29 @@ package rewriter
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/statements"
 	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values"
 )
+
+var probeClassContextPool = sync.Pool{New: func() any {
+	return &class_context.ClassContext{}
+}}
+
+func getProbeClassContext() *class_context.ClassContext {
+	return probeClassContextPool.Get().(*class_context.ClassContext)
+}
+
+func putProbeClassContext(ctx *class_context.ClassContext) {
+	if ctx == nil {
+		return
+	}
+	*ctx = class_context.ClassContext{}
+	probeClassContextPool.Put(ctx)
+}
 
 // topLevelDeclDominatesAllUses checks lexical coverage by declaration identity.
 // A later or sibling definition cannot cover an earlier use; a child's own
@@ -167,13 +184,14 @@ func valueReferencesIdentity(value values.JavaValue, id *utils.VariableId) bool 
 // path, and a panic keeps the old conservative uncovered-use behavior.
 func opaqueReferencesIdentity(render func(*class_context.ClassContext) string, id *utils.VariableId) (uses bool) {
 	saved := id.Name
+	ctx := getProbeClassContext()
 	defer func() {
 		id.SetName(saved)
+		putProbeClassContext(ctx)
 		if recover() != nil {
 			uses = true
 		}
 	}()
-	ctx := &class_context.ClassContext{}
 	original := render(ctx)
 	probe := "__javajive_dom_probe__"
 	for strings.Contains(original, probe) {

@@ -16,6 +16,7 @@ const (
 	jarParsedClassCacheMaxBytes   = 32 << 20
 	jarParsedClassCacheMaxEntries = 131072
 	jarParsedClassMaxEntryBytes   = 1 << 20
+	jarArchiveClassMaxEntryBytes  = 2 << 20
 
 	// Decoupled pointer-free raw .class byte cache (noscan heap spans; zero GC
 	// scan cost) prevents bulky *ClassObject evictions from triggering repeated
@@ -72,6 +73,8 @@ func estimatedParsedClassBytes(obj *ClassObject, rawLen int, hasRaw bool) int64 
 	}
 	if est > jarParsedClassMaxEntryBytes && rawLen <= jarParsedClassMaxEntryBytes {
 		est = jarParsedClassMaxEntryBytes
+	} else if est > jarArchiveClassMaxEntryBytes && rawLen <= jarArchiveClassMaxEntryBytes {
+		est = jarArchiveClassMaxEntryBytes
 	}
 	return est
 }
@@ -94,6 +97,8 @@ type parsedInnerSummary struct {
 	innerRowCount   int64
 	topLevelValid   bool
 	topLevelWork    int64
+	attrCount       int64
+	hasEnclosing    bool
 	selfOwner       string
 	selfName        string
 	selfFlags       uint16
@@ -255,7 +260,7 @@ func (z *JarFS) cacheMissingArchiveClass(internalName string) {
 }
 
 func (z *JarFS) storeCachedArchiveClass(internalName string, obj *ClassObject, raw []byte, rawLen int) {
-	if z == nil || internalName == "" || obj == nil || rawLen <= 0 || rawLen > jarParsedClassMaxEntryBytes {
+	if z == nil || internalName == "" || obj == nil || rawLen <= 0 || rawLen > jarArchiveClassMaxEntryBytes {
 		return
 	}
 	var sum parsedClassKey
@@ -569,7 +574,7 @@ func (z *JarFS) readCachedSiblingRaw(internalName string) ([]byte, bool) {
 		}
 		return nil, false
 	}
-	if len(raw) <= jarParsedClassMaxEntryBytes {
+	if len(raw) <= jarArchiveClassMaxEntryBytes {
 		z.storeRawClass(internalName, raw)
 	}
 	return raw, true
@@ -634,7 +639,7 @@ func (z *JarFS) loadCachedArchiveClass(internalName string, work *workbudget.Bud
 			}
 			return nil, 0, false, false
 		}
-		if noByteLimit && len(raw) > 0 && len(raw) <= jarParsedClassMaxEntryBytes {
+		if noByteLimit && len(raw) > 0 && len(raw) <= jarArchiveClassMaxEntryBytes {
 			z.storeRawClass(internalName, raw)
 		}
 	}
@@ -645,7 +650,21 @@ func (z *JarFS) loadCachedArchiveClass(internalName string, work *workbudget.Bud
 		}
 		return nil, 0, false, false
 	}
-	if len(raw) > jarParsedClassMaxEntryBytes {
+	if len(raw) > jarArchiveClassMaxEntryBytes {
+		if noByteLimit && (work == nil || work.Check() == nil) {
+			z.parsedClassMu.Lock()
+			if z.parsedClasses == nil {
+				z.parsedClasses = make(map[string]*jarParsedClassEntry)
+			}
+			if _, exists := z.parsedClasses[internalName]; !exists && len(z.parsedClasses) < jarParsedClassCacheMaxEntries {
+				z.parsedClasses[internalName] = &jarParsedClassEntry{
+					rawLen:  len(raw),
+					present: true,
+					valid:   false,
+				}
+			}
+			z.parsedClassMu.Unlock()
+		}
 		return nil, len(raw), true, false
 	}
 	reader := z.nativeMemberReader(nil)
@@ -675,6 +694,13 @@ func (z *JarFS) loadCachedArchiveClass(internalName string, work *workbudget.Bud
 		cachedRaw = raw
 	}
 	z.storeCachedArchiveClass(internalName, parsed, cachedRaw, len(raw))
+	if noByteLimit {
+		s := z.cachedInnerSummary(parsed)
+		if s == nil {
+			s = buildParsedInnerSummary(parsed)
+		}
+		z.storeSiblingOwnerSummary(internalName, s, work)
+	}
 	return parsed, len(raw), true, true
 }
 
@@ -727,6 +753,7 @@ func buildParsedInnerSummary(obj *ClassObject) *parsedInnerSummary {
 	s := &parsedInnerSummary{
 		validInnerTable: true,
 		topLevelValid:   true,
+		attrCount:       int64(len(obj.Attributes)),
 	}
 	hasEnclosing := false
 	selfOK := true
@@ -792,6 +819,7 @@ func buildParsedInnerSummary(obj *ClassObject) *parsedInnerSummary {
 			}
 		}
 	}
+	s.hasEnclosing = hasEnclosing
 	if !hasEnclosing && selfOK && selfCount == 1 && selfOwner != "" && selfName != "" &&
 		class_context.PreservesJava8Identifier(selfName) && className == selfOwner+"$"+selfName {
 		s.selfOwner = selfOwner
@@ -923,7 +951,7 @@ func (z *JarFS) evictRawCacheLocked(needBytes int64, needSlot bool) {
 }
 
 func (z *JarFS) storeRawClass(internalName string, raw []byte) {
-	if z == nil || internalName == "" || len(raw) == 0 || len(raw) > jarParsedClassMaxEntryBytes {
+	if z == nil || internalName == "" || len(raw) == 0 || len(raw) > jarArchiveClassMaxEntryBytes {
 		return
 	}
 	need := int64(len(raw))
@@ -957,6 +985,9 @@ type jarSiblingMetaEntry struct {
 	genSigCached  bool
 	genSigClass   string
 	genSigMethods map[string]string
+
+	ownerMu      sync.Mutex
+	ownerSummary *parsedInnerSummary
 }
 
 func touchSiblingMetaEntry(entry *jarSiblingMetaEntry) {
@@ -1115,4 +1146,55 @@ func (z *JarFS) storeSiblingGenericSignatures(internalName, classSig string, met
 		entry.genSigCached = true
 	}
 	entry.genSigMu.Unlock()
+}
+
+func (z *JarFS) lookupSiblingOwnerSummary(internalName string) *parsedInnerSummary {
+	if z == nil || internalName == "" {
+		return nil
+	}
+	z.siblingMetaMu.RLock()
+	entry := z.siblingMeta[internalName]
+	if entry != nil {
+		touchSiblingMetaEntry(entry)
+	}
+	z.siblingMetaMu.RUnlock()
+	if entry == nil {
+		return nil
+	}
+	entry.ownerMu.Lock()
+	s := entry.ownerSummary
+	entry.ownerMu.Unlock()
+	return s
+}
+
+func (z *JarFS) storeSiblingOwnerSummary(internalName string, s *parsedInnerSummary, work *workbudget.Budget) {
+	if z == nil || internalName == "" || s == nil || (work != nil && work.Check() != nil) {
+		return
+	}
+	if p, err := z.boundJarReleaseSelection(); err != nil || p.hasArchiveByteLimit() {
+		return
+	}
+	z.siblingMetaMu.Lock()
+	entry := z.getOrCreateSiblingMetaLocked(internalName)
+	z.siblingMetaMu.Unlock()
+	if entry == nil {
+		return
+	}
+	compact := &parsedInnerSummary{
+		validInnerTable: s.validInnerTable,
+		innerRowCount:   s.innerRowCount,
+		topLevelValid:   s.topLevelValid,
+		topLevelWork:    s.topLevelWork,
+		attrCount:       s.attrCount,
+		hasEnclosing:    s.hasEnclosing,
+		selfOwner:       s.selfOwner,
+		selfName:        s.selfName,
+		selfFlags:       s.selfFlags,
+		selfValid:       s.selfValid,
+	}
+	entry.ownerMu.Lock()
+	if entry.ownerSummary == nil {
+		entry.ownerSummary = compact
+	}
+	entry.ownerMu.Unlock()
 }

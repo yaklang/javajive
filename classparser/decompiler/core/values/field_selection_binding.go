@@ -6,6 +6,7 @@ import (
 	"github.com/yaklang/javajive/classparser/decompiler/core/callbinding"
 	"github.com/yaklang/javajive/classparser/decompiler/core/class_context"
 	"github.com/yaklang/javajive/classparser/decompiler/core/fieldbinding"
+	"github.com/yaklang/javajive/classparser/decompiler/core/utils"
 	"github.com/yaklang/javajive/classparser/decompiler/core/values/types"
 )
 
@@ -39,7 +40,48 @@ func (f *RefMember) sourceFieldReceiver(ctx *class_context.ClassContext) JavaVal
 		return nil
 	}
 	widen := func(a, b string) bool { return callbinding.Assignable("L"+a+";", "L"+b+";", ctx.InvocationMetadata) }
+	isDirectThis := false
+	if ref, ok := UnpackSoltValue(f.Object).(*JavaRef); ok && ref != nil && ref.IsThis && ref.CustomValue == nil && ref.StackVar == nil && receiver == caller && f.Object.String(ctx) == "this" {
+		isDirectThis = true
+	}
+	if isDirectThis && fieldbinding.SuperSelection(ctx.OriginalFieldDeclarations, widen, caller, owner, w.name, w.descriptor, ctx.Work) {
+		if callerDecl, ok := ctx.OriginalFieldDeclarations(caller); ok && callerDecl.Super != "" {
+			superType := types.NewJavaClass(strings.ReplaceAll(callerDecl.Super, "/", "."))
+			inner := f.Object
+			return NewCustomValue(
+				func(*class_context.ClassContext) string { return "super" },
+				func() types.JavaType { return superType },
+				func(oldId, newId *utils.VariableId) { inner.ReplaceVar(oldId, newId) },
+			)
+		}
+	}
 	cast, known := fieldbinding.Selection(ctx.OriginalFieldDeclarations, widen, receiver, owner, w.name, w.descriptor, caller, ctx.Work)
+	if (!known || cast == "") && ctx.RetainUnprovedSource && isDirectThis && owner != caller {
+		if callerDecl, ok := ctx.OriginalFieldDeclarations(caller); ok && callerDecl.Name == caller && callerDecl.Complete && callerDecl.Super != "" {
+			callerHidesField := false
+			for _, fld := range callerDecl.Fields {
+				if fld.Name == w.name {
+					callerHidesField = true
+					break
+				}
+			}
+			if callerHidesField && (owner == callerDecl.Super || widen(callerDecl.Super, owner)) {
+				// Only apply retained external-superclass `super.<field>` recovery when
+				// an ancestor field table was absent from the archive; a complete
+				// hierarchy that rejected SuperSelection (e.g. private superclass field)
+				// must not be overridden.
+				if !fieldChainComplete(ctx.OriginalFieldDeclarations, callerDecl.Super) {
+					superType := types.NewJavaClass(strings.ReplaceAll(callerDecl.Super, "/", "."))
+					inner := f.Object
+					return NewCustomValue(
+						func(*class_context.ClassContext) string { return "super" },
+						func() types.JavaType { return superType },
+						func(oldId, newId *utils.VariableId) { inner.ReplaceVar(oldId, newId) },
+					)
+				}
+			}
+		}
+	}
 	if (!known || cast == "") && ctx.RetainUnprovedSource && receiver != owner && widen(receiver, owner) {
 		sameClass := owner == caller
 		crossPkgSameCallerPkg := internalPackage(owner) == internalPackage(caller) && internalPackage(receiver) != internalPackage(owner)
@@ -64,6 +106,31 @@ func (f *RefMember) sourceFieldReceiver(ctx *class_context.ClassContext) JavaVal
 		return nil
 	}
 	return &CastExpression{Value: f.Object, TargetType: types.NewJavaClass(strings.ReplaceAll(cast, "/", ".")), Binding: true}
+}
+
+func fieldChainComplete(p fieldbinding.Provider, root string) bool {
+	if p == nil {
+		return false
+	}
+	queue := []string{root}
+	seen := map[string]bool{}
+	for len(queue) > 0 && len(seen) < 64 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		decl, ok := p(cur)
+		if !ok || decl.Name != cur || !decl.Complete {
+			return false
+		}
+		if decl.Super != "" {
+			queue = append(queue, decl.Super)
+		}
+		queue = append(queue, decl.Interfaces...)
+	}
+	return len(queue) == 0
 }
 
 func internalPackage(internalName string) string {

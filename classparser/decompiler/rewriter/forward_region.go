@@ -183,7 +183,10 @@ func forwardTerminalChainWithoutReaching(from, avoided *core.Node, barriers, whi
 			return false
 		}
 		seen[n] = true
-		if forwardOriginalMethodExit(n) || (len(n.Next) == 0 && forwardStructuredAbruptMethodExit(n.Statement, 0)) {
+		_, isLeafRet := n.Statement.(*statements.ReturnStatement)
+		_, isLeafCust := n.Statement.(*statements.CustomStatement)
+		structuredEnd := len(n.Next) == 1 && IsEndNode(n.Next[0]) && !isLeafRet && !isLeafCust
+		if forwardOriginalMethodExit(n) || ((len(n.Next) == 0 || structuredEnd) && forwardStructuredAbruptMethodExit(n.Statement, 0)) {
 			continue
 		}
 		if len(n.Next) == 0 {
@@ -533,23 +536,73 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 				continue
 			}
 			var owner *core.Node
+			var region *forwardRegion
 			var siblingBreaks []forwardEdge
 			var outerLabels map[*core.Node]string
+			sameOwnerHandlerDomain := func(candOwner *core.Node) bool {
+				if !manager.originalHandlersKnown || candOwner == nil || !candOwner.HasOriginPC || candOwner.OriginPC < 0 || candOwner.OriginPC > 65535 {
+					return false
+				}
+				var ownerDom [][2]uint16
+				for _, row := range manager.originalHandlers {
+					if row.StartPc >= row.EndPc {
+						return false
+					}
+					if candOwner.OriginPC >= int(row.StartPc) && candOwner.OriginPC < int(row.EndPc) {
+						ownerDom = append(ownerDom, [2]uint16{row.HandlerPc, row.CatchType})
+					}
+				}
+				for _, e := range frontier {
+					if e.to != exit || !slices.Contains(e.from.Next, exit) || encodedJumpTo(e.from, exit) {
+						continue
+					}
+					if !e.from.HasOriginPC {
+						continue
+					}
+					if e.from.OriginPC < 0 || e.from.OriginPC > 65535 {
+						return false
+					}
+					var fromDom [][2]uint16
+					for _, row := range manager.originalHandlers {
+						if e.from.OriginPC >= int(row.StartPc) && e.from.OriginPC < int(row.EndPc) {
+							fromDom = append(fromDom, [2]uint16{row.HandlerPc, row.CatchType})
+						}
+					}
+					if !slices.Equal(ownerDom, fromDom) {
+						return false
+					}
+				}
+				return true
+			}
 			for _, candOwner := range findOwnersForExit(exit) {
-				ok, sb, ol := closedForwardRegionWithSiblingExits(manager, candOwner, exit)
-				if ok {
-					owner, siblingBreaks, outerLabels = candOwner, sb, ol
+				for _, existing := range manager.forwardRegions[candOwner] {
+					if existing != nil && existing.exit == exit && existing.label != "" && sameOwnerHandlerDomain(candOwner) {
+						owner, region = candOwner, existing
+						break
+					}
+				}
+				if owner != nil {
 					break
+				}
+			}
+			if owner == nil {
+				for _, candOwner := range findOwnersForExit(exit) {
+					ok, sb, ol := closedForwardRegionWithSiblingExits(manager, candOwner, exit)
+					if ok {
+						owner, siblingBreaks, outerLabels = candOwner, sb, ol
+						break
+					}
 				}
 			}
 			if owner == nil {
 				continue
 			}
-			var region *forwardRegion
-			for _, existing := range manager.forwardRegions[owner] {
-				if existing != nil && existing.exit == exit {
-					region = existing
-					break
+			if region == nil {
+				for _, existing := range manager.forwardRegions[owner] {
+					if existing != nil && existing.exit == exit {
+						region = existing
+						break
+					}
 				}
 			}
 			if maxSteps == 1 && len(manager.forwardRegions[owner]) > 0 && region == nil {
@@ -618,6 +671,973 @@ func materializeForwardRegionExits(manager *RewriteManager, condition *core.Node
 	rollbackPending()
 }
 
+// A natural loop nested inside an enclosing conditional guard can have both a
+// normal exit (`break` to loopEnd) and an early exit jumping past loopEnd (and
+// optional sibling guards) to a shared post-guard continuation (a labeled
+// forward block `L: { if (...) { while (...) { ... break L; } ... } ... }`).
+// Seal that escaping edge as a labeled break on the nearest enclosing
+// conditional owner whose forward region to exit is proved single-entry and
+// closed (allowing reducible natural loops strictly dominated by owner).
+func sealLoopForwardRegionExit(manager *RewriteManager, circleNode, loopEnd, from, exit *core.Node) bool {
+	if manager == nil || !manager.LoopRegionReducible || !manager.originalHandlersKnown ||
+		circleNode == nil || loopEnd == nil || from == nil || exit == nil ||
+		from == circleNode || exit == circleNode || exit == loopEnd ||
+		exit.IsCatchStart || IsEndNode(exit) || !slices.Contains(from.Next, exit) || encodedJumpTo(from, exit) {
+		return false
+	}
+	if _, isCond := from.Statement.(*statements.ConditionStatement); !isCond {
+		nonEncoded := 0
+		for _, nx := range from.Next {
+			if !encodedJumpTo(from, nx) {
+				nonEncoded++
+			}
+		}
+		if nonEncoded != 1 {
+			return false
+		}
+	}
+	if _, ok := forwardEntryPC(manager, exit); !ok {
+		return false
+	}
+	// Internal loop edges (where circleNode already dominates exit) cannot escape
+	// the loop even after continue/break leaf splicing. Reject them in O(1)
+	// before rebuilding the full statement dominator snapshot.
+	if manager.ownsNode(circleNode, exit) {
+		return false
+	}
+	// Refresh dominators so any continue/break leaves just spliced into this
+	// loop are visible to dominance and single-entry proofs.
+	manager.refreshDominatorsShared()
+	if manager.ownsNode(circleNode, exit) {
+		return false
+	}
+	parent := map[*core.Node]*core.Node{}
+	work := 65536
+	for ancestor, children := range manager.DominatorMap {
+		for _, child := range children {
+			work--
+			if work < 0 || child == nil || parent[child] != nil {
+				return false
+			}
+			parent[child] = ancestor
+		}
+	}
+	sameHandlerDomain := func(a, b *core.Node) bool {
+		if a == nil || b == nil || !a.HasOriginPC || !b.HasOriginPC || a.OriginPC < 0 || a.OriginPC > 65535 || b.OriginPC < 0 || b.OriginPC > 65535 {
+			return false
+		}
+		var da, db [][2]uint16
+		for _, row := range manager.originalHandlers {
+			if row.StartPc >= row.EndPc {
+				return false
+			}
+			if a.OriginPC >= int(row.StartPc) && a.OriginPC < int(row.EndPc) {
+				da = append(da, [2]uint16{row.HandlerPc, row.CatchType})
+			}
+			if b.OriginPC >= int(row.StartPc) && b.OriginPC < int(row.EndPc) {
+				db = append(db, [2]uint16{row.HandlerPc, row.CatchType})
+			}
+		}
+		return slices.Equal(da, db)
+	}
+	// First check whether an enclosing ancestor already owns a proved forward
+	// region targeting this exact exit, reusing its label to avoid redundant
+	// nested labeled blocks.
+	whileSet := manager.whileNodeSet()
+	ownsLoopEndOrEnclosing := func(cand *core.Node) bool {
+		return manager.ownsNode(cand, loopEnd) || (whileSet[loopEnd] && manager.ownsNode(loopEnd, cand))
+	}
+	var label string
+	for cand, depth := parent[circleNode], 0; cand != nil && depth < 1024; cand, depth = parent[cand], depth+1 {
+		if cand == exit || !manager.ownsNode(cand, circleNode) || !ownsLoopEndOrEnclosing(cand) {
+			continue
+		}
+		for _, r := range manager.forwardRegions[cand] {
+			if r != nil && r.exit == exit && r.label != "" && (!from.HasOriginPC || sameHandlerDomain(cand, from)) {
+				label = r.label
+				break
+			}
+		}
+		if label != "" {
+			break
+		}
+	}
+	if label == "" {
+		var owner *core.Node
+		for cand, depth := parent[circleNode], 0; cand != nil && depth < 1024; cand, depth = parent[cand], depth+1 {
+			if cand == exit || !manager.ownsNode(cand, circleNode) || !ownsLoopEndOrEnclosing(cand) {
+				continue
+			}
+			if _, isCond := cand.Statement.(*statements.ConditionStatement); !isCond {
+				continue
+			}
+			if closedForwardRegionForLoopExit(manager, cand, exit) {
+				owner = cand
+				break
+			}
+		}
+		if owner == nil {
+			return false
+		}
+		region := &forwardRegion{exit: exit, label: manager.NewLoopLabel()}
+		region = manager.insertForwardRegion(owner, region)
+		label = region.label
+	}
+	jump := manager.NewNode(statements.NewSourceTransferStatement("break", label))
+	jump.IsJmp = true
+	jump.AddNext(exit)
+	jump.EncodedJumps = map[*core.Node]bool{exit: true}
+	replaceNextInPlace(from, exit, jump)
+	manager.refreshDominatorsShared()
+	return true
+}
+
+// closedForwardRegionForLoopExit proves a single-entry, closed forward region
+// from conditional owner to exit while permitting unstructured reducible natural
+// loops strictly dominated by owner (which LoopRewriter will wrap before
+// owner's IfRewriter/finishForwardRegion runs).
+func closedForwardRegionForLoopExit(manager *RewriteManager, owner, exit *core.Node) bool {
+	if manager == nil || !manager.originalHandlersKnown || owner == nil || exit == nil || !owner.HasOriginPC || exit.IsCatchStart || IsEndNode(exit) || owner == exit {
+		return false
+	}
+	if _, ok := forwardEntryPC(manager, exit); !ok {
+		return false
+	}
+	type regionKind uint8
+	const (
+		regionInvalid regionKind = iota
+		regionSame
+		regionInner
+		regionOuter
+	)
+	allowedExit := map[*core.Node]regionKind{}
+	allowedLabel := map[*core.Node]string{}
+	barriers := forwardEnclosingBarriers(manager, owner, nil)
+	whileSet := manager.whileNodeSet()
+	exitDom := manager.ownsNode(owner, exit)
+	enclosingLoops := 0
+	for loop := range whileSet {
+		if barriers[loop] {
+			enclosingLoops = 1
+			break
+		}
+	}
+	isEnclosingTransfer := func(n, target *core.Node) bool {
+		return whileSet[target] && barriers[target] && encodedJumpTo(n, target)
+	}
+	for _, r := range manager.forwardRegions[owner] {
+		if r == nil || r.exit == nil {
+			continue
+		}
+		if r.exit == exit {
+			allowedExit[r.exit] = regionSame
+			allowedLabel[r.exit] = r.label
+			continue
+		}
+		rDom := manager.ownsNode(owner, r.exit)
+		nestedInner, ordered := forwardExitNestedBefore(manager, owner, r.exit, exit)
+		if !ordered {
+			return false
+		}
+		if nestedInner {
+			if !rDom {
+				return false
+			}
+			allowedExit[r.exit] = regionInner
+		} else {
+			if !exitDom || !forwardExitReaches(exit, r.exit, barriers, whileSet) {
+				return false
+			}
+			allowedExit[r.exit] = regionOuter
+		}
+		allowedLabel[r.exit] = r.label
+	}
+	for anc, regions := range manager.forwardRegions {
+		if anc == nil || anc == owner || !manager.ownsNode(anc, owner) {
+			continue
+		}
+		ancBarriers := forwardEnclosingBarriers(manager, anc, nil)
+		for _, r := range regions {
+			if r == nil || r.exit == nil || r.exit == owner || r.exit == exit {
+				continue
+			}
+			if _, already := allowedExit[r.exit]; already {
+				continue
+			}
+			if forwardExitReaches(r.exit, exit, ancBarriers, whileSet) {
+				continue
+			}
+			allowedExit[r.exit] = regionOuter
+			allowedLabel[r.exit] = r.label
+		}
+	}
+	remaining := 65536
+	sameDomainPC := func(pc int) bool {
+		if pc < 0 || pc > 65535 || owner.OriginPC < 0 || owner.OriginPC > 65535 {
+			return false
+		}
+		remaining -= len(manager.originalHandlers) + 1
+		if remaining < 0 {
+			return false
+		}
+		var current, original [][2]uint16
+		for _, row := range manager.originalHandlers {
+			if row.StartPc >= row.EndPc {
+				return false
+			}
+			if pc >= int(row.StartPc) && pc < int(row.EndPc) {
+				current = append(current, [2]uint16{row.HandlerPc, row.CatchType})
+			}
+			if owner.OriginPC >= int(row.StartPc) && owner.OriginPC < int(row.EndPc) {
+				original = append(original, [2]uint16{row.HandlerPc, row.CatchType})
+			}
+		}
+		return slices.Equal(current, original)
+	}
+	sameDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && sameDomainPC(pc)
+	}
+	if !sameDomain(exit) && !forwardExitExternalDomainMatchesOwner(manager, owner, exit, &remaining) && !typedProtectedIfCollectionStops(manager, owner)[exit] {
+		return false
+	}
+	state := map[*core.Node]uint8{}
+	statementBudget := 4096
+	var visit func(prev, n *core.Node) bool
+	visit = func(prev, n *core.Node) bool {
+		if n == exit {
+			return true
+		}
+		if n == nil || len(state) >= 1024 || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange || (n != owner && !manager.ownsNode(owner, n)) {
+			return false
+		}
+		if state[n] == 2 {
+			return true
+		}
+		if state[n] == 1 {
+			// Permit natural back-edges strictly inside an unstructured loop
+			// dominated by owner; reject all other cycles.
+			return whileSet[n] && n != owner && manager.ownsNode(owner, n) && prev != nil && manager.ownsNode(n, prev)
+		}
+		if forwardMethodExitInDomain(n, sameDomainPC) {
+			state[n] = 2
+			return true
+		}
+		if n.HasOriginPC && !sameDomain(n) {
+			return false
+		}
+		switch st := n.Statement.(type) {
+		case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
+			if !sameDomain(n) {
+				return false
+			}
+		case *statements.DoWhileStatement:
+			if whileSet[n] && n != owner && manager.ownsNode(owner, n) && len(st.Body) == 0 {
+				// Unstructured natural loop header dominated by owner; its live
+				// body nodes are checked below.
+			} else if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
+				return false
+			}
+		case *statements.IfStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement,
+			*statements.SwitchStatement, *statements.ForStatement, *statements.SynchronizedStatement:
+			if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
+				return false
+			}
+		case *statements.CustomStatement:
+			kind, label, ok := st.SourceTransferProtocol()
+			if ok && (kind == "break" || kind == "continue") && len(n.Next) == 1 {
+				target := n.Next[0]
+				if whileSet[target] && target != owner && manager.ownsNode(owner, target) && manager.ownsNode(target, n) {
+					state[n] = 2
+					return true
+				}
+				if t, bound := manager.loopTransfers[n]; bound && t.kind == kind && target == t.target && isEnclosingTransfer(n, t.target) {
+					state[n] = 2
+					return true
+				}
+				if kind == "break" {
+					rk := allowedExit[target]
+					if rk != regionInvalid && label == allowedLabel[target] && n.EncodedJumps[target] {
+						state[n] = 2
+						return true
+					}
+				}
+				return false
+			}
+			if _, ok := st.SourceAssignmentForward(); ok {
+				if !sameDomain(n) {
+					return false
+				}
+			} else {
+				return false
+			}
+		default:
+			return false
+		}
+		if len(n.Next) == 0 {
+			if forwardStructuredAbruptMethodExit(n.Statement, 0) {
+				state[n] = 2
+				return true
+			}
+			return false
+		}
+		state[n] = 1
+		for _, next := range n.Next {
+			remaining--
+			if remaining < 0 {
+				return false
+			}
+			if encodedJumpTo(n, next) {
+				if isEnclosingTransfer(n, next) {
+					continue
+				}
+				if whileSet[next] && next != owner && manager.ownsNode(owner, next) && manager.ownsNode(next, n) {
+					continue
+				}
+				rk := allowedExit[next]
+				if rk == regionInvalid {
+					return false
+				}
+				if rk == regionOuter {
+					continue
+				}
+			}
+			if !visit(n, next) {
+				return false
+			}
+		}
+		state[n] = 2
+		return true
+	}
+	if !visit(nil, owner) {
+		return false
+	}
+	// Prove single entry from manager.RootNode: no live edge outside the region
+	// may enter any interior node other than owner itself.
+	seen := map[*core.Node]bool{}
+	pending := []*core.Node{manager.RootNode}
+	for len(pending) > 0 {
+		n := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		remaining--
+		if n == nil || remaining < 0 || len(seen) >= 4096 || len(pending) > 4096 {
+			return false
+		}
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		for _, next := range n.Next {
+			remaining--
+			if remaining < 0 || (next != owner && state[next] != 0 && state[n] == 0) {
+				return false
+			}
+			pending = append(pending, next)
+		}
+	}
+	return true
+}
+
+// A typed try-catch block nested inside an enclosing conditional guard can have
+// its try body jump past a shared post-catch fallback to an enclosing forward
+// exit (e.g. `L: { if (cond) { try { ... break L; } catch (E e) {} } fallback(); }`).
+// Seal the bypassing frontier edges as labeled breaks on the nearest enclosing
+// conditional owner whose forward region is proved single-entry and closed.
+func sealTryForwardRegionExit(manager *RewriteManager, tryStart *core.Node) {
+	if manager == nil || !manager.originalHandlersKnown || tryStart == nil ||
+		!tryStart.HasProtectedRange || tryStart.IsCatchStart || tryStart.HideNext != nil || len(tryStart.EncodedJumps) != 0 {
+		return
+	}
+	hasNormalArm, hasCatchArm := false, false
+	for _, next := range tryStart.Next {
+		if next == nil {
+			return
+		}
+		if next.IsCatchStart {
+			if next.CatchHandler == nil || next.CatchHandler.CatchAll {
+				return
+			}
+			hasCatchArm = true
+		} else {
+			hasNormalArm = true
+		}
+	}
+	if !hasNormalArm || !hasCatchArm {
+		return
+	}
+	canSeal := func(n *core.Node) bool {
+		if _, isCond := n.Statement.(*statements.ConditionStatement); isCond {
+			return true
+		}
+		nonEncoded := 0
+		for _, nx := range n.Next {
+			if !encodedJumpTo(n, nx) {
+				nonEncoded++
+			}
+		}
+		return nonEncoded == 1
+	}
+	for step := 0; step < 4; step++ {
+		enclosingExits := enclosingForwardRegionExits(manager, tryStart)
+		var frontier []forwardEdge
+		seen := map[*core.Node]bool{}
+		remaining := 4096
+		aborted := false
+		// Walk each try/catch arm with the same immediate-dominance rule
+		// TryRewriter.getBody uses, so a shared multi-catch handler tail
+		// dominated by tryStart (not by any single catch arm) appears on the
+		// frontier alongside the try arm's bypass exit.
+		for _, arm := range tryStart.Next {
+			if arm == nil || encodedJumpTo(tryStart, arm) || IsEndNode(arm) {
+				continue
+			}
+			if enclosingExits[arm] != nil || !slices.Contains(manager.DominatorMap[tryStart], arm) {
+				frontier = append(frontier, forwardEdge{from: tryStart, to: arm})
+				continue
+			}
+			queue := []*core.Node{arm}
+			for len(queue) > 0 {
+				n := queue[len(queue)-1]
+				queue = queue[:len(queue)-1]
+				if n == nil || len(seen) >= 1024 {
+					aborted = true
+					break
+				}
+				if seen[n] {
+					continue
+				}
+				seen[n] = true
+				if forwardOriginalMethodExit(n) {
+					continue
+				}
+				for _, next := range n.Next {
+					remaining--
+					if remaining < 0 {
+						aborted = true
+						break
+					}
+					if encodedJumpTo(n, next) || IsEndNode(next) {
+						continue
+					}
+					if next == tryStart {
+						aborted = true
+						break
+					}
+					if enclosingExits[next] == nil && slices.Contains(manager.DominatorMap[n], next) {
+						queue = append(queue, next)
+					} else {
+						frontier = append(frontier, forwardEdge{from: n, to: next})
+					}
+				}
+				if aborted {
+					break
+				}
+			}
+			if aborted {
+				break
+			}
+		}
+		if aborted || len(frontier) < 2 {
+			return
+		}
+		var candidates []*core.Node
+		tried := map[*core.Node]bool{}
+		for _, e := range frontier {
+			if !tried[e.to] {
+				tried[e.to] = true
+				candidates = append(candidates, e.to)
+			}
+		}
+		if len(candidates) < 2 {
+			return
+		}
+		// Order outermost exits first so the bypassing exit is sealed before
+		// the inner fallback continuation.
+		for i := 1; i < len(candidates); i++ {
+			for j := i; j > 0; j-- {
+				nested, ordered := forwardExitNestedBefore(manager, tryStart, candidates[j-1], candidates[j])
+				if ordered && nested {
+					candidates[j-1], candidates[j] = candidates[j], candidates[j-1]
+				}
+			}
+		}
+		parent := map[*core.Node]*core.Node{}
+		work := 65536
+		for ancestor, children := range manager.DominatorMap {
+			for _, child := range children {
+				work--
+				if work < 0 || child == nil || parent[child] != nil {
+					return
+				}
+				parent[child] = ancestor
+			}
+		}
+		findOwners := func(targetExit *core.Node) []*core.Node {
+			var owners []*core.Node
+			checkOwner := func(cand *core.Node) {
+				other, contains := false, true
+				for _, e := range frontier {
+					work--
+					if work < 0 {
+						return
+					}
+					if e.to != targetExit {
+						other = true
+						contains = contains && manager.ownsNode(cand, e.to)
+					}
+				}
+				if other && contains {
+					owners = append(owners, cand)
+				}
+			}
+			// TryRewriter calls finishForwardRegion on tryStart itself, so tryStart
+			// can directly own a forward region spanning a shared multi-catch tail.
+			if tryStart != targetExit {
+				checkOwner(tryStart)
+			}
+			for cand, depth := parent[tryStart], 0; cand != nil && depth < 1024; cand, depth = parent[cand], depth+1 {
+				if _, isCond := cand.Statement.(*statements.ConditionStatement); !isCond {
+					continue
+				}
+				checkOwner(cand)
+			}
+			return owners
+		}
+		sealed := false
+		for _, exit := range candidates {
+			if exit == nil || exit.IsCatchStart || IsEndNode(exit) {
+				continue
+			}
+			if _, ok := forwardEntryPC(manager, exit); !ok {
+				continue
+			}
+			canSealAll := true
+			for _, e := range frontier {
+				if e.to != exit || !slices.Contains(e.from.Next, exit) || encodedJumpTo(e.from, exit) {
+					continue
+				}
+				if !canSeal(e.from) {
+					canSealAll = false
+					break
+				}
+			}
+			if !canSealAll {
+				continue
+			}
+			var label string
+			// First reuse any existing proved forward region targeting exit.
+			for _, candOwner := range findOwners(exit) {
+				for _, r := range manager.forwardRegions[candOwner] {
+					if r != nil && r.exit == exit && r.label != "" {
+						label = r.label
+						break
+					}
+				}
+				if label != "" {
+					break
+				}
+			}
+			if label == "" {
+				var owner *core.Node
+				for _, candOwner := range findOwners(exit) {
+					if closedForwardRegionForTryExit(manager, candOwner, exit) {
+						owner = candOwner
+						break
+					}
+				}
+				if owner == nil {
+					continue
+				}
+				region := &forwardRegion{exit: exit, label: manager.NewLoopLabel()}
+				region = manager.insertForwardRegion(owner, region)
+				label = region.label
+			}
+			for _, e := range frontier {
+				if e.to != exit || !slices.Contains(e.from.Next, exit) || encodedJumpTo(e.from, exit) {
+					continue
+				}
+				jump := manager.NewNode(statements.NewSourceTransferStatement("break", label))
+				jump.IsJmp = true
+				jump.AddNext(exit)
+				jump.EncodedJumps = map[*core.Node]bool{exit: true}
+				replaceNextInPlace(e.from, exit, jump)
+			}
+			manager.refreshDominatorsShared()
+			sealed = true
+			break
+		}
+		if !sealed {
+			return
+		}
+	}
+}
+
+// closedForwardRegionForTryExit proves a single-entry, closed forward region
+// from conditional or typed try-start owner to exit while permitting strictly
+// enclosed typed try-catch regions (no CatchAll/finally) and natural loops
+// dominated by owner.
+func closedForwardRegionForTryExit(manager *RewriteManager, owner, exit *core.Node) bool {
+	if manager == nil || !manager.originalHandlersKnown || owner == nil || exit == nil || exit.IsCatchStart || IsEndNode(exit) || owner == exit {
+		return false
+	}
+	exitPC, ok := forwardEntryPC(manager, exit)
+	if !ok {
+		return false
+	}
+	ownerIsTry := false
+	if ms, isMid := owner.Statement.(*statements.MiddleStatement); isMid && ms != nil && ms.Flag == statements.MiddleTryStart && owner.HasProtectedRange {
+		ownerIsTry = true
+	} else if !owner.HasOriginPC || owner.OriginPC < 0 || owner.OriginPC > 65535 {
+		return false
+	}
+	var exitDomain [][2]uint16
+	for _, row := range manager.originalHandlers {
+		if row.StartPc >= row.EndPc {
+			return false
+		}
+		if exitPC >= int(row.StartPc) && exitPC < int(row.EndPc) {
+			exitDomain = append(exitDomain, [2]uint16{row.HandlerPc, row.CatchType})
+		}
+	}
+	var ownerDomain [][2]uint16
+	if ownerIsTry {
+		// For a tryStart owner, the enclosing exception domain outside this
+		// try must match exit's domain, and tryStart's protected range cannot
+		// cover exit.
+		if owner.ProtectedStartPC < 0 || owner.ProtectedStartPC >= owner.ProtectedEndPC ||
+			(exitPC >= owner.ProtectedStartPC && exitPC < owner.ProtectedEndPC) {
+			return false
+		}
+		ownerDomain = exitDomain
+	} else {
+		for _, row := range manager.originalHandlers {
+			if owner.OriginPC >= int(row.StartPc) && owner.OriginPC < int(row.EndPc) {
+				ownerDomain = append(ownerDomain, [2]uint16{row.HandlerPc, row.CatchType})
+			}
+		}
+		if !slices.Equal(exitDomain, ownerDomain) {
+			return false
+		}
+	}
+	// Collect raw typed try nodes contained inside owner (no CatchAll,
+	// handlers dominated by their tryStart, ranges excluding owner and exit).
+	interiorTry := map[*core.Node]bool{}
+	interiorCatch := map[*core.Node]bool{}
+	interiorHandlerPC := map[int]uint16{}
+	for _, t := range manager.TryNodes {
+		if t == nil || !t.HasProtectedRange {
+			continue
+		}
+		if t == owner {
+			if !ownerIsTry {
+				continue
+			}
+		} else if !manager.ownsNode(owner, t) {
+			continue
+		}
+		if t.ProtectedStartPC < 0 || t.ProtectedStartPC >= t.ProtectedEndPC {
+			continue
+		}
+		if (!ownerIsTry && owner.OriginPC >= t.ProtectedStartPC && owner.OriginPC < t.ProtectedEndPC) ||
+			(exitPC >= t.ProtectedStartPC && exitPC < t.ProtectedEndPC) {
+			continue
+		}
+		allTyped := true
+		hasHandler := false
+		for _, nx := range t.Next {
+			if nx == nil || !nx.IsCatchStart {
+				continue
+			}
+			hasHandler = true
+			if nx.CatchHandler == nil || nx.CatchHandler.CatchAll || !nx.HasOriginPC || !manager.ownsNode(t, nx) {
+				allTyped = false
+				break
+			}
+		}
+		if !allTyped || !hasHandler {
+			continue
+		}
+		// Verify every exception-table row referencing these handlers is typed
+		// and does not cover owner (when conditional) or exit.
+		handlerOK := true
+		for _, nx := range t.Next {
+			if nx == nil || !nx.IsCatchStart {
+				continue
+			}
+			var catchType uint16
+			foundRow := false
+			for _, row := range manager.originalHandlers {
+				if int(row.HandlerPc) != nx.OriginPC {
+					continue
+				}
+				foundRow = true
+				if row.CatchType == 0 ||
+					(!ownerIsTry && owner.OriginPC >= int(row.StartPc) && owner.OriginPC < int(row.EndPc)) ||
+					(exitPC >= int(row.StartPc) && exitPC < int(row.EndPc)) {
+					handlerOK = false
+					break
+				}
+				if catchType == 0 {
+					catchType = row.CatchType
+				} else if catchType != row.CatchType {
+					handlerOK = false
+					break
+				}
+			}
+			if !handlerOK || !foundRow {
+				handlerOK = false
+				break
+			}
+			interiorHandlerPC[nx.OriginPC] = catchType
+		}
+		if !handlerOK {
+			continue
+		}
+		interiorTry[t] = true
+		for _, nx := range t.Next {
+			if nx != nil && nx.IsCatchStart {
+				interiorCatch[nx] = true
+			}
+		}
+	}
+	if ownerIsTry && !interiorTry[owner] {
+		return false
+	}
+
+	type regionKind uint8
+	const (
+		regionInvalid regionKind = iota
+		regionSame
+		regionInner
+		regionOuter
+	)
+	allowedExit := map[*core.Node]regionKind{}
+	allowedLabel := map[*core.Node]string{}
+	barriers := forwardEnclosingBarriers(manager, owner, nil)
+	whileSet := manager.whileNodeSet()
+	exitDom := manager.ownsNode(owner, exit)
+	enclosingLoops := 0
+	for loop := range whileSet {
+		if barriers[loop] {
+			enclosingLoops = 1
+			break
+		}
+	}
+	isEnclosingTransfer := func(n, target *core.Node) bool {
+		return whileSet[target] && barriers[target] && encodedJumpTo(n, target)
+	}
+	for _, r := range manager.forwardRegions[owner] {
+		if r == nil || r.exit == nil {
+			continue
+		}
+		if r.exit == exit {
+			allowedExit[r.exit] = regionSame
+			allowedLabel[r.exit] = r.label
+			continue
+		}
+		rDom := manager.ownsNode(owner, r.exit)
+		nestedInner, ordered := forwardExitNestedBefore(manager, owner, r.exit, exit)
+		if !ordered {
+			return false
+		}
+		if nestedInner {
+			if !rDom {
+				return false
+			}
+			allowedExit[r.exit] = regionInner
+		} else {
+			if !exitDom || !forwardExitReaches(exit, r.exit, barriers, whileSet) {
+				return false
+			}
+			allowedExit[r.exit] = regionOuter
+		}
+		allowedLabel[r.exit] = r.label
+	}
+	for anc, regions := range manager.forwardRegions {
+		if anc == nil || anc == owner || !manager.ownsNode(anc, owner) {
+			continue
+		}
+		ancBarriers := forwardEnclosingBarriers(manager, anc, nil)
+		for _, r := range regions {
+			if r == nil || r.exit == nil || r.exit == owner || r.exit == exit {
+				continue
+			}
+			if _, already := allowedExit[r.exit]; already {
+				continue
+			}
+			if forwardExitReaches(r.exit, exit, ancBarriers, whileSet) {
+				continue
+			}
+			allowedExit[r.exit] = regionOuter
+			allowedLabel[r.exit] = r.label
+		}
+	}
+	remaining := 65536
+	compatibleDomainPC := func(pc int) bool {
+		if pc < 0 || pc > 65535 {
+			return false
+		}
+		remaining -= len(manager.originalHandlers) + 1
+		if remaining < 0 {
+			return false
+		}
+		var outer [][2]uint16
+		for _, row := range manager.originalHandlers {
+			if pc >= int(row.StartPc) && pc < int(row.EndPc) {
+				if row.CatchType != 0 && interiorHandlerPC[int(row.HandlerPc)] == row.CatchType {
+					continue
+				}
+				outer = append(outer, [2]uint16{row.HandlerPc, row.CatchType})
+			}
+		}
+		return slices.Equal(outer, ownerDomain)
+	}
+	compatibleDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && compatibleDomainPC(pc)
+	}
+	state := map[*core.Node]uint8{}
+	statementBudget := 4096
+	var visit func(prev, n *core.Node) bool
+	visit = func(prev, n *core.Node) bool {
+		if n == exit {
+			return true
+		}
+		if n == nil || len(state) >= 1024 || n.HideNext != nil || n.HasPendingTryDispatch() || (n != owner && !manager.ownsNode(owner, n)) {
+			return false
+		}
+		if n.IsCatchStart && !interiorCatch[n] {
+			return false
+		}
+		if n.HasProtectedRange && !interiorTry[n] {
+			return false
+		}
+		if state[n] == 2 {
+			return true
+		}
+		if state[n] == 1 {
+			return whileSet[n] && n != owner && manager.ownsNode(owner, n) && prev != nil && manager.ownsNode(n, prev)
+		}
+		if forwardMethodExitInDomain(n, compatibleDomainPC) {
+			state[n] = 2
+			return true
+		}
+		if n.HasOriginPC && !compatibleDomain(n) {
+			return false
+		}
+		switch st := n.Statement.(type) {
+		case *statements.MiddleStatement:
+			if !interiorTry[n] || st == nil || st.Flag != statements.MiddleTryStart {
+				return false
+			}
+		case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
+			if !compatibleDomain(n) {
+				return false
+			}
+		case *statements.DoWhileStatement:
+			if whileSet[n] && n != owner && manager.ownsNode(owner, n) && len(st.Body) == 0 {
+				// Unstructured natural loop header strictly inside owner.
+			} else if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
+				return false
+			}
+		case *statements.IfStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement,
+			*statements.SwitchStatement, *statements.ForStatement, *statements.SynchronizedStatement:
+			if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
+				return false
+			}
+		case *statements.CustomStatement:
+			kind, label, ok := st.SourceTransferProtocol()
+			if ok && (kind == "break" || kind == "continue") && len(n.Next) == 1 {
+				target := n.Next[0]
+				if whileSet[target] && target != owner && manager.ownsNode(owner, target) && manager.ownsNode(target, n) {
+					state[n] = 2
+					return true
+				}
+				if t, bound := manager.loopTransfers[n]; bound && t.kind == kind && target == t.target && isEnclosingTransfer(n, t.target) {
+					state[n] = 2
+					return true
+				}
+				if kind == "break" {
+					rk := allowedExit[target]
+					if rk != regionInvalid && label == allowedLabel[target] && n.EncodedJumps[target] {
+						state[n] = 2
+						return true
+					}
+				}
+				return false
+			}
+			if _, ok := st.SourceAssignmentForward(); ok {
+				if !compatibleDomain(n) {
+					return false
+				}
+			} else {
+				return false
+			}
+		default:
+			return false
+		}
+		if len(n.Next) == 0 {
+			if forwardStructuredAbruptMethodExit(n.Statement, 0) {
+				state[n] = 2
+				return true
+			}
+			return false
+		}
+		state[n] = 1
+		for _, next := range n.Next {
+			remaining--
+			if remaining < 0 {
+				return false
+			}
+			if encodedJumpTo(n, next) {
+				if isEnclosingTransfer(n, next) {
+					continue
+				}
+				if whileSet[next] && next != owner && manager.ownsNode(owner, next) && manager.ownsNode(next, n) {
+					continue
+				}
+				rk := allowedExit[next]
+				if rk == regionInvalid {
+					return false
+				}
+				if rk == regionOuter {
+					continue
+				}
+			}
+			if !visit(n, next) {
+				return false
+			}
+		}
+		state[n] = 2
+		return true
+	}
+	if !visit(nil, owner) {
+		return false
+	}
+	seen := map[*core.Node]bool{}
+	pending := []*core.Node{manager.RootNode}
+	for len(pending) > 0 {
+		n := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		remaining--
+		if n == nil || remaining < 0 || len(seen) >= 4096 || len(pending) > 4096 {
+			return false
+		}
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		for _, next := range n.Next {
+			remaining--
+			if remaining < 0 || (next != owner && state[next] != 0 && state[n] == 0) {
+				return false
+			}
+			pending = append(pending, next)
+		}
+	}
+	return true
+}
+
 // Prove single entry and a closed acyclic normal-flow region. Structured
 // inner loops are atomic; raw cycles, hidden/exception edges and external
 // transfers cannot be swallowed by this new lexical scope. The proof makes
@@ -628,10 +1648,11 @@ func closedForwardRegion(manager *RewriteManager, owner, exit *core.Node) bool {
 }
 
 func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *core.Node) (bool, []forwardEdge, map[*core.Node]string) {
-	if manager == nil || !manager.originalHandlersKnown || owner == nil || exit == nil || !owner.HasOriginPC || exit.IsCatchStart || IsEndNode(exit) {
+	if manager == nil || !manager.originalHandlersKnown || owner == nil || exit == nil || !owner.HasOriginPC || owner.OriginPC < 0 || owner.OriginPC > 65535 || exit.IsCatchStart || IsEndNode(exit) {
 		return false, nil, nil
 	}
-	if _, ok := forwardEntryPC(manager, exit); !ok {
+	exitPC, ok := forwardEntryPC(manager, exit)
+	if !ok {
 		return false, nil, nil
 	}
 
@@ -660,6 +1681,9 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	}
 	isEnclosingTransfer := func(n, target *core.Node) bool {
 		return whileSet[target] && barriers[target] && encodedJumpTo(n, target)
+	}
+	allowInnerNaturalLoop := func(loop *core.Node) bool {
+		return manager.LoopRegionReducible && whileSet[loop] && loop != owner && manager.ownsNode(owner, loop)
 	}
 	needsTailCheck := false
 	for _, r := range manager.forwardRegions[owner] {
@@ -724,11 +1748,39 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 			allowedLabel[r.exit] = r.label
 		}
 	}
+	// A pending forward region owned by a strict descendant of owner whose exit
+	// is also dominated by owner will close into a LabeledBlockStatement before
+	// owner's IfRewriter/finishForwardRegion runs; treat its already-sealed
+	// breaks as inner regions and still validate everything downstream of r.exit.
+	for desc, regions := range manager.forwardRegions {
+		if desc == nil || desc == owner || !manager.ownsNode(owner, desc) {
+			continue
+		}
+		for _, r := range regions {
+			if r == nil || r.exit == nil || r.exit == owner || r.exit == exit || !manager.ownsNode(owner, r.exit) {
+				continue
+			}
+			if _, already := allowedExit[r.exit]; already {
+				continue
+			}
+			allowedExit[r.exit] = regionInner
+			allowedLabel[r.exit] = r.label
+		}
+	}
+
+	var ownerDomain [][2]uint16
+	for _, row := range manager.originalHandlers {
+		if row.StartPc >= row.EndPc {
+			return false, nil, nil
+		}
+		if owner.OriginPC >= int(row.StartPc) && owner.OriginPC < int(row.EndPc) {
+			ownerDomain = append(ownerDomain, [2]uint16{row.HandlerPc, row.CatchType})
+		}
+	}
 
 	remaining := 65536
-	sameDomain := func(n *core.Node) bool {
-		pc, known := forwardEntryPC(manager, n)
-		if !known || owner.OriginPC < 0 || owner.OriginPC > 65535 {
+	sameDomainPC := func(pc int) bool {
+		if pc < 0 || pc > 65535 {
 			return false
 		}
 		remaining -= len(manager.originalHandlers) + 1
@@ -739,27 +1791,154 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		// Domain identity is the ordered exception dispatch, not row identity.
 		// Keep table order: overlapping catches with reversed precedence are
 		// different domains even when they contain the same handlers.
-		var current, original [][2]uint16
+		var current [][2]uint16
 		for _, row := range manager.originalHandlers {
-			if row.StartPc >= row.EndPc {
-				return false
-			}
 			if pc >= int(row.StartPc) && pc < int(row.EndPc) {
 				current = append(current, [2]uint16{row.HandlerPc, row.CatchType})
 			}
-			if owner.OriginPC >= int(row.StartPc) && owner.OriginPC < int(row.EndPc) {
-				original = append(original, [2]uint16{row.HandlerPc, row.CatchType})
-			}
 		}
-		return slices.Equal(current, original)
+		return slices.Equal(current, ownerDomain)
+	}
+	sameDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && sameDomainPC(pc)
 	}
 	// The boundary is not emitted inside the new block. A proved typed-try
 	// continuation may therefore lie outside this domain; the existing try
 	// collector must also stop there. Every included node still needs the
 	// owner's complete dispatch domain and the closed-region proof below.
-	if !sameDomain(exit) && !typedProtectedIfCollectionStops(manager, owner)[exit] {
+	if !sameDomain(exit) && !forwardExitExternalDomainMatchesOwner(manager, owner, exit, &remaining) && !typedProtectedIfCollectionStops(manager, owner)[exit] {
 		return false, nil, nil
 	}
+
+	collectEnclosedTypedTries := func(excludedPCs []int, allowExitNode bool) (map[*core.Node]bool, map[*core.Node]bool, map[int]uint16) {
+		var tries, catches map[*core.Node]bool
+		var handlerPCs map[int]uint16
+		for _, t := range manager.TryNodes {
+			if t == nil || t == owner || (!allowExitNode && t == exit) || !t.HasProtectedRange || t.ProtectedStartPC < 0 || t.ProtectedStartPC >= t.ProtectedEndPC || !manager.ownsNode(owner, t) {
+				continue
+			}
+			ms, isMid := t.Statement.(*statements.MiddleStatement)
+			if !isMid || ms == nil || ms.Flag != statements.MiddleTryStart {
+				continue
+			}
+			excluded := owner.OriginPC >= t.ProtectedStartPC && owner.OriginPC < t.ProtectedEndPC
+			for _, epc := range excludedPCs {
+				if epc >= t.ProtectedStartPC && epc < t.ProtectedEndPC {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				continue
+			}
+			allTyped := true
+			hasHandler := false
+			for _, nx := range t.Next {
+				if nx == nil || !nx.IsCatchStart {
+					continue
+				}
+				hasHandler = true
+				if nx.CatchHandler == nil || nx.CatchHandler.CatchAll || !nx.HasOriginPC || !manager.ownsNode(t, nx) {
+					allTyped = false
+					break
+				}
+			}
+			if !allTyped || !hasHandler {
+				continue
+			}
+			handlerOK := true
+			var localHandlers [][2]int
+			for _, nx := range t.Next {
+				if nx == nil || !nx.IsCatchStart {
+					continue
+				}
+				var catchType uint16
+				foundRow := false
+				for _, row := range manager.originalHandlers {
+					if int(row.HandlerPc) != nx.OriginPC {
+						continue
+					}
+					foundRow = true
+					if row.CatchType == 0 || (owner.OriginPC >= int(row.StartPc) && owner.OriginPC < int(row.EndPc)) {
+						handlerOK = false
+						break
+					}
+					for _, epc := range excludedPCs {
+						if epc >= int(row.StartPc) && epc < int(row.EndPc) {
+							handlerOK = false
+							break
+						}
+					}
+					if !handlerOK {
+						break
+					}
+					if catchType == 0 {
+						catchType = row.CatchType
+					} else if catchType != row.CatchType {
+						handlerOK = false
+						break
+					}
+				}
+				if !handlerOK || !foundRow {
+					handlerOK = false
+					break
+				}
+				localHandlers = append(localHandlers, [2]int{nx.OriginPC, int(catchType)})
+			}
+			if !handlerOK {
+				continue
+			}
+			if tries == nil {
+				tries = map[*core.Node]bool{}
+				catches = map[*core.Node]bool{}
+				handlerPCs = map[int]uint16{}
+			}
+			tries[t] = true
+			for _, nx := range t.Next {
+				if nx != nil && nx.IsCatchStart {
+					catches[nx] = true
+				}
+			}
+			for _, lh := range localHandlers {
+				handlerPCs[lh[0]] = uint16(lh[1])
+			}
+		}
+		return tries, catches, handlerPCs
+	}
+
+	compatibleDomainPCWith := func(handlerPCs map[int]uint16) func(int) bool {
+		if len(handlerPCs) == 0 {
+			return sameDomainPC
+		}
+		return func(pc int) bool {
+			if pc < 0 || pc > 65535 {
+				return false
+			}
+			remaining -= len(manager.originalHandlers) + 1
+			if remaining < 0 {
+				return false
+			}
+			var outer [][2]uint16
+			for _, row := range manager.originalHandlers {
+				if pc >= int(row.StartPc) && pc < int(row.EndPc) {
+					if row.CatchType != 0 && handlerPCs[int(row.HandlerPc)] == row.CatchType {
+						continue
+					}
+					outer = append(outer, [2]uint16{row.HandlerPc, row.CatchType})
+				}
+			}
+			return slices.Equal(outer, ownerDomain)
+		}
+	}
+
+	interiorTry, interiorCatch, interiorHandlerPC := collectEnclosedTypedTries([]int{exitPC}, false)
+	interiorDomainPC := compatibleDomainPCWith(interiorHandlerPC)
+	interiorDomain := func(n *core.Node) bool {
+		pc, known := forwardEntryPC(manager, n)
+		return known && interiorDomainPC(pc)
+	}
+
 	var siblingBreaks []forwardEdge
 	siblingSeen := map[forwardEdge]bool{}
 	canSealSiblingEdge := func(n, target *core.Node) bool {
@@ -779,32 +1958,53 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 	}
 	state := map[*core.Node]uint8{}
 	statementBudget := 4096
-	var visit func(*core.Node) bool
-	visit = func(n *core.Node) bool {
+	var visit func(prev, n *core.Node) bool
+	visit = func(prev, n *core.Node) bool {
 		if n == exit {
 			return true
 		}
-		if n == nil || len(state) >= 1024 || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange || (n != owner && !manager.ownsNode(owner, n)) {
+		if n == nil || len(state) >= 1024 || n.HideNext != nil || n.HasPendingTryDispatch() || (n != owner && !manager.ownsNode(owner, n)) {
 			return false
 		}
-		if state[n] != 0 {
-			return state[n] == 2
-		}
-		if n.HasOriginPC && !sameDomain(n) {
+		if n.IsCatchStart && !interiorCatch[n] {
 			return false
+		}
+		if n.HasProtectedRange && !interiorTry[n] {
+			return false
+		}
+		if state[n] == 2 {
+			return true
+		}
+		if state[n] == 1 {
+			return allowInnerNaturalLoop(n) && prev != nil && manager.ownsNode(n, prev)
 		}
 		// A witnessed return/throw closes its own path, not the normal
-		// continuation. Keep that original terminal inside the region.
-		if forwardOriginalMethodExit(n) {
+		// continuation. Keep that original terminal inside the region when its
+		// throwing effects (if any) belong to the owner's handler domain.
+		if forwardMethodExitInDomain(n, interiorDomainPC) {
 			state[n] = 2
 			return true
 		}
-		switch n.Statement.(type) {
-		case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
-			if !sameDomain(n) {
+		if n.HasOriginPC && !interiorDomain(n) {
+			return false
+		}
+		switch st := n.Statement.(type) {
+		case *statements.MiddleStatement:
+			if !interiorTry[n] || st == nil || st.Flag != statements.MiddleTryStart {
 				return false
 			}
-		case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement:
+		case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
+			if !interiorDomain(n) {
+				return false
+			}
+		case *statements.DoWhileStatement:
+			if allowInnerNaturalLoop(n) && len(st.Body) == 0 {
+				// Unstructured natural loop header dominated by owner; its live
+				// body nodes are checked below.
+			} else if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
+				return false
+			}
+		case *statements.IfStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement:
 			if !forwardBlockKeepsTransferBindings(n.Statement, enclosingLoops, 0, &statementBudget) {
 				return false
 			}
@@ -813,17 +2013,29 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				return false
 			}
 		case *statements.CustomStatement:
-			kind, label, ok := n.Statement.(*statements.CustomStatement).SourceTransferProtocol()
-			if t, bound := manager.loopTransfers[n]; ok && bound && t.kind == kind && len(n.Next) == 1 && n.Next[0] == t.target && isEnclosingTransfer(n, t.target) {
-				state[n] = 2
-				return true
-			}
-			if !ok || kind != "break" || len(n.Next) != 1 {
-				return false
-			}
-			target := n.Next[0]
-			rk := allowedExit[target]
-			if rk == regionInvalid || label != allowedLabel[target] || !n.EncodedJumps[target] {
+			kind, label, ok := st.SourceTransferProtocol()
+			if ok && (kind == "break" || kind == "continue") && len(n.Next) == 1 {
+				target := n.Next[0]
+				if allowInnerNaturalLoop(target) && manager.ownsNode(target, n) {
+					state[n] = 2
+					return true
+				}
+				if t, bound := manager.loopTransfers[n]; bound && t.kind == kind && target == t.target && isEnclosingTransfer(n, t.target) {
+					state[n] = 2
+					return true
+				}
+				if kind != "break" {
+					return false
+				}
+				rk := allowedExit[target]
+				if rk == regionInvalid || label != allowedLabel[target] || !n.EncodedJumps[target] {
+					return false
+				}
+			} else if _, ok := st.SourceAssignmentForward(); ok {
+				if !interiorDomain(n) {
+					return false
+				}
+			} else {
 				return false
 			}
 		default:
@@ -846,6 +2058,9 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				if isEnclosingTransfer(n, next) {
 					continue
 				}
+				if allowInnerNaturalLoop(next) && manager.ownsNode(next, n) {
+					continue
+				}
 				rk := allowedExit[next]
 				if rk == regionInvalid {
 					return false
@@ -862,14 +2077,14 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				}
 				continue
 			}
-			if !visit(next) {
+			if !visit(n, next) {
 				return false
 			}
 		}
 		state[n] = 2
 		return true
 	}
-	if !visit(owner) {
+	if !visit(nil, owner) {
 		return false, nil, nil
 	}
 	// Dominance alone does not prove single entry after choosing an exit:
@@ -899,31 +2114,62 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 		}
 	}
 	if needsTailCheck {
+		var outerPCs []int
+		for outerNode, rk := range allowedExit {
+			if rk != regionOuter {
+				continue
+			}
+			if opc, ok := forwardEntryPC(manager, outerNode); ok {
+				outerPCs = append(outerPCs, opc)
+			}
+		}
+		tailTry, tailCatch, tailHandlerPC := collectEnclosedTypedTries(outerPCs, true)
+		tailDomainPC := compatibleDomainPCWith(tailHandlerPC)
+		tailDomain := func(n *core.Node) bool {
+			pc, known := forwardEntryPC(manager, n)
+			return known && tailDomainPC(pc)
+		}
 		tailState := map[*core.Node]uint8{}
-		var visitTail func(*core.Node) bool
-		visitTail = func(n *core.Node) bool {
-			if n == nil || len(tailState) >= 512 || n == owner || !manager.ownsNode(owner, n) || n.HideNext != nil || n.IsCatchStart || n.HasPendingTryDispatch() || n.HasProtectedRange {
+		var visitTail func(prev, n *core.Node) bool
+		visitTail = func(prev, n *core.Node) bool {
+			if n == nil || len(tailState) >= 512 || n == owner || !manager.ownsNode(owner, n) || n.HideNext != nil || n.HasPendingTryDispatch() {
+				return false
+			}
+			if n.IsCatchStart && !tailCatch[n] {
+				return false
+			}
+			if n.HasProtectedRange && !tailTry[n] {
 				return false
 			}
 			if tailState[n] == 1 {
-				return false
+				return allowInnerNaturalLoop(n) && prev != nil && manager.ownsNode(n, prev)
 			}
 			if tailState[n] == 2 {
 				return true
 			}
-			if n.HasOriginPC && !sameDomain(n) {
-				return false
-			}
-			if forwardOriginalMethodExit(n) {
+			if forwardMethodExitInDomain(n, tailDomainPC) {
 				tailState[n] = 2
 				return true
 			}
-			switch n.Statement.(type) {
-			case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
-				if !sameDomain(n) {
+			if n.HasOriginPC && !tailDomain(n) {
+				return false
+			}
+			switch st := n.Statement.(type) {
+			case *statements.MiddleStatement:
+				if !tailTry[n] || st == nil || st.Flag != statements.MiddleTryStart {
 					return false
 				}
-			case *statements.IfStatement, *statements.DoWhileStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement:
+			case *statements.ConditionStatement, *statements.AssignStatement, *statements.ExpressionStatement, *values.JavaExpression:
+				if !tailDomain(n) {
+					return false
+				}
+			case *statements.DoWhileStatement:
+				if allowInnerNaturalLoop(n) && len(st.Body) == 0 {
+					// Unstructured natural loop header dominated by owner.
+				} else if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
+					return false
+				}
+			case *statements.IfStatement, *statements.WhileStatement, *statements.TryCatchStatement, *statements.LabeledBlockStatement:
 				if !forwardBlockKeepsTransferBindings(n.Statement, 0, 0, &statementBudget) {
 					return false
 				}
@@ -932,13 +2178,25 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 					return false
 				}
 			case *statements.CustomStatement:
-				kind, label, ok := n.Statement.(*statements.CustomStatement).SourceTransferProtocol()
-				if !ok || kind != "break" || len(n.Next) != 1 {
-					return false
-				}
-				target := n.Next[0]
-				rk := allowedExit[target]
-				if rk == regionInvalid || label != allowedLabel[target] || !n.EncodedJumps[target] {
+				kind, label, ok := st.SourceTransferProtocol()
+				if ok && (kind == "break" || kind == "continue") && len(n.Next) == 1 {
+					target := n.Next[0]
+					if allowInnerNaturalLoop(target) && manager.ownsNode(target, n) {
+						tailState[n] = 2
+						return true
+					}
+					if kind != "break" {
+						return false
+					}
+					rk := allowedExit[target]
+					if rk == regionInvalid || label != allowedLabel[target] || !n.EncodedJumps[target] {
+						return false
+					}
+				} else if _, ok := st.SourceAssignmentForward(); ok {
+					if !tailDomain(n) {
+						return false
+					}
+				} else {
 					return false
 				}
 			default:
@@ -958,6 +2216,9 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 					return false
 				}
 				if encodedJumpTo(n, nx) {
+					if allowInnerNaturalLoop(nx) && manager.ownsNode(nx, n) {
+						continue
+					}
 					rk := allowedExit[nx]
 					if rk == regionInvalid {
 						return false
@@ -968,18 +2229,35 @@ func closedForwardRegionWithSiblingExits(manager *RewriteManager, owner, exit *c
 				} else if ownerOuterLabel[nx] != "" {
 					continue
 				}
-				if !visitTail(nx) {
+				if !visitTail(n, nx) {
 					return false
 				}
 			}
 			tailState[n] = 2
 			return true
 		}
-		if !visitTail(exit) {
+		if !visitTail(nil, exit) {
 			return false, nil, nil
 		}
 	}
 	return true, siblingBreaks, ownerOuterLabel
+}
+
+// forwardMethodExitInDomain reports whether n is an original method exit whose
+// throwing effects (if any) belong to coveredPC. Both javac and ECJ routinely
+// split ExceptionTable intervals around OP_xRETURN because the return opcode
+// itself cannot throw an intra-method caught exception; a ReturnStatement is
+// therefore domain-preserving whenever its operand value is nil or covered.
+// An athrow instruction throws at its own PC and must satisfy coveredPC(OriginPC).
+func forwardMethodExitInDomain(n *core.Node, coveredPC func(int) bool) bool {
+	if !forwardOriginalMethodExit(n) {
+		return false
+	}
+	if coveredPC(n.OriginPC) {
+		return true
+	}
+	ret, ok := n.Statement.(*statements.ReturnStatement)
+	return ok && ret != nil && (ret.JavaValue == nil || finallyCoveredValue(ret.JavaValue, coveredPC))
 }
 
 // A typed original method terminal completes abruptly. Its synthetic END

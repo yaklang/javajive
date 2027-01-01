@@ -16,6 +16,8 @@ import (
 func RecoverCatchAllFinallyForSource(tr *statements.TryCatchStatement) (*FinallyRegion, bool) {
 	if view, known := finallyFlagSourceView(tr); known {
 		tr = view
+	} else if view, known := finallySplitSlotSourceView(tr); known {
+		tr = view
 	}
 	if region, known := recoverFinallyDirectSource(tr); known {
 		return region, true

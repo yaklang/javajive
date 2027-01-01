@@ -44,15 +44,34 @@ func ParseBytesCode(decompiler *core.Decompiler) (res []statements.Statement, er
 	input := decompiler.StructuringInput()
 	if err != nil && decompiler != nil && decompiler.ActiveSSA != nil && decompiler.Work.Err() == nil &&
 		(input != nil && !input.PerSite && input.Normal != nil || input == nil && (errors.As(err, &multiSucc) || errors.As(err, &fwdErr) || errors.As(err, &stmtCFGErr))) {
-		if retry, prepErr := decompiler.PreparePerSiteStructuringAttempt(); prepErr == nil {
-			if retrySts, retryErr := parseBytesCodeAttempt(retry); retryErr == nil {
+		cur := decompiler
+		for {
+			retry, prepErr := cur.PreparePerSiteStructuringAttempt()
+			if prepErr != nil {
+				if decompiler.Work.Err() != nil {
+					return nil, decompiler.Work.Err()
+				}
+				break
+			}
+			retrySts, retryErr := parseBytesCodeAttempt(retry)
+			if retryErr == nil {
 				*decompiler = *retry
 				return retrySts, nil
-			} else if decompiler.Work.Err() != nil {
+			}
+			if decompiler.Work.Err() != nil {
 				return nil, decompiler.Work.Err()
 			}
-		} else if decompiler.Work.Err() != nil {
-			return nil, decompiler.Work.Err()
+			var overflow *collapsedConditionBranchOverflowError
+			if errors.As(retryErr, &overflow) && overflow.hasOriginPC {
+				if mergePC, ok := retry.TernaryMergePCForCondition(overflow.condPC); ok {
+					if next, ok := retry.PrepareForcedStackPhiAttempt(mergePC); ok {
+						next.ActiveSSA = retry.ActiveSSA
+						cur = next
+						continue
+					}
+				}
+			}
+			break
 		}
 	}
 	return res, err
@@ -188,6 +207,12 @@ func parseBytesCodeAttempt(decompiler *core.Decompiler) (res []statements.Statem
 
 	err = statementManager.Rewrite()
 	if err != nil {
+		var multiSucc *rewriter.MultipleNormalSuccessorsError
+		if len(collapsedMultiSuccBySource) > 0 && errors.As(err, &multiSucc) {
+			if overflow, ok := collapsedMultiSuccBySource[multiSucc.NodeID]; ok {
+				return nil, &overflow
+			}
+		}
 		return nil, err
 	}
 	// Collapse dead-end store nodes left by a value-ternary stored to a single-use local that was

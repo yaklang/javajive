@@ -267,6 +267,19 @@ func (z *JarFS) nativeMemberIndependentObject(obj *ClassObject) *ClassObject {
 		if flags&8 != 0 {
 			boundary = obj
 		}
+		if depth+1 < 64 && !seen[owner] {
+			if s := z.lookupSiblingOwnerSummary(owner); s != nil && !s.selfValid && !s.hasEnclosing && s.topLevelValid {
+				if p, err := z.boundJarReleaseSelection(); err == nil && !p.hasArchiveByteLimit() {
+					if !nativeProofWork(reader.Work, 1) || p.work(1) != nil {
+						return nil
+					}
+					if !nativeProofWork(reader.Work, 1) || !nativeProofWork(reader.Work, s.topLevelWork) {
+						return nil
+					}
+					return boundary
+				}
+			}
+		}
 		var valid bool
 		obj, _, _, valid = z.loadCachedArchiveClass(owner, reader.Work)
 		if !valid || obj == nil || obj.GetClassName() != owner {

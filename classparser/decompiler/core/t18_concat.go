@@ -164,6 +164,13 @@ func t18SnapshotArgs(args []values.JavaValue) []values.JavaValue {
 }
 
 func t18Snapshot(v values.JavaValue) values.JavaValue {
+	if sv, ok := v.(*values.SlotValue); ok && sv != nil {
+		if ref, isRef := sv.GetValue().(*values.JavaRef); isRef && ref != nil && !ref.IsParam && !ref.IsThis && ref.CustomValue == nil && ref.StackVar == nil {
+			if _, isCast := values.UnpackSoltValue(ref.Val).(*values.CastExpression); isCast {
+				return sv
+			}
+		}
+	}
 	return values.UnpackSoltValue(v)
 }
 

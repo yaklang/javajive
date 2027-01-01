@@ -39,6 +39,11 @@ func nativeProjectStructuredBlocks(st statements.Statement, project func([]state
 		body, ok := project(x.Body)
 		copy.Body = body
 		return &copy, ok
+	case *statements.LabeledBlockStatement:
+		copy := *x
+		body, ok := project(x.Body)
+		copy.Body = body
+		return &copy, ok
 	case *statements.TryCatchStatement:
 		copy := *x
 		body, ok := project(x.TryBody)

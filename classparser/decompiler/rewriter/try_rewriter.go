@@ -160,6 +160,7 @@ func isCatchHandlerBody(body []statements.Statement) bool {
 
 func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	materializeHandlerLoopTails(manager, node)
+	sealTryForwardRegionExit(manager, node)
 	next := make([]*core.Node, len(node.Next))
 	copy(next, node.Next)
 	tryCatchSt := statements.NewTryCatchStatement(nil, nil)
@@ -212,11 +213,13 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	// use the existing region builder, whose folded expression boundaries differ.
 	cleanupRegion := false
 	handlerCount := 0
+	var soleCatchStart *core.Node
 	for _, start := range next {
 		if !start.IsCatchStart {
 			continue
 		}
 		handlerCount++
+		soleCatchStart = start
 		if as, ok := start.Statement.(*statements.AssignStatement); ok {
 			if cv, ok := core.UnpackSoltValue(as.JavaValue).(*values.CustomValue); ok && cv.Flag == "exception" {
 				typ := cv.Type().String(&class_context.ClassContext{})
@@ -233,6 +236,10 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 	// Mixed typed catches plus a finally handler share the normal cleanup tail;
 	// stopping only the try arm would detach that tail from the normal path.
 	cleanupRegion = cleanupRegion && handlerCount == 1
+	var soleCatchNormalExits []*core.Node
+	if cleanupRegion && soleCatchStart != nil {
+		soleCatchNormalExits = handlerCollectedNormalFrontier(soleCatchStart, manager.DominatorMap)
+	}
 	bodies := make([][]statements.Statement, len(next))
 	for i := range next {
 		var stopAt *core.Node
@@ -294,6 +301,14 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 						stopAt = nil
 					}
 				}
+			}
+			// A non-terminating user `catch (Throwable)` inside an enclosing ECJ
+			// `finally` places its normal-exit cleanup copy at ProtectedEnd while
+			// the catch arm runs its own inlined cleanup copy to a later shared
+			// merge. Stopping only the try arm at ProtectedEnd leaves two normal
+			// exits; let both arms collect to their shared post-cleanup merge.
+			if stopAt != nil && slices.ContainsFunc(soleCatchNormalExits, func(exit *core.Node) bool { return exit != stopAt }) {
+				stopAt = nil
 			}
 		}
 		if stopAt == nil && !cleanupRegion && !next[i].IsCatchStart {
@@ -425,6 +440,19 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 		tryNode.AddNext(c)
 	}
 	markEncodedJumps(tryNode, bodyNodes)
+	// A structured try-catch has at most one normal completion point. Retaining
+	// two distinct non-encoded normal exits means the try body and a catch
+	// handler diverge to different continuations without an explicit transfer.
+	var normalExit *core.Node
+	for _, nx := range tryNode.Next {
+		if encodedJumpTo(tryNode, nx) || nx.IsCatchStart || IsEndNode(nx) {
+			continue
+		}
+		if normalExit != nil && normalExit != nx {
+			return &MultipleNormalSuccessorsError{NodeID: tryNode.Id, FirstID: normalExit.Id, SecondID: nx.Id}
+		}
+		normalExit = nx
+	}
 	propagateHiddenNext(manager, tryNode, bodyNodes)
 	tryCatchSt.EntryInitializers = resourceEntryInitializers(tryNode)
 	tail := factorFinallyFallthroughTail(tryCatchSt)
@@ -458,8 +486,11 @@ func TryRewriter(manager *RewriteManager, node *core.Node) error {
 			last.AddNext(next)
 		}
 	}
-	if declaration == nil && len(tail) == 0 {
-		retargetProtectedTryBoundary(manager.TryNodes, node, tryNode)
+	if declaration == nil {
+		rememberForwardTryEntry(manager, node, tryNode)
+		if len(tail) == 0 {
+			retargetProtectedTryBoundary(manager.TryNodes, node, tryNode)
+		}
 	}
 	return finishForwardRegion(manager, node, regionStart)
 }
@@ -551,4 +582,42 @@ func dropDanglingCaughtExceptionDiscards(sts *[]statements.Statement) {
 		out = append(out, st)
 	}
 	*sts = out
+}
+
+// handlerCollectedNormalFrontier computes the exact non-encoded normal exit
+// nodes that TryRewriter's dominator-guided body collector contributes for a
+// catch handler entry. Genuine cleanup/rethrow handlers return nil.
+func handlerCollectedNormalFrontier(start *core.Node, dom map[*core.Node][]*core.Node) []*core.Node {
+	if start == nil || dom == nil {
+		return nil
+	}
+	visited := map[*core.Node]bool{start: true}
+	queue := []*core.Node{start}
+	var candidates []*core.Node
+	for len(queue) > 0 && len(visited) < 512 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, n := range cur.Next {
+			if n == nil || encodedJumpTo(cur, n) {
+				continue
+			}
+			if slices.Contains(dom[cur], n) {
+				if !visited[n] {
+					visited[n] = true
+					queue = append(queue, n)
+				}
+			} else if !visited[n] && !n.IsCatchStart && !IsEndNode(n) {
+				candidates = append(candidates, n)
+			}
+		}
+	}
+	var exits []*core.Node
+	seenExit := map[*core.Node]bool{}
+	for _, n := range candidates {
+		if !visited[n] && !seenExit[n] {
+			seenExit[n] = true
+			exits = append(exits, n)
+		}
+	}
+	return exits
 }
