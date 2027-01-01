@@ -34,6 +34,23 @@
   class/JAR/DEX/JImage 语料（见 [HARNESS-WORKFLOW.md](HARNESS-WORKFLOW.md)）。
 - **收敛的依赖图**：`utils` / `codec` / `log` / `go-funk` 被重写为 `internal/` 下最小自包含实现。
 
+## v1.4.4 验证（624 构件 / 273 万+ 类、160/160 预言机含 26 款 APK 端到端、JLS `super.<field>` / ECJ / 构造器恢复与常量池/字节码 Slab 提速）
+
+使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.4`，OpenJDK 21 + `android-36.jar`）实测，
+严格保持**零事后源码文本补丁**（`len(RegisteredSourceRewriteOrder()) == 0`、0 `JDEC_*` 开关、0 `unsafe`、
+非测试 `.go` 代码 0 第三方库/应用名特判）。`v1.4.4` 在 `v1.4.3` 基础上完成
+**第 23–30 轮连续 8 轮纯 GitHub 长尾盲测收敛**（新增 +109 个全新生产构件 / +54.8 万类，横跨 Java 1.1 `jsr`/`ret` 至 Java 21、
+ECJ、Kotlin K2 FIR 2.4、Scala 及 29 款多 DEX R8/Compose 生产 APK）、**JLS §15.11.2 `super.<field>` 隐藏字段与 ECJ/前 Java 6 `try-catch-finally` 恢复**、
+**泛型类构造器静态打包辅助方法与顺序无关前向区域证明**，以及**纯 Go 常量池/指令单块 Slab 与 CSR 性能优化**（400 类 APK 堆对象分配直降 `-48.1%`，7.95 万类多 DEX APK 反编译提速 `-21.9%`）。
+完整静态台账见 [docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json)。
+
+| 维度 | 结果（`javajive 1.4.4` —— 默认 CLI，零源码补丁） |
+|---|---|
+| 1 · 624 个生产实测构件（`2,733,277` 类/文件） | 覆盖 **616 个独立生态家族**共 **624 个实测构件**（**174 款真实 Android APK [`237 万+` 类]**、**446 个 JAR**、**3 个 AAR**、**1 个 JDK 21 JImage**），累计 **`2,733,277` 验证类/文件**，**`0` panic**、**`0` `VerifyError`**、**`0` `ClassFormatError`**、**`0` `javac` 语法错**；近 3 轮（R28–R30 共 30 个全新 JAR / 5,415 类）连续达成 **`0` stub**，多 DEX APK 恢复率达 **99.67%**（R30 stub 率 `0.328%`），并完整保持 28 核心纯 Java JAR **99.67%** 零补丁基线（纯 `Precision` **98.62%**）。 |
+| 2 · 160 / 160 运行时差分预言机（含 26 款 Android APK 端到端） | 全部 **160 / 160 组在 `java -Xverify:all -ea` 下逐字节完全一致（`IDENTICAL=true`）**——新增 **+31 组纯 GitHub v1.4.4 预言机**（**23 个独立重编译 JAR** 含 `kanzi`、`jbbp`、`dampcake-bencode`、`nayuki-flac`、`gorilla-tsc`、`twitter-hpack`、`brics-automaton`、`javaewah`、`paguro`、`super-csv`、`mug`、`jsonata-java`、`pragmatica-lite` + **8 款全新 Android APK 端到端预言机**：`DCScanner`、`bag`、`Madhumangal`、`SaveTools`、`AutoTools`、`create_pdf`、`prempoddar-oaf`、`SafeHabits` → **累计 26 款 APK 端到端**）。 |
+| 3 · JLS `super.<field>`、ECJ/`jsr`、前向区域与泛型构造器加固 | 新增 `fieldbinding.SuperSelection` 证明跨包 `protected` 与同名隐藏父类字段 `super.<field>`；根治 ECJ 非终止 `catch(Throwable)` 共享 `finally`、嵌套 `try-catch` 清理与前 Java 6 `jsr` 捕获边界；补齐兄弟循环/类型化 `MiddleTryStart` 顺序无关前向区域、Pass 1 强制栈 Phi 与布尔汇合、泛型 `<T...>` 构造器打包辅助方法、2 MiB 内外部类准入对称及 `dex2jar` `invokespecial` 接收者强转。 |
+| 4 · 纯 Go Slab/CSR/零 Map 性能优化与密封 CI | 类型化单块 `constantPoolArena` + 零分配 `unitsMatchDisplay`（**堆对象分配 `-48.1%` [`80.3M → 41.7M`]**，7.95 万类多 DEX APK 耗时 **`-21.9%`**，`safehabits` RSS **`-18.5%`**）、单块 `decodeOpcodes`（`-30.8%` 分配）、零 Map `MethodSigLookup`（`114 MB → 0`）、循环扁平 CSR 缓冲（`-4.9%` 至 `-46.6%` 分配）、`member_ledger` 预索引（超大类提速 `2.5×`）与 SSA/合并池化。5 项 GitHub Actions CI 门禁与 `-race` 全绿。 |
+
 ## v1.4.3 验证（515 构件 / 218 万类、129/129 预言机含 18 款 APK 端到端、Register-VM / Kotlin 恢复与 13–22 轮长尾收敛）
 
 使用纯 Go `CGO_ENABLED=0` 二进制（`javajive 1.4.3`，OpenJDK 21 + `android-36.jar`）实测，

@@ -43,6 +43,26 @@ Built for portability and embedding:
 - **Trimmed dependency graph** — `utils` / `codec` / `log` / `go-funk` are
   reimplemented as a minimal, self-contained `internal/` core.
 
+## Validation of v1.4.4 (624 Artifacts / 2.73M+ Classes, 160/160 Runtime Oracles incl. 26 Android APK E2E, JLS `super.<field>` / ECJ / Ctor Recovery & Constant-Pool / Opcode Slab Overhaul)
+
+Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.4`, OpenJDK 21 +
+`android-36.jar`), preserving **zero post-hoc source-text patches**
+(`len(RegisteredSourceRewriteOrder()) == 0`, `0` `JDEC_*` tokens, `0` `unsafe`,
+`0` third-party library/app names in non-test `.go` files). `v1.4.4` builds on `v1.4.3` with
+**8 additional pure-GitHub unseen long-tail rounds (Rounds 23–30)** (+109 new artifacts / +548K classes
+across Java 1.1 `jsr`/`ret` through Java 21, ECJ, Kotlin K2 FIR 2.4, Scala, and 29 multi-DEX R8/Compose
+production APKs), **JLS §15.11.2 `super.<field>` hiding & ECJ/pre-Java-6 `try-catch-finally` recovery**,
+**generic constructor pack/prefix helpers & order-invariant forward-region proofs**, and
+**pure-Go slab/CSR/zero-map performance overhauls** (cutting heap object allocations `-48.1%` and multi-DEX
+APK Stage B wall time `-21.9%`). Canonical static ledger: [docs/validation/tested-artifacts.json](docs/validation/tested-artifacts.json).
+
+| Dimension | Result (`javajive 1.4.4` — Default CLI, Zero Source Patches) |
+|---|---|
+| 1 · 624 Verified Production Artifacts (`2,733,277` Classes/Files) | **624 unique artifacts** across **616 families** (**174 real Android APKs [`2.37M+` classes]**, **446 JARs**, **3 AARs**, **1 JDK 21 JImage**) — **`2,733,277` verified classes/files**, **`0` panics**, **`0` `VerifyError`**, **`0` `ClassFormatError`**, **`0` `javac` syntax errors**; 3 consecutive `0`-stub unseen JAR rounds (R28–R30: 30 JARs / 5,415 classes), multi-DEX APK non-stub recovery at **99.67%** (`0.328%` stubs in R30), and preserves the **99.67%** core 28-JAR zero-patch baseline (**98.62%** strict `Precision`). |
+| 2 · 160 / 160 Differential Runtime Oracles (incl. 26 Android APK E2E) | **160 / 160 byte-identical (`IDENTICAL=true`)** under `java -Xverify:all -ea` with zero original JAR on classpath for rebuilt-only targets — adding **+31 unseen GitHub-only v1.4.4 oracles** (**23 JARs** incl. `kanzi`, `jbbp`, `dampcake-bencode`, `nayuki-flac`, `gorilla-tsc`, `twitter-hpack`, `brics-automaton`, `javaewah`, `paguro`, `super-csv`, `mug`, `jsonata-java`, `pragmatica-lite` + **8 new Android APK E2E oracles**: `DCScanner`, `bag`, `Madhumangal`, `SaveTools`, `AutoTools`, `create_pdf`, `prempoddar-oaf`, `SafeHabits` → **26 total APK E2E**). |
+| 3 · JLS `super.<field>`, ECJ/`jsr`, Forward-Region & Generic Ctor Hardening | Added `fieldbinding.SuperSelection` for cross-package `protected` / shadowed superclass fields; recovered ECJ non-terminating `catch(Throwable)`+`finally`, nested `try-catch` cleanups, and pre-Java-6 `jsr` catch-any boundaries; added order-invariant sibling loop/typed-try forward regions, forced Pass-1 stack-phi & boolean join lowering, generic `<T...>` constructor pack helpers, 2 MiB outer/inner archive cap symmetry, and `dex2jar` `invokespecial` receiver checkcast soundness. |
+| 4 · Pure-Go Slab/CSR/Zero-Map Perf Overhaul + Sealed CI | Typed single-slab `constantPoolArena` + zero-alloc `unitsMatchDisplay` (**`-48.1%` heap objects [`80.3M → 41.7M`]**, **`-21.9%` wall time** across 79.5K-class multi-DEX APKs, `safehabits` RSS **`-18.5%`**), single-slab `decodeOpcodes` (`-30.8%` allocs), zero-map `MethodSigLookup` (`114 MB → 0`), flat loop CSR buffers (`-4.9%` to `-46.6%` allocs), `member_ledger` pre-indexing (`2.5×` giant-class speedup), and SSA/coalesce pooling. All 5 GitHub Actions CI gates + `-race` green. |
+
 ## Validation of v1.4.3 (515 Artifacts / 2.18M+ Classes, 129/129 Runtime Oracles incl. 18 Android APK E2E, Register-VM / Kotlin Recovery & Rounds 13–22 Hardening)
 
 Measured with the pure-Go `CGO_ENABLED=0` binary (`javajive 1.4.3`, OpenJDK 21 +
